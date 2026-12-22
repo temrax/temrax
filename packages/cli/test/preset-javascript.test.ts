@@ -1185,19 +1185,30 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal(rootTestRes.exit, EXIT.refused);
   assert.match(String(rootTestRes.answer.message), /test\/x\.test\.ts/u);
 
-  // Nested project below tests/ with real test script refuses; fixture package without one passes.
-  const nestedUnderTests = project(t, {
-    'package.json': JSON.stringify({
-      scripts: { test: 'vitest run' },
-      devDependencies: { vitest: '4.0.0' },
-    }),
-    'package-lock.json': NPM_LOCK_V3,
-    'tests/e2e/package.json': JSON.stringify({
-      name: 'e2e',
-      scripts: { test: 'playwright test' },
-    }),
-  });
-  assert.equal((await nestedUnderTests.init()).exit, EXIT.refused);
+  // A project of its own in tests/ or one folder below is named, a deeper one is refused, and fixture
+  // packages without a test script are ignored.
+  const besideRoot = (folder: string) =>
+    project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      [`${folder}/package.json`]: JSON.stringify({
+        name: 'e2e',
+        scripts: { test: 'playwright test' },
+      }),
+    }).init();
+  for (const folder of ['tests', 'tests/e2e']) {
+    const { exit, answer } = await besideRoot(folder);
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    const [named, ...others] = answer.passedOver as { folder: string; example: string }[];
+    assert.deepEqual([named!.folder, others], [folder, []]);
+    assert.match(named!.example, /^--test-command "npm --silent run test -- --reporter=junit /u);
+  }
+  const deeper = await besideRoot('tests/web/e2e');
+  assert.deepEqual([deeper.exit, deeper.answer.refusal], [EXIT.refused, 'stack_unsupported']);
+  assert.match(String(deeper.answer.message), /tests\/web\/e2e/u);
 
   const fixtureUnderTests = project(t, {
     'package.json': JSON.stringify({

@@ -28,7 +28,7 @@ test('the SDK templates use VSTest by default, including the MSTest package', as
       .stack;
     assert.deepEqual(commands, [
       {
-        name: 'dotnet-1',
+        name: 'demo-net10-0',
         tool: 'dotnet',
         format: 'trx',
         args: [
@@ -41,9 +41,9 @@ test('the SDK templates use VSTest by default, including the MSTest package', as
           '--results-directory',
           '{reports}',
           '--logger',
-          'trx;LogFileName=dotnet-1.trx',
+          'trx;LogFileName=demo-net10-0.trx',
         ],
-        reports: [{ files: '{reports}/dotnet-1.trx' }],
+        reports: [{ files: '{reports}/demo-net10-0.trx' }],
       },
     ]);
   }
@@ -61,10 +61,37 @@ test('a C# pass cannot stand in for F# or Visual Basic tests in the same solutio
   assert.equal(commands.length, 3);
   for (const [index, path] of ['A/A.csproj', 'B/B.fsproj', 'C/C.vbproj'].entries()) {
     assert.equal(commands[index].args[1], './tests/' + path);
-    assert.deepEqual(commands[index].reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+    const name = `${path[0]!.toLowerCase()}-net10-0`;
+    assert.equal(commands[index].name, name);
+    assert.deepEqual(commands[index].reports, [{ files: `{reports}/${name}.trx` }]);
   }
   const unsupported = setup({ ...files, 'tests/B/B.fsproj': project('native') });
   assert.ok(typeof unsupported === 'string' && unsupported.includes('tests/B/B.fsproj'));
+});
+
+test('the name of a command says which project and framework it tests', async (t) => {
+  const targets = '<TargetFrameworks>net8.0;net10.0</TargetFrameworks>';
+  const several = project('xunit').replace(/<TargetFramework>[^<]*<\/TargetFramework>/u, targets);
+  assert.ok(several.includes(targets));
+  const { commands } = JSON.parse(
+    await initialize(t, {
+      'App.sln': '',
+      'a/Shop.Tests/Shop.Tests.csproj': several,
+      'b/Shop.Tests/Shop.Tests.csproj': project('xunit'),
+      'c/Shop.EntityFrameworkCoreIntegration.Tests.csproj': project('xunit'),
+      'd/3.csproj': project('xunit'),
+    }),
+  ).evidence.stack;
+  assert.deepEqual(
+    commands.map(({ name }: { name: string }) => name),
+    [
+      'shop-tests-net8-0',
+      'shop-tests-net10-0',
+      'shop-tests-net10-0-2',
+      'shop-entityframeworkcore-net10-0',
+      'dotnet-net10-0',
+    ],
+  );
 });
 
 test('a second test project gets a command or a named refusal before setup writes files', async (t) => {
@@ -204,7 +231,7 @@ test('a shared test package reference counts beside directly declared SDK projec
     assert.equal(command.tool, 'dotnet');
     assert.equal(command.format, 'trx');
     assert.equal(command.wrapper, undefined);
-    assert.deepEqual(command.reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+    assert.deepEqual(command.reports, [{ files: `{reports}/${'abc'[index]}-net10-0.trx` }]);
   }
 });
 
@@ -243,11 +270,11 @@ test('only explicit native platform selection with a TRX extension gets platform
     '{reports}',
     '--report-trx',
     '--report-trx-filename',
-    'dotnet-1.trx',
+    'demo-net10-0.trx',
   ];
   const [command] = JSON.parse(await initialize(t, files)).evidence.stack.commands;
   assert.deepEqual(command.args, args);
-  assert.deepEqual(command.reports, [{ files: '{reports}/dotnet-1.trx' }]);
+  assert.deepEqual(command.reports, [{ files: '{reports}/demo-net10-0.trx' }]);
   const addReference = project('mstest').replace(
     '</ItemGroup>',
     '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport"/></ItemGroup>',

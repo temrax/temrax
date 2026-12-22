@@ -276,6 +276,9 @@ export function classifyPackageManager(
   return { pm: 'npm' };
 }
 
+/** A project in `test` or `tests`, or one folder below. Setup names it as `passedOver`. */
+const namedBySetup = /(?:^|\/)tests?(?:\/[^/]+)?$/u;
+
 export function nestedProjectProblem(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -290,7 +293,7 @@ export function nestedProjectProblem(
     }
     if (posix.basename(entry) === 'package.json') {
       const dir = posix.dirname(entry);
-      if (dir !== '.' && !memberSet.has(dir)) nestedDirs.add(dir);
+      if (dir !== '.' && !memberSet.has(dir) && !namedBySetup.test(dir)) nestedDirs.add(dir);
     }
   }
   const runnerDeps = ['jest', 'vitest', '@playwright/test', ...UNSUPPORTED_RUNNERS];

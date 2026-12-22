@@ -101,6 +101,8 @@ precedence) support:
   JavaScript projects.
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
+- A project of its own in `test` or `tests`, or one folder below, such as browser tests in `tests/e2e`,
+  does not stop setup. `temrax init` names it as `passedOver` with the options that add its command.
 
 ## Report reading (`jest-json`)
 

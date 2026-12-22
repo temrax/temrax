@@ -12,7 +12,8 @@ the assets file in each project's `obj/` folder.
 
 ## What runs
 
-Each test project and target framework gets one command. For example, for an
+Each test project and target framework gets one command. Its name says which one it is, such as
+`shop-tests-net8-0`, shortened to 32 characters. For example, for an
 xUnit project targeting both .NET 8 and .NET 10, Temrax runs the whole project
 twice. Each command writes one required TRX file in its own fresh directory.
 

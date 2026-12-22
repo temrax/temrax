@@ -1,5 +1,6 @@
 // Setup reads project declarations only. Invoking MSBuild, even to query a
 // property, can execute code from the checkout.
+import { posix } from 'node:path';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
@@ -250,6 +251,25 @@ function settings(project: PresetProject, path: string) {
   return { native, targets };
 }
 
+/** The longest name of a command that the configuration allows. */
+const MAXIMUM_NAME = 32;
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-|-$/gu, '');
+
+/** Names the project and its framework, such as `shop-tests-net10-0`. A stopped run shows it. */
+function commandName(file: string, target: string, commands: readonly PresetCommand[]): string {
+  const project = words(posix.basename(file).replace(/\.[^.]+$/u, '')).replace(/^[^a-z]+/u, '');
+  const framework = words(target).slice(0, 16).replace(/-$/u, '');
+  for (let count = 1; ; count += 1) {
+    const end = `-${framework}${count === 1 ? '' : `-${count}`}`;
+    const start = (project || 'dotnet').slice(0, MAXIMUM_NAME - end.length).replace(/-$/u, '');
+    if (!commands.some(({ name }) => name === start + end)) return start + end;
+  }
+}
+
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
   const report = name + '.trx';
   return {
@@ -291,7 +311,7 @@ export function commands(project: PresetProject): PresetAnswer {
         );
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
-        commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+        commands.push(testCommand(commandName(file, target, commands), file, target, test.native));
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;
       return `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;

@@ -8,10 +8,12 @@ import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { commandWords } from '../src/commands/command-line.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
 import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
+import { passedOverProjects } from '../src/passed-over.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
@@ -769,4 +771,182 @@ test('the CMake project of a library of headers is found in its test folder', as
   // A file without a test there changes nothing.
   const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
   assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
+});
+
+const POM = '<project><modelVersion>4.0.0</modelVersion></project>';
+const SHOP: Files = {
+  'pom.xml': POM,
+  'src/test/java/SumTest.java':
+    'import org.junit.jupiter.api.Test;\nclass SumTest { @Test void sum() {} }\n',
+};
+const DOTNET =
+  '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+  '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk"/></ItemGroup></Project>';
+const PLAYWRIGHT: Files = {
+  'package.json': JSON.stringify({
+    scripts: { test: 'playwright test' },
+    devDependencies: { '@playwright/test': '1.58.0' },
+  }),
+  'shop.spec.ts': '',
+};
+const placesOf = (entries: readonly { technology: string; folder: string }[] | undefined) =>
+  entries?.map(({ technology, folder }) => [technology, folder]);
+
+test('setup asks to ignore only the test reports that Git would list', async (t) => {
+  const maven = '"target/surefire-reports/TEST-*.xml" of each module';
+  const own = ['--test-command', 'git version', '--test-reports', 'out/*.xml'];
+  const api = moved('api', SHOP);
+  for (const [what, files, options, advice] of [
+    ['nothing is ignored', SHOP, [], maven],
+    ['the usual rule', { ...SHOP, '.gitignore': 'target/\n' }, [], undefined],
+    ['a rule for the root alone', { ...SHOP, ...api, '.gitignore': '/target/\n' }, [], maven],
+    ['a rule of the module', { ...api, 'api/.gitignore': 'target/\n' }, [], undefined],
+    ['a module below a folder', api, [], `${maven} in "api"`],
+    ['a named command', { 'a.txt': '' }, own, '"out/*.xml"'],
+    ['a named command and a rule', { '.gitignore': 'out\n' }, own, undefined],
+    ['reports outside the checkout', { 'Demo.csproj': DOTNET }, [], undefined],
+  ] as [string, Files, string[], string | undefined][]) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
+    const line = world.shown[0]!.split('\n').find((text) => text.startsWith('Git does not ignore'));
+    if (advice === undefined) assert.equal(line, undefined, what);
+    else assert.ok(line?.includes(advice) && !line.includes('{'), `${what}: ${line}`);
+  }
+});
+
+test('setup names a project of its own in a test folder and shows how to add it', async (t) => {
+  const world = project(t, {
+    ...SHOP,
+    ...moved('tests/e2e', PLAYWRIGHT),
+    ...moved('tests', { 'requirements.txt': '', 'test_api.py': '' }),
+  });
+  const { exit, answer } = await world.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(
+    answer.commands.map(({ name }: { name: string }) => name),
+    ['maven'],
+  );
+  assert.deepEqual(placesOf(answer.passedOver), [
+    ['JavaScript', 'tests/e2e'],
+    ['Python', 'tests'],
+  ]);
+  assert.match(
+    answer.passedOver[0].example,
+    /^--test-command "npm --silent run test -- --reporter=junit .+ --test-folder "tests\/e2e"$/u,
+  );
+  assert.match(
+    world.shown[0]!,
+    /no test command to .*: JavaScript in "tests\/e2e", Python in "tests"\. If no other command runs its tests, .*--test-command "npm /u,
+  );
+
+  // The examples add the projects.
+  const examples = answer.passedOver.map(({ example }: { example: string }) => example);
+  rmSync(join(world.folder, 'temrax.config.json'));
+  const added = await world.init(
+    ...['--test-command', 'mvn verify', '--test-reports', 'target/*.xml', '--test-folder', '.'],
+    ...commandWords(examples.join(' '))!,
+  );
+  assert.equal(added.exit, EXIT.passed, JSON.stringify(added.answer));
+  const [, browser, python] = added.answer.commands;
+  assert.deepEqual([browser.tool, browser.cwd, browser.reports], ['npm', 'tests/e2e', 'stdout']);
+  assert.deepEqual(python, { ...pythonCommand, cwd: 'tests' });
+  assert.equal(added.answer.passedOver, undefined);
+});
+
+test('setup names the first five test projects and the number of the others', async (t) => {
+  const folders = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => `tests/${name}`);
+  const files = folders.map((folder) => moved(folder, { 'pytest.ini': '', 'test_a.py': '' }));
+  const world = project(t, Object.assign({}, SHOP, ...files));
+  const { exit, answer } = await world.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(
+    placesOf(answer.passedOver),
+    folders.slice(0, 5).map((folder) => ['Python', folder]),
+  );
+  assert.equal(answer.morePassedOver, 2);
+  assert.match(world.shown[0]!, /Python in "tests\/e" and 2 more\./u);
+});
+
+test('setup says nothing about a folder without tests, a fixture or a part of an outer project', async (t) => {
+  const tests = 'project(shop CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
+  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
+  const rows: [string, Files][] = [
+    ['no tests', { ...SHOP, 'tests/requirements.txt': '', 'tests/package.json': '{}' }],
+    ['the module type of a Node project', { ...NODE, 'test/package.json': '{"type":"module"}' }],
+    [
+      'a folder that a command of the outer package names',
+      {
+        ...moved('test/unit', { ...NODE, ...script('node --test') }),
+        ...script('node --test test/unit/a.js'),
+      },
+    ],
+    [
+      'a folder that a script of the outer package names',
+      {
+        ...moved('test/unit', script('jest')),
+        'package.json': JSON.stringify({
+          scripts: { test: 'npm run test:unit', 'test:unit': 'cross-env CI=1 jest ./test/unit' },
+        }),
+      },
+    ],
+    [
+      'a member of the outer workspace',
+      {
+        ...moved('tests/e2e', { ...PLAYWRIGHT, 'playwright.config.ts': '' }),
+        'package.json': JSON.stringify({ workspaces: ['tests/*'], scripts: { test: 'jest' } }),
+      },
+    ],
+    ['a module of the outer build', { ...SHOP, ...moved('tests', SHOP) }],
+    [
+      'a folder of the outer build',
+      { 'CMakeLists.txt': tests, 'tests/CMakeLists.txt': 'add_test(NAME all COMMAND all)\n' },
+    ],
+    ['the only CMake project', { ...SHOP, 'test/CMakeLists.txt': tests }],
+    ['two folders below', { ...SHOP, ...moved('tests/web/e2e', PLAYWRIGHT) }],
+    ...['fixtures', 'testdata', 'examples', 'samples', 'docs', 'vendor', 'third_party'].map(
+      (name): [string, Files] => [name, { ...SHOP, ...moved(`tests/${name}`, PLAYWRIGHT) }],
+    ),
+    ['__tests__', { ...SHOP, ...moved('__tests__', PLAYWRIGHT) }],
+  ];
+  for (const [what, files] of rows) {
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.passedOver, undefined, what);
+  }
+  // A project of its own is named beside another runner and beside the same one.
+  for (const [folder, inner] of [
+    ['test', PLAYWRIGHT],
+    ['tests/e2e', PLAYWRIGHT],
+    ['tests/e2e', { ...NODE, ...script('node --test') }],
+    ['test/unit', NODE],
+  ] as const) {
+    const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
+  }
+  // The outer script names the folder to leave it out, or for another tool.
+  for (const [outer, inner] of [
+    ['jest --testPathIgnorePatterns tests/web', 'jest'],
+    ['jest --testPathIgnorePatterns=tests/web/', 'jest'],
+    ['jest tests/web', 'vitest run'],
+    ['jest tests/web-old', 'jest'],
+  ] as const) {
+    const files = { ...script(outer), ...moved('tests/web', script(inner)) };
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed, `${outer}: ${JSON.stringify(answer)}`);
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', 'tests/web']], outer);
+  }
+  // No package.json at the root, and a script that setup cannot read.
+  for (const [tool, words] of [
+    ['@playwright/test', 'playwright test --reporter=junit'],
+    ['jest', 'jest --ci'],
+  ] as const) {
+    const shell = { scripts: { test: `tsc && ${tool}` }, devDependencies: { [tool]: '1.0.0' } };
+    const suite = moved('tests/web', { 'package.json': JSON.stringify(shell) });
+    const { answer } = await project(t, { ...SHOP, ...suite }).init();
+    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', 'tests/web']]);
+    assert.ok(answer.passedOver[0].example.startsWith(`--test-command "npx --no-install ${words}`));
+  }
+  // .NET takes the test projects beside a solution along.
+  assert.deepEqual(passedOverProjects('.', ['Shop.sln', 'tests/Shop.Tests/Shop.Tests.csproj']), []);
 });
