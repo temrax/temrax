@@ -70,6 +70,24 @@ runs and the other holders of `execution.slots.stateDir` (the pinned-review star
 never wait for each other; absent, verify shares `execution.slots.stateDir` and its load slots. No
 option and no candidate file names the folder.
 
+**What a stopped run says.** The answer of `run` names the cause and the next step. `temrax deliver`
+passes the same fields on, with the `stage` at which verification stopped:
+
+- `reason` and, for a stop before the run, `detail`. When the adapter finds no tests to plan,
+  `detail.runners` names each runner that cannot read the project and why.
+- `failures`: for each red step of a Node or Python project the names of the first failed tests, at
+  most 20, and in `details` the path of the stored report with their messages. A Playwright report is
+  named without the names of its tests. A project with [test commands](test-commands.md) has the same
+  in `commands`.
+- `hint`: one sentence with the cure, for the stops a new project meets first. These are a test
+  script Temrax cannot read, no test found, a test tool that is not installed, tests that cannot be
+  listed, no usable report, no result and a red test. A stop before the run has it as `detail.hint`.
+  All sentences are in `src/cures.ts`.
+
+`temrax init` gives the same sentence for what it can see without starting anything. A hint decides
+nothing. No verdict, reason or exit code depends on it. The paths lead into the private state of this
+computer. A stored report can contain private data.
+
 **Reuse (claim 3).** `run` asks for reuse with no grant: the installation has no protected grant
 configuration, so every obligation runs fresh and the result names `tier_unqualified`. The mechanism
 is shown with a demonstration grant only in the P4 evidence; no adapter has a real grant.

@@ -45,6 +45,7 @@ import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
 import type { Host } from './host.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+import { suiteProblem } from './suite-problem.ts';
 
 /** Where verify keeps its state below the CLI's state folder. */
 export interface VerifyPlaces {
@@ -394,7 +395,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     throw new PlanStopped(stop, {
       unknown: planned.unknown,
       tests: planned.tests,
-      ...(stop === 'adapter_refused' ? checkCause(reader.repository, configuration) : {}),
+      ...(stop === 'adapter_refused'
+        ? {
+            ...checkCause(reader.repository, configuration),
+            ...suiteCause(reader.repository, configuration),
+          }
+        : {}),
     });
   }
   const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
@@ -431,6 +437,13 @@ function checkCause(
   return answer.outcome === 'refused'
     ? { checks: { reason: answer.reason, target: answer.target } }
     : {};
+}
+
+/** Why the adapter of a language found no tests, with the cure; nothing when it found some. */
+function suiteCause(root: string, configuration: BaseConfiguration) {
+  const { adapter } = configuration.settings.stack;
+  const problem = adapter === 'node' || adapter === 'python' ? suiteProblem(adapter, root) : null;
+  return problem ?? {};
 }
 
 /**

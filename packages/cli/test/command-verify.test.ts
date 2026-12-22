@@ -2,12 +2,24 @@
 // what makes a change green, red or blocked, what the base decides alone, and what is refused
 // before anything runs. Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { delimiter, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { watchCommands } from '../src/commands/answer.ts';
+import { copyPath, outputPath } from '../src/commands/judge.ts';
+import { cures } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
 import {
   command,
   commandWorld,
@@ -49,6 +61,67 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.partialDeepStrictEqual(line.commands[0], answer);
     }),
   );
+});
+
+/** The files below `folder` that hold `text`. */
+const holding = (folder: string, text: string) =>
+  readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((file) => readFileSync(file).includes(text));
+
+test('only a command that did not pass leaves its output, in one private file', async (t) => {
+  const PRINTED = 'Sum.java:3: error: incompatible types';
+  const run = async (tool: ToolPlan) => {
+    const world = commandWorld(t, plan({ print: PRINTED, ...tool }), own);
+    const { line } = await world.verify();
+    const { output } = line.commands[0];
+    const state = join(world.home, '.temrax', 'state');
+    // Nothing else of the private state holds it, neither a record nor a journal.
+    assert.deepEqual(holding(state, PRINTED), output === undefined ? [] : [output]);
+    assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
+    return { line, output, state };
+  };
+  const [build, silent, green] = await Promise.all([
+    run({ exit: 1 }),
+    run({}),
+    run({ write: { 'target/a.xml': PASSED } }),
+  ]);
+  for (const [{ line, output, state }, reason, hint] of [
+    [build, 'red_evidence', cures.redCommand],
+    [silent, 'no_results', cures.noReport],
+  ] as const) {
+    assert.equal(line.reason, reason, JSON.stringify(line));
+    assert.equal(line.hint, hint);
+    assert.equal(readFileSync(output, 'utf8'), PRINTED);
+    assert.ok(isAbsolute(output) && !relative(state, output).startsWith('..'));
+  }
+  assert.equal(green.line.outcome, 'passed', JSON.stringify(green.line));
+  assert.equal(green.line.hint, undefined);
+  assert.equal(green.output, undefined);
+});
+
+test('a long output keeps its end, and an interrupted command keeps what it printed', (t) => {
+  const root = realpathSync.native(makeHost(t).root);
+  const put = (path: string, text: string) => {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  put(outputPath('long'), `the start${'.'.repeat(1024 * 1024)}the end`);
+  put(outputPath('streams'), 'an error');
+  put(copyPath('streams', 0), 'a report\n');
+  put(outputPath('quiet'), '');
+  const commands = ['long', 'streams', 'quiet'].map((name) => ({ name, format: 'junit-xml' }));
+  using watch = watchCommands(root, commands, () => undefined);
+  const { commands: [long, streams, ...rest] = [] } = watch.answer({
+    folder: join(root, 'kept'),
+    passed: new Set(),
+  });
+  const kept = readFileSync(long!.output!, 'utf8');
+  assert.match(kept, /^\[16 earlier bytes are left out\]\n\.+the end$/u);
+  assert.deepEqual([streams!.exit, streams!.problems], [null, ['The command did not finish.']]);
+  assert.equal(readFileSync(streams!.output!, 'utf8'), 'a report\nan error');
+  assert.deepEqual(rest, []);
 });
 
 test('a case that passed only in a second try of the tool is green and named', async (t) => {

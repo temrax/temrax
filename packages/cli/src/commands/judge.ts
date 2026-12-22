@@ -58,6 +58,8 @@ export const STDOUT_REPORT = '(standard output)';
 export const reportFolder = (name: string) => `.temrax/reports/${name}`;
 export const indexPath = (name: string) => `${reportFolder(name)}.json`;
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
+/** What the command printed, without the standard output when that is the report itself. */
+export const outputPath = (name: string) => `${reportFolder(name)}/output`;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isCount = (value: unknown): value is number =>

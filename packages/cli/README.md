@@ -136,6 +136,10 @@ The result then lists the `commands`. `notCovered` names a technology in the rep
 no test of the setup covers. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
+When the project cannot be verified as it stands, setup still writes its files and says so at once.
+`hint` then holds one sentence with the cure, for a test script Temrax cannot read, a project without
+a test, a test tool that is not installed or a command that is not on PATH.
+
 Run it again to check the installation or to add files that a newer version installs.
 Identical files stay unchanged. An instruction block from an earlier version stays as it is.
 The result then names `AGENTS.md` under `outdated`. To renew the block, delete it from
@@ -159,6 +163,19 @@ files, must be unchanged since that run ended. An ignored cache that the run's f
 rewrote is no obstacle, but a change by a later step prevents a match.
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
+
+When verification stops the delivery, the answer says where, why and what to do next:
+
+- `stage` and `reason`, with `detail` for a stop before the tests ran
+- `failures`: the first failed tests of each red step by name and in `details` the file with their
+  messages
+- `commands`: the same for a project with its own test commands. `output` names the file with what a
+  red or blocked command printed, such as the errors of the compiler.
+- `hint` or `detail.hint`: one sentence with the cure
+
+These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
+sends it anywhere and does not delete it. Look at it before you pass it on. See
+[the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
 
 For an unprotected GitHub branch without a queue, a base advance can land without a
 local merge when it is disjoint, has no test impact and GitHub confirms the exact
@@ -961,7 +978,8 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
    the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
-   obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
+   obligation, the failed tests by name with their stored report, a hint with the cure, the recorded
+   digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
 
 The step environment is a fixed list of variable names per platform (`stepEnvironment` in
@@ -970,7 +988,8 @@ CLI's environment (`environment_ambiguous` for two spellings with different valu
 reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
 store), `journal/<store key>` (one per approval store: the repository's common Git directory and the
 approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result, for
-`temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
+`temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
+not pass, and `jobs` (job directories of the adapter and the listings).
 A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.

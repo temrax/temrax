@@ -9,6 +9,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
+import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
@@ -84,6 +85,45 @@ test('a repository with Node and Python tests gets a command for each', async (t
     assert.deepEqual(answer.commands, commands);
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
+  }
+});
+
+test('setup names what keeps the project from being verified and still sets it up', async (t) => {
+  const locked = {
+    version: '4.1.10',
+    resolved: 'https://registry.npmjs.org/vitest/-/tool-4.1.10.tgz',
+    integrity: `sha512-${Buffer.alloc(64, 17).toString('base64')}`,
+    bin: { vitest: 'vitest.mjs' },
+  };
+  const manifest = { scripts: { test: 'vitest run' }, devDependencies: { vitest: '4.1.10' } };
+  const packages = { '': manifest, 'node_modules/vitest': locked };
+  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
+  const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  const rows: [string, Files, string[], string | undefined][] = [
+    ['a readable script with a test', NODE, [], undefined],
+    ['a script Temrax does not read', { ...NODE, ...script('mocha') }, [], cures.scriptUnread],
+    ['no test file', script('node --test'), [], cures.noNodeTest],
+    [
+      'a test tool that is not installed',
+      {
+        'package.json': JSON.stringify(manifest),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
+        'src/sum.test.js': '',
+      },
+      [],
+      cures.notInstalled(['vitest']),
+    ],
+    ['a Python test', PYTHON, [], undefined],
+    ['no Python test', { 'pyproject.toml': '' }, [], cures.noPythonTest],
+    ['a command on PATH', {}, make('git version'), undefined],
+    ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
+  ];
+  for (const [label, files, options, hint] of rows) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.hint, hint, label);
+    assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
   }
 });
 

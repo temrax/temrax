@@ -64,6 +64,7 @@ function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
+  log: number,
   output: number | null,
 ): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
   const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
@@ -72,8 +73,8 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      // The output of a large build would exceed what the supervisor keeps; nothing reads it.
-      stdio: ['ignore', output ?? 'ignore', 'ignore'],
+      // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
+      stdio: ['ignore', output ?? log, log],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
@@ -146,15 +147,17 @@ export async function runCommand(
       return refuse(`the old report "${path}" cannot be deleted.`);
     }
 
+  const log = openSync(join(own, 'output'), 'ax');
   const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    ran = await start(command, folder, fresh, output);
+    ran = await start(command, folder, fresh, log, output);
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
+    closeSync(log);
     if (output !== null) closeSync(output);
   }
 

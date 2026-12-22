@@ -21,6 +21,7 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
+import { setupHint } from './setup-hint.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -278,6 +279,7 @@ export async function init(argv: readonly string[], host: Host) {
   }
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  const hint = setupHint(host, root, stack, commands);
   host.write(
     JSON.stringify({
       command: 'init',
@@ -286,6 +288,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
+      ...(hint === null ? {} : { hint }),
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
@@ -297,6 +300,7 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(notCovered.length > 0
       ? [
           `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -16,6 +17,7 @@ test('one clean checkout supplies the exact update, without any pasted input', a
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.command, 'deliver');
   assert.equal(line.outcome, 'merged');
+  for (const name of ['stage', 'hint', 'failures']) assert.ok(!Object.hasOwn(line, name), name);
   assert.match(line.green, /^[0-9a-f]{64}$/u);
   // The expected pair comes from the two independently committed fixture trees.
   assert.deepEqual(
@@ -93,6 +95,33 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
     assert.deepEqual(service.advances(), []);
   });
 }
+
+test('a stopped delivery says where, why and what to do next', async (t) => {
+  const stopped = async (mode: 'red' | 'unread' | 'untested') => {
+    const { world, target, row, hostFor } = await setup(t, mode);
+    assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+    return world.last();
+  };
+  const { failures, ...red } = await stopped('red');
+  assert.deepEqual(red, {
+    ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
+    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
+  });
+  assert.equal(failures.length, 1);
+  assert.deepEqual(failures[0].failed, ['fails']);
+  assert.ok(isAbsolute(failures[0].details));
+  // The stored report holds the message the test gave.
+  assert.match(readFileSync(failures[0].details, 'utf8'), /Error: failed/u);
+
+  const unread = await stopped('unread');
+  assert.deepEqual([unread.stage, unread.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(unread.detail.runners, [{ runner: 'node', reason: 'script_unread' }]);
+  assert.equal(unread.detail.hint, cures.scriptUnread);
+  const untested = await stopped('untested');
+  assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(untested.detail.runners, []);
+  assert.equal(untested.detail.hint, cures.noNodeTest);
+});
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'python');

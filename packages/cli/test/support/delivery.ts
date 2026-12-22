@@ -44,7 +44,16 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
 
 export async function setup(
   t: TestContext,
-  mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
+  mode:
+    | 'pass'
+    | 'python'
+    | 'command'
+    | 'red'
+    | 'unread'
+    | 'untested'
+    | 'observing'
+    | 'moved'
+    | 'counted' = 'pass',
 ) {
   const world = await gateWorld(t, {
     ...(mode === 'command' ? { configText: await setUp(t, COMMAND_PROJECT) } : {}),
@@ -76,6 +85,13 @@ export async function setup(
             }
           : {
               ...VERIFIED_PROJECT,
+              ...(mode === 'unread' || mode === 'untested'
+                ? {
+                    'package.json': JSON.stringify({
+                      scripts: { test: mode === 'unread' ? 'mocha' : undefined },
+                    }),
+                  }
+                : {}),
               ...(mode === 'counted'
                 ? {
                     '.gitignore': '.temrax/\nnode_modules/\n',

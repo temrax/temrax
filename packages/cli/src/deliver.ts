@@ -11,7 +11,6 @@ import {
   repositoryHead,
   verifierLocation,
 } from '@temrax/verify';
-import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -243,9 +242,8 @@ export async function deliverProject(host: Host, target: Project) {
       line = written;
     },
   );
-  // A project with its own test commands sees why one did not run and what each one found.
-  const own = commandsOf(configuration.settings.stack).length > 0;
-  const { reason, detail, commands } = own ? JSON.parse(line) : {};
+  // The user sees what verification knows: where it stopped, why, what failed and what to do next.
+  const { stage, stopped, reason, detail, hint, failures, commands } = JSON.parse(line);
   const found = commands === undefined ? {} : { commands };
   const green =
     original ??
@@ -258,11 +256,15 @@ export async function deliverProject(host: Host, target: Project) {
         command: 'deliver',
         exit: EXIT.domainBlocked,
         outcome: 'blocked',
+        stage: stage ?? stopped ?? 'execution',
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
             : (verification?.result.reason ?? reason ?? 'verification_failed'),
-        ...(detail === undefined ? {} : { detail }),
+        // JSON leaves out what verification did not say.
+        detail,
+        hint,
+        failures,
         ...found,
       }),
     );

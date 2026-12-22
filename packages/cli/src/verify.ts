@@ -73,9 +73,10 @@ import {
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { verifyEnforcing } from './enforcing.ts';
-import { watchCommands } from './commands/answer.ts';
+import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
+import { cures, runCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -84,6 +85,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -568,6 +570,39 @@ function runView(verification: Verification, planned: PlannedChange) {
         : [],
     recorded: verification.recorded,
     green: verification.green,
+  };
+}
+
+/** What a run without a green result adds to its answer: where the cause stands and what to do. */
+async function causeView(
+  verification: Verification,
+  planned: PlannedChange,
+  places: VerifyPlaces,
+  launchers: BoundLaunchers['report'],
+  commands: CommandWatch,
+) {
+  const { basePlan } = planned;
+  const run = verification.execution;
+  const passed = new Set(
+    run?.outcome === 'executed'
+      ? run.obligations.filter(({ outcome }) => outcome === 'passed').map(({ step }) => step)
+      : [],
+  );
+  const answer = commands.answer({
+    folder: join(places.results, verification.result.run),
+    passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
+  });
+  const cure = runCure(
+    verification.result.reason,
+    launchers
+      .filter(({ outcome }) => outcome !== 'bound')
+      .map((entry) => entry.package ?? entry.tool),
+    answer.commands,
+  );
+  return {
+    ...(cure === null ? {} : { hint: cure }),
+    ...(await redSteps(verification, basePlan.steps, places.evidence)),
+    ...answer,
   };
 }
 
@@ -1188,6 +1223,7 @@ async function verifyOperation(
             outcome: 'blocked',
             stage: 'inventory',
             reason: 'inventory_missing',
+            hint: cures.notListed,
             plan: view,
             steps: count.steps,
           }),
@@ -1324,7 +1360,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
-        ...commands.answer(),
+        ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
