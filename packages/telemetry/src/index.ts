@@ -37,6 +37,7 @@ export type { AttemptBilling } from './router-result.ts';
 export {
   callingSession,
   fileSession,
+  keepSessionMark,
   MARK_BYTES,
   parseSessionMark,
   type MarkClient,

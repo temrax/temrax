@@ -60,7 +60,6 @@ export {
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
-  checkedOutCommit,
   githubOrigin,
   GitReadFailure,
   gitReadForms,

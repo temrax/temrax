@@ -1,6 +1,8 @@
 #!/bin/sh
 # Git runs this after a commit, so nothing here can stop one. It notes which client session made the
 # commit, for the cost of the change (scripts/mark-session.ts). It prints nothing and always passes.
+[ -n "$CLAUDE_CODE_SESSION_ID$CODEX_THREAD_ID$ANTIGRAVITY_CONVERSATION_ID" ] || exit 0
+facts=$(git rev-parse --path-format=absolute --git-common-dir --show-toplevel HEAD 2>/dev/null) || exit 0
 set -f
 root=$(pwd -P) || exit 0
 IFS=:
@@ -10,7 +12,7 @@ for folder in $PATH; do
   [ -x "$folder/node" ] || continue
   host=$(cd -P "$folder" && pwd -P) || continue
   case "$host/" in "$root/"*) continue ;; esac
-  "$host/node" "${0%/*}/../scripts/mark-session.ts" "${0%/*}/.." >/dev/null 2>&1
+  "$host/node" "${0%/*}/../scripts/mark-session.ts" "${0%/*}/.." "$facts" >/dev/null 2>&1
   break
 done
 exit 0

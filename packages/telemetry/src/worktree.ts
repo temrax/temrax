@@ -1,5 +1,5 @@
 import { posix, win32 } from 'node:path';
-import { pseudonym } from './event-line.ts';
+import { pseudonym } from './record.ts';
 
 // Case is folded where the file system folds it (Windows, macOS) and kept elsewhere.
 export const folds = (platform: NodeJS.Platform) => platform === 'win32' || platform === 'darwin';
