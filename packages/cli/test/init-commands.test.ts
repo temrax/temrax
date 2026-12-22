@@ -446,7 +446,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       recognizedCommands(root, [], 'node', [
         { folder: '.', preset: presetOf('JavaScript', answer) },
       ]),
-      { setup: null, notCovered: [] },
+      { setup: null, notCovered: [], notes: [] },
     );
   }
 
@@ -464,7 +464,45 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
   assert.deepEqual(handedOver, {
     setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
     notCovered: [],
+    notes: [],
   });
+
+  // Preset notes are preserved and deduplicated both when keeping an adapter and when emitting commands.
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: true,
+          notes: ['Install pytest.', 'Install pytest.'],
+        }),
+      },
+    ]),
+    { setup: null, notCovered: [], notes: ['Install pytest.'] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], null, [
+      {
+        folder: 'a',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Install pytest.'],
+        }),
+      },
+      {
+        folder: 'b',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Install pytest.', 'Second note.'],
+        }),
+      },
+    ]).notes,
+    ['Install pytest.', 'Second note.'],
+  );
 
   // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
   assert.throws(

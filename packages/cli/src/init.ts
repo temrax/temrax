@@ -143,10 +143,14 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     settings: json(own === 'python' ? withStack({ adapter: 'python' }) : configuration),
     commands: [],
     notCovered: [],
+    presetNotes: [] as readonly string[],
   };
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
-  const withCommands = ({ commands, environment }: CommandSetup) => {
+  const withCommands = (
+    { commands, environment }: CommandSetup,
+    presetNotes: readonly string[] = [],
+  ) => {
     checkCommitted(commands, committed);
     const stack = {
       adapter: COMMAND_STACK,
@@ -155,22 +159,22 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: [] };
+    return { stack: COMMAND_STACK, settings, commands, notCovered: [], presetNotes };
   };
 
   const named = namedCommands(options, files);
   if (named) return withCommands(named);
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
-  const { setup, notCovered } = recognizedCommands(root, paths, adapter);
+  const { setup, notCovered, notes: presetNotes } = recognizedCommands(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp) return withCommands(setup);
+  if (setup && !isSetUp) return withCommands(setup, presetNotes);
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered };
+  return { ...standard, notCovered, presetNotes };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -178,7 +182,11 @@ export async function init(argv: readonly string[], host: Host) {
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  const { stack, settings, commands, notCovered } = await stackSettings(host, root, options);
+  const { stack, settings, commands, notCovered, presetNotes } = await stackSettings(
+    host,
+    root,
+    options,
+  );
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -238,6 +246,7 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...presetNotes,
     ...(notCovered.length > 0
       ? [
           `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,

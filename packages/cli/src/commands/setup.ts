@@ -218,7 +218,11 @@ export function recognizedCommands(
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
   projects: readonly FoundProject[] = findProjects(paths),
-): { readonly setup: CommandSetup | null; readonly notCovered: readonly NotCovered[] } {
+): {
+  readonly setup: CommandSetup | null;
+  readonly notCovered: readonly NotCovered[];
+  readonly notes: readonly string[];
+} {
   const own = { node: 'JavaScript', python: 'Python' };
   const found = projects.map((project) => ({
     project,
@@ -231,22 +235,27 @@ export function recognizedCommands(
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
-  const stays =
-    adapter !== null &&
-    found.some(
-      ({ project, answer }) =>
-        project.folder === '.' &&
-        project.preset.title === own[adapter] &&
-        typeof answer !== 'string' &&
-        answer.keepAdapter !== false,
-    );
-  const others = !stays
-    ? []
-    : [...refused, ...covered]
-        .filter(({ project }) => project.preset.title !== own[adapter])
-        .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
-  if (stays && (others.length === 0 || refused.length > 0))
-    return { setup: null, notCovered: others };
+  const kept =
+    adapter === null
+      ? undefined
+      : found.find(
+          ({ project, answer }) =>
+            project.folder === '.' &&
+            project.preset.title === own[adapter] &&
+            typeof answer !== 'string' &&
+            answer.keepAdapter !== false,
+        );
+  const stays = kept !== undefined;
+  const others =
+    adapter === null || !stays
+      ? []
+      : [...refused, ...covered]
+          .filter(({ project }) => project.preset.title !== own[adapter])
+          .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
+  if (stays && (others.length === 0 || refused.length > 0)) {
+    const notes = typeof kept.answer === 'string' ? [] : [...new Set(kept.answer.notes ?? [])];
+    return { setup: null, notCovered: others, notes };
+  }
   if (refused.length > 0)
     throw new CliRefusal(
       'stack_unsupported',
@@ -257,13 +266,15 @@ export function recognizedCommands(
       'stack_unknown',
       `Found ${found.map(({ project }) => placeOf(project)).join(', ')}, but no test. ${HOW}`,
     );
-  if (covered.length === 0) return { setup: null, notCovered: [] };
+  if (covered.length === 0) return { setup: null, notCovered: [], notes: [] };
 
   const commands: TestCommandConfig[] = [];
   const environment = new Set<string>();
+  const notes = new Set<string>();
   for (const { project, answer } of covered) {
     if (typeof answer === 'string') continue;
     for (const name of answer.environment) environment.add(name);
+    for (const note of answer.notes ?? []) notes.add(note);
     const root = project.folder === '.';
     for (const { name, wrapper, ...command } of answer.commands) {
       const taken = commands.some((other) => other.name === name);
@@ -282,7 +293,11 @@ export function recognizedCommands(
       'stack_unsupported',
       `Found ${commands.length} projects, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${HOW}`,
     );
-  return { setup: { commands, environment: [...environment] }, notCovered: others };
+  return {
+    setup: { commands, environment: [...environment] },
+    notCovered: others,
+    notes: [...notes],
+  };
 }
 
 export const noProject = () =>
