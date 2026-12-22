@@ -80,14 +80,17 @@ role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as it
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does.
 
-It runs no program of the project, and no program it runs takes a configuration from there. Temrax itself reads
-the project's `temrax.config.json` from the main line. A shell of the project can set any variable,
-so the environment of the run is made and not inherited. Home, temporary folder, search path, keyring and the
+It runs no program of the project, and no program it runs takes a configuration from there. Temrax itself
+reads the project's `temrax.config.json` from the main line. A shell of the project can set any variable, so
+the environment of the run is made and not inherited. Home, temporary folder, search path, keyring and the
 folder of the GitHub CLI come from the user's account and the operating system, on Windows from `C:\Windows`.
 Only two kinds of variables are taken over: the tokens of the GitHub CLI and the proxies. The Git and the
 GitHub CLI of the delivery serve it. The run does not start when the home of the delivery is not the one of
-the account, or when Windows stands elsewhere. Then the landing and its cost come with the next
-`git fetch` and `temrax observe`.
+the account, or when Windows stands elsewhere.
+
+So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
+the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
+up, since it runs with the whole environment of the user.
 
 Its fetch reads GitHub over HTTPS, also when the origin has an SSH address, and the GitHub CLI answers with
 the sign-in it holds. It starts no hook, no SSH and no configured credential helper, leaves the user's global
