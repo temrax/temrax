@@ -15,7 +15,8 @@ const trx = reportReader('trx')!;
 // SDK 10.0.100, dotnet new xunit, nunit and mstest, and MSTest.Sdk 4.3.3
 // in native platform mode. Each Demo project checks 2 + 2. xUnit also skips
 // Offline. MSTest retains the template test and expects 3 in the failing run.
-// The failing native run expects a gross amount of 121 for 100 plus 20% tax.
+// The native receipt tests expect 120 for 100 plus 20% tax and ignore Offline.
+// The failing run expects 121 and has no ignored case.
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/reports/dotnet/${name}.trx`, import.meta.url));
 
@@ -26,6 +27,7 @@ test('VSTest and Microsoft.Testing.Platform reports count each execution and nam
     ['nunit', 1, 0, []],
     ['mstest', 2, 0, []],
     ['native', 1, 0, []],
+    ['native-mixed', 1, 1, []],
     ['failed', 1, 0, ['Sum']],
     ['native-failed', 0, 0, ['IncludesTax']],
   ] as const) {
