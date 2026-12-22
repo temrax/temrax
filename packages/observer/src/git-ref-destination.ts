@@ -7,6 +7,7 @@ import { observationNamespace } from '@temrax/core/observation';
 import { readTeamEntry, teamAccount } from '@temrax/schema/observer-event';
 import { sha256 } from './digest.ts';
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
 import {
   checkLines,
   DestinationBroken,
@@ -50,9 +51,9 @@ const identity = {
   GIT_COMMITTER_EMAIL: 'observer@temrax.invalid',
 };
 
-// A hooks folder that never exists: the repository's own hooks (such as `reference-transaction`,
-// which `update-ref` runs) never start.
-const noHooks = '/dev/null/temrax-no-hooks';
+// A hooks folder that never exists, since its parent is this module's own file: the repository's own
+// hooks (such as `reference-transaction`, which `update-ref` runs) never start.
+export const noHooks = join(import.meta.filename, 'no-hooks');
 
 function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(

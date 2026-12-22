@@ -2,7 +2,7 @@
 // None may lead the run to a program or a configuration of its choice (docs/design/client-hooks.md).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { backgroundEnvironment } from '../src/collection.ts';
@@ -70,27 +70,36 @@ test('the run starts only from the home of the user account', (t) => {
   assert.deepEqual(made({}, link), made({}));
 });
 
-test('Windows puts back no variable that the run was not given', (t) => {
+test('Windows puts back no variable and finds no program in the working folder', (t) => {
   const { root, foreign, made } = world(t);
   const show = join(root, 'show.mjs');
-  writeFileSync(show, 'console.log(JSON.stringify(process.env));');
+  // As the observer does, it calls Git by its name in the folder of the project.
+  writeFileSync(
+    show,
+    `import { execFileSync } from 'node:child_process';
+const git = execFileSync('git', ['--version'], { cwd: process.argv[2], encoding: 'utf8' });
+console.log(JSON.stringify({ ...process.env, git }));`,
+  );
+  if (windows) copyFileSync('C:\\Windows\\System32\\where.exe', join(foreign, 'git.exe'));
   const start = join(root, 'start.mjs');
   writeFileSync(
     start,
     `import { spawnSync } from 'node:child_process';
-const env = JSON.parse(process.argv[3]);
-process.stdout.write(spawnSync(process.execPath, [process.argv[2]], { env }).stdout);`,
+const [, , show, environment, folder] = process.argv;
+const env = JSON.parse(environment);
+process.stdout.write(spawnSync(process.execPath, [show, folder], { env }).stdout);`,
   );
   // The process that delivers has the foreign values itself.
   const names = ['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'windir', 'TOY'];
   const hostile = Object.fromEntries(names.map((name) => [name, foreign]));
   const environment = JSON.stringify(made(hostile));
-  const { stdout } = spawnSync(process.execPath, [start, show, environment], {
+  const { stdout } = spawnSync(process.execPath, [start, show, environment, foreign], {
     env: { ...hostile, ...(windows ? { SystemRoot: process.env.SystemRoot } : {}) },
     encoding: 'utf8',
   });
   const got: Record<string, string> = JSON.parse(stdout);
   assert.equal(got.LC_ALL, 'C');
+  assert.match(got.git!, /^git version /u);
   assert.deepEqual(
     Object.entries(got).filter(([, value]) => value.includes('foreign')),
     [],
