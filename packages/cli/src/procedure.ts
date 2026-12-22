@@ -148,4 +148,14 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-export const procedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+// A delivery lands on the default branch, whatever its name. The earlier texts called it main.
+const delivery = firstStable
+  .slice(0, firstStable.indexOf('## SPEC'))
+  .replace(
+    'only those files to unprotected main.',
+    'only those files to the unprotected default branch.',
+  )
+  .replace('include current main.', 'include its current base.')
+  .replace('the checks on main.', 'later checks.');
+
+export const procedure = delivery + planning;
