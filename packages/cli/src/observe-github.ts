@@ -25,6 +25,12 @@ export const GITHUB_OBSERVATION_OPTIONS = {
   '--gh': 'value',
 } as const;
 
+/** The GitHub CLI that the call names. */
+export function githubProgram(host: Host, options: ParsedOptions): string | undefined {
+  const program = options.value('--gh');
+  return program === undefined ? undefined : hostPath(host, program, '--gh');
+}
+
 export function githubObservation(host: Host, options: ParsedOptions, prefix: string) {
   const repository =
     options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
@@ -43,13 +49,27 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
   return {
     repository,
     pullRequest: number === undefined ? null : Number(number),
-    program: program === undefined ? 'gh' : hostPath(host, program, '--gh'),
+    program: githubProgram(host, options) ?? 'gh',
   };
 }
 
 export type GitHubObservation = ReturnType<typeof githubObservation>;
 export type LandedPull = PullTarget & { readonly head: string };
 const callTimeoutMs = 10_000;
+/** What all questions of a background collection get together. */
+export const BACKGROUND_LIMIT_MS = 15_000;
+
+/** Answers nothing any more once the limit has passed. */
+function limited(runnerFor: (timeout: number) => GhRunner, limitMs: number): GhRunner {
+  const until = performance.now() + limitMs;
+  return {
+    async run(args, input, limit) {
+      const left = Math.min(callTimeoutMs, Math.floor(until - performance.now()));
+      if (left <= 0) return { exit: null, stdout: new Uint8Array() };
+      return runnerFor(left).run(args, input, limit);
+    },
+  };
+}
 
 const invalidAnswer = (error: unknown) =>
   error instanceof CiRefusal &&
@@ -115,6 +135,7 @@ export async function collectGitHub(
   telemetry: Omit<TelemetryContext, 'context'>,
   ci: CiChoice,
   local: string,
+  limitMs = Infinity,
 ) {
   const merge =
     source.pullRequest === null
@@ -132,9 +153,11 @@ export async function collectGitHub(
   let pull: LandedPull | null = null;
   const records: object[] = [];
   try {
-    const runner =
-      host.github?.(source.program) ??
-      ghCommand({ program: source.program, timeout: callTimeoutMs });
+    const { program } = source;
+    const runner = limited(
+      (timeout) => host.github?.(program) ?? ghCommand({ program, timeout }),
+      limitMs,
+    );
     for await (const facts of readFacts(target, runner, ci, local, merge)) {
       if (facts.kind === 'timing') {
         lines.push(

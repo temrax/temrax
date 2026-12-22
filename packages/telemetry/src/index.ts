@@ -42,6 +42,7 @@ export {
   MARK_BYTES,
   markedRole,
   parseMark,
+  ROUTED_WORKER,
   type JobMark,
   type MarkClient,
   type SessionMark,

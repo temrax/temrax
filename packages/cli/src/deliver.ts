@@ -194,7 +194,7 @@ export async function deliverProject(host: Host, target: Project) {
   });
   const { repo, name, gh } = target;
   if (pullRequest !== null)
-    startCollection(host, { checkout: repo.repository, name, pullRequest, gh });
+    startCollection(host, { checkout: repo.repository, name, pullRequest, git: repo.git, gh });
   return exit;
 }
 

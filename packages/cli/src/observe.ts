@@ -139,8 +139,10 @@ import {
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
+  BACKGROUND_LIMIT_MS,
   collectGitHub,
   githubObservation,
+  githubProgram,
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
@@ -1310,8 +1312,11 @@ async function readProject(
   base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const ci = ciChoice(options);
-  if (options.flag('--fetch'))
-    await fetchMain(base.repository, gitExecutable(host, options), base.main);
+  if (options.flag('--fetch')) {
+    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const github = await githubOrigin(base.repository, programs.git);
+    await fetchMain(base.repository, base.main, programs, github);
+  }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,
@@ -1581,7 +1586,15 @@ async function collectProject(
   const github =
     request.github === null
       ? null
-      : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
+      : await collectGitHub(
+          host,
+          request.github,
+          merges.merges,
+          telemetry,
+          ci,
+          request.repository,
+          options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+        );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1726,8 +1739,9 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
+      // All of them: a session that began here and marks only another project worked for that one.
       marks: [
-        ...marks.filter(({ session }) => marked.has(session)),
+        ...marks,
         ...[...collected.helpers].flatMap(([session, caller]) =>
           marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
         ),

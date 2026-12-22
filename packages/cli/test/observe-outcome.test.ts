@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -18,11 +19,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
+import { ROUTED_WORKER } from '@temrax/telemetry';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
@@ -30,6 +32,8 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
+import { fetchMain } from '../src/fetch-main.ts';
+import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import type { CostModel } from '../src/ui/cost-model.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
@@ -41,7 +45,7 @@ import {
   PULL as REVIEWED,
 } from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
-import { makeWorld, MODEL, type World } from './support/world.ts';
+import { gitPath, makeWorld, MODEL, type World } from './support/world.ts';
 
 const PULL = 3;
 const digest = (digit: string) => digit.repeat(64);
@@ -580,8 +584,22 @@ for (const [obstacle, ...place] of [
     }
     const kept = await review();
     assert.equal(kept.warnings, undefined);
-    gitIn(p.world.repository, ['update-ref', '-d', 'refs/temrax/verdicts']);
-    rmSync(kept.same.line.probeRecord);
+    const again = () => {
+      gitIn(p.world.repository, ['update-ref', '-d', 'refs/temrax/verdicts']);
+      rmSync(kept.same.line.probeRecord);
+    };
+    again();
+    // Called by a client session it is the same review, and leaves one mark for the reviewed commit.
+    const { sessionMarks } = placesOf(p.world.home);
+    assert.ok(!existsSync(sessionMarks));
+    const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+    const called = { ...p.host, environment: { ...p.host.environment, ...caller } };
+    assert.deepEqual((await review(called)).same, kept.same);
+    const [mark, ...marks] = readdirSync(sessionMarks);
+    assert.deepEqual(marks, []);
+    const { head } = JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8'));
+    assert.equal(head, gitIn(p.world.repository, ['rev-parse', 'HEAD']));
+    again();
     rmSync(join(state, 'router'), { recursive: true });
     const outside = join(p.world.root, 'outside');
     mkdirSync(outside);
@@ -589,13 +607,10 @@ for (const [obstacle, ...place] of [
     mkdirSync(dirname(at), { recursive: true });
     if (obstacle === 'link') symlinkSync(outside, at, 'junction');
     else writeFileSync(at, 'A file in place of the folder');
-    // The store of the marks is broken as well, and now a client session calls.
-    put(placesOf(p.world.home).sessionMarks, 'A file in place of the folder');
-    const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
-    const { job, warnings, same } = await review({
-      ...p.host,
-      environment: { ...p.host.environment, ...caller },
-    });
+    // The store of the marks is broken as well.
+    rmSync(sessionMarks, { recursive: true });
+    put(sessionMarks, 'A file in place of the folder');
+    const { job, warnings, same } = await review(called);
     assert.deepEqual(same, kept.same);
     assert.deepEqual(warnings, [{ code: 'result_not_kept', folder: join(routerResults, job) }]);
     assert.deepEqual(readdirSync(outside), []);
@@ -682,7 +697,12 @@ for (const inside of [false, true])
       const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
       git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
     };
-    git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+    // Main ends with a commit of no pull request. A session looks at it and makes nothing of it.
+    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+    commit(repository, '2030-01-02T09:50:00Z', 'note.txt', 'Write a note');
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+    const looking = '1f2e3d4c-0000-4000-8000-00000000000e';
+    await mark(repository, '09:55', looking);
 
     // Each answer costs a different power of two, so a sum names its answers.
     const unit = 100_000;
@@ -707,7 +727,7 @@ for (const inside of [false, true])
     const expected = {
       21: [usd(1 + 2 + 4), usd(1)],
       22: [usd(128 + 8 + 32), usd(2)],
-      none: usd(16 + 64 + 4),
+      none: usd(16 + 64 + 4 + 256),
     };
     const observe = async () => {
       const { exit, line } = await typed(t, world, repository);
@@ -733,6 +753,7 @@ for (const inside of [false, true])
       const folder = inside ? realpathSync.native(join(world.root, 'first')) : undefined;
       sessionElsewhere(world, said(answers), SESSION_CANARY, folder);
       sessionElsewhere(world, said(words), steering);
+      sessionElsewhere(world, { '09:54': 256 * unit }, looking);
     };
 
     // Another session steers both changes and says so. It names the pull requests, not a commit.
@@ -771,7 +792,7 @@ for (const inside of [false, true])
     if (inside) {
       talk('10:06');
       const { report } = await observe();
-      assert.deepEqual(costs(report), { 21: expected[21], none: usd(128) });
+      assert.deepEqual(costs(report), { 21: expected[21], none: usd(128 + 256) });
     }
     // A third one starts at the new main line and never lands.
     git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
@@ -798,7 +819,7 @@ for (const inside of [false, true])
     const { report } = await observe();
     assert.deepEqual(costs(report), expected);
     const read = report.run!.sources.find(({ adapter }) => adapter === 'claude-transcript');
-    assert.equal(read?.read, 2);
+    assert.equal(read?.read, 3);
     assert.deepEqual(
       report.gaps
         .filter((gap) => gap.adapter === 'session-mark' && gap.key)
@@ -890,7 +911,19 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const known = git(repository, null, 'rev-parse', 'main');
   const origin = join(world.root, 'origin.git');
   git(repository, null, 'clone', '--quiet', '--bare', repository, origin);
-  git(origin, null, 'update-ref', 'refs/heads/main', landed);
+  // Another pull request has landed since. The collection asks about the delivered one only.
+  const tree = git(repository, null, 'rev-parse', `${landed}^{tree}`);
+  const later = git(
+    origin,
+    '2030-01-02T04:00:00Z',
+    'commit-tree',
+    tree,
+    '-p',
+    landed,
+    '-m',
+    'Next (#9)',
+  );
+  git(origin, null, 'update-ref', 'refs/heads/main', later);
   // What else is new there is not asked for.
   git(origin, null, 'update-ref', 'refs/heads/other', landed);
   git(origin, null, 'update-ref', 'refs/tags/new', landed);
@@ -899,7 +932,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   let command: readonly string[] = [];
   const background = (argv: readonly string[]) => (command = argv);
   const delivered = { checkout: repository, name: 'toy-org/toy-repo', pullRequest: PULL };
-  startCollection({ ...world.host, background }, { ...delivered, gh: join(world.root, 'gh') });
+  const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  accountHome(t, world.home);
+  startCollection({ ...world.host, background }, { ...delivered, ...programs });
   const asked: string[] = [];
   const github = () => ({
     run: async (args: readonly string[], input: Uint8Array | null) => {
@@ -919,38 +954,67 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'status', '--porcelain'),
   ];
   const untouched = local();
+  // What the user set for a fetch by hand would move, make or delete other refs.
+  git(repository, null, 'update-ref', 'refs/remotes/origin/gone', known);
+  untouched[0] = local()[0]!;
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
-  // An origin that wants a password: nobody is there, so the project's own way to ask stays shut.
-  const program = (path: string) => {
-    put(
-      path,
-      `#!/bin/sh\necho started >> "${join(world.root, 'started').replaceAll('\\', '/')}"\n`,
-    );
+  // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
+  const slashes = (path: string) => path.replaceAll('\\', '/');
+  const program = (
+    path: string,
+    text = `echo started >> "${slashes(join(world.root, 'started'))}"`,
+  ) => {
+    put(path, `#!/bin/sh\n${text}\n`);
     chmodSync(path, 0o755);
-    return path.replaceAll('\\', '/');
+    return slashes(path);
   };
-  const requests: string[] = [];
-  const server = createServer((request, response) => {
-    requests.push(request.url!);
+  const requests: (string | undefined)[] = [];
+  const server = createServer(({ headers }, response) => {
+    requests.push(headers.authorization);
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
   });
   t.after(() => server.close());
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address() as AddressInfo;
-  git(repository, null, 'config', 'credential.helper', '');
-  git(repository, null, 'config', 'core.askPass', program(join(world.root, 'ask')));
-  git(repository, null, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const ask = program(join(world.root, 'ask'));
+  git(repository, null, 'config', 'credential.helper', ask);
+  git(repository, null, 'config', `credential.${address}.helper`, `!'${ask}'`);
+  git(repository, null, 'config', 'core.askPass', ask);
+  git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
   assert.equal(await collected(), 0);
-  assert.ok(requests.length > 0);
+  assert.deepEqual(requests, [undefined]);
+  // Only the GitHub CLI of the delivery answers, with the sign-in it holds.
+  const answer = "printf 'username=toy\\npassword=example\\n'";
+  program(programs.gh, `test "$*" = "auth git-credential get" && ${answer}`);
+  assert.equal(await collected(), 0);
+  const signIn = Buffer.from('toy:example').toString('base64');
+  assert.equal(requests.at(-1), `Basic ${signIn}`);
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH.
+  const { length } = requests;
+  git(repository, null, 'config', `url.${address}/.insteadOf`, 'https://github.com/');
+  git(repository, null, 'config', 'core.sshCommand', ask);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  assert.equal(await collected(), 0);
+  assert.ok(requests.length > length);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@example.invalid:toy-org/toy-repo.git');
+  assert.equal(await collected(), 0);
   // Its hooks stay out as well.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
+  for (const [name, value] of [
+    ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+    ['remote.origin.fetch', '+refs/heads/main:refs/heads/copy'],
+    ['remote.origin.tagOpt', '--tags'],
+    ['fetch.prune', 'true'],
+    ['fetch.pruneTags', 'true'],
+  ])
+    git(repository, null, 'config', '--add', name!, value!);
   git(repository, null, 'remote', 'set-url', 'origin', origin);
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
-  assert.equal(await collected(), 1);
+  assert.equal(await collected(), 2);
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
@@ -1140,11 +1204,11 @@ test('a mark counts for its own project only, not for a fork with the same commi
     git(folder, null, 'remote', 'set-url', 'origin', origin(owner));
     return folder;
   };
-  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
-  const mark = (folder: string, at: string) =>
-    markCaller({ ...world.host, environment, now: () => new Date(at) }, [
-      ...['verify', 'run', '--repository', folder],
-    ]);
+  const mark = (folder: string, at: string, session = SESSION_CANARY) => {
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session };
+    const command = ['verify', 'run', '--repository', folder];
+    return markCaller({ ...world.host, environment, now: () => new Date(at) }, command);
+  };
   const observe = async () => {
     const { line } = await typed(t, world, repository);
     const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
@@ -1156,11 +1220,54 @@ test('a mark counts for its own project only, not for a fork with the same commi
     return [source?.read, report.deliveries[0]!.costByPart.worker!.valued];
   };
   sessionElsewhere(world, { '02:50': 100_000, '02:54': 100_000 });
-  await mark(clone('fork', 'another-org'), '2030-01-02T02:52:00Z');
+  const fork = clone('fork', 'another-org');
+  await mark(fork, '2030-01-02T02:52:00Z');
   assert.deepEqual(await observe(), [0, 0]);
+  // Another one began in the change's own folder and counts for it, until its only mark says that
+  // it worked for the fork.
+  const visitor = '1f2e3d4c-0000-4000-8000-00000000000f';
+  sessionElsewhere(world, { '02:59': 100_000 }, visitor, realpathSync.native(worktree));
+  assert.deepEqual(await observe(), [1, 1]);
+  await mark(fork, '2030-01-02T02:59:30Z', visitor);
+  assert.deepEqual(await observe(), [1, 0]);
   // Another clone of the same repository is the same project. The work before the fork's mark stays out.
   await mark(clone('second', 'Toy-Org'), '2030-01-02T02:56:00Z');
-  assert.deepEqual(await observe(), [1, 1]);
+  assert.deepEqual(await observe(), [2, 1]);
+});
+
+test('a fetch that gets no answer ends with every program it started', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const connections: Promise<unknown>[] = [];
+  let connected = () => {};
+  const first = new Promise<void>((done) => (connected = done));
+  const server = createNetServer((socket) => {
+    socket.resume().on('error', () => {});
+    connections.push(new Promise((closed) => socket.on('close', closed)));
+    connected();
+  });
+  t.after(() => server.close());
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  // A foreign folder that looks like Windows. Its program would leave Git alone.
+  const system = join(world.root, 'foreign', 'System32');
+  mkdirSync(system, { recursive: true });
+  const { SystemRoot } = process.env;
+  if (SystemRoot !== undefined) {
+    copyFileSync(join(SystemRoot, 'System32', 'where.exe'), join(system, 'taskkill.exe'));
+    process.env.SystemRoot = dirname(system);
+    t.after(() => (process.env.SystemRoot = SystemRoot));
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null);
+  await first;
+  const began = performance.now();
+  t.mock.timers.tick(35_000);
+  await fetched;
+  // Git's helper held the connection. By itself it would give up after 30 silent seconds.
+  await Promise.all(connections);
+  assert.ok(performance.now() - began < 20_000);
 });
 
 test('a Codex session that began elsewhere counts for the change of its mark', async (t) => {
@@ -1195,4 +1302,79 @@ test('a Codex session that began elsewhere counts for the change of its mark', a
   const listed = (700 * 2 + 1800 * 0.1 + 90 * 10) / 1e6;
   assert.equal(Number(delivery!.costByPart.worker!.maxUsd).toFixed(6), listed.toFixed(6));
   assert.equal(report.figures.unattributed.valued, 0);
+});
+
+test('a marked Antigravity conversation counts for its change, one of a routed worker only once', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const [author, worker, unmarked] = [1, 2, 3].map(
+    (digit) => `0a1b2c3d-0000-4000-8000-00000000000${digit}`,
+  );
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  const marks = () => readdirSync(placesOf(world.home).sessionMarks).length;
+  for (const [conversation, routed] of [
+    [author, {}],
+    [worker, { [ROUTED_WORKER]: '1' }],
+  ] as const) {
+    const named = { ANTIGRAVITY_CONVERSATION_ID: conversation, ...routed };
+    const environment = { ...world.host.environment, ...named };
+    await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+    // The routed worker leaves none.
+    assert.equal(marks(), 1);
+  }
+  const answer = {
+    ...{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' },
+    ...{ created_at: '2030-01-02T02:00:10Z', model: 'gemini-4-neon-high' },
+    ...{ input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 10_000 },
+  };
+  for (const [conversation, client] of [
+    [author, 'antigravity'],
+    [worker, 'antigravity-cli'],
+    [unmarked, 'antigravity-cli'],
+  ])
+    put(
+      join(
+        ...[world.home, '.gemini', client!, 'brain', conversation!],
+        ...['.system_generated', 'logs', 'transcript.jsonl'],
+      ),
+      JSON.stringify(answer) + '\n',
+    );
+  // The worker's own result counts its conversation, also when the call names its folder: 5,000
+  // tokens in and 750 out.
+  const work = JSON.parse(
+    readFileSync(new URL('../../schema/test/fixtures/v2/work.json', import.meta.url), 'utf8'),
+  );
+  Object.assign(work, { job: '0a1b2c3d-0000-4000-8000-000000000009', conversation: worker });
+  Object.assign(work.attempts[0], { model: 'gemini-4-carbon', apiEquivalentCostUsd: 0.035 });
+  const head = git(worktree, null, 'rev-parse', 'HEAD');
+  Object.assign(work.binding, {
+    delivery: String(PULL),
+    base: git(worktree, null, 'rev-parse', 'HEAD~2'),
+    head,
+  });
+  const job = join(placesOf(world.home).routerResults, work.job);
+  put(join(job, 'result.json'), JSON.stringify(work));
+  put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
+
+  const named = join(world.home, '.gemini', 'antigravity-cli', 'brain', worker!);
+  const option = ['--antigravity-conversation', named];
+  const { line } = await typed(t, world, repository, {}, option);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
+  assert.deepEqual(
+    delivery?.process.roles?.filter(({ client }) => client === 'antigravity'),
+    [{ role: 'author', ...run }],
+  );
+  // 100,000 tokens in at 3 USD and 10,000 out at 15 USD per million, and what the worker's job
+  // recorded. Whether the input was written to a cache (3.75 USD) is not known.
+  const { maxUsd, valued } = delivery!.costByPart.worker!;
+  assert.equal(valued, 2);
+  assert.equal(Number(maxUsd).toFixed(3), (0.375 + 0.15 + 0.035).toFixed(3));
+  assert.equal(report.figures.unattributed.valued, 0);
+  assert.equal(
+    report.run!.sources.find(({ adapter }) => adapter === 'antigravity-transcript')?.read,
+    2,
+  );
 });
