@@ -124,6 +124,26 @@ test('the caller names commands, folders, reports and variables', async (t) => {
   assert.equal(world.read(), settings);
 });
 
+test('setup finds the files of a known wrapper and says when it knows only the script', async (t) => {
+  const files = {
+    ...{ mvnw: '', 'mvnw.cmd': '', '.mvn/wrapper/a.properties': '', '.mvn/extensions.xml': '' },
+    ...{ gradlew: '', 'gradlew.bat': '', 'gradle/wrapper/a.jar': '', 'gradle/other.txt': '' },
+    ...{ 'ci/check': '', 'ci/check.cmd': '', 'ci/lib.sh': '' },
+  };
+  for (const [tool, folder, wrapper, scriptOnly] of [
+    ['./mvnw', '.', ['mvnw', 'mvnw.cmd', '.mvn/wrapper/'], undefined],
+    ['./gradlew', '.', ['gradlew', 'gradlew.bat', 'gradle/wrapper/'], undefined],
+    ['./check', 'ci', ['ci/check', 'ci/check.cmd'], ['ci/check']],
+  ] as const) {
+    const world = project(t, files);
+    const options = ['--test-command', `${tool} verify`, '--test-reports', 'out/*.xml'];
+    const { exit, answer } = await world.init(...options, '--test-folder', folder);
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(world.stack().commands![0]!.wrapper, wrapper);
+    assert.deepEqual(answer.scriptOnly, scriptOnly);
+  }
+});
+
 const JAVA: Files = { 'pom.xml': '<project/>' };
 const MAVEN = ['--test-command', 'mvn verify', '--test-reports', 'target/surefire-reports/*.xml'];
 

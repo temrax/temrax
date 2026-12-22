@@ -226,8 +226,12 @@ Repeat both options in pairs for several commands. Three more are optional:
 - `--test-environment`: the name of one more variable, as often as needed
 
 A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
-shell, so it refuses a pipe, a variable or a second command. The files of a wrapper such as
-`./mvnw` are found by themselves.
+shell, so it refuses a pipe, a variable or a second command.
+
+Setup fills `wrapper` from the committed files. For `./mvnw` and `./gradlew` that is the script, its
+Windows twin and the folder `.mvn/wrapper/` or `gradle/wrapper/`. For any other `./name` it is the
+script and its Windows twin alone. The result names such a script as `scriptOnly`, because setup
+cannot know which further files it loads. Add those under `wrapper` by hand.
 
 A technology that Temrax recognizes but has no preset for is refused at setup with
 `stack_unsupported` and the options to fill in. A repository without any project it recognizes is

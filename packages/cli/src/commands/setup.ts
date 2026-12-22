@@ -84,19 +84,36 @@ function unused(name: string, commands: readonly TestCommandConfig[]): string {
   return free;
 }
 
+// The folder that belongs to a known wrapper. It decides which build tool the script loads.
+const WRAPPER_FOLDERS = new Map([
+  ['mvnw', '.mvn/wrapper/'],
+  ['gradlew', 'gradle/wrapper/'],
+]);
+
+/** The name of a script without the ending of its Windows twin. */
+const scriptName = (tool: string) => tool.slice(2).replace(/\.(?:cmd|bat)$/u, '');
+
 /** The files of a wrapper script, from the repository root: what a change delivers alone. */
 function wrapperOf(tool: string, folder: string, paths: readonly string[]): readonly string[] {
-  const name = tool.slice(2);
+  const name = scriptName(tool);
   const own = below(folder, paths);
   const prefix = folder === '.' ? '' : `${folder}/`;
+  if (!own.includes(tool.slice(2)))
+    throw new CliRefusal(
+      'invalid_option',
+      `Git tracks no "${prefix}${tool.slice(2)}" for --test-command`,
+    );
   const files = [name, `${name}.cmd`, `${name}.bat`].filter((path) => own.includes(path));
-  if (files.length === 0)
-    throw new CliRefusal('invalid_option', `Git tracks no "${prefix}${name}" for --test-command`);
-  const folders = ['.mvn/wrapper/', 'gradle/wrapper/'].filter(
-    (path) => /^(?:mvnw|gradlew)/u.test(name) && own.some((file) => file.startsWith(path)),
-  );
-  return [...files, ...folders].map((path) => prefix + path);
+  const loaded = WRAPPER_FOLDERS.get(name);
+  if (loaded !== undefined && own.some((path) => path.startsWith(loaded))) files.push(loaded);
+  return files.map((path) => prefix + path);
 }
+
+/** The scripts whose further files setup does not know. A change to those is not held back. */
+export const lonelyScripts = (commands: readonly TestCommandConfig[]) =>
+  commands
+    .filter(({ tool }) => tool.startsWith('./') && !WRAPPER_FOLDERS.has(scriptName(tool)))
+    .map(({ cwd, tool }) => (cwd === undefined ? tool.slice(2) : `${cwd}/${tool.slice(2)}`));
 
 /** The commands the caller names, or `null` when no option names one. */
 export function namedCommands(

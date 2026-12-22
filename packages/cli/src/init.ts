@@ -18,6 +18,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import {
   checkCommands,
   COMMAND_OPTIONS,
+  lonelyScripts,
   namedCommands,
   noProject,
   ownCommands,
@@ -206,6 +207,7 @@ export async function init(argv: readonly string[], host: Host) {
       closeSync(fd);
     }
   }
+  const scripts = lonelyScripts(commands);
   host.write(
     JSON.stringify({
       command: 'init',
@@ -213,6 +215,7 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
@@ -224,6 +227,11 @@ export async function init(argv: readonly string[], host: Host) {
     ...(notCovered.length > 0
       ? [
           `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+        ]
+      : []),
+    ...(scripts.length > 0
+      ? [
+          `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
         ]
       : []),
     ...(changes.length > 0 && reports.length > 0
