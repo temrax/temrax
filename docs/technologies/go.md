@@ -14,7 +14,9 @@ go -C orders test -json -count=1 -run=. -skip= -short=false ./...
 go -C tax test -json -count=1 -run=. -skip= -short=false ./...
 ```
 
-A root module runs without `-C`. Go selects the workspace and the
+A root module runs without `-C`. To include tests guarded by
+`//go:build integration` that the generated command skips by default, specify
+a test command with `-tags integration`. Go selects the workspace and the
 [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep
 the workspace members in the checkout. A module outside the checkout has no
 test command. Check the configured commands when adding or moving modules.
