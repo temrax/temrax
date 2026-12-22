@@ -986,4 +986,89 @@ test('init covers member Playwright and Vitest configs, unique long names, and r
   const twoHopRes = await twoHop.init();
   assert.equal(twoHopRes.exit, EXIT.refused, JSON.stringify(twoHopRes.answer));
   assert.equal(twoHopRes.answer.refusal, 'stack_unsupported');
+
+  // Extra test scripts behind helpers (cross-env, dotenv) or one-step indirection are refused.
+  for (const [label, scripts, pattern] of [
+    [
+      'test:integration behind cross-env',
+      {
+        test: 'jest',
+        'test:integration': 'cross-env NODE_ENV=test jest --config jest.int.js',
+      },
+      /test:integration/u,
+    ],
+    [
+      'test:e2e behind dotenv',
+      {
+        test: 'vitest run',
+        'test:e2e': 'dotenv -e .env.test -- playwright test',
+      },
+      /test:e2e/u,
+    ],
+    [
+      'test:e2e one-step indirection',
+      {
+        test: 'vitest run',
+        'test:e2e': 'pnpm e2e',
+        e2e: 'playwright test --config e2e/pw.config.ts',
+      },
+      /test:e2e/u,
+    ],
+  ] as const) {
+    const helperExtra = project(t, {
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { jest: '30.5.2', vitest: '4.0.0', '@playwright/test': '1.66.1' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    const res = await helperExtra.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), pattern, label);
+  }
+
+  // Root test files outside workspace members are refused when Jest emits --projects <members>.
+  const jestRootTestBesideMembers = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'test/x.test.ts': 'export {};\n',
+    'packages/a/package.json': '{"name":"@sample/a"}',
+    'packages/a/jest.config.cjs': 'module.exports = {};\n',
+  });
+  const rootTestRes = await jestRootTestBesideMembers.init();
+  assert.equal(rootTestRes.exit, EXIT.refused, JSON.stringify(rootTestRes.answer));
+  assert.equal(rootTestRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(rootTestRes.answer.message), /test\/x\.test\.ts/u);
+
+  // Nested project below tests/ with its own real test script is refused, while fixture packages without one are ignored.
+  const nestedUnderTests = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      scripts: { test: 'playwright test' },
+    }),
+  });
+  const nestedTestsRes = await nestedUnderTests.init();
+  assert.equal(nestedTestsRes.exit, EXIT.refused, JSON.stringify(nestedTestsRes.answer));
+  assert.equal(nestedTestsRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(nestedTestsRes.answer.message), /tests\/e2e/u);
+
+  const fixtureUnderTests = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/helper/package.json': JSON.stringify({ name: 'helper-fixture' }),
+  });
+  assert.equal((await fixtureUnderTests.init()).exit, EXIT.passed);
 });

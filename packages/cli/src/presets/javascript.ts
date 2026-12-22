@@ -38,7 +38,8 @@ const unsupportedRunners = [
 ] as const;
 
 const ignoredNested =
-  /(?:^|\/)(?:node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
+const underTestFolder = /(?:^|\/)(?:tests?|__tests__)\//u;
 const ignoredWorkspace =
   /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)(?:\/|$)/u;
 const jestConfigFile = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
@@ -570,7 +571,7 @@ function nestedProjectProblem(
   const nestedFolders = new Set<string>();
   for (const path of paths) {
     if (ignoredNested.test(path)) continue;
-    if (denoConfigFile.test(path))
+    if (denoConfigFile.test(path) && !underTestFolder.test(path))
       return `Found Deno configuration (${path}). Temrax has no preset for Deno yet. Name its test command, for example --test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml".`;
     if (posix.basename(path) !== 'package.json') continue;
     const folder = posix.dirname(path);
@@ -579,10 +580,19 @@ function nestedProjectProblem(
   }
   for (const folder of [...nestedFolders].sort()) {
     const manifestPath = `${folder}/package.json`;
+    const inTestFolder = underTestFolder.test(`${folder}/`);
     const parsed = readManifest(read, manifestPath);
-    if (parsed.outcome === 'unreadable') return `Its ${manifestPath} is unreadable. ${example}`;
-    const deps = dependenciesOf(parsed.manifest);
+    if (parsed.outcome === 'unreadable') {
+      if (inTestFolder) continue;
+      return `Its ${manifestPath} is unreadable. ${example}`;
+    }
     const nestedScript = scriptOf(parsed.manifest);
+    if (inTestFolder) {
+      if (isRealTestScript(nestedScript))
+        return `Found a nested JavaScript project with tests in "${folder}" outside the root workspaces. ${example}`;
+      continue;
+    }
+    const deps = dependenciesOf(parsed.manifest);
     const folderFiles = filesInFolder(paths, folder);
     const prefix = `${folder}/`;
     const hasRunnerDep =
@@ -630,7 +640,9 @@ function extraScriptProblem(
   const scripts = scriptsOf(manifest);
   for (const key of Object.keys(scripts).sort()) {
     if (!extraTestScriptKey.test(key)) continue;
-    const value = scripts[key]!;
+    const rawValue = scripts[key]!;
+    if (!isRealTestScript(rawValue)) continue;
+    const value = followOneScriptStep(rawValue, key, scripts).value;
     if (!isRealTestScript(value)) continue;
     const parsed = parseScript(value);
     if (parsed.kind === 'shell') {
@@ -640,7 +652,11 @@ function extraScriptProblem(
     }
     if (parsed.kind === 'unsupported')
       return `Found test script "${key}" in ${manifestPath} using ${parsed.runner}, which Temrax has no preset for yet. ${example}`;
-    if (parsed.kind === 'unknown') continue;
+    if (parsed.kind === 'unknown') {
+      if (runnerMention.test(value))
+        return `Found test script "${key}" in ${manifestPath} that Temrax does not run automatically. ${example}`;
+      continue;
+    }
     if (parsed.conflict !== null)
       return `Found test script "${key}" in ${manifestPath} with "${parsed.conflict}", which cannot be dropped silently. ${example}`;
 
@@ -968,6 +984,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
 
   let rootScriptSelectsScope = false;
+  let jestUsesProjectsFlag = false;
   if (hasJest) {
     const name = uniqueCommandName('jest', null, usedNames);
     const file = '{reports}/jest.json';
@@ -980,6 +997,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     ]);
     rootScriptSelectsScope = scriptSelectsScope;
     const useProjectsFlag = !rootHasJestConfig && jestMembers.length > 0 && !scriptSelectsScope;
+    jestUsesProjectsFlag = useProjectsFlag;
     resultCommands.push({
       name,
       tool: 'npx',
@@ -1139,6 +1157,26 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       if (discovered !== undefined)
         return `Found test files in workspace member "${member}" (${discovered}), but no test script or runner configuration covers it. ${example}`;
     }
+  }
+
+  // Point 13: when Jest runs only selected workspace members (--projects), check that no root test
+  // file outside every member is skipped in silence.
+  if (
+    jestUsesProjectsFlag &&
+    allMembersCoveredBy.size === 0 &&
+    !hasRootVitest &&
+    nodeTestArgs === null &&
+    !hasBunTest
+  ) {
+    const memberPrefixes = members.map((member) => `${member}/`);
+    const rootTest = paths.find(
+      (path) =>
+        !memberPrefixes.some((prefix) => path.startsWith(prefix)) &&
+        !ignoredWorkspace.test(path) &&
+        jsTestFile.test(path),
+    );
+    if (rootTest !== undefined)
+      return `Found root test file "${rootTest}" outside the Jest workspace members (${jestMembers.join(', ')}). ${example}`;
   }
 
   // Point 13: check further test:* scripts in root and workspace manifests.
