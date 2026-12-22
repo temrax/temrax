@@ -146,7 +146,7 @@ export function judgeReports(
           problems.push(
             // A build that failed says nothing about a module it did not reach.
             index.exit === 0
-              ? `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`
+              ? `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules" in temrax.config.json.`
               : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${files}".`,
           );
     }

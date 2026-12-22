@@ -101,7 +101,10 @@ function client(host: Host, repository: string) {
       : [homeBin, '/usr/local/bin/claude', '/opt/homebrew/bin/claude', '/usr/bin/claude'],
   );
   if (!claude)
-    throw new CliRefusal('missing_client', 'Install the QA client outside the checkout.');
+    throw new CliRefusal(
+      'missing_client',
+      `Install Claude Code with its own installer. Temrax looks for it in ~/.local/bin${host.platform === 'win32' ? '' : ', /usr/local/bin, /opt/homebrew/bin and /usr/bin'}.`,
+    );
   checkProvenance(repository, [{ role: 'adapter', location: claude }]);
   return { ...clientSettings(host, parseOptions([], {})), claude };
 }
@@ -170,7 +173,10 @@ async function runPlanner(
   try {
     requireReadRole(config, role);
     if (!profile || profile.provider !== 'anthropic')
-      throw new CliRefusal('role_unassigned', 'QA requires an Anthropic assignment.');
+      throw new CliRefusal(
+        'role_unassigned',
+        `Assign "${role}" a model of the provider "anthropic" under "router" in the temrax.config.json of the default branch.`,
+      );
     createPrivateFolder(places.state, host.platform, host.environment);
     mkdirSync(places.checkouts, { recursive: true });
     read = await readView(

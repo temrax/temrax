@@ -106,8 +106,9 @@ passes the same fields on, with the `stage` at which verification stopped:
   without a change against the base (`no_change`), a test script Temrax cannot read, no test found, a
   test tool that is not installed, tests that cannot be listed, no usable report, no result and a red
   test. A stop before the run has it as `detail.hint`.
-  For `dirty_tree` it names the first five entries that are neither committed nor ignored. An empty
-  folder that a build tool left is one of them, although `git status` does not show it.
+  For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
+  entries that are neither committed nor ignored. An empty folder that a build tool left is one of
+  them, although `git status` does not show it.
   All sentences are in `src/cures.ts`.
 
 `temrax init` gives the same sentence for what it can see without starting anything. A hint decides
