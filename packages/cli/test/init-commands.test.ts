@@ -461,3 +461,22 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.deepEqual((await other.init()).answer.notCovered, [{ technology: 'Ruby', folder: 'ios' }]);
   assert.equal(other.read(), NODE_BEFORE);
 });
+
+test('the CMake project of a library of headers is found in its test folder', async (t) => {
+  const TESTS = 'project(shop_tests CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
+  const library = { 'include/shop.hpp': '', 'test/CMakeLists.txt': TESTS };
+  const commandsOf = async (files: Files) => {
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed);
+    return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
+  };
+  assert.deepEqual(await commandsOf(library), [['ctest', 'test']]);
+  const both = [
+    ['ctest', 'test'],
+    ['javascript', undefined],
+  ];
+  assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  // A file without a test there changes nothing.
+  const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
+  assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
+});

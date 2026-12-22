@@ -27,6 +27,8 @@ export interface Preset {
   readonly title: string;
   /** File names that identify a project folder; `*` stands for part of a name. */
   readonly markers: readonly string[];
+  /** Whether `test/` or `tests/` can hold the only project, as for a C++ library of headers. */
+  readonly onlyInTests?: boolean;
   readonly commands: (project: PresetProject) => PresetAnswer;
 }
 
