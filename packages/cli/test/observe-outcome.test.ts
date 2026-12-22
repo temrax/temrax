@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -868,6 +871,31 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const untouched = local();
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
+  // An origin that wants a password: nobody is there, so the project's own way to ask stays shut.
+  const program = (path: string) => {
+    put(
+      path,
+      `#!/bin/sh\necho started >> "${join(world.root, 'started').replaceAll('\\', '/')}"\n`,
+    );
+    chmodSync(path, 0o755);
+    return path.replaceAll('\\', '/');
+  };
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url!);
+    response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
+  });
+  t.after(() => server.close());
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  git(repository, null, 'config', 'credential.helper', '');
+  git(repository, null, 'config', 'core.askPass', program(join(world.root, 'ask')));
+  git(repository, null, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  assert.equal(await collected(), 0);
+  assert.ok(requests.length > 0);
+  // Its hooks stay out as well.
+  program(join(world.root, 'hooks', 'reference-transaction'));
+  git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
   git(repository, null, 'remote', 'set-url', 'origin', origin);
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
@@ -876,6 +904,8 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
+  assert.ok(!existsSync(join(world.root, 'started')));
+  assert.ok(!existsSync(join(repository, '.git', 'FETCH_HEAD')));
   assert.ok(asked.length > 0);
   assert.deepEqual(
     asked.filter((call) => !/number=3\b|pulls\/3\b/u.test(call)),

@@ -1,11 +1,26 @@
 // After a delivery the landing is known on GitHub only. The background collection asks once, as
 // `git fetch` would, so the outcome is there without another command.
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
 const FETCH_TIMEOUT_MS = 60_000;
+// A hooks folder that never exists: its parent is this module's own file.
+const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
+// Git, its credential manager and SSH each ask in a way of their own. Nobody is there to answer.
+const SILENT = {
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: '',
+  SSH_ASKPASS: '',
+  SSH_ASKPASS_REQUIRE: 'never',
+  GCM_INTERACTIVE: 'never',
+};
 
-/** Brings the remote-tracking branch up to date. A failure leaves the collection as it is. */
+/**
+ * Brings the remote-tracking branch up to date and changes nothing else. A failure leaves the
+ * collection as it is.
+ */
 export function fetchMain(repository: string, git: string, main: string): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
   if (branch === undefined) return Promise.resolve();
@@ -17,14 +32,14 @@ export function fetchMain(repository: string, git: string, main: string): Promis
     execFile(
       git,
       [
-        ...['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance'],
+        ...['-c', `core.hooksPath=${noHooksPath}`, 'fetch', '--quiet', '--no-tags'],
+        ...['--no-recurse-submodules', '--no-auto-maintenance', '--no-write-fetch-head'],
         'origin',
         `+refs/heads/${branch}:${main}`,
       ],
       {
         cwd: repository,
-        // Nobody is there to answer a question.
-        env: { ...environment, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+        env: { ...environment, ...SILENT },
         windowsHide: true,
         timeout: FETCH_TIMEOUT_MS,
       },

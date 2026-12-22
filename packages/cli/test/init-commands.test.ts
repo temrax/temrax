@@ -103,6 +103,71 @@ test('the configuration for Node and Python can be planned', async (t) => {
   assert.equal(line['outcome'], 'planned');
 });
 
+test('setup names untested folders once, relative to the project that owns them', () => {
+  const project = (folder: string, names: string[], withoutTests: string[], title = 'Example') => ({
+    folder,
+    preset: {
+      title,
+      markers: [],
+      commands: () => ({
+        commands: names.map((name) => ({
+          name,
+          tool: 'test',
+          format: 'go-json',
+          reports: 'stdout' as const,
+        })),
+        environment: [],
+        withoutTests,
+      }),
+    } satisfies Preset,
+  });
+  const api = project('services/api', ['unit', 'integration'], ['internal/db', 'cmd/tool']);
+  const root = project('.', ['root'], ['scripts']);
+  const empty = project('libs/old', [], ['pkg']);
+  const all = recognizedCommands('.', [], null, [api, root, empty]);
+  assert.deepEqual(
+    all.setup?.commands.map(({ name, cwd }) => [name, cwd]),
+    [
+      ['unit', 'services/api'],
+      ['integration', 'services/api'],
+      ['root', undefined],
+    ],
+  );
+  assert.deepEqual(all.setup?.withoutTests?.map(({ folder }) => folder).sort(), [
+    'libs/old/pkg',
+    'scripts',
+    'services/api/cmd/tool',
+    'services/api/internal/db',
+  ]);
+  assert.deepEqual(all.notCovered, all.setup?.withoutTests);
+
+  const node = project('.', [], [], 'JavaScript');
+  const service = project('service', ['check'], ['legacy', 'old']);
+  const mixed = recognizedCommands('.', [], 'node', [node, service]);
+  assert.deepEqual(mixed.setup?.withoutTests, [
+    { technology: 'Example', folder: 'service/legacy' },
+    { technology: 'Example', folder: 'service/old' },
+  ]);
+  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'service' }]);
+  assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
+    setup: null,
+    notCovered: [{ technology: 'Example', folder: 'libs/old/pkg' }],
+  });
+  assert.throws(() => recognizedCommands('.', [], null, [project('svc/api', [], ['pkg'])]), {
+    code: 'stack_unknown',
+    message: /no test in "svc\/api\/pkg"/u,
+  });
+
+  const declined = {
+    folder: 'b',
+    preset: { title: 'Third', markers: [], commands: () => 'Name its test command.' },
+  };
+  assert.throws(() => recognizedCommands('.', [], 'node', [node, api, declined]), {
+    code: 'stack_unsupported',
+    message: 'Found Third in "b". Name its test command.',
+  });
+});
+
 test('setup places the commands of each preset and joins their variables', () => {
   const preset = (title: string, answer: PresetAnswer): Preset => ({
     ...{ title, markers: [] },
@@ -121,6 +186,7 @@ test('setup places the commands of each preset and joins their variables', () =>
   const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
   const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
   const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.equal(Object.hasOwn(setup!, 'withoutTests'), false);
   assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
   assert.deepEqual(
     setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),
