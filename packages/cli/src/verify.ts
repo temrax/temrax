@@ -85,7 +85,7 @@ import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { placesOf } from './places.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -111,7 +111,6 @@ import {
   PlanStopped,
   readBase,
   stepEnvironment,
-  verifyPlaces,
   type PlannedChange,
   type Profile,
   type OwnedPlaces,

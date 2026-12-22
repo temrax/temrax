@@ -18,6 +18,7 @@ import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { slotJobRoot } from '@temrax/slots';
 import { inspect, start } from '@temrax/supervisor/posix';
 import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
@@ -172,6 +173,40 @@ test(
     assert.equal(await own(path, () => 'started'), 'started');
   },
 );
+
+test('a step without a confirmed end blocks its checkout, and its slot decides when it is over', async (t) => {
+  const { root, home, checkout, folders, own } = world(t);
+  const [path, other] = [checkout('project'), checkout('other')];
+  const acquisition = 'a'.repeat(32);
+  const slot = join(slotJobRoot(placesOf(home).state, 'two-words'), acquisition);
+  // Its Temrax is gone. The records of the step lie at its load slot and prove no end.
+  const leave = () =>
+    own(path, (jobs) => {
+      mkdirSync(join(jobs, `step-${acquisition}-two-words`), { recursive: true });
+      mkdirSync(join(slot, 'generation-1'), { recursive: true });
+      return jobs;
+    });
+  const jobs = await leave();
+  await assert.rejects(
+    own(path, () => assert.fail('started beside the step')),
+    {
+      code: 'end_unconfirmed',
+      message: new RegExp(`${basename(jobs)}.step-${acquisition}-two-words$`, 'u'),
+    },
+  );
+  assert.equal(await own(other, () => 'started'), 'started');
+  assert.deepEqual(folders(), [basename(jobs)]);
+  // The slot removes the records of a step once it has ended.
+  rmSync(slot, { recursive: true });
+  assert.equal(await own(path, () => 'started'), 'started');
+  assert.deepEqual(folders(), []);
+
+  // Or the operator moves away the folder that the message names. The slot keeps its own.
+  const again = await leave();
+  renameSync(join(again, `step-${acquisition}-two-words`), join(root, 'aside'));
+  assert.equal(await own(path, () => 'started'), 'started');
+  assert.ok(existsSync(slot));
+});
 
 test('a job from before the folders were divided still blocks every checkout', async (t) => {
   const { checkout, jobRoot, own } = world(t);
