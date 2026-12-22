@@ -40,7 +40,7 @@ import {
   PULL as REVIEWED,
 } from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
-import { makeWorld, MODEL, type World } from './support/world.ts';
+import { gitPath, makeWorld, MODEL, type World } from './support/world.ts';
 
 const PULL = 3;
 const digest = (digit: string) => digit.repeat(64);
@@ -634,7 +634,12 @@ for (const inside of [false, true])
       const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
       git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
     };
-    git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+    // Main ends with a commit of no pull request. A session looks at it and makes nothing of it.
+    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+    commit(repository, '2030-01-02T09:50:00Z', 'note.txt', 'Write a note');
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+    const looking = '1f2e3d4c-0000-4000-8000-00000000000e';
+    await mark(repository, '09:55', looking);
 
     // Each answer costs a different power of two, so a sum names its answers.
     const unit = 100_000;
@@ -659,7 +664,7 @@ for (const inside of [false, true])
     const expected = {
       21: [usd(1 + 2 + 4), usd(1)],
       22: [usd(128 + 8 + 32), usd(2)],
-      none: usd(16 + 64 + 4),
+      none: usd(16 + 64 + 4 + 256),
     };
     const observe = async () => {
       const { exit, line } = await typed(t, world, repository);
@@ -685,6 +690,7 @@ for (const inside of [false, true])
       const folder = inside ? realpathSync.native(join(world.root, 'first')) : undefined;
       sessionElsewhere(world, said(answers), SESSION_CANARY, folder);
       sessionElsewhere(world, said(words), steering);
+      sessionElsewhere(world, { '09:54': 256 * unit }, looking);
     };
 
     // Another session steers both changes and says so. It names the pull requests, not a commit.
@@ -723,7 +729,7 @@ for (const inside of [false, true])
     if (inside) {
       talk('10:06');
       const { report } = await observe();
-      assert.deepEqual(costs(report), { 21: expected[21], none: usd(128) });
+      assert.deepEqual(costs(report), { 21: expected[21], none: usd(128 + 256) });
     }
     // A third one starts at the new main line and never lands.
     git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
@@ -750,7 +756,7 @@ for (const inside of [false, true])
     const { report } = await observe();
     assert.deepEqual(costs(report), expected);
     const read = report.run!.sources.find(({ adapter }) => adapter === 'claude-transcript');
-    assert.equal(read?.read, 2);
+    assert.equal(read?.read, 3);
     assert.deepEqual(
       report.gaps
         .filter((gap) => gap.adapter === 'session-mark' && gap.key)
@@ -833,7 +839,8 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   let command: readonly string[] = [];
   const background = (argv: readonly string[]) => (command = argv);
   const delivered = { checkout: repository, name: 'toy-org/toy-repo', pullRequest: PULL };
-  startCollection({ ...world.host, background }, { ...delivered, gh: join(world.root, 'gh') });
+  const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  startCollection({ ...world.host, background }, { ...delivered, ...programs });
   const asked: string[] = [];
   const github = () => ({
     run: async (args: readonly string[], input: Uint8Array | null) => {
@@ -855,28 +862,37 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const untouched = local();
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
-  // An origin that wants a password: nobody is there, so the project's own way to ask stays shut.
-  const program = (path: string) => {
-    put(
-      path,
-      `#!/bin/sh\necho started >> "${join(world.root, 'started').replaceAll('\\', '/')}"\n`,
-    );
+  // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
+  const slashes = (path: string) => path.replaceAll('\\', '/');
+  const program = (
+    path: string,
+    text = `echo started >> "${slashes(join(world.root, 'started'))}"`,
+  ) => {
+    put(path, `#!/bin/sh\n${text}\n`);
     chmodSync(path, 0o755);
-    return path.replaceAll('\\', '/');
+    return slashes(path);
   };
-  const requests: string[] = [];
-  const server = createServer((request, response) => {
-    requests.push(request.url!);
+  const requests: (string | undefined)[] = [];
+  const server = createServer(({ headers }, response) => {
+    requests.push(headers.authorization);
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
   });
   t.after(() => server.close());
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address() as AddressInfo;
-  git(repository, null, 'config', 'credential.helper', '');
-  git(repository, null, 'config', 'core.askPass', program(join(world.root, 'ask')));
-  git(repository, null, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const ask = program(join(world.root, 'ask'));
+  git(repository, null, 'config', 'credential.helper', ask);
+  git(repository, null, 'config', `credential.${address}.helper`, `!'${ask}'`);
+  git(repository, null, 'config', 'core.askPass', ask);
+  git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
   assert.equal(await collected(), 0);
-  assert.ok(requests.length > 0);
+  assert.deepEqual(requests, [undefined]);
+  // Only the GitHub CLI of the delivery answers, with the sign-in it holds.
+  const answer = "printf 'username=toy\\npassword=example\\n'";
+  program(programs.gh, `test "$*" = "auth git-credential get" && ${answer}`);
+  assert.equal(await collected(), 0);
+  const signIn = Buffer.from('toy:example').toString('base64');
+  assert.equal(requests.at(-1), `Basic ${signIn}`);
   // Its hooks stay out as well.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));

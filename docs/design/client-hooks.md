@@ -53,7 +53,8 @@ The collector reads the marks of each session in time:
   worktree replaced by it, count as well.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
-- A mark on a commit that main held before says nothing and is ignored.
+- A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
+  reached main without a pull request.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
@@ -75,7 +76,10 @@ the next mark. This is an estimate, because such a session often works on severa
 so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
 
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
-that blocks, and none after a refusal. The configuration of the base decides whether it does.
+that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
+program of the project: the search path loses every folder inside a checkout, and the Git and the GitHub CLI
+of the delivery serve it. Its fetch starts no hook and no configured credential helper. The GitHub CLI answers
+with the sign-in it holds.
 
 These windows replace every other placement of the session from the first mark on. The landings that
 the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a

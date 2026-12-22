@@ -19,11 +19,24 @@ const SILENT = {
   GCM_INTERACTIVE: 'never',
 };
 
+// No helper that the user or the project configured starts, since each may ask or write as it likes.
+// The GitHub CLI that served the delivery answers with the sign-in it holds and never asks.
+const signIn = (gh: string | undefined) => [
+  ...['-c', 'credential.helper='],
+  ...(gh === undefined
+    ? []
+    : ['-c', `credential.helper=!'${gh.replaceAll("'", "'\\''")}' auth git-credential`]),
+];
+
 /**
  * Brings the remote-tracking branch up to date and changes nothing else. A failure leaves the
  * collection as it is.
  */
-export function fetchMain(repository: string, git: string, main: string): Promise<void> {
+export function fetchMain(
+  repository: string,
+  main: string,
+  { git, gh }: { readonly git: string; readonly gh: string | undefined },
+): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
   if (branch === undefined) return Promise.resolve();
   // As in every other Git call of the observer: no variable points Git at another repository.
@@ -34,7 +47,7 @@ export function fetchMain(repository: string, git: string, main: string): Promis
     execFile(
       git,
       [
-        ...['-c', `core.hooksPath=${noHooksPath}`, ...PATIENCE],
+        ...['-c', `core.hooksPath=${noHooksPath}`, ...PATIENCE, ...signIn(gh)],
         ...['fetch', '--quiet', '--no-tags', '--no-recurse-submodules'],
         ...['--no-auto-maintenance', '--no-write-fetch-head'],
         'origin',
