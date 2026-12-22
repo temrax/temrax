@@ -653,7 +653,8 @@ number and landed commit must match. The Actions adapter reads
 [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) by GET at the final pull
 request head and, for a queued landing, the group commit that landed. Each list must fit one
 page. Earlier heads and discarded group commits have no run coverage here. Queue removals are
-visible even when their group commit is unknown.
+visible even when their group commit is unknown. For each completed run one more GET reads the jobs
+of its last attempt.
 
 The `github-pull` adapter reads a version 1 projection in memory. It emits these schema 1 events
 for the delivery, without a session, so none of these spans attributes client usage.
@@ -664,14 +665,17 @@ for the delivery, without a session, so none of these spans attributes client us
   Without that transition, or for a draft at merge, it is unknown. The opening time cannot
   substitute for readiness.
 - Each queue entry lasts until its removal or the merge (phase `queue`). The span distinguishes
-  a drop from a landing. Parallel workflow attempts retain their individual durations.
+  a drop from a landing. GitHub also closes the entry that lands, with the reason `merged`. That is
+  no drop. Parallel workflow attempts retain their individual durations.
 - A completed pull request or group run starts at `run_started_at`. Only an explicit completion
-  time (`completed_at`, when supplied) closes a measured `ci` span. The usual listing supplies
-  only `updated_at`, which can change after completion. Schema 1 uses a separate phase,
+  time closes a measured `ci` span: `completed_at` when the listing supplies it, else the end of the
+  last job that was not skipped. The listing itself supplies only `updated_at`, which can change
+  after completion. It stays the estimate when the jobs give no complete answer on one page. Schema 1 uses a separate phase,
   `ci_estimated`, to keep this useful estimate visible on both edges and in the report without
   adding it to measured CI seconds or waiting time. The CI wait counts overlapping queue
   stays and measured runs once. A future schema 2 estimate flag could replace this phase.
-- A run without a link to the requested pull request leaves its own gap. Other bound runs in
+- A run that names another pull request leaves its own gap. After the merge GitHub names none. Such
+  a run at the final head counts when it started between the opening and the merge. Other bound runs in
   the same listing still count. An invalid repository name gives `source_refused` before a call.
 - An absent time or empty run listing leaves a `missing_time` gap. An invalid or incomplete
   answer or an unknown projection version is a source gap. A failed call, including missing
