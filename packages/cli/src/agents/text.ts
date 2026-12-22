@@ -106,12 +106,17 @@ const SETUPS = {
 } as const;
 
 const scopeOf = ({ required, duty }: AgentEntry) => {
-  if (duty === 'work') return ', when you start it';
+  if (duty === 'work' || duty === 'image') return ', when you start it';
   if (required === null) return ', not required';
   if (required === 'repository') return ' every change';
   return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
 };
-const DUTIES = { review: 'reviews', qa: 'plans tests for', work: 'writes' } as const;
+const DUTIES = {
+  review: 'reviews',
+  qa: 'plans tests for',
+  work: 'writes',
+  image: 'checks pictures',
+} as const;
 
 function readyText({ ready, code }: Access): string {
   if (code !== null) return `not ready (${code})`;

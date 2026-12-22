@@ -17,10 +17,11 @@ import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
+import { IMAGE_ROLE } from './hints.ts';
 import { authorsOf, describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
 import { checkout, fingerprintOf, isCommitted, readMain } from './read.ts';
-import { applyTemplate, exceedsSetups, OWN_FILE, SETUPS } from './template.ts';
+import { applyTemplate, exceedsSetups, IMAGE_CHECKER, OWN_FILE, SETUPS } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
 import type { Notice } from './text.ts';
@@ -30,6 +31,7 @@ const APPLY_OPTIONS = {
   '--writers': 'value',
   '--reviewers': 'value',
   '--qa': 'value',
+  '--image': 'value',
   '--scope': 'value',
   '--pay': 'value',
   '--expect': 'value',
@@ -104,6 +106,20 @@ function unitOf(
   return { provider, family, model, effort };
 }
 
+/** `on` for the suggestion, `off` for none, or a model of OpenAI: only those check pictures. */
+function imageOf(
+  text: string | undefined,
+  config: EffectiveConfig,
+  payment: 'subscription' | 'api',
+): Unit | null | undefined {
+  if (text === undefined) return undefined;
+  if (text === 'off') return null;
+  const unit = text === 'on' ? IMAGE_CHECKER : unitOf('--image', text, config, payment);
+  if (unit.provider !== IMAGE_CHECKER.provider)
+    throw invalid('--image', 'on, off or a model of OpenAI, because only those check pictures');
+  return unit;
+}
+
 /** Paths as the gate compares them: from the project folder, a folder with a slash at its end. */
 function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] | undefined {
   const takes = 'repository, or paths in the project separated by commas and without wildcards';
@@ -126,19 +142,26 @@ function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] 
 function choiceOf(options: ParsedOptions, config: EffectiveConfig, root: string): Choice {
   requiredValue(options, '--setup');
   const setup = oneOf(options, '--setup', SETUPS, 'verify');
+  const image = options.value('--image');
+  const checksPictures = image !== undefined && image !== 'off';
   const foreign = {
-    verify: ['--writers', '--reviewers', '--qa', '--scope', '--pay'],
+    verify: [
+      ...['--writers', '--reviewers', '--qa', '--scope'],
+      // Without a review only an image check is paid for.
+      ...(checksPictures ? [] : ['--pay']),
+    ],
     review: ['--qa'],
     'review-and-qa': [],
   }[setup].find((name) => options.value(name) !== undefined);
   if (foreign) throw new CliRefusal('invalid_option', `--setup ${setup} takes no ${foreign}`);
-  if (setup === 'verify') return { setup, writers: [] };
   const pay =
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
   const isOn = reviewSettings(config).required.length > 0;
   const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  const checker = imageOf(image, config, payment);
+  if (setup === 'verify') return { setup, writers: [], pay, image: checker };
   const given = options.value('--qa');
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
   if (plan && plan.provider !== 'anthropic')
@@ -152,6 +175,7 @@ function choiceOf(options: ParsedOptions, config: EffectiveConfig, root: string)
     qa: plan,
     scope: scopeOf(options, root),
     pay,
+    image: checker,
   };
 }
 
@@ -227,6 +251,8 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
     has(before, part) === has(after, part)
       ? []
       : [has(after, part) ? { check: false, text: on } : { check: true, text: off }];
+  const checksPictures = ({ matrix }: State) =>
+    matrix.agents.some(({ agent }) => agent === IMAGE_ROLE);
   const shareOf = ({ matrix }: State, provider: string) =>
     matrix.shares.find((share) => share.provider === provider);
   const providers = new Set(
@@ -240,9 +266,23 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       now.operations.some((name) => !old?.operations.includes(name)) ||
       now.sides.some((side) => !old?.sides.includes(side));
     const what = `${now.operations.join(', ')}, ${now.sides.join(' and ')}`;
-    return more
-      ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
-      : [];
+    const pictures =
+      now.attachments === (old?.attachments ?? false)
+        ? []
+        : [
+            now.attachments
+              ? {
+                  check: true,
+                  text: `The pictures you check go to ${labelOf(provider)}. Temrax cannot hide anything in a picture. The release counts for every attachment to ${labelOf(provider)}, not for this agent alone.`,
+                }
+              : { check: false, text: `${labelOf(provider)} no longer receives pictures.` },
+          ];
+    return [
+      ...(more
+        ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
+        : []),
+      ...pictures,
+    ];
   });
   const [oldLimit, limit] = [before, after].map(({ matrix }) => matrix.limits.timeoutMs / 60_000);
   const [oldRounds, rounds] = [before, after].map(({ config }) => reviewSettings(config).rounds);
@@ -258,6 +298,16 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       'The QA plan turns off.',
       'The QA plan turns on. Run temrax qa on each pull request before the work starts.',
     ),
+    ...(checksPictures(before) === checksPictures(after)
+      ? []
+      : [
+          checksPictures(after)
+            ? {
+                check: false,
+                text: 'The image checker turns on. It looks at pictures only when you run temrax image check.',
+              }
+            : { check: false, text: 'The image checker turns off.' },
+        ]),
     ...scopeNotices(before, after, unknown),
     ...shares,
     ...(oldRounds === rounds || !has(after, 'review')

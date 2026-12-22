@@ -247,6 +247,47 @@ test('text the command has no part in stays byte for byte', async (t) => {
   ]);
 });
 
+test('the image checker joins any setup, says where pictures go, and leaves with its release', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const openai = { provider: 'openai', operations: ['review'], sides: ['base'], attachments: true };
+  const checker = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-terra', effort: 'max' };
+  const on = await apply(project, '--setup', 'verify', '--image', 'on');
+  assert.deepEqual(fileOf(project), {
+    ...verifyOnly,
+    router: {
+      assignments: [{ role: 'image-checker', profiles: ['openai-image'] }],
+      route: 'subscription-only',
+    },
+    models: [{ id: 'openai-image', ...checker }],
+    security: { providerData: [openai] },
+    review: { familyPolicy: [{ role: 'image-checker', policy: 'any' }] },
+  });
+  assert.match(on, /Check: The pictures you check go to OpenAI\. Temrax cannot hide anything/u);
+  assert.match(on, /not for this agent alone\./u);
+  assert.match(on, /only when you run temrax image check\./u);
+  assert.match(on, /\n {2}image-checker +gpt-6\.1-terra:max +checks pictures, when you start it /u);
+  // Nobody reviews a change by it.
+  assert.doesNotMatch(on, /Written by/u);
+
+  // Beside a review OpenAI also gets the change. Without the checker it gets no picture any more.
+  await apply(project, '--setup', 'review', '--writers', 'claude');
+  const [beside] = fileOf(project).security.providerData;
+  assert.deepEqual(beside, { ...openai, sides: ['base', 'candidate'] });
+  const off = await apply(project, '--setup', 'review', '--image', 'off');
+  assert.match(off, /The image checker turns off\./u);
+  assert.match(off, /OpenAI no longer receives pictures\./u);
+  assert.deepEqual(fileOf(project), example());
+
+  // Alone it takes every trace with it.
+  project.write(verifyOnly);
+  await apply(project, '--setup', 'verify', '--image', 'on', '--pay', 'api');
+  assert.equal(fileOf(project).router.maxBudgetUsd, 10);
+  await apply(project, '--setup', 'verify', '--image', 'off');
+  const { models, security, review, router } = fileOf(project);
+  assert.deepEqual([models, security, review], [undefined, undefined, undefined]);
+  assert.equal(router.assignments, undefined);
+});
+
 test('a setup leaves the agents of the clients and their profiles alone', async (t) => {
   const file = example();
   file.schemaVersion = 10;
@@ -268,7 +309,15 @@ test('the help of apply names each option it takes, and asks for no project', as
     assert.equal(await run(['agents', 'apply', flag], host), EXIT.passed);
     const text = lines.at(-1)!;
     assert.match(text, /^temrax agents apply --setup /u);
-    for (const option of ['--writers', '--reviewers', '--qa', '--scope', '--pay', '--expect'])
+    for (const option of [
+      '--writers',
+      '--reviewers',
+      '--qa',
+      '--image',
+      '--scope',
+      '--pay',
+      '--expect',
+    ])
       assert.ok(text.includes(option), option);
   }
 });
@@ -280,6 +329,9 @@ test('a refusal names its code and writes nothing', async (t) => {
   const refusals = {
     missing_option: [[], ['--setup', 'review']],
     invalid_option: [
+      ['--setup', 'verify', '--image', 'claude-opus-5-5:high'],
+      ['--setup', 'verify', '--image', 'gpt-6.1-terra:extreme'],
+      ['--setup', 'verify', '--image', 'off', '--pay', 'api'],
       ['--setup', 'everything'],
       ['--setup', 'verify', '--pay', 'api'],
       ['--setup', 'review', '--writers', 'claude,nobody'],
