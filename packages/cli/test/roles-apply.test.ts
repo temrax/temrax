@@ -7,10 +7,11 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
+import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { describeRoles } from '../src/roles/matrix.ts';
 import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
@@ -239,6 +240,17 @@ test('a setup leaves the roles of the clients and their profiles alone', async (
     ['openai-review'],
   );
   assert.equal(router.assignments, undefined);
+});
+
+test('the help of apply names each option it takes, and asks for no project', async (t) => {
+  const { host, lines } = makeHost(t);
+  for (const flag of ['--help', '-h']) {
+    assert.equal(await run(['roles', 'apply', flag], host), EXIT.passed);
+    const text = lines.at(-1)!;
+    assert.match(text, /^temrax roles apply --setup /u);
+    for (const option of ['--writers', '--reviewers', '--qa', '--scope', '--pay', '--expect'])
+      assert.ok(text.includes(option), option);
+  }
 });
 
 test('a refusal names its code and writes nothing', async (t) => {

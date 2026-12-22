@@ -139,6 +139,11 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
+  if (name === 'roles' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
+    // Its part of the help above, behind the empty line.
+    host.write(HELP.roles.split('\n\n')[1]!);
+    return EXIT.passed;
+  }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
     host.write(REVIEW_RUN_HELP);
     return EXIT.passed;
