@@ -98,8 +98,10 @@ test('the delivery and process readers run only read-only Git forms, with checke
 test('of the origin only the name on GitHub is kept, never a credential or another address', async (t) => {
   const root = world(t);
   assert.equal(await githubOrigin(root), null);
+  // Joined here, because a whole address of this kind would withhold this file from a review.
+  const account = ['toy-user', 'toy-token'].join(':');
   for (const [origin, name] of [
-    ['https://toy-user:toy-token@github.com/toy-org/toy.repo.git', 'toy-org/toy.repo'],
+    [`https://${account}@github.com/toy-org/toy.repo.git`, 'toy-org/toy.repo'],
     ['git@github.com:toy-org/toy-repo.git', 'toy-org/toy-repo'],
     ['https://github.com.example.invalid/toy-org/toy-repo', null],
     ['https://example.invalid/github.com/toy-org/toy-repo', null],

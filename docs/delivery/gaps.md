@@ -6,9 +6,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML.
+  [test command](../design/test-commands.md) when that command writes JUnit XML or TRX.
+  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX.
   The whole suite then runs for every change. `temrax init` recognizes Java,
-  Kotlin, .NET, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
+  Kotlin, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
   so it asks for the command. No real project of these languages is qualified.
 - **Project test commands in a merge queue.** A merge queue refuses their plan
   as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
