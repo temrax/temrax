@@ -144,13 +144,17 @@ test('an Android project is refused, by its plugin, its catalog or its manifest'
     { 'gradle/libs.versions.toml': 'android = { id = "com.android.library", version = "9.0.0" }' },
     { 'app/src/main/AndroidManifest.xml': '' },
   ];
-  for (const sign of signs) assert.match(refusalOf({ ...gradleFiles, ...sign }), /Android/u);
+  for (const sign of signs)
+    assert.match(
+      refusalOf({ ...gradleFiles, ...sign }),
+      /Android.*--test-command.*--test-reports/u,
+    );
 });
 
 test('a Kotlin Multiplatform project is refused', () => {
   assert.match(
     refusalOf({ ...gradleFiles, 'shared/src/commonTest/kotlin/ATest.kt': '' }),
-    /Multiplatform/u,
+    /Multiplatform.*--test-command.*--test-reports/u,
   );
 });
 

@@ -59,6 +59,7 @@ there, download the libraries before Temrax runs.
 - On Windows Temrax finds `mvnw.cmd` and `gradlew.bat` only in small letters. If Git holds another
   spelling, such as `mvnw.CMD`, verification stops with `tool_missing`. Rename the file with
   `git mv`.
-- If you run Gradle with Kotlin yourself in the same checkout, add `.kotlin/` to `.gitignore`.
-  Kotlin leaves an empty folder there that `git status` does not show, and Temrax then reports
-  `dirty_tree`.
+- Kotlin leaves the empty folder `.kotlin/sessions` beside your Gradle build. `git status` does not
+  show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
+  name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to
+  `.gitignore`.

@@ -129,6 +129,8 @@ function setupLine(tool: BuildTool, paths: readonly string[]): string {
   return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}' --test-environment JAVA_HOME`;
 }
 
+const NAME_IT = 'Name its test command with --test-command and its reports with --test-reports.';
+
 function buildTool(project: PresetProject): BuildTool | string {
   const tracked = new Set(project.paths);
   const usesGradle = gradleMarkers.some((name) => tracked.has(name));
@@ -141,9 +143,9 @@ function buildTool(project: PresetProject): BuildTool | string {
     );
   if (!usesGradle) return maven;
   if (isAndroid(project))
-    return 'This is an Android project. Temrax has no setup for Android tests yet.';
+    return `This is an Android project. Temrax has no setup for it yet. ${NAME_IT}`;
   if (project.paths.some((path) => multiplatformTest.test(path)))
-    return 'This is a Kotlin Multiplatform project. Name its test command and its reports.';
+    return `This is a Kotlin Multiplatform project. Temrax has no setup for it yet. ${NAME_IT}`;
   return gradle;
 }
 
