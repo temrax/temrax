@@ -7,6 +7,7 @@ import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
 import type { NativeSlotSeams } from './native-slot.ts';
+import { showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
 
 // Where a shell runs inside a WSL distribution.
@@ -67,6 +68,9 @@ export interface Host {
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
   // with recorded answers.
   readonly github?: (gh: string) => GitHubRunner;
+  // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
+  // Absent: no browser is started.
+  readonly showPage?: (file: string) => Promise<boolean>;
 }
 
 // Where the router reads this host's personal-host mark: the platform, the environment as the
@@ -142,5 +146,6 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
+    showPage: (file) => showPage(file, process.platform, process.env),
   };
 }
