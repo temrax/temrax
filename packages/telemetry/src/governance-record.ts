@@ -8,14 +8,26 @@ import {
 } from '@temrax/schema/governance';
 import type { GateDecisionPayload, GateReasonPayload } from '@temrax/schema/observer-event';
 import { eventId, eventLine, pseudonym, type RecordFrame } from './event-line.ts';
-import { checkRecord, recordLimit, recordSource } from './record-source.ts';
+import { checkRecord, numberedVersion, recordLimit, recordSource } from './record-source.ts';
 import { recordText } from './record.ts';
 
+// A version 4 verdict adds a content key and the tool's revision. The frozen observation stores
+// neither, so it reads that verdict as version 1.
+const verdictVersion = (record: TelemetryRecord) => {
+  const version = numberedVersion(record);
+  return version === '4' ? '1' : version;
+};
+
 function reviewSource(kind: 'verdict' | 'role-result') {
-  return recordSource(kind === 'verdict' ? 'review-verdict' : kind, '1', (record, frame) => {
-    const review = parseGovernanceRecord(recordText(record, recordLimit), kind);
-    return reviewLines(review, frame);
-  });
+  return recordSource(
+    kind === 'verdict' ? 'review-verdict' : kind,
+    '1',
+    (record, frame) => {
+      const review = parseGovernanceRecord(recordText(record, recordLimit), kind);
+      return reviewLines(review, frame);
+    },
+    kind === 'verdict' ? verdictVersion : numberedVersion,
+  );
 }
 
 // The frozen observation stores the version 1 review fields. Retain the digest

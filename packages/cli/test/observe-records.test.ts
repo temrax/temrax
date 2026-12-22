@@ -606,11 +606,15 @@ test('a title alone cannot bind a store, a matching pull timeline can', async (t
   ];
   const first = await collect(options);
   assert.equal(first.delivery.state, 'not_checked');
-  assert.equal(first.line.recordsAwaitingBinding, 3);
-  assert.ok(
-    !first.events.some(
-      (event) => event.kind === 'review_outcome' || event.kind === 'gate_decision',
+  // The verdict and the decision wait. A QA record needs no head, and it approves nothing.
+  assert.equal(first.line.recordsAwaitingBinding, 2);
+  assert.deepEqual(
+    first.events.flatMap((event) =>
+      event.kind === 'review_outcome' || event.kind === 'gate_decision'
+        ? [event.source.adapter]
+        : [],
     ),
+    ['role-result'],
   );
   const answers = JSON.parse(
     readFileSync(
@@ -651,6 +655,9 @@ test('a title alone cannot bind a store, a matching pull timeline can', async (t
 test('a queue pair and store records await landing, then enter the journal once', async (t) => {
   const collect = projectWithRecords(t, 'required');
   const { project, world, options, subject } = collect;
+  // The option names the repository of the records. The origin would give another name.
+  const origin = 'https://github.com/toy-org/another-repo.git';
+  git(project.repository, null, 'remote', 'add', 'origin', origin);
   git(project.repository, null, 'branch', 'before-landing', subject.base);
   const pending = await collect(options, world.host, 'refs/heads/before-landing');
   assert.equal(pending.line.recordsAwaitingBinding, 4);

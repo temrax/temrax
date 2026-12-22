@@ -18,7 +18,7 @@ import { parseOptions, requiredValue } from './options.ts';
 import { CliRefusal, type ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { cliBaseEnvironment } from './providers.ts';
-import { checkOutputFiles, resultExit, writeJobRecordOf } from './route-output.ts';
+import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 
 const WORK_OPTIONS = {
@@ -162,6 +162,7 @@ async function execute(
   const file = resultFile ?? join(directory, 'result.json');
   const written = writeResultFile(file, result);
   const record = writeJobRecordOf(
+    await keeperFor(host, request),
     job,
     file,
     written,
@@ -183,6 +184,7 @@ async function execute(
     JSON.stringify({
       command: 'route',
       exit,
+      ...(record.warnings.length ? { warnings: record.warnings } : {}),
       job,
       status: result.status,
       reportState: result.reportState,

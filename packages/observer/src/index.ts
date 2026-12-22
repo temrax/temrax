@@ -64,6 +64,8 @@ export {
   gitReadForms,
   knownCommits,
   originDefault,
+  commonGitFolder,
+  githubOrigin,
   recordAdditions,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
