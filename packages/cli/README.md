@@ -997,7 +997,7 @@ reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the 
 store), `journal/<store key>` (one per approval store: the repository's common Git directory and the
 approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result, for
 `temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
-not pass, and `jobs` (job directories of the adapter and the listings).
+not pass, and `jobs` (the job directories of the adapter and the listings, a folder for each verification).
 A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.
