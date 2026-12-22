@@ -56,10 +56,14 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.ok(section('SHIP').includes("A QA plan's expected values are the oracle."));
   assert.ok(
-    section('SPEC').includes(
-      'For rows touching a protective function or public contract, name the protective goal or mark it open, and keep acceptance falsifiable.',
+    section('DEFINE').includes(
+      'For a public contract or a protective function, name the protective goal and write the falsifiable acceptance in the draft before building, with the refusal and its valid counterpart.',
     ),
   );
+  for (const name of ['SPEC', 'DEFINE'])
+    assert.ok(
+      section(name).includes(`Method: \`.agents/skills/temrax-${name.toLowerCase()}/SKILL.md\`.`),
+    );
   assert.ok(
     section('DEFINE').includes(
       'If the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.',

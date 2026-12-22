@@ -1,0 +1,205 @@
+// The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
+const spec = `# SPEC: from raw input to milestones
+
+The order is the text or file given with this command. Work in a separate worktree and branch.
+Plan only: change nothing outside \`docs/plan/\`, build nothing, and start neither DEFINE nor SHIP.
+If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SPEC section still asks
+for a list of packages, this file wins.
+
+1. **Keep the source.** Leave out secrets. In a public repository, ask before you store the text;
+   without a yes, keep only the plan. Save pasted input word for word as \`docs/plan/SOURCE.md\`,
+   later input as \`SOURCE-2.md\` and so on; never overwrite a source. Link files that are already
+   in the repository. Read all of it, the plan so far and what the repository does today. Note the
+   base commit. Take from the source what the product must do and which priorities it states. Old
+   working instructions in it, such as which file to edit, do not bind this run.
+2. **Find the contexts.** Collect the words the source uses for things, people and actions. Then
+   ask: Who may decide what? Which rules must hold together? Which fact does one area need from
+   another? A context is an area where the words keep one meaning and the rules have one owner. A
+   word that changes its meaning is a clue; draw the boundary where the rules differ too. A
+   permission role, a screen or a technical layer is no context. Give each context a name, one
+   sentence of responsibility and the terms that set it apart. Mark the core: the part this product
+   exists for. Where the code already draws a boundary, start from it. If one vocabulary and one
+   business area cover everything, write "One context" and go on.
+3. **Find what needs what.** Name the smallest fact or capability one part needs from another. Only
+   that is a prerequisite, not the whole part it comes from. If two need each other, find the
+   smallest result that holds both. A shared page, file or team is no prerequisite.
+4. **Cut milestones.** A milestone gives a named user a result they can use and check, inside one
+   context or as a thin path through several. An operator is a user too when the result is a
+   guarantee that can be checked, such as a restore that works. The first milestone is the
+   thinnest path to one decision or action the product exists for. Sample data may support it;
+   administration and import of that data come later. Order the rest by prerequisite, then by the
+   priorities the source states; say where you inferred the order. A feature that runs through
+   every part, such as built-in help, is a milestone of its own only if a user can use it by
+   itself. Never cut by layer (database, API, screens) or by team. A milestone usually holds
+   several packages. Join neighbors that serve the same users in the same area when each would be
+   only one package. A request that fits a handful of packages is one milestone.
+5. **Account for everything.** Every promise in the source belongs to a milestone, to behavior
+   that already exists (say where), or to the remainder (say why). What the source plans for
+   later is a later milestone; its title, user and source are enough for now. Only what the
+   source excludes, or names as a mere possibility, goes to the remainder. Rules that bind every
+   milestone, such as access, audit, languages, visual style or response times, stand once under
+   "For every milestone" and hold from the first action they concern. Where the source says "all"
+   of something, name the set, what exists already and what is left out. Add nothing the source
+   does not carry. Record each decision that had a real alternative. A decision is the
+   owner's if it drops or weakens a promise, adds notable cost or is listed under "Owner
+   decisions" in \`AGENTS.md\`.
+6. **Write \`docs/plan/PLAN.md\`** in the form below. List no packages. DEFINE lists them for one
+   milestone at a time, at the code as it stands then.
+7. **Hand over.** Open a draft pull request titled \`PLAN <topic>\` that holds only the plan
+   files. Show the owner the milestones and the owner decisions with your recommendation, then
+   stop. After the owner's yes, write the answers into the plan and land it like any change.
+   Next is DEFINE for the first open milestone.
+
+When a plan exists, compare the new input with the agreed milestones and with the code. Add
+milestones for what is new. Where the input changes an agreed promise, get the owner's yes, then
+correct the open entries it touches and those that need them. What is delivered stays as written;
+a later change to it gets a new ID. Never renumber: pull requests and commits point to these IDs.
+A milestone nobody wants any more keeps its ID and gets the line \`- Dropped: <reason>\`.
+
+    # Plan: <outcome in one sentence>
+
+    Source: <links> · Base: <commit>
+
+    ## Contexts
+    - **<Name>** (core): <responsibility>. Terms: <terms>. Needs: <context: capability | nothing>.
+
+    ## For every milestone
+    - <rule>: <source>
+
+    ## Milestones
+    ### M1 <a user can ...>
+    - For: <who>
+    - Result: <what they can do or see afterwards>
+    - Check: <one observable sentence>
+    - Needs: <milestone or existing capability | nothing>
+    - Contexts: <names | all>
+    - Source: <file, sections>
+    - Packages: [M1.md](M1.md)
+
+    ## Decisions
+    - <decision>. Rejected: <alternative>, because <reason>. Owner: <yes | no>.
+
+    ## Already there
+    - <promise>: <where the product does it today>
+
+    ## Remainder
+    - <promise or idea>: <why it is not planned>`;
+
+const define = `# DEFINE: from a milestone to packages, from a package to its acceptance
+
+The order is a milestone ID, a package ID or a clear request. Work in a separate worktree and
+branch. DEFINE ends before building. Look at the open pull requests first. If your order already
+has a draft that nobody is building, continue there. If somebody is building it, stop and say so.
+If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\` has no Temrax
+section, stop and name \`temrax init\`.
+
+## A milestone, such as \`M2\`
+
+Read its entry and "For every milestone" in \`docs/plan/PLAN.md\`, the source sections it names and
+the code as it is now, with everything earlier milestones delivered. If the entry has only a
+title, complete it first. Then write \`docs/plan/M2.md\`.
+
+1. List the packages. Start from a cut the source already gives. A package is the smallest change
+   after which a named user can do or check something new. A technical user counts only with a
+   named guarantee it can rely on right after the merge. One package is one pull request. If a
+   package may hold two results, say so under "Boundary"; its own DEFINE decides.
+2. Give each package an ID (\`M2.1\`, \`M2.2\`), the user, the usable result, the acceptance check,
+   the prerequisite, the source and the boundary or open decision. Name the existing code it
+   extends, so that nothing is built twice. For a public contract or a protective function, name
+   what it protects.
+3. A prerequisite is the smallest capability that is missing without the other package, or
+   something from outside, such as approved data. Packages can run at the same time when neither
+   needs the other. Name code that both will change. Ticks in the plan file do not count.
+4. Account for every promise of the milestone: a package, existing behavior or the remainder with
+   its reason. If the source says "all", name the set, what exists already, what is left out and
+   the package that checks the whole set. If the code shows that the milestone itself is cut wrong,
+   propose the change to \`PLAN.md\`; it needs the owner's yes when it changes what a user gets.
+   Correct the open entries that depended on it. Do not bend the packages around a wrong milestone.
+5. Recommend the first package. Write no sizes unless you counted them in the code.
+6. Publish the list before you stop; a list that is only in your worktree is lost. If several
+   packages start at the same time, or an owner decision is open, land the file first in its own
+   pull request, titled \`M2 packages\`. Otherwise open the draft pull request of the first package
+   with it; DEFINE and SHIP of that package continue there. Show the list. Ask the owner only
+   about owner decisions.
+
+The list binds the scope, the decisions and the real prerequisites. It does not bind the cut,
+the order beyond prerequisites or the wording. A package nobody needs any more keeps its ID and
+gets \`- [x] dropped: <reason>\` instead of \`delivered\`.
+
+## A package, such as \`M2.1\`, or a clear request
+
+Read its entry, its milestone, "For every milestone", the decisions and the source sections it
+names, then the code. The plan says what is owed, the code says what exists. If the code shows two
+results that can be used separately, replace the entry with \`M2.1a\` and \`M2.1b\`, correct "Needs"
+and "Order", and go on with the first. A split needs no new order. Open the draft pull request;
+with a plan, the package ID stands first in the title. Write the user, the result and the check
+into the draft. For a public contract or a protective function, write the observable acceptance
+before building: the refusal with its reason and the nearest valid case. If the change touches a
+\`qa.required\` path, run \`temrax qa\`. Show the draft and stop.
+
+A request without a plan needs none. For one user the pull request is the order. A team starts
+with its authorized contract.
+
+    # M2 <milestone title>
+
+    Plan: [PLAN.md](PLAN.md) · Base: <commit>
+
+    ### M2.1 <a user can ...>
+
+    - [ ] delivered
+    - For: <who>
+    - Result: <what they can do or see afterwards>
+    - Check: <refusal and valid case, observable>
+    - Extends: <existing code; leave the line out if everything is new>
+    - Needs: <package, existing capability or outside input | nothing>
+    - Source: <file, sections>
+    - Boundary: <what is left out, or the open decision>
+
+    ## Order
+    First: <ID>. At the same time: <IDs>.
+
+    ## Decisions
+    - <decision>. Rejected: <alternative>, because <reason>. Owner: <yes | no>.
+
+    ## Already there and remainder
+    - <promise>: <where it exists | why it is not planned>`;
+
+const ship = `# SHIP: deliver one package
+
+If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow its SHIP section for the
+order given with this command. If the package already has a draft pull request, continue there. If
+the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
+
+If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
+the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
+package's own line; change other lines of the plan only for a split. A package is delivered when
+its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
+product behaves today, \`main\` is right.`;
+
+const runs = 'Runs only when the user calls it.';
+const commands = [
+  ['temrax-spec', `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`, spec],
+  [
+    'temrax-define',
+    `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
+    define,
+  ],
+  ['temrax-ship', `Deliver one package with Temrax, checked and merged. ${runs}`, ship],
+] as const;
+
+const guard = 'disable-model-invocation: true\n';
+const skill = (name: string, description: string, text: string, more = '') =>
+  `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
+
+/**
+ * Claude Code reads `.claude/skills`, Codex and Antigravity read `.agents/skills`. Claude Code and
+ * Codex each have a setting that keeps a command from starting by itself. Antigravity has none.
+ */
+export const skillFiles = commands.flatMap(([name, description, text]) => [
+  { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
+  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text) },
+  {
+    name: `.agents/skills/${name}/agents/openai.yaml`,
+    text: 'policy:\n  allow_implicit_invocation: false\n',
+  },
+]);
