@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="5"
+	failures="0"
+	disabled="1"
+	skipped="2"
+	hostname="example"
+	time="0"
+	timestamp="2026-12-22T12:42:50"
+	>
+	<testcase name="Invoice.Multiplies" classname="Invoice.Multiplies" time="0.00128922" status="run">
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.Multiplies
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.Multiplies
+[       OK ] Invoice.Multiplies (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Invoice.IsZeroWithoutItems" classname="Invoice.IsZeroWithoutItems" time="0.00168832" status="run">
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.IsZeroWithoutItems
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.IsZeroWithoutItems
+[       OK ] Invoice.IsZeroWithoutItems (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Invoice.Rounds" classname="Invoice.Rounds" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="Invoice.NeedsPrinter" classname="Invoice.NeedsPrinter" time="0.0020029" status="notrun">
+		<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Invoice.NeedsPrinter
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Invoice
+[ RUN      ] Invoice.NeedsPrinter
+/work/billing/invoice_test.cpp:6: Skipped
+no printer
+
+[  SKIPPED ] Invoice.NeedsPrinter (0 ms)
+[----------] 1 test from Invoice (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  SKIPPED ] 1 test, listed below:
+[  SKIPPED ] Invoice.NeedsPrinter
+</system-out>
+	</testcase>
+	<testcase name="tax.vat" classname="tax.vat" time="0" status="notrun">
+		<skipped message="Unable to find executable"/>
+		<properties/>
+		<system-out>Unable to find executable: /work/build/tax/vat_test</system-out>
+	</testcase>
+</testsuite>
