@@ -84,6 +84,10 @@ run and the queue run, and the gate for the checkout it judges in.
   `listing`. A job without a confirmed end blocks every later verification of its checkout with
   `end_unconfirmed`, which names the folder (claim 9). It does not block another checkout. A job that
   still works after its verification ended blocks with `checkout_busy` until it has ended.
+- **Its steps.** A step runs in a load slot and its job lies there. Before it starts, the verification
+  notes it as an empty folder `step-<acquisition>-<state folder>` beside its own jobs. So a test that
+  outlives its Temrax holds the checkout until it has ended, and nobody has to tidy up. Moving the
+  note away lets the checkout go. The slot keeps its own rules.
 - **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
   removes the folders of ended verifications, whatever became of their checkouts. So only a folder
   that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`.

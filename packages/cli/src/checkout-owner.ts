@@ -5,7 +5,9 @@
 // directory. A job without a confirmed end blocks the next one there, since what it left may still
 // read or write the checkout. So each verification owns its checkout from before its first job until
 // after its last, with job directories of its own, and starts only when no earlier verification of
-// the same checkout left such a job. Other checkouts are not concerned.
+// the same checkout left such a job. Other checkouts are not concerned. A step of the plan runs in a
+// load slot, which has its own job directory. The verification notes it before the step starts, so a
+// test that outlives its Temrax counts as well.
 //
 // The owners stand in one record for all checkouts, guarded as the slot state is. An owner leaves
 // it by itself or once the supervisor proves that its process ended, never by time. A folder of job
@@ -21,8 +23,8 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { join } from 'node:path';
-import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
+import { basename, join, resolve } from 'node:path';
+import { fileSlotBackend, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import { hostSupervisor, identityProbe, terminalStates } from '@temrax/supervisor/host';
 import type { Host } from './host.ts';
 import { live } from './native-slot.ts';
@@ -32,6 +34,8 @@ import { verifyPlaces, type OwnedPlaces } from './verify-plan.ts';
 
 /** The job directories of one verification, below its own folder. */
 const VERIFY_JOBS = ['adapter', 'listing'] as const;
+/** The note of a step: an empty folder named after the acquisition and the state folder of its slot. */
+const STEP = /^step-([0-9a-f]{32})-([a-z0-9][a-z0-9_-]*)$/u;
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -101,10 +105,27 @@ function isGone(path: string): boolean {
   }
 }
 
+/** Where the supervisor keeps the records of a job directory: for a step in the folder of its slot. */
+function recordsOf(jobDirectory: string): string {
+  const [, acquisition, stateDir] = STEP.exec(basename(jobDirectory)) ?? [];
+  if (acquisition === undefined) return jobDirectory;
+  const stateRoot = resolve(jobDirectory, '..', '..', '..', '..');
+  return join(slotJobRoot(stateRoot, stateDir!), acquisition);
+}
+
+/** The job directories in the folder of one verification. */
+function jobsIn(folder: string): readonly string[] {
+  if (isGone(folder)) return [];
+  return readdirSync(folder)
+    .filter((name) => VERIFY_JOBS.some((job) => job === name) || STEP.test(name))
+    .map((name) => join(folder, name));
+}
+
 /** What the last job of a job directory left behind. Only a confirmed end is `nothing`. */
 function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
+  const records = recordsOf(jobDirectory);
   try {
-    const ticket = hostSupervisor.recover(jobDirectory);
+    const ticket = hostSupervisor.recover(records);
     if (ticket === undefined) return 'nothing';
     const state = hostSupervisor.inspect(ticket);
     if (terminalStates.includes(state.state)) return 'nothing';
@@ -112,11 +133,11 @@ function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
   } catch {
     // Unreadable records prove nothing.
   }
-  // A folder is moved away whole before it is removed, so a missing one held nothing any more.
-  return isGone(jobDirectory) ? 'nothing' : 'unconfirmed';
+  // A folder is moved away whole before it is removed, and a slot removes the one of a step once its
+  // job has ended. So a missing one holds nothing any more.
+  return isGone(records) ? 'nothing' : 'unconfirmed';
 }
-const isDone = (folder: string) =>
-  VERIFY_JOBS.every((name) => leftIn(join(folder, name)) === 'nothing');
+const isDone = (folder: string) => jobsIn(folder).every((job) => leftIn(job) === 'nothing');
 
 function discard(jobRoot: string, name: string): void {
   try {
@@ -142,7 +163,7 @@ function checkEarlierJobs(jobRoot: string, own: Owner): void {
   for (const name of readdirSync(jobRoot)) {
     const [, path, folder, run] = ownFolder.exec(name) ?? [];
     if (run !== undefined && run !== own.run && same({ path: path!, folder: folder! }, own))
-      for (const job of VERIFY_JOBS) refuse(join(jobRoot, name, job));
+      for (const job of jobsIn(join(jobRoot, name))) refuse(job);
   }
   // Up to 1.0 all checkouts shared these two. What such a job left may belong to this checkout.
   // A running one belongs to an older Temrax beside this one, which knows no owner.
@@ -230,11 +251,32 @@ export async function ownCheckout<T>(
   }
 }
 
-/** Every job directory of verifications there is, those of versions up to 1.0 included. */
-export function verifyJobDirectories(jobRoot: string): readonly string[] {
+/** The slots for the steps of a verification. It notes each one before anything starts in it. */
+export const notedSlots = (slots: Slots, { jobs }: OwnedPlaces, stateDir: string): Slots => ({
+  ...slots,
+  async acquire(request, options) {
+    const hold = await slots.acquire(request, options);
+    try {
+      mkdirSync(join(jobs, `step-${hold.acquisition}-${stateDir}`), { recursive: true });
+    } catch (error) {
+      await hold.release();
+      throw error;
+    }
+    return hold;
+  },
+});
+
+/**
+ * Every job directory of verifications there is, those of versions up to 1.0 included, with the
+ * folder of its records. Moving the first one away lets the checkout go.
+ */
+export function verifyJobDirectories(
+  jobRoot: string,
+): readonly { readonly jobDirectory: string; readonly records: string }[] {
   if (isGone(jobRoot)) return [];
   const folders = readdirSync(jobRoot).filter((name) => ownFolder.test(name));
   return [jobRoot, ...folders.map((name) => join(jobRoot, name))]
-    .flatMap((folder) => VERIFY_JOBS.map((job) => join(folder, job)))
-    .filter((jobDirectory) => !isGone(jobDirectory));
+    .flatMap(jobsIn)
+    .map((jobDirectory) => ({ jobDirectory, records: recordsOf(jobDirectory) }))
+    .filter(({ records }) => !isGone(records));
 }

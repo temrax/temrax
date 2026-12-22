@@ -73,7 +73,7 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
-import { ownCheckout } from './checkout-owner.ts';
+import { notedSlots, ownCheckout } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
@@ -88,7 +88,7 @@ import { imageStore } from './commands/image-state.ts';
 import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { placesOf } from './places.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps } from './red-steps.ts';
@@ -115,7 +115,6 @@ import {
   PlanStopped,
   readBase,
   stepEnvironment,
-  verifyPlaces,
   type PlannedChange,
   type Profile,
   type OwnedPlaces,
@@ -731,6 +730,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         const input = {
           inventory,
           ...verificationWork(
+            places,
             host,
             { ...request, enforcing },
             planned,
@@ -901,6 +901,7 @@ async function aggregateIn(
           const input = {
             inventory,
             ...verificationWork(
+              places,
               host,
               request,
               planned,
@@ -1240,6 +1241,7 @@ async function operateIn(
       layout = await layoutOf(planned);
       const digest = await deliveryGreen(
         verificationWork(
+          places,
           host,
           request,
           planned,
@@ -1370,6 +1372,7 @@ async function operateIn(
     const input = {
       inventory,
       ...verificationWork(
+        places,
         host,
         { ...request, approval },
         planned,
@@ -1457,6 +1460,7 @@ async function operateIn(
 }
 
 function verificationWork(
+  places: OwnedPlaces,
   host: Host,
   request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'fullSelection'>,
   planned: PlannedChange,
@@ -1469,7 +1473,6 @@ function verificationWork(
 ): Omit<VerificationInput, 'inventory'> {
   const candidate = planned.candidate;
   const stateRoot = placesOf(host.home).state;
-  const places = verifyPlaces(stateRoot);
   // The slot state folder of verify runs, from the base configuration only.
   const settings = verifyExecutionSettings(planned.configuration.config);
   const approvals = approvalStore(planned);
@@ -1493,7 +1496,7 @@ function verificationWork(
       checkout: candidate,
       adapter: planned.adapter,
       reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
-      slots: openSlots({ stateRoot, settings }),
+      slots: notedSlots(openSlots({ stateRoot, settings }), places, settings.slots.stateDir),
       tools: profile.tools,
       launchers: bound.launchers,
       environment: profile.environment,

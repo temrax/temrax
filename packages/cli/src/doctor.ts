@@ -1059,9 +1059,10 @@ function jobsCheck(
 // works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
 function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
   const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
-    .map((jobDirectory, index) =>
-      nativeJobReport(jobDirectory, host, work.snapshot(`jobs.verify-${index}`)),
-    )
+    .map(({ jobDirectory, records }, index) => ({
+      ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+      jobDirectory,
+    }))
     // A verification that ended meanwhile removed its folder.
     .filter(({ jobDirectory }) => existsSync(jobDirectory));
   const left = reports.filter((report) => {
