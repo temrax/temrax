@@ -121,12 +121,27 @@ function measurements(n: number, shift: number): ObserverEvent[] {
       },
     },
   }));
+  // The result of each review was read and shows no usage, so no cost of it is open.
+  const results = rounds.map((_, i) =>
+    event(
+      'review_outcome',
+      {
+        operation: 'review',
+        status: 'finished',
+        verdict: 'approve',
+        findings: { blocker: 0, major: 0, minor: 0 },
+        result: sha256(`result-${n}-${i}`),
+      },
+      { adapter: 'router-result', context: { delivery, client: 'router' } },
+    ),
+  );
   return [
     ...span('delivery', 4000, 0),
     ...span('review', 40 * n, 0),
     ...span('ready_to_merge', 1800 + 10 * (n - 9) + 60 * n + shift, 0),
     ...span('owner', 60 * n + 600, 600),
     ...rounds,
+    ...results,
     event(
       'usage',
       { provider: 'anthropic', model: 'toy-author', billing: null, tokens: tokens(n * 1000, 0) },

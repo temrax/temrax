@@ -61,13 +61,17 @@ column in Markdown. Its values are `equal`, `different` and `unknown`.
 
 - `--record-repository <name>` selects local governance stores and first-parent landings.
   Supply the repository name used by the project, for example `toy-org/toy-repo`. This is
-  independent of the checkout path and requires no platform call.
+  independent of the checkout path and requires no platform call. Without the option and its
+  variable, the GitHub address of `origin` supplies the name. The address must be written as one of
+  `github.com` over HTTPS or SSH; every other one, and a second one, supplies none. A store that such
+  a project does not have is then no gap.
 - With that name, `--queue-runs <folder>` looks for `queue-run.json` and its sibling
   `decision.json` below the folder. An accepted pair can bind a result at Q even though
   Q is already on the main line. Its base and tree must match the landing.
-  The pair establishes the reviewed head H. Alternatively, `--github-repository` can
+  The pair establishes the reviewed head H. The stored gate decision that let a commit land
+  establishes H for that landing. Alternatively, `--github-repository` can
   establish H for the selected pull request when the timeline confirms the repository,
-  pull number and merge commit. A title alone cannot bind a governance record.
+  pull number and merge commit. A title alone cannot bind a verdict or a decision.
 - With `--verify-results <folder>`, add `--verify-evidence <folder>` for step detail.
   Supply the local verification state folder containing `journal` and `evidence`. The
   collector matches the result's run by hash and follows its `journal/<store>/<run>/green`
@@ -98,7 +102,20 @@ hash of its location. Inserting an earlier refusal cannot renumber existing gaps
   the profile used and the job's result digest. That digest links a router result to its review
   so a report counts its findings once. A verdict supplies the three severity counts. QA and
   role results supply a domain state and contribute no approval. A conflicting record for the
-  same kind, pull request, role and round leaves that round unresolved.
+  same kind, pull request, role and round leaves that round unresolved. The events keep the
+  version 1 fields of a verdict, and a version 4 verdict is read as such.
+- **QA.** A QA plan judges no head. It is made for the merge base before there is a change, and
+  that base can itself be the landing of an earlier delivery. Bind its record by repository and pull
+  request alone, and its router result through the record's result digest, never through the
+  commit. Each run counts, with its cost, its role and its time. A result that no record names
+  counts nowhere. A record without a kept result still gives the role, and its cost is unknown.
+- **Open cost.** A stored review or QA record says that a job ran. While the journal does not hold the
+  result it names, the analysis counts that result once as `missing_usage` in the part `review` or
+  `qa`, and the delivery is not complete. No gap event is stored, so reading the result later ends it.
+  A result that was read and shows no call costs nothing. A record alone cannot show that a blocked
+  job never called a model, so its cost stays open.
+- **One result, one run.** Several records of one result are one run. A role, model or effort that they
+  disagree about stays open.
 - **Gate.** Read the launcher's `gate-decision` from the local `refs/temrax/decisions` and the
   queue's `decision.json` from the run artifact. Validate both with `parseGovernanceRecord`.
   Use distinct adapters for the two origins so identical decisions keep two event IDs.
@@ -653,7 +670,8 @@ number and landed commit must match. The Actions adapter reads
 [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) by GET at the final pull
 request head and, for a queued landing, the group commit that landed. Each list must fit one
 page. Earlier heads and discarded group commits have no run coverage here. Queue removals are
-visible even when their group commit is unknown.
+visible even when their group commit is unknown. For each completed run one more GET reads the jobs
+of its last attempt.
 
 The `github-pull` adapter reads a version 1 projection in memory. It emits these schema 1 events
 for the delivery, without a session, so none of these spans attributes client usage.
@@ -664,14 +682,17 @@ for the delivery, without a session, so none of these spans attributes client us
   Without that transition, or for a draft at merge, it is unknown. The opening time cannot
   substitute for readiness.
 - Each queue entry lasts until its removal or the merge (phase `queue`). The span distinguishes
-  a drop from a landing. Parallel workflow attempts retain their individual durations.
+  a drop from a landing. GitHub also closes the entry that lands, with the reason `merged`. That is
+  no drop. Parallel workflow attempts retain their individual durations.
 - A completed pull request or group run starts at `run_started_at`. Only an explicit completion
-  time (`completed_at`, when supplied) closes a measured `ci` span. The usual listing supplies
-  only `updated_at`, which can change after completion. Schema 1 uses a separate phase,
+  time closes a measured `ci` span: `completed_at` when the listing supplies it, else the end of the
+  last job that was not skipped. The listing itself supplies only `updated_at`, which can change
+  after completion. It stays the estimate when the jobs give no complete answer on one page. Schema 1 uses a separate phase,
   `ci_estimated`, to keep this useful estimate visible on both edges and in the report without
   adding it to measured CI seconds or waiting time. The CI wait counts overlapping queue
   stays and measured runs once. A future schema 2 estimate flag could replace this phase.
-- A run without a link to the requested pull request leaves its own gap. Other bound runs in
+- A run that names another pull request leaves its own gap. After the merge GitHub names none. Such
+  a run at the final head counts when it started between the opening and the merge. Other bound runs in
   the same listing still count. An invalid repository name gives `source_refused` before a call.
 - An absent time or empty run listing leaves a `missing_time` gap. An invalid or incomplete
   answer or an unknown projection version is a source gap. A failed call, including missing

@@ -8,6 +8,7 @@ import type { Host } from '../host.ts';
 import { placesOf } from '../places.ts';
 import { commonFolder } from '../pull-vcs.ts';
 import { orderDigest, sha256 } from '../qa-order.ts';
+import { keeperFor } from '../route-output.ts';
 import { batchInput, claim, type Claim } from './image-reports.ts';
 import { imageStore } from './image-state.ts';
 
@@ -115,7 +116,7 @@ export async function imageStop(
     return { reason: 'image_demand_missing', picture: missing.picture, id: missing.id, next };
   if (!batch?.requests.length) return null;
   const input = batchInput(batch);
-  const answer = store.answer(batch, input);
+  const answer = store.answer(batch, input, await keeperFor(host, target.repo, target.name));
   if (answer?.passed) return null;
   const failed = input.claims.find(
     (c) => answer?.decisions[Number(c.position) - 1]?.decision !== 'yes',

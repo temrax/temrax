@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -115,23 +115,23 @@ test('K1, K6: one dispatch retains exact requested bytes after cleanup and reuse
   assert.ok(!calls[0]!.includes(webp.toString('base64')));
   assert.equal((await check()).line.reused, true);
   assert.equal(calls.length, 1);
-  const file = join(
-    placesOf(world.home).state,
-    'router',
-    'results',
-    answer.line.job,
-    'result.json',
-  );
-  writeFileSync(file, '{}');
-  const replacement = await check();
-  assert.equal(replacement.exit, 0);
-  assert.notEqual(replacement.line.job, answer.line.job);
-  assert.equal(calls.length, 2);
+  const { routerResults } = placesOf(world.home);
+  let job = answer.line.job;
+  for (const file of ['project.json', 'job-record.json', 'result.json']) {
+    const path = join(routerResults, job, file);
+    if (file === 'result.json') writeFileSync(path, '{}');
+    else unlinkSync(path);
+    const replacement = await check();
+    assert.equal(replacement.exit, 0);
+    assert.notEqual(replacement.line.job, job);
+    job = replacement.line.job;
+  }
+  assert.equal(calls.length, 4);
   assert.equal(git(world.repository, ['status', '--porcelain']), '');
   commitAll(world.repository, tool({ ...both, ...requests({ capture: 'Dark' }) }));
   assert.equal((await world.verify()).exit, 0);
   assert.equal((await check()).exit, 0);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
 });
 
 for (const [assigned, attachments, code] of [

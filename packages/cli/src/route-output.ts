@@ -1,13 +1,22 @@
 import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import type { JobResult, ProbeException, WorkResult } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RouterJobRecord, ReviewTiming } from '@temrax/schema/router-job-record';
 import type { Host } from './host.ts';
-import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
+import {
+  JOB_RECORD_FILE,
+  jobRecord,
+  jobRecordPath,
+  jobRecordText,
+  resultDigest,
+  writeJobRecord,
+} from './job-record.ts';
 import type { DenyEvidence } from './job-run.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { createOwnFolder, placesOf, realHome } from './places.ts';
+import { PROJECT_FILE, projectIdentity, type ProjectIdentity } from './project-identity.ts';
 import type { JobProbeEntry } from './qualification.ts';
 
 // The output files of a job, checked before it starts, so that no write after a paid job fails for
@@ -45,12 +54,52 @@ export function resultExit(result: Result | WorkResult): ExitCode {
   return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
 }
 
+/** The host whose private state folder keeps a copy of each result, and the project it is of. */
+export interface Keeper {
+  readonly host: Pick<Host, 'home' | 'platform' | 'environment'>;
+  readonly project: ProjectIdentity;
+}
+
+export async function keeperFor(
+  host: Host,
+  target: { readonly repository: string; readonly git: string },
+  name: string | null = null,
+): Promise<Keeper> {
+  const project = await projectIdentity(host.platform, target.repository, name, target.git);
+  return { host, project };
+}
+
+// Keeps the result and its job record below the private state folder, where `temrax observe` finds
+// them without an option. A copy that cannot be written, or that would belong to no known project,
+// is a warning, never a different result.
+function keepResult({ host, project }: Keeper, job: string, result: string, record: string) {
+  const folder = join(placesOf(host.home).routerResults, job);
+  try {
+    if (project.name === null && project.folder === null) throw new Error('project-unknown');
+    const { root, routerResults } = placesOf(realHome(host.home));
+    const own = join(routerResults, job);
+    createOwnFolder(root, own, host.platform, host.environment);
+    // The result comes last, so a copy cut short is none.
+    for (const [name, text] of [
+      [PROJECT_FILE, JSON.stringify(project) + '\n'],
+      [JOB_RECORD_FILE, record],
+      ['result.json', result],
+    ] as const)
+      writeFileSync(join(own, name), text, { flag: 'wx', mode: 0o600 });
+    return [];
+  } catch {
+    return [{ code: 'result_not_kept' as const, folder }];
+  }
+}
+
 // Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
-// the result. `route` and `review run` share it, so both give one form. It answers the file, or null
-// when the record could not be written; the job's result and exit stay as they are (claim 7).
+// the result, and keeps a copy of both. `route`, `review run` and `qa` share it, so all give one
+// form. `qa` has no result file of its own, so its job record is only kept. It answers the file, or
+// null when no record was written; the job's result and exit stay as they are (claim 7).
 export function writeJobRecordOf(
+  keeper: Keeper,
   jobId: string,
-  resultFile: string,
+  resultFile: string | null,
   resultText: string,
   named: string | null,
   job: {
@@ -62,7 +111,11 @@ export function writeJobRecordOf(
     readonly job: Pick<JobResult, 'attempts' | 'switches' | 'requests'> | null | undefined;
   },
   readConfinement: ReadConfinement,
-): { readonly file: string | null; readonly record: RouterJobRecord } {
+): {
+  readonly file: string | null;
+  readonly record: RouterJobRecord;
+  readonly warnings: ReturnType<typeof keepResult>;
+} {
   // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
   const record = jobRecord({
     job: jobId,
@@ -74,9 +127,9 @@ export function writeJobRecordOf(
     attempts: job.job?.attempts ?? [],
     switches: job.job?.switches ?? [],
   });
-  const file = jobRecordPath(resultFile, named);
+  const file = resultFile === null ? null : jobRecordPath(resultFile, named);
   const requests = job.job?.requests;
-  if (requests?.length && file !== resultFile + '.requests.jsonl') {
+  if (requests?.length && file !== null && file !== resultFile + '.requests.jsonl') {
     // Only numeric evidence. The answer, model parts, tool results and signatures stay out.
     const lines = requests.map(
       ({
@@ -109,15 +162,12 @@ export function writeJobRecordOf(
       // Like the job record, additional evidence may never replace a file or change the verdict.
     }
   }
+  const written = job.timing
+    ? { schemaVersion: 3 as const, kind: 'router-job-record' as const, record, timing: job.timing }
+    : record;
   return {
-    file: writeJobRecord(
-      file,
-      job.timing
-        ? { schemaVersion: 3, kind: 'router-job-record', record, timing: job.timing }
-        : record,
-    )
-      ? file
-      : null,
+    file: file !== null && writeJobRecord(file, written) ? file : null,
     record,
+    warnings: keepResult(keeper, jobId, resultText, jobRecordText(written)),
   };
 }

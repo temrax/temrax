@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { deliverProject } from '../src/deliver.ts';
+import { placesOf } from '../src/places.ts';
 import { storeQa } from '../src/qa.ts';
 import { sha256 } from '../src/qa-order.ts';
 import { setup } from './support/delivery.ts';
@@ -64,6 +65,7 @@ async function fixture(t: TestContext, images: Record<string, string>, qa = fals
         decision === 'yes' ? 0 : decision === 'malformed' ? 2 : 1,
         JSON.stringify(last()),
       );
+      return join(placesOf(world.world.home).routerResults, last().job, 'project.json');
     },
     async plan(body: string, diff = sha256(body)) {
       const original = roleResult({ repository: NAME, pullRequest: PULL, base, head: base });
@@ -98,10 +100,19 @@ async function fixture(t: TestContext, images: Record<string, string>, qa = fals
 test('D1: delivery reuses green tests but requires a complete yes before the one advance', async (t) => {
   const f = await fixture(t, requests());
   await f.deliver('image_check_required');
-  for (const answer of ['no', 'cannot_be_seen', 'malformed', 'yes']) {
+  for (const answer of ['no', 'cannot_be_seen', 'malformed']) {
     await f.check(answer);
-    await f.deliver(answer === 'yes' ? null : 'image_check_required');
+    await f.deliver('image_check_required');
   }
+  const project = await f.check('yes');
+  const original = readFileSync(project);
+  writeFileSync(
+    project,
+    JSON.stringify({ schemaVersion: 1, name: 'a'.repeat(64), folder: 'b'.repeat(64) }),
+  );
+  await f.deliver('image_check_required');
+  writeFileSync(project, original);
+  await f.deliver(null);
   assert.equal(f.starts(), 1);
 });
 

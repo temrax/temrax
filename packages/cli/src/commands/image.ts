@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import {
   checkPictureCount,
@@ -9,9 +9,9 @@ import {
   readImageAnswer,
   readPersonalHost,
   releaseFor,
+  resultText,
   ROUTES,
   RouterRefusal,
-  writeResultFile,
 } from '@temrax/router';
 import { resolveCommit } from '@temrax/verify';
 import { personalHostPlace, type Host } from '../host.ts';
@@ -19,7 +19,7 @@ import { bindJobRequest, jobSecurity, readJobView, runBoundJob } from '../job-ru
 import { choice, parseOptions, requiredValue, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import { createPrivateFolder, placesOf } from '../places.ts';
-import { resultExit, writeJobRecordOf } from '../route-output.ts';
+import { keeperFor, resultExit, writeJobRecordOf } from '../route-output.ts';
 import { requireReadRole } from '../route-release.ts';
 import { clientSettings, gitExecutable } from '../settings.ts';
 import { imageFiles } from './image-input.ts';
@@ -138,7 +138,8 @@ export async function image(argv: readonly string[], host: Host) {
   const collected = batch ? batchInput(batch) : null;
   const { pictures, expectations, prompt } = collected ?? input(options, files);
   const claims = collected?.claims;
-  const saved = batch && collected && store?.answer(batch, collected);
+  const keeper = await keeperFor(host, commits);
+  const saved = batch && collected && store?.answer(batch, collected, keeper);
   if (saved?.passed) {
     host.write(
       JSON.stringify({
@@ -186,13 +187,11 @@ export async function image(argv: readonly string[], host: Host) {
     personalHost: readPersonalHost(personalHostPlace(host)),
   });
   const { result } = run;
-  const folder = join(places.state, 'router', 'results', head.job);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const file = join(folder, 'result.json');
   const written = writeJobRecordOf(
+    keeper,
     head.job,
-    file,
-    writeResultFile(file, result),
+    null,
+    resultText(result),
     null,
     run,
     run.readProfile,
@@ -203,7 +202,7 @@ export async function image(argv: readonly string[], host: Host) {
     store?.remember(
       batch,
       head.job,
-      result.status === 'finished' && written.file ? decisions : null,
+      result.status === 'finished' && written.warnings.length === 0 ? decisions : null,
     );
   host.write(
     JSON.stringify({
@@ -215,10 +214,7 @@ export async function image(argv: readonly string[], host: Host) {
       claims,
       status: result.status,
       ...(result.status === 'blocked' ? { cause: result.cause } : { decisions }),
-      warnings: [
-        ...(run.job?.warnings ?? []),
-        ...(written.file ? [] : [{ code: 'result_not_kept' }]),
-      ],
+      warnings: [...(run.job?.warnings ?? []), ...written.warnings.map(({ code }) => ({ code }))],
     }),
   );
   return exit;

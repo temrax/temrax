@@ -11,7 +11,10 @@ import { dirname, join } from 'node:path';
 import { readImageAnswer, type ImageDecision } from '@temrax/router';
 import { parseResult } from '@temrax/schema';
 import { readRouterJobRecord } from '@temrax/schema/router-job-record';
+import { placesOf } from '../places.ts';
+import { namesProject, PROJECT_FILE } from '../project-identity.ts';
 import { sha256 } from '../qa-order.ts';
+import type { Keeper } from '../route-output.ts';
 import { batchDigest, batchInput, type Batch } from './image-reports.ts';
 
 function write(file: string, value: unknown) {
@@ -70,13 +73,14 @@ export function imageStore(state: string, repository: string, head: string) {
   function remember(batch: Saved, job: string, decisions: ImageDecision[] | null) {
     write(receipt(batch), { job, decisions });
   }
-  function answer(batch: Saved, input: ReturnType<typeof batchInput>) {
+  function answer(batch: Saved, input: ReturnType<typeof batchInput>, keeper: Keeper) {
     try {
       const { job, decisions: rows } = JSON.parse(read(receipt(batch)));
       if (typeof job !== 'string' || !/^[a-f0-9-]{36}$/u.test(job)) return null;
       const decisions = readImageAnswer(JSON.stringify(rows), input.expectations.length);
       if (!decisions) return null;
-      const resultFolder = join(state, 'router', 'results', job);
+      const resultFolder = join(placesOf(keeper.host.home).routerResults, job);
+      if (!namesProject(read(join(resultFolder, PROJECT_FILE), 1024), keeper.project)) return null;
       const raw = read(join(resultFolder, 'result.json'));
       const result = parseResult(raw);
       const kept = readRouterJobRecord(read(join(resultFolder, 'job-record.json')));
