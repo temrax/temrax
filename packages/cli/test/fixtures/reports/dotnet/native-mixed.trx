@@ -1,0 +1,32 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="a2a7cff5-8f96-4301-a099-758392d18caf" name="@runner 2026-12-22 15:55:07.5453562" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-22T15:55:07.4534964Z" queuing="2026-12-22T15:55:07.4534964Z" start="2026-12-22T15:55:07.4534964Z" finish="2026-12-22T15:55:07.5456936Z" />
+  <TestSettings name="default" id="d0b2bdab-b577-4034-9d2f-c007d2729321">
+    <Deployment runDeploymentRoot="_runner_2026-12-22_15_55_07.5453562" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="6995993b-4b11-47f8-a582-53047f7f0b2d" testId="122663bc-ebd3-8bed-ac60-01dae2a23061" testName="IncludesTax" computerName="runner" duration="00:00:00.0044145" startTime="2026-12-22T15:55:07.5117305+00:00" endTime="2026-12-22T15:55:07.5256619+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Passed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="6995993b-4b11-47f8-a582-53047f7f0b2d" />
+    <UnitTestResult executionId="66335bcf-ad8e-4be7-8618-e0ba4fa877e7" testId="1b65b37a-b1de-8b27-8906-92b0af306c38" testName="Offline" computerName="runner" duration="00:00:00.0000000" startTime="2026-12-22T15:55:07.5281966+00:00" endTime="2026-12-22T15:55:07.5308564+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="NotExecuted" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="66335bcf-ad8e-4be7-8618-e0ba4fa877e7" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="IncludesTax" storage="/demo/receipt/bin/debug/net10.0/receipts.dll" id="122663bc-ebd3-8bed-ac60-01dae2a23061">
+      <Execution id="6995993b-4b11-47f8-a582-53047f7f0b2d" />
+      <TestMethod codeBase="/demo/receipt/bin/Debug/net10.0/Receipts.dll" adapterTypeName="executor://MSTest.Sdk/4.3.3" className="Receipt" name="IncludesTax" />
+    </UnitTest>
+    <UnitTest name="Offline" storage="/demo/receipt/bin/debug/net10.0/receipts.dll" id="1b65b37a-b1de-8b27-8906-92b0af306c38">
+      <Execution id="66335bcf-ad8e-4be7-8618-e0ba4fa877e7" />
+      <TestMethod codeBase="/demo/receipt/bin/Debug/net10.0/Receipts.dll" adapterTypeName="executor://MSTest.Sdk/4.3.3" className="Receipt" name="Offline" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="122663bc-ebd3-8bed-ac60-01dae2a23061" executionId="6995993b-4b11-47f8-a582-53047f7f0b2d" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestEntry testId="1b65b37a-b1de-8b27-8906-92b0af306c38" executionId="66335bcf-ad8e-4be7-8618-e0ba4fa877e7" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="1" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>
