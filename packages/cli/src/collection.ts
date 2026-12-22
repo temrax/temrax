@@ -1,24 +1,12 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
-import { readFileSync, realpathSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { observationVariablePrefix } from '@temrax/core/observation';
+import { existsSync, realpathSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import type { Host } from './host.ts';
-import { insideCheckout } from './observe-root.ts';
-import { cliBaseEnvironment } from './providers.ts';
 
-// The host can name one store for the project it works for. This project keeps its own place, as it
-// does when somebody types `temrax observe` in its folder.
-const HOST_STORE = new RegExp(`^${observationVariablePrefix}(?:REPOSITORY|[A-Z0-9_]+_ROOT)$`, 'iu');
-const OBSERVATION = new RegExp(`^${observationVariablePrefix}`, 'iu');
-// What Git, SSH and the GitHub CLI need for the user's sign-in and the way to the network. No other
-// variable passes: some make a program load code, such as `NODE_OPTIONS` or `LD_PRELOAD`.
-const CONNECTION = new Set([
-  ...['HOME', 'APPDATA', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN'],
-  ...['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'],
-  ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'],
-  ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
-]);
+/** Where Windows itself stands. No variable is asked for it. */
+export const WINDOWS = 'C:\\Windows';
 
 export interface Delivered {
   readonly checkout: string;
@@ -29,83 +17,57 @@ export interface Delivered {
   readonly gh: string;
 }
 
-const realPath = (path: string) => {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
+// All that is taken over: the sign-in of the GitHub CLI, when a variable holds it, and the way to the
+// network. None of them names a program, a folder or a configuration.
+const TAKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|(?:HTTPS?|ALL|NO)_PROXY)$/iu;
+
+/**
+ * The environment of the background run is made here and not inherited, because there is no end of the
+ * variables that make a program load code or read a configuration, and nobody watches this run. It is
+ * no wall against the user's own shell, from which the delivery itself takes its environment.
+ * What a program needs comes from the operating system. Windows itself puts back some of what is
+ * missing, and Node hands `NODE_V8_COVERAGE` to every child, so those stand here as well.
+ *
+ * `null`: the run cannot start from here. The home of this delivery is not the one of the user's
+ * account, so its marks and records would not be found there, or Windows is not at its usual place.
+ */
+export function backgroundEnvironment(
+  { platform, environment, home }: Pick<Host, 'platform' | 'environment' | 'home'>,
+  git: string,
+): Readonly<Record<string, string>> | null {
+  const { homedir: account, uid } = userInfo();
+  if (realpathSync.native(home) !== realpathSync.native(account)) return null;
+  const taken = Object.fromEntries(
+    Object.entries(environment).filter(([name]) => TAKEN.test(name)),
+  );
+  const common = { ...taken, HOME: account, LC_ALL: 'C', NODE_V8_COVERAGE: '' } as Record<
+    string,
+    string
+  >;
+  if (platform === 'win32') {
+    const system = join(WINDOWS, 'System32');
+    if (!existsSync(system)) return null;
+    const [local, roaming] = ['Local', 'Roaming'].map((name) => join(account, 'AppData', name));
+    const temporary = join(local!, 'Temp');
+    return {
+      ...common,
+      ...{ USERPROFILE: account, HOMEDRIVE: '', HOMEPATH: '' },
+      ...{ LOCALAPPDATA: local!, APPDATA: roaming!, TEMP: temporary, TMP: temporary },
+      ...{ SystemRoot: WINDOWS, windir: WINDOWS, SystemDrive: WINDOWS.slice(0, 2) },
+      // Windows would look for a program in the working folder first.
+      ...{ PATHEXT: '.COM;.EXE', NoDefaultCurrentDirectoryInExePath: '1' },
+      PATH: [dirname(git), system, WINDOWS].join(delimiter),
+      GH_CONFIG_DIR: join(roaming!, 'GitHub CLI'),
+    };
   }
-};
-
-/** The checkout, and the main folder of the project when the checkout is a linked worktree. */
-function projectFolders(checkout: string): readonly string[] {
-  const folder = realPath(checkout);
-  try {
-    const [, link] = /^gitdir: (.+)$/mu.exec(readFileSync(join(folder, '.git'), 'utf8')) ?? [];
-    return link ? [folder, realPath(resolve(folder, link, '..', '..', '..'))] : [folder];
-  } catch {
-    // The `.git` of a main folder is a folder.
-    return [folder];
-  }
-}
-
-const isInside = (folder: string, path: string) => {
-  const way = relative(folder, path);
-  return !(way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way));
-};
-
-// The inherited variables that name a folder or a file. A home or a configuration inside the project
-// would name programs of its own, and a relative one leads there, since Git runs in the project.
-const PLACE = new RegExp(
-  `^(?:${[
-    ...['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_[A-Z_]+', 'GH_CONFIG_DIR'],
-    ...['TEMP', 'TMP', 'TMPDIR', 'SHELL', 'ComSpec', 'SystemRoot', 'windir'],
-    ...['ProgramData', 'ProgramFiles', 'SSH_AUTH_SOCK'],
-    ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
-  ].join('|')})$`,
-  'iu',
-);
-
-// The search path without any folder of a project, such as the `node_modules/.bin` that `npx` puts
-// first. The Git that served the delivery comes first.
-function searchPath(path: string, git: string): string {
-  const trusted = path.split(delimiter).filter((entry) => {
-    try {
-      return isAbsolute(entry) && !insideCheckout(realpathSync.native(entry));
-    } catch {
-      return false;
-    }
-  });
-  return [dirname(git), ...trusted].join(delimiter);
-}
-
-/** What the collection inherits: no store of another project, and no program of this one. */
-function backgroundEnvironment({ platform, environment }: Host, checkout: string, git: string) {
-  const base = cliBaseEnvironment(platform, environment);
-  const passes = (name: string) =>
-    CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
-  const project = projectFolders(checkout);
-  const outside = (path: string) =>
-    isAbsolute(path) && !project.some((folder) => isInside(folder, realPath(path)));
-  const inherited: Record<string, string | undefined> = {
-    ...base,
-    ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
-  };
-  // Git on Windows takes both together for the home.
-  const { HOMEDRIVE = '', HOMEPATH = '' } = inherited;
-  if (!outside(HOMEDRIVE + HOMEPATH)) {
-    delete inherited.HOMEDRIVE;
-    delete inherited.HOMEPATH;
-  }
+  // The keyring of the GitHub CLI on Linux.
+  const bus = `/run/user/${uid}/bus`;
   return {
-    ...Object.fromEntries(
-      Object.entries(inherited).filter(
-        ([name, value]) => !PLACE.test(name) || outside(value ?? ''),
-      ),
-    ),
-    PATH: searchPath(base.PATH ?? '', git),
-    // Windows would look for a program in the working folder first.
-    NoDefaultCurrentDirectoryInExePath: '1',
+    ...common,
+    ...(existsSync(bus) ? { DBUS_SESSION_BUS_ADDRESS: `unix:path=${bus}` } : {}),
+    TMPDIR: '/tmp',
+    PATH: [dirname(git), '/usr/bin', '/bin'].join(delimiter),
+    GH_CONFIG_DIR: join(account, '.config', 'gh'),
   };
 }
 
@@ -117,9 +79,11 @@ export function startCollection(host: Host, delivered: Delivered): void {
   try {
     const { checkout, name, pullRequest, git, gh } = delivered;
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
+    const environment = backgroundEnvironment(host, git);
+    if (environment === null) return;
     host.background?.(
       ['observe', '--repository', checkout, '--fetch', ...github, '--git', git, '--gh', gh],
-      backgroundEnvironment(host, checkout, git),
+      environment,
     );
   } catch {
     // The delivery is decided. A collection that does not start changes nothing about it.

@@ -72,7 +72,13 @@ function run(
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
       git,
-      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
+      [
+        // Neither a watcher of files nor the program that checks signatures starts here.
+        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
+          (setting) => ['-c', setting],
+        ),
+        ...args,
+      ],
       {
         cwd: folder,
         env: environment(),

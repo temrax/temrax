@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,7 +32,8 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { startCollection } from '../src/collection.ts';
-import { fetchMain } from '../src/fetch-main.ts';
+import { fetchBranch, fetchMain } from '../src/fetch-main.ts';
+import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import {
@@ -896,6 +898,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   const background = (argv: readonly string[]) => (command = argv);
   const delivered = { checkout: repository, name: 'toy-org/toy-repo', pullRequest: PULL };
   const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+  accountHome(t, world.home);
   startCollection({ ...world.host, background }, { ...delivered, ...programs });
   const asked: string[] = [];
   const github = () => ({
@@ -921,6 +924,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   untouched[0] = local()[0]!;
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
+  // The fetch below the check of the configuration.
+  const main = 'refs/remotes/origin/main';
+  const fetched = () => fetchBranch(repository, main, programs, null);
   // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
   const slashes = (path: string) => path.replaceAll('\\', '/');
   const program = (
@@ -936,6 +942,12 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     requests.push(headers.authorization);
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
   });
+  // As a proxy it notes the host that is asked over HTTPS, and lets nobody through.
+  const proxied: (string | undefined)[] = [];
+  server.on('connect', ({ url }, socket) => {
+    proxied.push(url);
+    socket.on('error', () => {}).end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  });
   t.after(() => server.close());
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -943,24 +955,56 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'config', 'credential.helper', ask);
   git(repository, null, 'config', `credential.${address}.helper`, `!'${ask}'`);
   git(repository, null, 'config', 'core.askPass', ask);
+  git(repository, null, 'config', 'core.sshCommand', ask);
   git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
-  assert.equal(await collected(), 0);
+  await fetched();
   assert.deepEqual(requests, [undefined]);
   // Only the GitHub CLI of the delivery answers, with the sign-in it holds.
   const answer = "printf 'username=toy\\npassword=example\\n'";
   program(programs.gh, `test "$*" = "auth git-credential get" && ${answer}`);
-  assert.equal(await collected(), 0);
+  await fetched();
   const signIn = Buffer.from('toy:example').toString('base64');
   assert.equal(requests.at(-1), `Basic ${signIn}`);
-  // Its hooks stay out as well.
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@example.invalid:toy-org/toy-repo.git');
+  await fetched();
+  // For a project on GitHub nothing but HTTPS counts, whatever its address is replaced with.
+  const { length } = requests;
+  git(repository, null, 'config', `url.${address}/.insteadOf`, GITHUB);
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  assert.equal(requests.length, length);
+  // The tests of the project can write its configuration after `deliver` has checked it. With a
+  // setting that can name a program, the collection asks nobody.
+  git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
+  assert.equal(await collected(), 0);
+  assert.equal(requests.length, length);
+  for (const section of ['credential', `credential.${address}`, `url.${address}/`])
+    git(repository, null, 'config', '--remove-section', section);
+  for (const key of ['core.askPass', 'core.sshCommand'])
+    git(repository, null, 'config', '--unset', key);
+  assert.equal(await collected(), 0);
+  assert.ok(requests.length > length);
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section for
+  // that very address passes the check and leads nowhere else.
+  for (const [key, value] of [
+    ['url', origin],
+    ['uploadpack', ask],
+  ])
+    git(repository, null, 'config', `remote.${GITHUB}toy-org/toy-repo.git.${key}`, value!);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  process.env.HTTPS_PROXY = address;
+  t.after(() => delete process.env.HTTPS_PROXY);
+  assert.equal(await collected(), 0);
+  delete process.env.HTTPS_PROXY;
+  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  assert.equal(git(repository, null, 'rev-parse', main), known);
+  // Its hooks stay out as well, and so does the program that a remote names for a folder.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
   for (const [name, value] of [
+    ['remote.origin.uploadpack', ask],
     ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
     ['remote.origin.fetch', '+refs/heads/main:refs/heads/copy'],
     ['remote.origin.tagOpt', '--tags'],
-    ['fetch.prune', 'true'],
-    ['fetch.pruneTags', 'true'],
   ])
     git(repository, null, 'config', '--add', name!, value!);
   git(repository, null, 'remote', 'set-url', 'origin', origin);
@@ -968,6 +1012,13 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
   assert.equal(await collected(), 2);
+  // What a user set to clean up during a fetch by hand deletes nothing here.
+  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
+  git(repository, null, '-c', noHooks, 'update-ref', main, known);
+  for (const key of ['fetch.prune', 'fetch.pruneTags'])
+    git(repository, null, 'config', key, 'true');
+  await fetched();
+  assert.equal(git(repository, null, 'rev-parse', main), later);
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
@@ -1134,14 +1185,25 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const { port } = server.address() as AddressInfo;
   git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+  // A foreign folder that looks like Windows. Its program would leave Git alone.
+  const system = join(world.root, 'foreign', 'System32');
+  mkdirSync(system, { recursive: true });
+  const { SystemRoot } = process.env;
+  if (SystemRoot !== undefined) {
+    copyFileSync(join(SystemRoot, 'System32', 'where.exe'), join(system, 'taskkill.exe'));
+    process.env.SystemRoot = dirname(system);
+    t.after(() => (process.env.SystemRoot = SystemRoot));
+  }
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const programs = { git: gitPath(), gh: join(world.root, 'gh') };
-  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs);
+  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null);
   await first;
+  const began = performance.now();
   t.mock.timers.tick(35_000);
   await fetched;
-  // Git's helper held the connection.
+  // Git's helper held the connection. By itself it would give up after 30 silent seconds.
   await Promise.all(connections);
+  assert.ok(performance.now() - began < 20_000);
 });
 
 test('a Codex session that began elsewhere counts for the change of its mark', async (t) => {
