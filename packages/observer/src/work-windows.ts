@@ -6,7 +6,13 @@
 // rule binds a reviewed commit to its delivery.
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
+import {
+  ObserverEventRefusal,
+  parseObserverEvent,
+  readJournalEntry,
+  type JournalEntry,
+  type ObservationStream,
+} from '@temrax/schema/observer-event';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import { commitsOffMain, isAncestor, reflog, refsContaining, worktrees } from './local-git.ts';
 import { pseudonym } from './digest.ts';
@@ -409,4 +415,79 @@ export async function readCommitDeliveries(
     result.set(commit, deliveries.size === 1 ? [...deliveries][0]! : null);
   }
   return result;
+}
+
+// The window edge of a journal line, or `null` for any other line. The analysis counts a refused one.
+function edgeOf(line: string) {
+  if (!line.includes(ADAPTER)) return null;
+  let entry: JournalEntry;
+  try {
+    entry = readJournalEntry(line);
+  } catch (error) {
+    if (!(error instanceof ObserverEventRefusal)) throw error;
+    return null;
+  }
+  const { event } = entry;
+  if (event.kind !== 'time_span' || event.source.adapter !== ADAPTER || event.occurredAt === null)
+    return null;
+  return { entry, event, at: event.occurredAt };
+}
+
+/**
+ * The journal lines with every work window ended at the last landing of its delivery at the
+ * latest: what a session does in the same folder afterwards belongs to no outcome, or to the next
+ * one when its stretch begins. The journal is append-only and holds windows without this end, so
+ * it is applied when the journal is read and holds for every earlier collection as well.
+ */
+export function endAtLanding(
+  journalLines: readonly string[],
+  deliveries: readonly {
+    readonly delivery: string;
+    readonly merges: readonly Pick<DeliveryMerge, 'mergedAt'>[];
+  }[],
+): string[] {
+  const landings = new Map<string, string>();
+  for (const { delivery, merges } of deliveries)
+    for (const { mergedAt } of merges) {
+      const known = landings.get(delivery);
+      if (known === undefined || instant(known) < instant(mergedAt))
+        landings.set(delivery, mergedAt);
+    }
+  const edges = journalLines.map(edgeOf);
+  // The latest end of each window: its landing, or its start when it began after the landing.
+  const limits = new Map<string, string>();
+  const ended = new Set<string>();
+  for (const edge of edges) {
+    if (edge === null) continue;
+    const { span, edge: side } = edge.event.payload;
+    if (side === 'end') ended.add(span);
+    const landing = landings.get(edge.event.context.delivery ?? '');
+    if (side === 'start' && landing !== undefined)
+      limits.set(span, instant(landing) < instant(edge.at) ? edge.at : landing);
+  }
+  const at = ({ entry, event }: NonNullable<ReturnType<typeof edgeOf>>, end: string) => ({
+    ...entry,
+    event: { ...event, occurredAt: end, payload: { ...event.payload, edge: 'end' } },
+  });
+  const lines: string[] = [];
+  for (const [index, line] of journalLines.entries()) {
+    const edge = edges[index] ?? null;
+    const span = edge?.event.payload.span;
+    const limit = span === undefined ? undefined : limits.get(span);
+    if (edge === null || span === undefined || limit === undefined) {
+      lines.push(line);
+      continue;
+    }
+    if (edge.event.payload.edge === 'end') {
+      lines.push(instant(limit) < instant(edge.at) ? JSON.stringify(at(edge, limit)) : line);
+      continue;
+    }
+    lines.push(line);
+    if (ended.has(span)) continue;
+    ended.add(span);
+    const closing = at(edge, limit);
+    const eventId = sha256([ADAPTER, span, 'end', limit].join('\n'));
+    lines.push(JSON.stringify({ ...closing, event: { ...closing.event, eventId } }));
+  }
+  return lines;
 }

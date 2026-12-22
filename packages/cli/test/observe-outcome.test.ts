@@ -145,9 +145,9 @@ for (const level of ['tests', 'tests + review'] as const)
     assert.deepEqual(others, []);
     assert.deepEqual([outcome.delivery, outcome.state, outcome.reasons], ['3', 'checked', []]);
     assert.ok(markdown.includes(`| 3 | \`checked\` (\`${level}\`) |`));
-    // The session's responses before the first commit and after the merge count too.
+    // The response before the first commit counts too, the one after the landing does not.
     const { costPerCheckedDelivery, unattributed } = report.figures;
-    assert.deepEqual([costPerCheckedDelivery.deliveries, unattributed.valued], [1, 0]);
+    assert.deepEqual([costPerCheckedDelivery.deliveries, unattributed.valued], [1, 1]);
     assert.ok(Number(costPerCheckedDelivery.perDelivery?.minUsd) > 0);
     assert.equal(line.verifyResultsAwaitingBinding, 0);
     assert.equal((await observe()).line.appended, 0);

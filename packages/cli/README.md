@@ -1041,9 +1041,10 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 ```
 
 - **A verified outcome** is a change on the main line for which everything the project requires was
-  green. `temrax deliver` stores that decision on this computer. A review counts only where the project
-  requires one, and the sentence names the level. After a delivery run `git fetch` first, since
-  `observe` reads `refs/remotes/origin/main` and uses no network.
+  green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
+  queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
+  the project requires one, and the sentence names the level where the records show it. After a
+  delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
@@ -1056,8 +1057,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
   to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
-  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client, or when one client started the other, a session
-  counts as before, by the worktree it began in.
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
+  or when one client started the other, a session counts as before, by the worktree it began in.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
