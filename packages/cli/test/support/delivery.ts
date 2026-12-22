@@ -11,24 +11,34 @@ import { project } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
-import { makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
+import { FAILED, makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  enqueueAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 
 /**
  * A project that is neither Node nor Python: a tool of its own writes a report for each of two
  * commands. Every start of a command leaves a line in a file outside the checkout.
  */
-const COMMAND_PROJECT: Files = {
+const commandProject = (failing = false): Files => ({
   '.gitignore': '.temrax/\n',
   'tool.mjs': TOOL,
   ...Object.fromEntries(
     ['unit', 'slow'].map((name) => [
       `${name}.json`,
-      JSON.stringify({ write: { [`{reports}/${name}.xml`]: PASSED }, witness: '../starts' }),
+      JSON.stringify({
+        write: { [`{reports}/${name}.xml`]: failing && name === 'slow' ? FAILED : PASSED },
+        witness: '../starts',
+        exit: failing && name === 'slow' ? 1 : 0,
+      }),
     ]),
   ),
-};
+});
 
 /** The configuration `temrax init` writes for a project whose test command the caller names. */
 async function setUp(t: TestContext, files: Files): Promise<string> {
@@ -44,14 +54,25 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
 
 export async function setup(
   t: TestContext,
-  mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
-  own?: { configText: string; files: Files },
+  mode:
+    | 'pass'
+    | 'python'
+    | 'command'
+    | 'failing-command'
+    | 'red'
+    | 'observing'
+    | 'moved'
+    | 'counted' = 'pass',
+  /** Whether main has a merge queue. */
+  queue = false,
+  given?: { configText: string; files: Files },
 ) {
+  const own = mode === 'command' || mode === 'failing-command';
   const world = await gateWorld(t, {
-    ...(own
-      ? { configText: own.configText }
-      : mode === 'command'
-        ? { configText: await setUp(t, COMMAND_PROJECT) }
+    ...(given
+      ? { configText: given.configText }
+      : own
+        ? { configText: await setUp(t, commandProject()) }
         : {}),
     config: {
       required: [],
@@ -71,10 +92,9 @@ export async function setup(
           },
         }
       : {}),
-    files: own
-      ? own.files
-      : mode === 'command'
-        ? COMMAND_PROJECT
+    files:
+      own || given
+        ? (given?.files ?? commandProject(mode === 'failing-command'))
         : mode === 'python'
           ? {
               '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
@@ -132,10 +152,11 @@ export async function setup(
             headRefOid: row.head,
             baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
           },
-          { mergeQueue: null },
+          queue ? {} : { mergeQueue: null },
         ),
       );
     },
+    ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
     landing: (n) => {
       const after = n % 2 === 0;
       const result = landingAnswer(row.base, row.head, after);

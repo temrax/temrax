@@ -1,0 +1,26 @@
+{"Time":"2026-12-22T19:24:43.756518862Z","Action":"start","Package":"example.com/store/tax"}
+{"Time":"2026-12-22T19:24:43.758335961Z","Action":"run","Package":"example.com/store/tax","Test":"TestAdd"}
+{"Time":"2026-12-22T19:24:43.758667309Z","Action":"output","Package":"example.com/store/tax","Test":"TestAdd","Output":"=== RUN   TestAdd\n","OutputType":"frame"}
+{"Time":"2026-12-22T19:24:43.759002883Z","Action":"output","Package":"example.com/store/tax","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T19:24:43.759416602Z","Action":"pass","Package":"example.com/store/tax","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-22T19:24:43.759692164Z","Action":"run","Package":"example.com/store/tax","Test":"TestRound"}
+{"Time":"2026-12-22T19:24:43.760004075Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"=== RUN   TestRound\n","OutputType":"frame"}
+{"Time":"2026-12-22T19:24:43.760291182Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"--- FAIL: TestRound (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T19:24:43.760604591Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"panic: round [recovered, repanicked]\n"}
+{"Time":"2026-12-22T19:24:43.760865563Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\n"}
+{"Time":"2026-12-22T19:24:43.761162206Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"goroutine 7 [running]:\n"}
+{"Time":"2026-12-22T19:24:43.761470646Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"testing.tRunner.func1.2({0x6b34d0, 0x5645b0})\n"}
+{"Time":"2026-12-22T19:24:43.761755114Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\ttesting/testing.go:2125 +0x232\n"}
+{"Time":"2026-12-22T19:24:43.762065403Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"testing.tRunner.func1()\n"}
+{"Time":"2026-12-22T19:24:43.762351381Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\ttesting/testing.go:2128 +0x329\n"}
+{"Time":"2026-12-22T19:24:43.762620904Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"panic({0x6b34d0?, 0x5645b0?})\n"}
+{"Time":"2026-12-22T19:24:43.762898518Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\truntime/panic.go:859 +0x125\n"}
+{"Time":"2026-12-22T19:24:43.763195946Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"example.com/store/tax.TestRound(0x16b8d18ac488?)\n"}
+{"Time":"2026-12-22T19:24:43.763483136Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\texample.com/store/tax/tax_test.go:4 +0x25\n"}
+{"Time":"2026-12-22T19:24:43.763749496Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"testing.tRunner(0x16b8d18ac488, 0x6d3df8)\n"}
+{"Time":"2026-12-22T19:24:43.763999157Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\ttesting/testing.go:2195 +0xea\n"}
+{"Time":"2026-12-22T19:24:43.764235842Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-22T19:24:43.764458442Z","Action":"output","Package":"example.com/store/tax","Test":"TestRound","Output":"\ttesting/testing.go:2260 +0x4d4\n"}
+{"Time":"2026-12-22T19:24:43.764744696Z","Action":"fail","Package":"example.com/store/tax","Test":"TestRound","Elapsed":0}
+{"Time":"2026-12-22T19:24:43.76509736Z","Action":"output","Package":"example.com/store/tax","Output":"FAIL\texample.com/store/tax\t0.008s\n","OutputType":"frame"}
+{"Time":"2026-12-22T19:24:43.765473464Z","Action":"fail","Package":"example.com/store/tax","Elapsed":0.009}

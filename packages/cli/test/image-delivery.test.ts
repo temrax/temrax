@@ -18,7 +18,7 @@ import { roleResult } from '../../gate/test/support/world.ts';
 import { jpeg, yes } from '../../router/test/support/pictures.ts';
 
 async function fixture(t: TestContext, images: Record<string, string>, qa = false) {
-  const { world, service, target, row, hostFor } = await setup(t, 'command', {
+  const { world, service, target, row, hostFor } = await setup(t, 'command', false, {
     files: tool(images),
     configText: JSON.stringify(baseConfig(true, true, qa)),
   });
