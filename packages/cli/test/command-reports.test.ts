@@ -73,6 +73,9 @@ test('the run folder and standard output hold reports too', async (t) => {
   assert.equal((await runOnce(t, own, plan({}))).evidence, 'tool_failed');
   const printed = command({ reports: 'stdout' });
   assert.deepEqual((await runOnce(t, printed, plan({ print: PASSED }))).evidence, ONE);
+  // What it complains about is kept beside the report and never becomes a part of it.
+  const noisy = plan({ print: PASSED, complain: 'a warning\n' });
+  assert.deepEqual((await runOnce(t, printed, noisy)).evidence, ONE);
   assert.equal((await runOnce(t, printed, plan({}))).evidence, 'tool_failed');
 });
 
@@ -157,8 +160,10 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
     mkdirSync(join(root, folder), { recursive: true });
   writeFileSync(join(root, 'target/kept/a.xml'), PASSED);
   /** Searches while a build daemon plays with `target/other`: it cannot be listed `times` times. */
+  let searches = 0;
   const search = (times: number, meanwhile: () => void = () => undefined) =>
     searchFiles(root, 'target/**/*.xml', (folder) => {
+      if (folder === root) searches += 1;
       if (basename(folder) === 'other' && times-- > 0) {
         meanwhile();
         throw new Error('EPERM');
@@ -167,6 +172,7 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
     });
   const files = ['target/kept/a.xml'];
   assert.deepEqual(await search(Infinity), { files, unreadable: ['target/other'] });
+  assert.equal(searches, 2);
   // The second look can read it, and what lies there counts.
   writeFileSync(join(root, 'target/other/b.xml'), FAILED);
   assert.deepEqual(await search(1), { files: [...files, 'target/other/b.xml'], unreadable: [] });
@@ -199,6 +205,10 @@ test(
       return { evidence, refusal: index.refusal, problems: index.problems };
     };
     const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': FAILED };
+    // A red run stays red, whatever else could not be read.
+    const red = { ...write, 'target/a.xml': FAILED };
+    const { evidence } = await answer({ write: red, lock: 'target/locked' });
+    assert.partialDeepStrictEqual(evidence, { failed: 1 });
     const NAMED = '"target/locked" cannot be read, so';
     assert.deepEqual(await answer({ write, lock: 'target/locked' }), {
       evidence: 'tool_failed',
@@ -209,11 +219,13 @@ test(
       mkdirSync(join(repository, 'target/locked'), { recursive: true });
       chmodSync(join(repository, 'target/locked'), 0);
     };
-    assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED } }, lock), {
+    const witness = join(makeHost(t).root, 'runs');
+    assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED }, witness }, lock), {
       evidence: 'tool_failed',
       refusal: `The command did not start: ${NAMED} an old report may lie there.`,
       problems: [],
     });
+    assert.equal(existsSync(witness), false);
   },
 );
 

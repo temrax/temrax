@@ -2,7 +2,7 @@
 // presets and the options write, what is refused before a file is written, and that a project with
 // only Node or only Python keeps its configuration byte for byte.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -608,6 +608,10 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
     world.shown.join('\n'),
     /does not test Python .* delete temrax\.config\.json and run/u,
   );
+  const name = ['--test-command', 'git version', '--test-reports', 'out/*.xml'];
+  assert.equal((await world.init(...name)).answer.refusal, 'init_conflict');
+  rmSync(join(world.folder, 'temrax.config.json'));
+  assert.equal((await world.init(...name)).answer.stack, 'command');
   // A refused second technology is never swallowed by a root Node or Python adapter.
   for (const [label, rootFiles] of [
     ['Node plus refused second technology', NODE],
@@ -747,6 +751,8 @@ test('the CMake project of a library of headers is found in its test folder', as
     return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
   };
   assert.deepEqual(await commandsOf(library), [['ctest', 'test']]);
+  const plural = { 'include/shop.hpp': '', 'tests/CMakeLists.txt': TESTS };
+  assert.deepEqual(await commandsOf(plural), [['ctest', 'tests']]);
   const both = [
     ['ctest', 'test'],
     ['javascript', undefined],

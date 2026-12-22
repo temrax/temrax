@@ -76,6 +76,13 @@ test('a project with its own test command goes into the merge queue of main, and
     [[], ['keeps']],
   );
   assert.deepEqual([red.service.enqueues(), red.service.advances()], [[], []]);
+  // What the command printed stays on this computer, and the answer says where.
+  const { output } = stopped.commands[1];
+  assert.equal(readFileSync(output, 'utf8'), 'PRINTED-MARK');
+  const sent = JSON.stringify(red.service.calls);
+  assert.ok(!sent.includes('PRINTED-MARK') && !sent.includes('output-'), sent);
+  assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
+  assert.equal(stopped.hint, cures.redTestOfCommand);
 });
 
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
@@ -95,7 +102,10 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
         { ...hostFor(rows), execution: () => assert.fail('unexpected execution') },
         target,
       ),
-      { code: 'pull_refused' },
+      {
+        code: 'pull_refused',
+        message: rows[0]?.head === world.base ? /another commit/u : /make exactly one .* ready/u,
+      },
     );
   }
   // Only a pull request that fits in everything else is said to show another commit.
@@ -132,10 +142,21 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
   const base = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  await assert.rejects(deliverProject(hostFor([{ ...row, base }]), target), {
-    code: 'base_changed',
-    message: /has no temrax\.config\.json\. Run temrax init, /u,
-  });
+  const stop = (at: string, message: RegExp) =>
+    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+      code: 'base_changed',
+      message,
+    });
+  await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
+  // One that cannot be used is corrected there. One that is not here yet is fetched.
+  git(world.work, ['switch', '--quiet', 'bare']);
+  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
+  git(world.work, ['add', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
+  const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  await stop(unusable, /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u);
+  await stop('a'.repeat(40), /^Fetch the current base/u);
 });
 
 for (const mode of ['red', 'observing', 'moved'] as const) {

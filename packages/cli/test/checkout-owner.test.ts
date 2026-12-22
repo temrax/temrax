@@ -100,19 +100,17 @@ test('of several starts at the same moment exactly one owns the checkout', async
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   let refused = 0;
-  const starts = Array.from({ length: 4 }, () =>
+  const starts = Array.from({ length: 8 }, () =>
     own(path, () => held).then(
       () => 'owned',
       (error: { code?: string }) => {
-        if (++refused === 3) release();
+        if (++refused === 7) release();
         return error.code;
       },
     ),
   );
   assert.deepEqual((await Promise.all(starts)).sort(), [
-    'checkout_busy',
-    'checkout_busy',
-    'checkout_busy',
+    ...Array.from({ length: 7 }, () => 'checkout_busy'),
     'owned',
   ]);
 });

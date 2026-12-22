@@ -5,12 +5,20 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { git } from './support/gate-world.ts';
@@ -70,13 +78,15 @@ function project(t: TestContext) {
   const argv = (folder: string, operation = 'run', ...more: readonly string[]) => [
     ...['verify', operation, '--repository', folder, '--base', base, '--git', gitPath(), ...more],
   ];
-  const verify = async (folder: string, ...rest: readonly string[]) => {
+  const verify = (folder: string, ...rest: readonly string[]) => verifyOn({}, folder, ...rest);
+  const verifyOn = async (seams: Partial<Host>, folder: string, ...rest: readonly string[]) => {
     const lines: string[] = [];
-    const exit = await run(argv(folder, ...rest), { ...host, write: (line) => lines.push(line) });
+    const write = (line: string) => void lines.push(line);
+    const exit = await run(argv(folder, ...rest), { ...host, write, ...seams });
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
   return {
-    ...{ root, home, worktree, witness, until, argv, verify },
+    ...{ root, home, worktree, witness, until, argv, verify, verifyOn },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -108,14 +118,18 @@ test('a second verification of one checkout stops at once and leaves the first o
   const { folder } = p.worktree('only');
   const first = p.verify(folder);
   await p.until(() => p.begun('only'), 'the first test begins');
-  // Whatever it would do, and from a folder below as well.
+  const link = join(p.root, 'link');
+  symlinkSync(folder, link, 'junction');
+  // Whatever it would do, and by whatever name. Nothing of it starts.
+  const execution = () => assert.fail('started a job beside the first one');
   for (const [operation, at, more] of [
+    ['run', link, []],
     ['run', folder, []],
     ['run', join(folder, 'test'), []],
     ['plan', folder, []],
     ['recheck', folder, ['--green', 'a'.repeat(64)]],
   ] as const) {
-    const { exit, answer } = await p.verify(at, operation, ...more);
+    const { exit, answer } = await p.verifyOn({ execution }, at, operation, ...more);
     assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'checkout_busy'], operation);
     assert.equal(
       answer.message,

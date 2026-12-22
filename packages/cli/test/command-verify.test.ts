@@ -14,7 +14,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, isAbsolute, join, relative } from 'node:path';
+import { basename, delimiter, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TestCommandConfig } from '@temrax/schema/config';
@@ -34,6 +34,7 @@ import {
   FAILED,
   makeRepository,
   PASSED,
+  runOnce,
   suite,
   type Files,
   type ToolPlan,
@@ -100,6 +101,7 @@ test('a run without a change against the base says so and starts nothing', async
     [line.outcome, line.reason, line.detail],
     ['blocked', 'no_change', { hint: cures.noChange }],
   );
+  assert.equal(line.green ?? null, null);
   assert.equal(existsSync(witness), false);
   git(world.repository, ['checkout', '--quiet', world.head]);
   const changed = await world.verify();
@@ -115,15 +117,20 @@ const holding = (folder: string, text: string) =>
     .filter((file) => readFileSync(file).includes(text));
 
 test('only a command that did not pass leaves its output, in one private file', async (t) => {
-  const PRINTED = 'Sum.java:3: error: incompatible types';
+  const PRINTED = 'Sum.java:3: error: incompatible types\n';
+  const COMPLAINT = 'The build has failed.\n';
   const run = async (tool: ToolPlan) => {
-    const world = commandWorld(t, plan({ print: PRINTED, ...tool }), own);
+    const world = commandWorld(t, plan({ print: PRINTED, complain: COMPLAINT, ...tool }), own);
     const { line } = await world.verify();
     const { output } = line.commands[0];
     const state = join(world.home, '.temrax', 'state');
     // Nothing else of the private state holds it, neither a record nor a journal.
-    assert.deepEqual(holding(state, PRINTED), output === undefined ? [] : [output]);
+    for (const text of [PRINTED, COMPLAINT]) {
+      assert.deepEqual(holding(state, text), output === undefined ? [] : [output]);
+      assert.ok(!JSON.stringify(line).includes(text.trim()));
+    }
     assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
+    assert.deepEqual(holding(world.repository, COMPLAINT), [join(world.repository, 'plan.json')]);
     return { line, output, state };
   };
   const [build, silent, green] = await Promise.all([
@@ -137,7 +144,8 @@ test('only a command that did not pass leaves its output, in one private file', 
   ] as const) {
     assert.equal(line.reason, reason, JSON.stringify(line));
     assert.equal(line.hint, hint);
-    assert.equal(readFileSync(output, 'utf8'), PRINTED);
+    assert.equal(basename(output), 'output-tests.log');
+    assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
     // Windows has no such mode. There the private folder above it keeps others out.
     if (process.platform !== 'win32') assert.equal(statSync(output).mode & 0o777, 0o600);
     assert.ok(isAbsolute(output) && !relative(state, output).startsWith('..'));
@@ -157,10 +165,11 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   put(outputPath('streams'), 'an error');
   put(copyPath('streams', 0), 'a report\n');
   put(outputPath('quiet'), '');
+  put(outputPath('exact'), 'x'.repeat(1024 * 1024));
   const limit = 1024 * 1024;
   put(copyPath('both', 0), 'r'.repeat(limit + 5));
   put(outputPath('both'), `${'e'.repeat(limit)}the end`);
-  const commands = ['long', 'streams', 'both', 'quiet'].map((name) => ({
+  const commands = ['long', 'streams', 'both', 'exact', 'quiet'].map((name) => ({
     name,
     format: 'junit-xml',
   }));
@@ -170,7 +179,7 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
     () => undefined,
     () => null,
   );
-  const { commands: [long, streams, both, ...rest] = [] } = watch.answer({
+  const { commands: [long, streams, both, exact, ...rest] = [] } = watch.answer({
     folder: join(root, 'kept'),
     passed: new Set(),
   });
@@ -178,6 +187,8 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   assert.match(kept, /^\[16 earlier bytes are left out\]\n\.+the end$/u);
   assert.deepEqual([streams!.exit, streams!.problems], [null, ['The command did not finish.']]);
   assert.equal(readFileSync(streams!.output!, 'utf8'), 'a report\nan error');
+  // What just fits is kept as it is.
+  assert.equal(readFileSync(exact!.output!, 'utf8'), 'x'.repeat(limit));
   // One limit and one notice at the top, also for two streams.
   assert.equal(
     readFileSync(both!.output!, 'utf8'),
@@ -219,6 +230,27 @@ test('a red command beside a green one is red, wherever the change lies', async 
     assert.deepEqual(answers.get(name), ['keeps']);
   }
   assert.equal(green!.line.outcome, 'passed', JSON.stringify(green!.line));
+});
+
+test('an output that cannot be kept changes nothing else of the answer', async (t) => {
+  const tests = command();
+  const { reports, repository } = await runOnce(
+    t,
+    tests,
+    plan({ print: 'an error', exit: 1, write: { 'target/a.xml': FAILED } }),
+  );
+  using watch = watchCommands(
+    reports,
+    [{ name: tests.name, format: tests.format }],
+    () => undefined,
+    () => null,
+  );
+  const answer = (folder: string) => watch.answer({ folder, passed: new Set() }).commands![0]!;
+  const { output, ...kept } = answer(join(reports, 'kept'));
+  assert.equal(readFileSync(output!, 'utf8'), 'an error');
+  assert.deepEqual([kept.exit, kept.failed], [1, ['keeps']]);
+  // A file stands where the folder has to be.
+  assert.deepEqual(answer(join(repository, 'plan.json')), kept);
 });
 
 test('a module without a report is named with the way to take it out, unless the build failed', async (t) => {

@@ -18,7 +18,7 @@ export interface RedStep {
 const nameOf = (runner: string | null, { suites, classname, name }: JUnitCase) =>
   runner === 'node' ? [...suites, name].join(' > ') : classname ? `${classname} ${name}` : name;
 
-function failedCases(runner: string | null, report: Uint8Array): readonly string[] {
+export function failedCases(runner: string | null, report: Uint8Array): readonly string[] {
   try {
     return readJUnit(report)
       .cases.filter(({ outcome }) => outcome === 'failed' || outcome === 'errored')

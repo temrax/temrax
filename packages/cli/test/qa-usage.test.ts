@@ -392,6 +392,16 @@ test(
   },
 );
 
+test('a QA role without a model says where to give it one', compiledToyOptions(), async (t) => {
+  const w = await setup(t, false, 2, ['src/'], undefined, undefined, false, false, undefined, true);
+  const { exit, line } = await w.invoke('qa');
+  assert.equal(exit, 2);
+  const { cause, message } = line.results[0];
+  assert.equal(cause, 'role_unassigned');
+  assert.match(message, /^Assign "qa" a model of the provider "anthropic" under "router"/u);
+  assert.deepEqual(w.stub.calls(), []);
+});
+
 test(
   'a QA run that breaks off keeps no result that would say it cost nothing',
   compiledToyOptions(),
@@ -412,6 +422,7 @@ test(
       ['qa_failed', 'Unexpected failure (TypeError). Run temrax doctor to check the installation.'],
     );
     const [record] = await w.records();
+    assert.ok(!JSON.stringify([line, record]).includes('nobody checked'));
     const kept = join(w.world.home, '.temrax', 'state', 'router', 'results', record!.job.id);
     assert.equal(existsSync(kept), false);
   },

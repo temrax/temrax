@@ -22,6 +22,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { integrityOf, lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import type { Host } from '../src/host.ts';
 import {
+  type OwnedPlaces,
   countInventory,
   PlanStopped,
   stepFacts,
@@ -125,6 +126,11 @@ function planned(
   } as unknown as PlannedChange;
   return { change, asked };
 }
+
+/** Only the places of an owned checkout have job directories. The type check holds this. */
+export const refusedPlaces = (state: string): OwnedPlaces =>
+  // @ts-expect-error Nobody owns a checkout here, so no adapter and no listing may start.
+  verifyPlaces(state);
 
 const ownPlaces = (state: string) => ({ ...verifyPlaces(state), jobs: join(state, 'own') });
 
