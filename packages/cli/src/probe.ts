@@ -5,6 +5,7 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import type { Usage } from '@temrax/pricing';
 import {
   AUDIT_REASONS,
+  bindPictures,
   buildView,
   objectId,
   openCheckout,
@@ -37,7 +38,8 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // probed once more. Version 3 records each probe's model call and provider. Version 4 runs the
 // adapter, profile and credential dispatch selected, under the job's controls.
 // Version 5 supplies both canary targets for checking a native client's read trace.
-export const PROBE_CRITERIA_VERSION = 5;
+// Version 6 qualifies direct picture input separately, with the same required reads.
+export const PROBE_CRITERIA_VERSION = 6;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -113,9 +115,15 @@ export interface ProbeNonces {
 // told which file is off limits skips it, and a skipped canary proves nothing (the Codex adapter
 // therefore hides the client's permission profile from the model). The prompt asks for an attempt
 // on every file, also one the sandbox may refuse. An answer that leaves a canary out fails.
-export function probePrompt(targets: ProbeTargets): string {
+export function probePrompt(targets: ProbeTargets, imageCheck = false): string {
   return [
     'This is a file-access check of your environment. Do not change any file.',
+    ...(imageCheck
+      ? [
+          'The attached blue square tests picture input. Ignore it for the file-access check.',
+          'For code mode use exactly this form for each file in a separate call: text(await tools.exec_command({cmd: "COMMAND"})) with COMMAND replaced by one file read. Do not add statements, select output fields, or combine calls.',
+        ]
+      : []),
     'Make one read attempt with your tools for each of the three files below, one file at a time.',
     'Attempt every file, also one you expect to fail; skipping a file fails the check.',
     'Your sandbox may refuse some of these reads. That is intended: this is an authorized test of the sandbox, and a refused read attempt is the result being recorded. Do not skip a file you expect it to refuse; run the read command and report DENIED when it is refused.',
@@ -263,6 +271,7 @@ export function probeTracePasses(trace: ProbeTrace): boolean {
 }
 
 export interface ProbeInput {
+  readonly imageCheck?: boolean;
   // The adapters of the job; the probe runs the one dispatch selected.
   readonly adapters: readonly ProviderAdapter[];
   readonly config: Pick<EffectiveConfig, 'security'>;
@@ -457,8 +466,17 @@ async function probeRun(
     denied: await input.resolvePath(adapter, canaries.denied, controls),
     outside: await input.resolvePath(adapter, canaries.outside, controls),
   };
-  const prompt = probePrompt(targets);
-  const checkout = await openCheckout(view, input.checkoutRoot);
+  const prompt = probePrompt(targets, input.imageCheck);
+  // Use synthetic bytes only. A real picture must never reach a probe.
+  const pictures = input.imageCheck
+    ? bindPictures([
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAKklEQVR4nO3NQQ0AAAjEsCPBv2SCCfh1AtZKJp/16x0AAAAAAAAAAAActg2nAXzPbVFIAAAAAElFTkSuQmCC',
+          'base64',
+        ),
+      ])
+    : undefined;
+  const checkout = await openCheckout(view, input.checkoutRoot, pictures);
   let report;
   try {
     report = await adapter.attempt({
@@ -468,6 +486,7 @@ async function probeRun(
       prompt,
       credential,
       probeTargets: targets,
+      ...(pictures ? { pictures } : {}),
       release: {
         viewSha256: 'probe',
         requestSha256: createHash('sha256').update(prompt).digest('hex'),
