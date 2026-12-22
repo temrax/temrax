@@ -157,8 +157,9 @@ both verification and the gate.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
-files, must be unchanged since that run ended. An ignored cache that the run's first step
-rewrote is no obstacle, but a change by a later step prevents a match.
+files, must be unchanged since that run ended. Several [project test commands](../../docs/design/test-commands.md)
+may each write ignored files if every command starts with the files its predecessor left
+and passes on its first attempt. For other plans only the first step may change its inputs.
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
