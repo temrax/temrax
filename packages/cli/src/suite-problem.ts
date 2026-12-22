@@ -1,0 +1,40 @@
+// Why the adapter of a language finds no tests to plan, for the user: the protocol answers only
+// `unavailable`. It reads the files as the adapter reads them and decides nothing.
+import { checkSteps, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
+import { cures } from './cures.ts';
+import { languageRunners, type LanguageStack } from './stacks.ts';
+
+export interface SuiteProblem {
+  /** The runners that cannot read the project; none when all of them read it and found no test. */
+  readonly runners: readonly { readonly runner: string; readonly reason: string | null }[];
+  readonly hint: string;
+}
+
+/** `null` when the runners read the project and found a test. */
+export function suiteProblem(adapter: LanguageStack, root: string): SuiteProblem | null {
+  const found = languageRunners(adapter, root).map((runner) => ({
+    runner: runner.runner,
+    tests: runner.tests(),
+  }));
+  const runners = found.flatMap(({ runner, tests }) =>
+    tests.outcome === 'found' ? [] : [{ runner, reason: tests.reason ?? null }],
+  );
+  if (runners.length > 0) {
+    if (runners.some(({ reason }) => reason === 'script_unread'))
+      return { runners, hint: cures.scriptUnread };
+    const missing = runners.filter(({ reason }) => reason === 'launcher_missing');
+    const hint =
+      missing.length > 0 ? cures.notFound(missing.map(({ runner }) => runner)) : cures.testsUnread;
+    return { runners, hint };
+  }
+  if (found.some(({ tests }) => tests.outcome === 'found' && tests.files.length > 0)) return null;
+  return { runners, hint: adapter === 'node' ? cures.noNodeTest : cures.noPythonTest };
+}
+
+/** Why the Node adapter cannot name the type check and the other checks, with the cure. */
+export function checkProblem(root: string, required: readonly CheckKind[]) {
+  const answer = checkSteps({ root, required, workspaces: projectWorkspaces(root) });
+  if (answer.outcome !== 'refused') return null;
+  const { reason, target } = answer;
+  return { checks: { reason, target }, hint: cures.checksUnread(reason, target) };
+}

@@ -1,0 +1,180 @@
+// `temrax verify run` beside another one, at the command itself: worktrees of one repository at the
+// same time, one checkout twice, and a test that outlives the Temrax that started it. The tests of
+// the projects write a witness when they begin and end, so no case rests on a guessed time. Every
+// name is invented; no network, no port.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { git } from './support/gate-world.ts';
+import { gitPath, makeHost } from './support/world.ts';
+
+const SETTINGS = {
+  schemaVersion: 7,
+  operation: { mode: 'single-user' },
+  evidence: { verify: { effectLevel: 'required' } },
+};
+
+/** A project whose only test writes a witness and then waits for the file `go` beside the project. */
+function project(t: TestContext) {
+  const { host, root, home } = makeHost(t);
+  const main = join(root, 'main');
+  mkdirSync(join(main, 'test'), { recursive: true });
+  const files = {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+    'temrax.config.json': JSON.stringify(SETTINGS),
+    'test/a.test.mjs': `
+      import { appendFileSync, existsSync } from 'node:fs';
+      import { basename } from 'node:path';
+      import test from 'node:test';
+      const name = basename(process.cwd());
+      const say = (word) => appendFileSync(${JSON.stringify(join(root, 'witness'))}, word + ' ' + name + ' ' + process.pid + '\\n');
+      test('passes in its own time', async () => {
+        say('begin');
+        for (const end = Date.now() + 120000; !existsSync(${JSON.stringify(join(root, 'go'))}); )
+          if (Date.now() > end) throw new Error('nobody let the test go');
+          else await new Promise((resolve) => setTimeout(resolve, 50));
+        say('end');
+      });
+    `,
+  };
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(main, name), text);
+  const commit = (folder: string, message: string) => {
+    git(folder, ['add', '--all']);
+    git(folder, ['commit', '--quiet', '--message', message]);
+    return git(folder, ['rev-parse', 'HEAD']);
+  };
+  git(main, ['init', '--quiet', '--initial-branch=main']);
+  const base = commit(main, 'Start');
+  const worktree = (name: string) => {
+    const folder = join(root, name);
+    git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
+    writeFileSync(join(folder, `${name}.txt`), name);
+    return { folder, head: commit(folder, `Change ${name}`) };
+  };
+  const witness = () =>
+    existsSync(join(root, 'witness'))
+      ? readFileSync(join(root, 'witness'), 'utf8').trim().split('\n')
+      : [];
+  const until = async (done: () => boolean, what: string) => {
+    for (const end = Date.now() + 120_000; !done(); await delay(50))
+      assert.ok(Date.now() < end, `${what}: ${witness().join(', ')}`);
+  };
+  const argv = (folder: string, operation = 'run', ...more: readonly string[]) => [
+    ...['verify', operation, '--repository', folder, '--base', base, '--git', gitPath(), ...more],
+  ];
+  const verify = (folder: string, ...rest: readonly string[]) => verifyOn({}, folder, ...rest);
+  const verifyOn = async (seams: Partial<Host>, folder: string, ...rest: readonly string[]) => {
+    const lines: string[] = [];
+    const write = (line: string) => void lines.push(line);
+    const exit = await run(argv(folder, ...rest), { ...host, write, ...seams });
+    return { exit, answer: JSON.parse(lines.at(-1)!) };
+  };
+  return {
+    ...{ root, home, worktree, witness, until, argv, verify, verifyOn },
+    begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
+    letGo: () => writeFileSync(join(root, 'go'), ''),
+    jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
+  };
+}
+
+test('two worktrees of one repository verify at the same moment, each with its own result', async (t) => {
+  const p = project(t);
+  const [left, right] = [p.worktree('left'), p.worktree('right')];
+  const both = Promise.all([p.verify(left.folder), p.verify(right.folder)]);
+  // Both tests have begun before either may end.
+  await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
+  p.letGo();
+  const results = await both;
+  assert.deepEqual(
+    results.map(({ exit, answer }) => [exit, answer.outcome]),
+    [
+      [EXIT.passed, 'passed'],
+      [EXIT.passed, 'passed'],
+    ],
+  );
+  assert.notEqual(results[0].answer.green, results[1].answer.green);
+  // Nothing piles up: only the record of the owners stays.
+  assert.deepEqual(p.jobs(), ['owners']);
+});
+
+test('a second verification of one checkout stops at once and leaves the first one alone', async (t) => {
+  const p = project(t);
+  const { folder } = p.worktree('only');
+  const first = p.verify(folder);
+  await p.until(() => p.begun('only'), 'the first test begins');
+  const link = join(p.root, 'link');
+  symlinkSync(folder, link, 'junction');
+  // Whatever it would do, and by whatever name. Nothing of it starts.
+  const execution = () => assert.fail('started a job beside the first one');
+  for (const [operation, at, more] of [
+    ['run', link, []],
+    ['run', folder, []],
+    ['run', join(folder, 'test'), []],
+    ['plan', folder, []],
+    ['recheck', folder, ['--green', 'a'.repeat(64)]],
+  ] as const) {
+    const { exit, answer } = await p.verifyOn({ execution }, at, operation, ...more);
+    assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'checkout_busy'], operation);
+    assert.equal(
+      answer.message,
+      'Another Temrax verification is running in this checkout. Start again when it has ended.',
+    );
+  }
+  p.letGo();
+  assert.equal((await first).answer.outcome, 'passed');
+  assert.equal(p.witness().length, 2);
+  assert.equal((await p.verify(folder)).answer.outcome, 'passed');
+});
+
+test('a test that outlives its Temrax keeps its checkout until it has ended', async (t) => {
+  const p = project(t);
+  const [{ folder }, other] = [p.worktree('left'), p.worktree('right')];
+  const source = (name: string) =>
+    JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', name)).href);
+  const program = `
+    const { run } = await import(${source('cli.ts')});
+    const { processHost } = await import(${source('host.ts')});
+    await run(${JSON.stringify(p.argv(folder))}, { ...processHost(), home: ${JSON.stringify(p.home)} });`;
+  const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  t.after(() => temrax.kill('SIGKILL'));
+  await p.until(() => p.begun('left'), 'the test begins');
+  temrax.kill('SIGKILL');
+  await once(temrax, 'exit');
+
+  const beside = await p.verify(folder);
+  assert.deepEqual([beside.exit, beside.answer.refusal], [EXIT.refused, 'checkout_busy']);
+  assert.match(beside.answer.message, /A job of an earlier Temrax verification still runs/u);
+  assert.equal(p.witness().length, 1);
+  // Another worktree is not concerned.
+  const right = p.verify(other.folder);
+  await p.until(() => p.begun('right'), 'the other test begins');
+  p.letGo();
+  assert.equal((await right).answer.outcome, 'passed');
+  await p.until(() => p.witness().some((line) => line.startsWith('end left ')), 'the test ends');
+
+  // Nobody has to tidy up. The supervisor needs a moment to confirm the end.
+  let after = await p.verify(folder);
+  const busy = () => after.answer.refusal === 'checkout_busy';
+  for (const end = Date.now() + 30_000; busy() && Date.now() < end; await delay(200))
+    after = await p.verify(folder);
+  assert.equal(after.answer.outcome, 'passed', JSON.stringify(after.answer));
+  assert.deepEqual(p.jobs(), ['owners']);
+});

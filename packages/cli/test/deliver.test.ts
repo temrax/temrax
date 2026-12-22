@@ -3,6 +3,7 @@ import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -16,6 +17,7 @@ test('one clean checkout supplies the exact update, without any pasted input', a
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.command, 'deliver');
   assert.equal(line.outcome, 'merged');
+  for (const name of ['stage', 'hint', 'failures']) assert.ok(!Object.hasOwn(line, name), name);
   assert.match(line.green, /^[0-9a-f]{64}$/u);
   // The expected pair comes from the two independently committed fixture trees.
   assert.deepEqual(
@@ -74,6 +76,13 @@ test('a project with its own test command goes into the merge queue of main, and
     [[], ['keeps']],
   );
   assert.deepEqual([red.service.enqueues(), red.service.advances()], [[], []]);
+  // What the command printed stays on this computer, and the answer says where.
+  const { output } = stopped.commands[1];
+  assert.equal(readFileSync(output, 'utf8'), 'PRINTED-MARK');
+  const sent = JSON.stringify(red.service.calls);
+  assert.ok(!sent.includes('PRINTED-MARK') && !sent.includes('output-'), sent);
+  assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
+  assert.equal(stopped.hint, cures.redTestOfCommand);
 });
 
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
@@ -93,9 +102,22 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
         { ...hostFor(rows), execution: () => assert.fail('unexpected execution') },
         target,
       ),
-      { code: 'pull_refused' },
+      {
+        code: 'pull_refused',
+        message: rows[0]?.head === world.base ? /another commit/u : /make exactly one .* ready/u,
+      },
     );
   }
+  // Only a pull request that fits in everything else is said to show another commit.
+  const other = { ...row, head: world.base };
+  for (const [changed, text] of [
+    [other, /shows another commit .* wait a few seconds/u],
+    [{ ...other, draft: true }, /make exactly one .* ready/u],
+  ] as const)
+    await assert.rejects(deliverProject(hostFor([changed]), target), {
+      code: 'pull_refused',
+      message: text,
+    });
   assert.deepEqual(service.advances(), []);
   git(world.work, ['config', '--add', 'remote.origin.url', 'git@github.com:example-org/one.git']);
   await assert.rejects(project(world.host, world.work, gitPath()), { code: 'checkout_refused' });
@@ -111,6 +133,30 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
+});
+
+test('a base without a setup is sent to init and not to another fetch', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
+  git(world.work, ['rm', '--quiet', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
+  const base = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  const stop = (at: string, message: RegExp) =>
+    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+      code: 'base_changed',
+      message,
+    });
+  await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
+  // One that cannot be used is corrected there. One that is not here yet is fetched.
+  git(world.work, ['switch', '--quiet', 'bare']);
+  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
+  git(world.work, ['add', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
+  const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  await stop(unusable, /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u);
+  await stop('a'.repeat(40), /^Fetch the current base/u);
 });
 
 for (const mode of ['red', 'observing', 'moved'] as const) {
@@ -291,6 +337,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const racing = hostFor([row]);
   await assert.rejects(deliverProject(racing, await project(racing, work, gitPath())), {
     code: 'dirty_tree',
+    message: `The checkout changed after verification. ${cures.untracked(['after-lookup'])}`,
   });
   assert.equal(service.advances().length, advances);
   rmSync(late);
@@ -348,6 +395,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
   assert.equal(world.last().reason, 'dirty_tree');
+  assert.equal(world.last().hint, cures.untracked(['foreign-file']));
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);

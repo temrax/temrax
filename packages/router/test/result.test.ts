@@ -17,6 +17,7 @@ import {
   ROUTER_LIMIT_DEFAULTS,
   runJob,
   SCHEMA_OUTCOME,
+  STATE_FORMAT,
   writeResultFile,
 } from '../src/index.ts';
 import type { Outcome } from '../src/index.ts';
@@ -201,6 +202,57 @@ test('a finding needs its severity first and a location; prose about severities 
     ),
     { blocker: 1, major: 1, minor: 1 },
   );
+});
+
+test('the report state stands first or with its label directly below an opening heading', () => {
+  const answers: [string, string, string | null][] = [
+    [
+      'the heading first',
+      '# Test plan\n\n**State: finished.** No goal is missing.\n\n## Rows',
+      'finished',
+    ],
+    ['no blank line below it', '## Plan\r\nState: owner_needed\r\n', 'owner_needed'],
+    ['the state first', 'State: finished\n\n# Test plan', 'finished'],
+    ['a reason after a dash', '## Report\n\nStatus: blocked - unreadable', 'blocked'],
+    ['its word in a sentence', '# Plan\n\n**State: finished.**\n\nNothing is blocked.', 'finished'],
+    ['in bold', '**State:** blocked. A protective goal is missing for A3.', 'blocked'],
+    ['a sentence after it', '**State: finished**, with seven open questions.', 'finished'],
+    ['the same state again', '# Plan\n\nState: finished\n\nRows\n\nState: finished', 'finished'],
+    ['no label below the heading', '# Plan\n\nfinished', null],
+    ['prose before it', 'Here is the plan.\n\nState: finished', null],
+    ['the choices without a label', 'finished, owner_needed or blocked', null],
+    ['another state further down', '# P\n\n**State: finished.**\n\n**State: blocked.**', null],
+    ['text between them', '# Plan\n\nBase 4f9b4851.\n\nState: finished', null],
+    ['in a table', '# Plan\n\n| State | finished |\n| --- | --- |', null],
+    ['in a list', '# Plan\n\n- State: finished', null],
+    ['in a code block', '# Plan\n\n```text\nState: finished\n```', null],
+    ['in the running text', '# Plan\n\nThe answer has State: finished as asked.', null],
+    ['two states', 'State: finished\n\n# Plan\n\nState: blocked', null],
+    ['two states below a heading', '# Plan\n\nState: finished\nState: owner_needed', null],
+    ['the instruction quoted', '# Plan\n\nState: finished, owner_needed or blocked', null],
+    ['the instruction quoted first', 'State: "finished", "owner_needed" or "blocked"', null],
+    ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
+    ['the instruction itself', STATE_FORMAT, null],
+    ['a code block by indentation', '# Plan\n\n    State: finished', null],
+    ['a code block by a tab', '# Plan\n\n\tState: finished', null],
+    ['the choices with semicolons', 'State: finished; owner_needed; blocked', null],
+    ['the choices with dashes', 'State: finished - owner_needed - blocked', null],
+    ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
+    ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
+    ['two states on one line', 'State: finished. State: blocked', null],
+    ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
+    // Words of a plan that are no second state.
+    [
+      'a goal that is blocked',
+      'State: finished\n\nStatus: blocked jobs keep their cost.',
+      'finished',
+    ],
+    ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
+    ['no answer', '', null],
+  ];
+  for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);
+  // The example of the instruction is an answer that can be read.
+  assert.equal(parseReportState(STATE_FORMAT.split('An example:\n\n')[1]!), 'finished');
 });
 
 test('the report state is the first line alone, with an optional label', () => {
@@ -592,8 +644,8 @@ test('each exceeded limit is a structured cause in the result', async () => {
     extra: Parameters<typeof context>[1] = {},
   ) => {
     const { registry, calls } = scripted(script);
-    const { result } = await runJob(job(fields), context(registry, extra));
-    return { result, calls };
+    const { result, message } = await runJob(job(fields), context(registry, extra));
+    return { result, calls, message };
   };
   const small = (changes: Partial<typeof LIMITS.limits>) => ({
     ...LIMITS,
@@ -634,6 +686,7 @@ test('each exceeded limit is a structured cause in the result', async () => {
   const zero = { ...LIMITS, budgetUsd: { job: 0 } };
   outcome = await run({ operation: 'review', limits: zero }, {});
   assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['budget_exceeded', 0]);
+  assert.match(outcome.message!, /"maxBudgetUsd" under "router" .* for example 10 /u);
   outcome = await run(
     { operation: 'review', limits: zero, configuredRoute: 'subscription-only' },
     { openaiSubscription: [answer('VERDICT: APPROVE')] },
@@ -650,6 +703,7 @@ test('each exceeded limit is a structured cause in the result', async () => {
     },
   );
   assert.equal(blocked(outcome.result), 'budget_exceeded');
+  assert.equal(outcome.message, null);
   // API, then the subscription; the fallback profile's API attempt is never started.
   assert.deepEqual(outcome.calls, [
     'openai/api:example-gpt-large',

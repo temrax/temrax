@@ -13,6 +13,8 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute } from 'node:path';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -21,6 +23,7 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
+import { setupHint } from './setup-hint.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -34,7 +37,7 @@ import {
   reportsInCheckout,
   type CommandSetup,
 } from './commands/setup.ts';
-import { COMMAND_STACK } from './commands/settings.ts';
+import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestProfiles } from './presets/rust.ts';
@@ -316,6 +319,9 @@ export async function init(argv: readonly string[], host: Host) {
   }
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  // Commands that are there already stay out of the answer, but their programs count.
+  const planned = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const hint = setupHint(host, root, stack, planned);
   host.write(
     JSON.stringify({
       command: 'init',
@@ -325,6 +331,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
+      ...(hint === null ? {} : { hint }),
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
@@ -336,11 +343,12 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
           ]
         : []),
     ...notRun.map(notRunText),

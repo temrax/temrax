@@ -22,7 +22,7 @@ import type { ReportPlace } from '@temrax/schema/config';
 import { treePaths } from '@temrax/verify';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
-import { findFiles, trackedAmong } from './report-files.ts';
+import { searchFiles, trackedAmong } from './report-files.ts';
 
 export interface RunnableCommand {
   readonly name: string;
@@ -64,6 +64,7 @@ function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
+  log: number,
   output: number | null,
 ): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
   const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
@@ -72,8 +73,8 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      // The output of a large build would exceed what the supervisor keeps; nothing reads it.
-      stdio: ['ignore', output ?? 'ignore', 'ignore'],
+      // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
+      stdio: ['ignore', output ?? log, log],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
@@ -136,25 +137,33 @@ export async function runCommand(
     await treePaths({ repository: root, git: command.git }, 'HEAD'),
   );
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
-  const old = new Set(inCheckout.flatMap((place) => findFiles(folder, place.files)));
+  const old = new Set<string>();
+  for (const place of inCheckout) {
+    const { files, unreadable } = await searchFiles(folder, place.files);
+    if (unreadable.length > 0)
+      return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
+    for (const path of files) old.add(path);
+  }
   const [kept] = trackedAmong([...old], tracked);
   if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
   for (const path of old)
     try {
-      rmSync(join(folder, path));
+      rmSync(join(folder, path), { force: true });
     } catch {
       return refuse(`the old report "${path}" cannot be deleted.`);
     }
 
+  const log = openSync(join(own, 'output'), 'ax');
   const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    ran = await start(command, folder, fresh, output);
+    ran = await start(command, folder, fresh, log, output);
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
+    closeSync(log);
     if (output !== null) closeSync(output);
   }
 
@@ -168,12 +177,16 @@ export async function runCommand(
     });
   // A file two entries match is copied, read and counted once.
   const found = new Map<string, string>();
+  const unread = new Set<string>();
   if (output !== null) found.set(STDOUT_REPORT, join(copies, '0'));
   for (const { files } of places) {
     const [base, prefix] = files.startsWith(RUN_FOLDER) ? [fresh, RUN_FOLDER] : [folder, ''];
-    for (const path of findFiles(base, files.slice(prefix.length)))
-      found.set(prefix + path, join(base, path));
+    const search = await searchFiles(base, files.slice(prefix.length));
+    for (const path of search.files) found.set(prefix + path, join(base, path));
+    for (const path of search.unreadable) unread.add(prefix + path);
   }
+  for (const path of unread)
+    problems.push(`"${path}" cannot be read, so a report that lies there is missing.`);
   for (const [path, file] of found)
     try {
       if (lstatSync(file).size > MAXIMUM_REPORT) throw new Error('larger than 64 MiB');
