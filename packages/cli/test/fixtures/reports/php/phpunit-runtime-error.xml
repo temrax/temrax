@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="/workspace/project/phpunit.xml.dist" tests="5" assertions="4" errors="1" failures="0" skipped="0" time="0.002518">
+    <testsuite name="Tax" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000802">
+      <testsuite name="Example\Tests\Tax\CalculatorTest" file="/workspace/project/tests/Tax/CalculatorTest.php" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000802">
+        <testsuite name="Example\Tests\Tax\CalculatorTest::testAddTax" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.000802">
+          <testcase name="testAddTax with data set &quot;zero&quot;" file="/workspace/project/tests/Tax/CalculatorTest.php" line="20" class="Example\Tests\Tax\CalculatorTest" classname="Example.Tests.Tax.CalculatorTest" assertions="1" time="0.000742"/>
+          <testcase name="testAddTax with data set &quot;hundred&quot;" file="/workspace/project/tests/Tax/CalculatorTest.php" line="20" class="Example\Tests\Tax\CalculatorTest" classname="Example.Tests.Tax.CalculatorTest" assertions="1" time="0.000060"/>
+        </testsuite>
+      </testsuite>
+    </testsuite>
+    <testsuite name="Billing" tests="3" assertions="2" errors="1" failures="0" skipped="0" time="0.001716">
+      <testsuite name="Example\Tests\Billing\InvoiceTest" file="/workspace/project/tests/Billing/InvoiceTest.php" tests="3" assertions="2" errors="1" failures="0" skipped="0" time="0.001716">
+        <testcase name="testEmpty" file="/workspace/project/tests/Billing/InvoiceTest.php" line="11" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="1" time="0.000066"/>
+        <testcase name="testSingle" file="/workspace/project/tests/Billing/InvoiceTest.php" line="16" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="0" time="0.001606">
+          <error type="RuntimeException">Example\Tests\Billing\InvoiceTest::testSingle
+RuntimeException: boom
+
+/workspace/project/tests/Billing/InvoiceTest.php:18</error>
+        </testcase>
+        <testcase name="testMultiple" file="/workspace/project/tests/Billing/InvoiceTest.php" line="21" class="Example\Tests\Billing\InvoiceTest" classname="Example.Tests.Billing.InvoiceTest" assertions="1" time="0.000044"/>
+      </testsuite>
+    </testsuite>
+  </testsuite>
+</testsuites>
