@@ -1,0 +1,143 @@
+/* TEMRAX HTML 1.0 · load after brand.css. Put .tx on the themed root. */
+.tx {
+  color-scheme: light dark;
+  --tx-soft: light-dark(#F5F6F8, #161B21);
+  --tx-hover: light-dark(#EDF0F3, #20262E);
+  --tx-selected: light-dark(#FFF1E9, #302018);
+  --tx-line: light-dark(#737B85, #78828E);
+  --tx-ok: light-dark(#116341, #77DAB0);
+  --tx-warn: light-dark(#815000, #FFD17A);
+  --tx-error: light-dark(#A91E33, #FF9A9F);
+  --tx-gap: clamp(1rem, 4vw, 3rem);
+  --tx-radius: 6px;
+  background: var(--temrax-bg);
+  color: var(--temrax-fg);
+  font: 400 1rem/1.5 var(--temrax-font-sans);
+  overflow-wrap: anywhere;
+}
+.tx[data-theme="dark"] { color-scheme: dark }
+.tx[data-theme="light"] { color-scheme: light }
+html.tx body { margin: 0 }
+.tx, .tx *, .tx *::before, .tx *::after { box-sizing: border-box }
+.tx :where(h1,h2,h3,p,pre) { margin: 0 }
+.tx :where(h1,h2,h3) { text-wrap: balance; letter-spacing: -.025em }
+.tx h1 { font: 700 clamp(1.875rem, 4vw, 2.5rem)/1.15 var(--temrax-font-sans) }
+.tx h2 { font: 600 1.375rem/1.3 var(--temrax-font-sans) }
+.tx h3 { font: 600 1rem/1.4 var(--temrax-font-sans) }
+.tx :where(code,kbd,samp,pre,.tx-mono,.tx-num) {
+  font: 400 .875rem/1.5 var(--temrax-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.tx :where(pre) {
+  max-width: 100%; padding: 1rem; border-radius: var(--tx-radius);
+  background: var(--tx-soft); overflow: auto; white-space: pre;
+}
+.tx .tx-case { text-transform: none; letter-spacing: normal }
+.tx .tx-muted { color: var(--temrax-muted) }
+.tx .tx-kicker {
+  display: flex; align-items: center; gap: .625rem;
+  text-transform: uppercase; letter-spacing: .1em;
+  font: 600 .75rem/1.5 var(--temrax-font-sans); color: var(--temrax-muted);
+}
+.tx .tx-kicker::before { content: ""; width: 1.5rem; height: 3px; background: var(--temrax-orange) }
+.tx a { color: var(--temrax-accent-text); text-underline-offset: .2em }
+.tx a:hover { text-decoration-thickness: 2px }
+.tx :focus-visible { outline: 2px solid var(--temrax-accent-text); outline-offset: 3px }
+.tx [hidden] { display: none !important }
+.tx .tx-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.tx .tx-wrap { width: min(100% - 2 * var(--tx-gap), 72rem); margin-inline: auto }
+.tx .tx-bar { border-bottom: 1px solid var(--temrax-border) }
+.tx .tx-bar > .tx-row { min-height: 4.75rem; padding-block: .5rem }
+.tx .tx-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap }
+.tx .tx-between { justify-content: space-between }
+.tx .tx-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-block: 2.5rem }
+.tx .tx-intro { display: grid; gap: .625rem; max-width: 68ch }
+.tx .tx-logo { display: block; flex: none; width: 192px; height: auto }
+.tx .tx-dark-art { display: none }
+@media (prefers-color-scheme: dark) {
+  .tx .tx-dark-art { display: block }
+  .tx .tx-light-art { display: none }
+}
+.tx[data-theme="dark"] .tx-dark-art, .tx[data-theme="light"] .tx-light-art { display: block }
+.tx[data-theme="dark"] .tx-light-art, .tx[data-theme="light"] .tx-dark-art { display: none }
+
+.tx :is(.tx-btn,.tx-input) {
+  display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem;
+  max-width: 100%; min-width: 0; padding: .5rem .875rem; border-radius: var(--tx-radius);
+  font: 500 .875rem/1.4 var(--temrax-font-sans); border: 1px solid var(--tx-line);
+  background: var(--temrax-bg); color: var(--temrax-fg);
+}
+.tx .tx-btn { font-weight: 600; cursor: pointer; justify-content: center; text-decoration: none }
+.tx .tx-btn:hover:not(:disabled) { background: var(--tx-hover) }
+.tx .tx-btn.tx-primary { background: var(--temrax-orange); color: var(--temrax-carbon); border-color: transparent }
+.tx .tx-btn.tx-primary:hover:not(:disabled) { background: #FF7226; border-color: var(--temrax-carbon) }
+.tx .tx-btn:active:not(:disabled) { box-shadow: inset 0 0 0 1px currentColor }
+.tx .tx-btn:disabled, .tx .tx-input:disabled {
+  background: var(--tx-soft); color: var(--temrax-muted); border: 1px dashed var(--tx-line); cursor: not-allowed;
+}
+.tx .tx-input::placeholder { color: var(--temrax-muted); opacity: 1 }
+.tx .tx-input[aria-invalid="true"] { border-color: var(--tx-error) }
+.tx .tx-field { display: grid; gap: .375rem; font-size: .875rem; font-weight: 500 }
+.tx .tx-panel { border: 1px solid var(--temrax-border); border-radius: 8px; min-width: 0 }
+.tx .tx-pad { padding: 1rem 1.25rem }
+.tx .tx-state { display: inline-flex; align-items: center; gap: .4rem; font-weight: 500; white-space: nowrap }
+.tx .tx-state > span { font: 600 1rem/1 var(--temrax-font-sans); width: 1.125rem; text-align: center }
+.tx .tx-ok { color: var(--tx-ok) }
+.tx .tx-warn { color: var(--tx-warn) }
+.tx .tx-error { color: var(--tx-error) }
+.tx .tx-note { padding: 1rem; background: var(--tx-soft); border-inline-start: 3px solid currentColor }
+.tx .tx-note p { color: var(--temrax-fg) }
+
+.tx .tx-scroll { overflow: auto; max-height: 65vh; scroll-padding-top: 3.5rem; border-radius: inherit }
+.tx .tx-table { width: 100%; border-spacing: 0; font-size: .875rem; line-height: 1.45; text-align: left }
+.tx .tx-table :is(th,td) { padding: .75rem 1rem; vertical-align: middle; border-bottom: 1px solid var(--temrax-border) }
+.tx .tx-table thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--tx-soft); color: var(--temrax-muted);
+  text-align: left; font: 600 .75rem/1.4 var(--temrax-font-sans);
+  letter-spacing: .065em; text-transform: uppercase; white-space: nowrap;
+}
+.tx .tx-table tbody th { min-width: 8rem; text-align: left; font-weight: 600 }
+.tx .tx-table tr > .tx-num { text-align: right; white-space: nowrap }
+.tx .tx-table .tx-long { min-width: 14rem; overflow-wrap: anywhere }
+.tx .tx-table tbody tr:last-child > * { border-bottom: 0 }
+.tx .tx-table tbody tr:is(:hover,:focus-within) { background: var(--tx-hover) }
+.tx .tx-table tbody tr[data-selected="true"] { background: var(--tx-selected) }
+.tx .tx-table tr[data-selected="true"] > :first-child { box-shadow: inset 3px 0 var(--temrax-orange) }
+.tx .tx-table.tx-dense :is(td,th) { padding-block: .5rem }
+.tx .tx-sort {
+  display: inline-flex; gap: .5rem; align-items: center; cursor: pointer; min-height: 2rem;
+  color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit;
+  border: 0; background: transparent; margin-block: -.375rem; padding: 0;
+}
+.tx .tx-sort:hover { text-decoration: underline; text-underline-offset: .3em }
+.tx [aria-sort] .tx-sort { color: var(--temrax-accent-text) }
+@media (max-width: 40rem) {
+  .tx .tx-stack { padding-block: 1.5rem; gap: 1rem }
+  .tx .tx-pad { padding: .875rem }
+  .tx .tx-table :is(th,td) { padding-inline: .75rem }
+  .tx .tx-input { font-size: 1rem }
+}
+@media (pointer: coarse) {
+  .tx :is(.tx-input,.tx-btn) { min-height: 44px }
+  .tx .tx-sort { min-height: 44px; margin-block: 0 }
+}
+@media (forced-colors: active) {
+  .tx :focus-visible { outline-color: Highlight }
+  .tx .tx-btn { border: 1px solid ButtonText }
+  .tx .tx-table tr[data-selected="true"] > :first-child { border-inline-start: 3px solid Highlight }
+}
+@media print {
+  .tx, .tx[data-theme] {
+    color-scheme: light; --temrax-bg: #FFFFFF; --temrax-fg: #0D1014;
+    --temrax-muted: #565C65; --temrax-accent-text: #B53F00; --temrax-border: #E4E7EB;
+  }
+  .tx .tx-light-art { display: block !important }
+  .tx .tx-dark-art, .tx .tx-screen { display: none !important }
+  .tx .tx-wrap { width: 100% }
+  .tx .tx-scroll { max-height: none; overflow: visible }
+  .tx .tx-table thead th { position: static; white-space: normal }
+  .tx .tx-table .tx-long, .tx .tx-table tbody th { min-width: 0 }
+  .tx .tx-table tr { break-inside: avoid }
+  .tx .tx-table :is(td,th) { padding: .4rem; font-size: .75rem }
+  .tx .tx-sort { color: var(--temrax-fg); display: inline; white-space: normal }
+}
