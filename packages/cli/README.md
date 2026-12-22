@@ -116,7 +116,12 @@ PATH. Setup writes all thirteen files even when only desktop apps are installed.
 In Claude Code and Antigravity type `/temrax-spec`. In the Codex command line and IDE type
 `$temrax-spec`, in the Codex app use `@`. The commands are meant to run only when you call
 them. In Claude Code and Codex a setting in the installed files keeps them from starting by
-themselves. Antigravity has no such setting and reads it in the description of the command. A small, clear order needs no plan.
+themselves. Antigravity has no such setting and reads it in the description of the command. A small,
+clear order needs no plan.
+
+The Antigravity CLI does not let Git write inside its sandbox (seen with version 1.6.1 on
+Windows). Without a terminal it cannot ask for permission either. For such a run create the
+worktree and branch yourself and commit the files afterwards.
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
