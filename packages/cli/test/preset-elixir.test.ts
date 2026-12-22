@@ -15,16 +15,21 @@ const project = (files: Readonly<Record<string, string>>) => ({
   read: (path: string) => files[path] ?? null,
 });
 
-test('standard and umbrella Elixir projects with tests refuse honestly with a ready line to copy', () => {
+test('standard and umbrella Elixir projects with tests name tested packages under notRun', () => {
   const standard = commands(
     project({
       'mix.exs': 'defmodule App.MixProject do end',
       'test/app_test.exs': 'defmodule AppTest do use ExUnit.Case end',
     }),
   );
-  assert.equal(typeof standard, 'string');
+  assert.equal(typeof standard, 'object');
+  if (typeof standard === 'string') return;
+  assert.deepEqual(standard.commands, []);
+  assert.equal(standard.notRun?.length, 1);
+  assert.equal(standard.notRun![0]!.folder, '.');
+  assert.equal(standard.notRun![0]!.file, 'mix.exs');
   assert.match(
-    standard as string,
+    standard.notRun![0]!.reason,
     /ExUnit.*junit_formatter.*temrax init --test-command 'mix test' --test-reports '_build\/test\/\*\*\/test-junit-report\.xml' --test-environment MIX_HOME --test-environment HEX_HOME/u,
   );
 
@@ -33,13 +38,20 @@ test('standard and umbrella Elixir projects with tests refuse honestly with a re
       'mix.exs': 'defmodule Umbrella.MixProject do end',
       'apps/billing/mix.exs': 'defmodule Billing.MixProject do end',
       'apps/billing/test/billing_test.exs': 'defmodule BillingTest do use ExUnit.Case end',
+      'apps/shared/mix.exs': 'defmodule Shared.MixProject do end',
+      'apps/shared/lib/shared.ex': 'defmodule Shared do end',
     }),
   );
-  assert.equal(typeof umbrella, 'string');
-  assert.match(umbrella as string, /junit_formatter/u);
+  assert.equal(typeof umbrella, 'object');
+  if (typeof umbrella === 'string') return;
+  assert.deepEqual(
+    umbrella.notRun?.map((item) => item.folder),
+    ['apps/billing'],
+  );
+  assert.match(umbrella.notRun![0]!.reason, /junit_formatter.*--test-folder apps\/billing/u);
 });
 
-test('Elixir project without *_test.exs returns no commands so mixed repositories stay unblocked', () => {
+test('Elixir project without *_test.exs returns no commands and no notRun', () => {
   assert.deepEqual(
     commands(
       project({
@@ -52,7 +64,23 @@ test('Elixir project without *_test.exs returns no commands so mixed repositorie
   );
 });
 
-test('mixed repository: green Node root plus Elixir project with tests refuses instead of silent skip', async (t) => {
+test('standalone Elixir repository stops in init with notRun reason', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'repo');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, {
+    'mix.exs': 'defmodule App.MixProject do end',
+    'test/app_test.exs': 'defmodule AppTest do use ExUnit.Case end',
+  });
+  const exit = await run(['init', '--repository', folder], host);
+  assert.equal(exit, EXIT.refused);
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unknown');
+  assert.match(answer.message, /mix\.exs.*junit_formatter/u);
+});
+
+test('mixed repository: Node root beside an Elixir subfolder configures Node and names Elixir in notRun', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'repo');
   mkdirSync(folder);
@@ -63,12 +91,19 @@ test('mixed repository: green Node root plus Elixir project with tests refuses i
       scripts: { test: 'node --test "test/**/*.test.js"' },
     }),
     'test/index.test.js': 'import test from "node:test"; test("ok", () => {});',
-    'backend/mix.exs': 'defmodule Backend.MixProject do end',
-    'backend/test/backend_test.exs': 'defmodule BackendTest do use ExUnit.Case end',
+    'realtime/mix.exs': 'defmodule Realtime.MixProject do end',
+    'realtime/test/realtime_test.exs': 'defmodule RealtimeTest do use ExUnit.Case end',
   });
   const exit = await run(['init', '--repository', folder], host);
-  assert.equal(exit, EXIT.refused);
-  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
-  assert.equal(answer.refusal, 'stack_unsupported');
-  assert.match(answer.message, /Elixir.*backend.*junit_formatter/u);
+  assert.equal(exit, EXIT.passed);
+  const answer = JSON.parse(lines.at(-1)!) as {
+    stack?: string;
+    notRun?: { technology: string; folder: string; file: string; reason: string }[];
+  };
+  assert.equal(answer.stack, 'node');
+  assert.deepEqual(
+    answer.notRun?.map(({ technology, folder: dir, file }) => ({ technology, folder: dir, file })),
+    [{ technology: 'Elixir', folder: 'realtime', file: 'realtime/mix.exs' }],
+  );
+  assert.match(answer.notRun![0]!.reason, /junit_formatter/u);
 });
