@@ -126,9 +126,13 @@ export function attributeUsage(journalLines: readonly string[]): AttributionResu
   const attributed: Attribution[] = [];
   const unattributed: string[] = [];
   const ambiguous: string[] = [];
+  // A fuller reading of a usage can stand behind the first one, with the same session and time.
+  const seen = new Set<string>();
   for (const event of events) {
     if (event.kind !== 'usage' || event.context.session === undefined || namesUnit(event.context))
       continue;
+    if (seen.has(event.eventId)) continue;
+    seen.add(event.eventId);
     const at = event.occurredAt === null ? null : instant(event.occurredAt);
     const holding =
       at === null

@@ -732,6 +732,15 @@ function decodeRollout(
     // of an unknown type or a type that is no string, an event whose payload or type cannot be
     // read, an inter-agent line in another shape) may have been a count.
     else if (document?.type === interAgent && isCountFreeInterAgent(document)) continue;
+    // A helper's file repeats the head of the thread that started it, right after its own.
+    else if (
+      document?.type === 'session_meta' &&
+      reading.helper &&
+      line === lines[1] &&
+      payload !== null &&
+      isInside(payload, sessionMetaKeys, sessionMetaCountFree)
+    )
+      continue;
     else if (typeof document?.type !== 'string' || !countFree.has(document.type))
       breakChain(reading, `usage\n${line.index}`);
   }

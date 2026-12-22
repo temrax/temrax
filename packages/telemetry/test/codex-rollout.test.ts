@@ -706,3 +706,23 @@ test('a gap of several lines names no version; a failed rollout keeps its gap id
   anonymous[0].payload.cwd = '/work/example-other';
   assert.notEqual(eventsOf(read(textOf(anonymous)))[0]!.eventId, first[0]!.eventId);
 });
+
+test("a helper's file repeats its caller's head and still counts its first answer", () => {
+  const [meta, ...rest] = rows();
+  const spawn = { parent_thread_id: 'example-caller', depth: 1 };
+  const own = {
+    ...meta,
+    payload: { ...meta.payload, source: { subagent: { thread_spawn: spawn } } },
+  };
+  const head = { ...meta, payload: { ...meta.payload, id: 'example-caller' } };
+  const expected = usageTimes(read(textOf([own, ...rest])));
+  assert.equal(expected.length, 2);
+  assert.deepEqual(usageTimes(read(textOf([own, head, ...rest]))), expected);
+  // Anywhere else, in another shape or in a file that is no helper's, it may stand for a lost count.
+  for (const lines of [
+    [own, ...rest.slice(0, 1), head, ...rest.slice(1)],
+    [own, { ...head, payload: { ...head.payload, example_count: 7 } }, ...rest],
+    [meta, head, ...rest],
+  ])
+    assert.equal(usageTimes(read(textOf(lines))).length, 1);
+});
