@@ -18,6 +18,7 @@ function decide(repo: Toy, folder: string, pullRequest: number, time: string): S
   const head = rev(folder, 'HEAD');
   const tree = git(repo.repository, null, 'merge-tree', '--write-tree', base, head).trim();
   return {
+    digest: sha256(`toy-decision-${pullRequest}`),
     pullRequest,
     head,
     merge: { base, tree, verify: sha256(`toy-green-${pullRequest}`), reviewed: false },
