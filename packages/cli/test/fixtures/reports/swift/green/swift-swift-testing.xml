@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<testsuites>
+  <testsuite name="TestResults" errors="0" tests="2" failures="0" skipped="1" time="0.000615966">
+    <testcase classname="TaxTests.VatTests" name="germanRate()" time="0.000143028"/>
+    <testcase classname="TaxTests.VatTests" name="swissRate()" time="7.6472e-05"/>
+    <testcase classname="TaxTests.VatTests" name="unknownCountry()">
+      <skipped>Pending unknown country policy</skipped>
+    </testcase>
+  </testsuite>
+  <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="0.000213987">
+
+  </testsuite>
+</testsuites>
