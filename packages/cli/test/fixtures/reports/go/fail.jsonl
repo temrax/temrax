@@ -1,0 +1,22 @@
+{"Time":"2026-12-22T12:35:01.941524256Z","Action":"start","Package":"example.com/shop"}
+{"Time":"2026-12-22T12:35:01.943731162Z","Action":"run","Package":"example.com/shop","Test":"TestSum"}
+{"Time":"2026-12-22T12:35:01.944223459Z","Action":"output","Package":"example.com/shop","Test":"TestSum","Output":"=== RUN   TestSum\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.944569701Z","Action":"run","Package":"example.com/shop","Test":"TestSum/adds"}
+{"Time":"2026-12-22T12:35:01.944924818Z","Action":"output","Package":"example.com/shop","Test":"TestSum/adds","Output":"=== RUN   TestSum/adds\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.947238215Z","Action":"output","Package":"example.com/shop","Test":"TestSum/adds","Output":"=== PAUSE TestSum/adds\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.947653774Z","Action":"pause","Package":"example.com/shop","Test":"TestSum/adds"}
+{"Time":"2026-12-22T12:35:01.948105959Z","Action":"run","Package":"example.com/shop","Test":"TestSum/pending"}
+{"Time":"2026-12-22T12:35:01.948498061Z","Action":"output","Package":"example.com/shop","Test":"TestSum/pending","Output":"=== RUN   TestSum/pending\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.948891894Z","Action":"output","Package":"example.com/shop","Test":"TestSum/pending","Output":"    sum_test.go:10: later\n"}
+{"Time":"2026-12-22T12:35:01.949216933Z","Action":"output","Package":"example.com/shop","Test":"TestSum/pending","Output":"--- SKIP: TestSum/pending (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.949560184Z","Action":"skip","Package":"example.com/shop","Test":"TestSum/pending","Elapsed":0}
+{"Time":"2026-12-22T12:35:01.94985481Z","Action":"cont","Package":"example.com/shop","Test":"TestSum/adds"}
+{"Time":"2026-12-22T12:35:01.950197224Z","Action":"output","Package":"example.com/shop","Test":"TestSum/adds","Output":"=== CONT  TestSum/adds\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.95053881Z","Action":"output","Package":"example.com/shop","Test":"TestSum/adds","Output":"    sum_test.go:8: addition\n","OutputType":"error"}
+{"Time":"2026-12-22T12:35:01.950841631Z","Action":"output","Package":"example.com/shop","Test":"TestSum/adds","Output":"--- FAIL: TestSum/adds (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.951122603Z","Action":"fail","Package":"example.com/shop","Test":"TestSum/adds","Elapsed":0}
+{"Time":"2026-12-22T12:35:01.951401259Z","Action":"output","Package":"example.com/shop","Test":"TestSum","Output":"--- FAIL: TestSum (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.951755079Z","Action":"fail","Package":"example.com/shop","Test":"TestSum","Elapsed":0}
+{"Time":"2026-12-22T12:35:01.952116148Z","Action":"output","Package":"example.com/shop","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.952584946Z","Action":"output","Package":"example.com/shop","Output":"FAIL\texample.com/shop\t0.010s\n","OutputType":"frame"}
+{"Time":"2026-12-22T12:35:01.95296794Z","Action":"fail","Package":"example.com/shop","Elapsed":0.011}
