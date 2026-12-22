@@ -146,7 +146,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   };
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
-  const withCommands = ({ commands, environment }: CommandSetup) => {
+  const withCommands = ({ commands, environment, withoutTests = [] }: CommandSetup) => {
     checkCommitted(commands, committed);
     const stack = {
       adapter: COMMAND_STACK,
@@ -155,7 +155,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: [] };
+    return { stack: COMMAND_STACK, settings, commands, notCovered: withoutTests };
   };
 
   const named = namedCommands(options, files);
@@ -238,11 +238,13 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
-    ...(notCovered.length > 0
-      ? [
-          `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
-        ]
-      : []),
+    ...(stack === COMMAND_STACK
+      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      : notCovered.length > 0
+        ? [
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+          ]
+        : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
