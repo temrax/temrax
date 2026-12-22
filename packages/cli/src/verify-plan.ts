@@ -14,13 +14,7 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import {
-  bindLaunchers,
-  checkSteps,
-  projectWorkspaces,
-  type CheckKind,
-  type LauncherOutcome,
-} from '@temrax/stack-node';
+import { bindLaunchers, type CheckKind, type LauncherOutcome } from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
@@ -46,7 +40,7 @@ import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
-import { suiteProblem } from './suite-problem.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 
 /** Where verify keeps its state below the CLI's state folder. */
 export interface VerifyPlaces {
@@ -434,19 +428,9 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
  * `unavailable`): its `checkSteps` reason and target, read from the files as the adapter reads them.
  * Nothing for another adapter or when the fixed steps plan (the refusal lies elsewhere).
  */
-function checkCause(
-  root: string,
-  configuration: BaseConfiguration,
-): { readonly checks?: { readonly reason: string; readonly target: string | null } } {
-  if (configuration.settings.stack.adapter !== 'node') return {};
-  const answer = checkSteps({
-    root,
-    required: [...(configuration.settings.stack.checks ?? [])],
-    workspaces: projectWorkspaces(root),
-  });
-  return answer.outcome === 'refused'
-    ? { checks: { reason: answer.reason, target: answer.target } }
-    : {};
+function checkCause(root: string, configuration: BaseConfiguration) {
+  const { adapter, checks } = configuration.settings.stack;
+  return (adapter === 'node' && checkProblem(root, checks ?? [])) || {};
 }
 
 /** Why the adapter of a language found no tests, with the cure; nothing when it found some. */

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -388,6 +389,31 @@ test(
     const known = (await observe()).change.costByPart.qa!;
     assert.deepEqual([known.state, known.gaps], ['known', {}]);
     assert.equal(known.maxUsd, open.maxUsd);
+  },
+);
+
+test(
+  'a QA run that breaks off keeps no result that would say it cost nothing',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const occupied = () => {
+      throw new TypeError('a text that nobody checked');
+    };
+    const { exit, line } = await w.invokeOn(
+      { nativeSlot: { occupied, now: Date.now, sleep: async () => {} } },
+      'qa',
+    );
+    assert.equal(exit, 2);
+    const { cause, message } = line.results[0];
+    // A text that nobody checked for keys and folders is not shown.
+    assert.deepEqual(
+      [cause, message],
+      ['qa_failed', 'Unexpected failure (TypeError). Run temrax doctor to check the installation.'],
+    );
+    const [record] = await w.records();
+    const kept = join(w.world.home, '.temrax', 'state', 'router', 'results', record!.job.id);
+    assert.equal(existsSync(kept), false);
   },
 );
 

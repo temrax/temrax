@@ -150,8 +150,7 @@ Temrax therefore keeps the output of a command that ended red or blocked, or tha
   `<home>/.temrax/state/verify/results/<run>/`. That is the private state of the user, never the
   checkout.
 - It holds at most the last mebibyte of the output. When earlier bytes are missing, the first line
-  says how many. When standard output is the report itself, the file holds the last mebibyte of each
-  stream, standard output first.
+  says how many. When standard output is the report itself, it comes first and the rest after it.
 - A second attempt replaces the output of the first. A command that printed nothing has no file.
 - A green command leaves no file. While any command runs, its whole output lies in the private
   report folder of the run, which Temrax deletes at the end.

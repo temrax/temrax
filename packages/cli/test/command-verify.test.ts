@@ -55,7 +55,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     { name: 'tests', exit: 0, failed: [], flaky: [], problems: [], stillRunning: [] },
   ]);
 
-  const { redTestOfCommand, redCommand, noReport, untracked } = cures;
+  const { redTestOfCommand, silentCommand, noReport, untracked } = cures;
   const rows: [ToolPlan, string, object, string][] = [
     [
       { write: { 'target/a.xml': FAILED } },
@@ -67,7 +67,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       { write: { 'target/a.xml': PASSED }, exit: 1 },
       'red_evidence',
       { failed: [], exit: 1 },
-      redCommand,
+      silentCommand,
     ],
     [{}, 'no_results', { problems: ['No report at "target/*.xml".'], exit: 0 }, noReport],
     // A file that is neither committed nor ignored: the next run would refuse the checkout for it.

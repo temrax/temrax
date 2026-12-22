@@ -228,6 +228,21 @@ test('the report state stands first or with its label directly below an opening 
     ['the instruction quoted first', 'State: "finished", "owner_needed" or "blocked"', null],
     ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
     ['the instruction itself', STATE_FORMAT, null],
+    ['a code block by indentation', '# Plan\n\n    State: finished', null],
+    ['a code block by a tab', '# Plan\n\n\tState: finished', null],
+    ['the choices with semicolons', 'State: finished; owner_needed; blocked', null],
+    ['the choices with dashes', 'State: finished - owner_needed - blocked', null],
+    ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
+    ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
+    ['two states on one line', 'State: finished. State: blocked', null],
+    ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
+    // Words of a plan that are no second state.
+    [
+      'a goal that is blocked',
+      'State: finished\n\nStatus: blocked jobs keep their cost.',
+      'finished',
+    ],
+    ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
     ['no answer', '', null],
   ];
   for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);

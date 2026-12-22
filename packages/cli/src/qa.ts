@@ -171,6 +171,7 @@ async function runPlanner(
   let read: JobView | undefined;
   let cause = 'qa_failed';
   let message: string | null = null;
+  let started = false;
   try {
     requireReadRole(config, role);
     if (!profile || profile.provider !== 'anthropic')
@@ -194,23 +195,21 @@ async function runPlanner(
       prompt,
       systemLength: qaEngineerRole.length,
     });
-    job = await runBoundJob(
-      host,
-      places,
-      bound.result ? clientSettings(host, parseOptions([], {})) : client(host, repo.repository),
-      config,
-      {
-        head,
-        operation: 'qa',
-        commits,
-        profiles: [profile],
-        prompt,
-        bound,
-        callerProvider: null,
-        configDir: null,
-        personalHost: readPersonalHost(personalHostPlace(host)),
-      },
-    );
+    const settings = bound.result
+      ? clientSettings(host, parseOptions([], {}))
+      : client(host, repo.repository);
+    started = true;
+    job = await runBoundJob(host, places, settings, config, {
+      head,
+      operation: 'qa',
+      commits,
+      profiles: [profile],
+      prompt,
+      bound,
+      callerProvider: null,
+      configDir: null,
+      personalHost: readPersonalHost(personalHostPlace(host)),
+    });
   } catch (error) {
     if (error instanceof CliRefusal || error instanceof RouterRefusal) cause = error.code;
     // Only fixed texts. Any other message could name a key or a folder of this computer.
@@ -220,7 +219,9 @@ async function runPlanner(
         : `Unexpected failure (${error instanceof Error ? error.name : 'unknown'}). Run temrax doctor to check the installation.`;
   }
   const result = job?.result ?? refusedResult(head, null, cause);
-  return { head, job, profile, read, result, message: job?.message ?? message };
+  // A job that broke off may have paid for a call. Then nobody may read that it cost nothing.
+  const free = job === undefined && !started;
+  return { head, job, free, profile, read, result, message: job?.message ?? message };
 }
 
 /** Before its job a client must show that it reads only what was released to it. */
@@ -228,12 +229,13 @@ function probeFailure(
   role: string,
   { model, effort }: { readonly model: string; readonly effort: string },
   claude: string,
+  billing: string,
   record: string | null,
 ) {
   return [
     `Claude Code did not pass the read check for the role "${role}" (${model}:${effort}), so no plan was asked for.`,
     'Run temrax qa once more.',
-    `If it stops again, this shows what fails: temrax doctor --claude "${claude}" --claude-model ${model} --claude-effort ${effort} --probe-profiles.`,
+    `If it stops again, this shows what fails: temrax doctor --claude "${claude}" --claude-model ${model} --claude-effort ${effort} --probe-profiles${billing}.`,
     ...(record === null ? [] : [`The record of this job: ${record}`]),
   ].join(' ');
 }
@@ -245,7 +247,7 @@ async function plan(
   required: readonly RequiredReview[],
 ) {
   const { config, repo, repository, pullRequest, base, order } = input;
-  const { head, job, profile, read, result, message } = await runPlanner(
+  const { head, job, free, profile, read, result, message } = await runPlanner(
     host,
     input,
     role,
@@ -256,15 +258,18 @@ async function plan(
   const text = resultText(result);
   // A job that ran can have cost something, also when it was blocked. One that was refused before
   // its first call has a result without an attempt, which says that it cost nothing.
-  const kept = writeJobRecordOf(
-    await keeperFor(host, repo, repository),
-    head.job,
-    null,
-    text,
-    null,
-    job ?? notStarted,
-    config.router.readConfinement ?? routerReadDefaults.readConfinement,
-  ).warnings;
+  const kept =
+    job || free
+      ? writeJobRecordOf(
+          await keeperFor(host, repo, repository),
+          head.job,
+          null,
+          text,
+          null,
+          job ?? notStarted,
+          config.router.readConfinement ?? routerReadDefaults.readConfinement,
+        ).warnings
+      : [];
   const body = result.status === 'finished' && job?.text ? job.text : 'blocked';
   const view = read && 'view' in read ? read.view : null;
   const account =
@@ -334,6 +339,7 @@ async function plan(
               role,
               profile,
               client(host, repo.repository).claude,
+              job?.probes.at(-1)?.billing === 'api' ? ' --claude-billing api' : '',
               kept.length > 0
                 ? null
                 : join(placesOf(host.home).routerResults, head.job, JOB_RECORD_FILE),

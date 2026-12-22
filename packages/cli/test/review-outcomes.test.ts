@@ -123,8 +123,8 @@ test(
   async (t) => {
     const answer = [
       'VERDICT: REQUEST_CHANGES',
-      'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
       '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+      'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
       'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
     ].join('\n');
     const pull = await setup(t, answer, { effectLevel: 'observing' });
@@ -137,9 +137,10 @@ test(
     assert.deepEqual(line.findings, { blocker: 1, major: 0, minor: 2 });
     assert.deepEqual(
       (line.findingLines as { line: string }[]).map((finding) => finding.line),
+      // In the order of the answer, not of their weight.
       [
-        'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
         '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
+        'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
         'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
       ],
     );

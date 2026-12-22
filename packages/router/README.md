@@ -489,8 +489,9 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
   range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
   location are not counted.
-- **Report state.** The first line of a QA or role answer, alone, with an optional `State:` or
-  `Status:` label. Otherwise `state_missing`.
+- **Report state.** The first line of a QA or role answer, with an optional `State:` or `Status:`
+  label. Below an opening heading the next line that is not blank counts as well, there only with the
+  label. A list of the possible states and two different states are none. Otherwise `state_missing`.
 
 ## The `qa` writing job
 

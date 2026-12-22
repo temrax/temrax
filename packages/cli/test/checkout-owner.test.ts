@@ -18,9 +18,9 @@ import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { slotJobRoot } from '@temrax/slots';
+import { slotJobRoot, type Slots } from '@temrax/slots';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
-import { ownCheckout } from '../src/checkout-owner.ts';
+import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
@@ -51,12 +51,16 @@ const busy = { name: 'CliRefusal', code: 'checkout_busy' };
 test('two checkouts are owned at the same time, each with job directories of its own', async (t) => {
   const { checkout, folders, own } = world(t);
   const [first, second] = [checkout('first'), checkout('second')];
-  await own(first, (left) =>
-    own(second, (right) => {
+  await own(first, async (left) => {
+    mkdirSync(join(left, 'adapter'), { recursive: true });
+    await own(second, (right) => {
       assert.notEqual(left, right);
       assert.equal(dirname(left), dirname(right));
-    }),
-  );
+      mkdirSync(join(right, 'adapter'), { recursive: true });
+    });
+    // The second one tidied up on its way out and left the folder of the first one alone.
+    assert.deepEqual(folders(), [basename(left)]);
+  });
   assert.deepEqual(folders(), []);
 });
 
@@ -72,6 +76,22 @@ test('a second verification of the same checkout is refused, however the checkou
   });
   // A refusal takes nothing from the first one, and its end lets the next one start.
   assert.equal(await own(link, () => 'started'), 'started');
+});
+
+test('a folder below the top of a work tree is the same checkout, another repository in it is not', async (t) => {
+  const { checkout, own, leave } = world(t);
+  const path = checkout('project');
+  const [part, inner] = [join(path, 'packages', 'part'), join(path, 'vendor', 'inner')];
+  for (const folder of [join(path, '.git'), part, join(inner, '.git')])
+    mkdirSync(folder, { recursive: true });
+  const refused = () => assert.fail('started in the same files');
+  await own(path, async () => {
+    await assert.rejects(own(part, refused), busy);
+    assert.equal(await own(inner, () => 'started'), 'started');
+  });
+  await own(part, () => assert.rejects(own(path, refused), busy));
+  await leave(part);
+  await assert.rejects(own(path, refused), { code: 'end_unconfirmed' });
 });
 
 test('of several starts at the same moment exactly one owns the checkout', async (t) => {
@@ -209,19 +229,71 @@ test('a step without a confirmed end blocks its checkout, and its slot decides w
 });
 
 test('a job from before the folders were divided still blocks every checkout', async (t) => {
-  const { checkout, jobRoot, own } = world(t);
+  const { home, checkout, jobRoot, own } = world(t);
+  const paths = [checkout('project'), checkout('other')];
+  const refused = () => assert.fail('started');
+  for (const name of ['adapter', 'listing']) {
+    mkdirSync(join(jobRoot, name, 'generation-1'), { recursive: true });
+    for (const path of paths)
+      await assert.rejects(own(path, refused), {
+        code: 'end_unconfirmed',
+        message: new RegExp(`${name}$`, 'u'),
+      });
+    // An unused one proves nothing against anybody.
+    rmSync(join(jobRoot, name, 'generation-1'), { recursive: true });
+    for (const path of paths) assert.equal(await own(path, () => 'started'), 'started');
+  }
+  if (process.platform === 'win32') return;
+  // One at its work belongs to an older Temrax, and nobody knows in which checkout.
+  const job = { executable: process.execPath, cwd: home, timeoutMs: 60_000 };
+  const ticket = await start(join(jobRoot, 'listing'), {
+    ...job,
+    args: ['-e', 'setTimeout(() => {}, 30000)'],
+  });
+  for (const path of paths)
+    await assert.rejects(own(path, refused), { ...busy, message: /^An older version of Temrax/u });
+  for (cancel(ticket); inspect(ticket).state !== 'confirmed-end';) await delay(20);
+  assert.equal(await own(paths[0]!, () => 'started'), 'started');
+});
+
+test('records that change at this moment get time to say what became of their job', async (t) => {
+  const { checkout, own, leave } = world(t);
   const path = checkout('project');
-  mkdirSync(join(jobRoot, 'listing', 'generation-1'), { recursive: true });
-  await assert.rejects(
-    own(path, () => assert.fail('started')),
-    { code: 'end_unconfirmed' },
-  );
-  // An unused one proves nothing against anybody.
-  rmSync(join(jobRoot, 'listing', 'generation-1'), { recursive: true });
+  const jobs = await leave(path);
+  setTimeout(() => rmSync(join(jobs, 'adapter', 'generation-1'), { recursive: true }), 250);
   assert.equal(await own(path, () => 'started'), 'started');
 });
 
-test('an ended owner gives way at once, a living one never by time; its folder goes too', async (t) => {
+test('the note of a step goes when its slot has let it go, whatever that leaves of the records', async (t) => {
+  const { host, home, checkout } = world(t);
+  const path = checkout('project');
+  const acquisition = 'c'.repeat(32);
+  const records = join(slotJobRoot(placesOf(home).state, 'default'), acquisition, 'generation-1');
+  let confirmed = false;
+  const slots = {
+    acquire: async () => ({
+      acquisition,
+      release: async () => {
+        if (!confirmed) throw new Error('run_active');
+      },
+    }),
+  } as unknown as Slots;
+  await ownCheckout(host, path, async (places) => {
+    const noted = notedSlots(slots, places, 'default');
+    const hold = await noted.acquire({ request: 'load' }, { label: 'test' });
+    // Records that prove no end, as a removal leaves them that another program disturbed.
+    mkdirSync(records, { recursive: true });
+    const notes = () => readdirSync(places.jobs);
+    await assert.rejects(hold.release());
+    assert.deepEqual(notes(), [`step-${acquisition}-default`]);
+    confirmed = true;
+    await hold.release();
+    assert.deepEqual(notes(), []);
+  });
+  assert.equal(await ownCheckout(host, path, async () => 'started'), 'started');
+});
+
+test('an ended owner gives way at once, a living one does not; its folder goes too', async (t) => {
   const { home, checkout, folders, own } = world(t);
   const [path, gone] = [checkout('project'), checkout('gone')];
   const program = `
@@ -263,6 +335,30 @@ test('an ended owner gives way at once, a living one never by time; its folder g
   assert.deepEqual(folders(), []);
 });
 
+test('only a proven end takes an owner away, and leaving never changes a result', async (t) => {
+  const { checkout, jobRoot, own } = world(t);
+  const path = checkout('project');
+  const file = join(jobRoot, 'owners', 'state.json');
+  let during = '';
+  const result = await own(path, (jobs) => {
+    during = readFileSync(file, 'utf8');
+    writeFileSync(file, '{}');
+    return basename(jobs);
+  });
+  // The record could not be read on the way out. The process lives, but its verification is over.
+  assert.equal(JSON.parse(during).owners.length, 1);
+  writeFileSync(file, during);
+  assert.equal(await own(path, () => 'started'), 'started');
+  // An owner nobody can judge stays: its number may belong to a process at its work.
+  const [place, folder] = result.split('-');
+  const unknown = { path: place, folder, run: '0'.repeat(16), pid: process.pid, created: 'x' };
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, owners: [unknown] }));
+  await assert.rejects(
+    own(path, () => assert.fail('started')),
+    busy,
+  );
+});
+
 test('a record of the owners that does not read exactly is refused and stays', async (t) => {
   const { checkout, jobRoot, own } = world(t);
   const path = checkout('project');
@@ -273,7 +369,10 @@ test('a record of the owners that does not read exactly is refused and stays', a
     writeFileSync(file, text);
     await assert.rejects(
       own(path, () => assert.fail('started')),
-      { code: 'state_unreadable' },
+      {
+        code: 'state_unreadable',
+        message: /\(state_unreadable\).* move this folder away: .*owners$/u,
+      },
     );
     assert.equal(readFileSync(file, 'utf8'), text);
   }

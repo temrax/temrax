@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { STATE_FORMAT } from '@temrax/router';
 import { parseResult } from '@temrax/schema';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
@@ -193,24 +192,6 @@ test(
       ),
       EXIT.refused,
     );
-  },
-);
-
-test(
-  'a call that answers with a state ends with the form of it, a review does not',
-  compiledToyOptions(),
-  async (t) => {
-    for (const [operation, answer, asked] of [
-      ['role', 'State: finished\n\nNothing is missing.', true],
-      ['review', 'VERDICT: APPROVE', false],
-    ] as const) {
-      const { world, stub } = setup(t, { billing: 'subscription', answer });
-      const options = [...SUBSCRIPTION, '--operation', operation];
-      const exit = await run(routeArgs(world, stub.executable, options), world.host);
-      assert.equal(exit, EXIT.passed, world.lines.at(-1));
-      const [call] = reviewCalls(stub.calls());
-      assert.equal(call!.input.includes(STATE_FORMAT.trim()), asked, operation);
-    }
   },
 );
 

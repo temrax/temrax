@@ -180,7 +180,8 @@ export async function deliverProject(host: Host, target: Project) {
         error.stop,
         `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
       );
-    if (error instanceof PlanStopped && error.stop === 'configuration_refused')
+    // A base that is not here yet has the sentence below. Every other stop names its own cause.
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
       unusable = baseCure(error.stop, error.detail);
     return null;
   });

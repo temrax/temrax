@@ -596,6 +596,7 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
+  const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
   const cure =
     // A command that leaves files behind makes its own plan stale.
@@ -607,10 +608,11 @@ async function causeView(
             .filter(({ outcome }) => outcome !== 'bound')
             .map((entry) => entry.package ?? entry.tool),
           answer.commands,
+          red.failures,
         );
   return {
     ...(cure === null ? {} : { hint: cure }),
-    ...(await redSteps(verification, basePlan.steps, places.evidence)),
+    ...red,
     ...answer,
   };
 }

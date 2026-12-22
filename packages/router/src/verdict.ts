@@ -208,17 +208,24 @@ State: finished
 const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
 const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
 const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
-const LABELLED = new RegExp(`^[ \\t]*[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'u');
-/** The rest of a line that lists the possible states and names none. */
-const LISTED = new RegExp(
-  `^[\\s*_\`"'.]*(?:[,/|]|or(?![a-z]))[\\s*_\`"']*(?:or\\s+)?[*_\`"']*${STATE.source}`,
+/** Below the first line only a statement counts: the state ends its line or a sentence there. */
+const LABELLED = new RegExp(
+  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!?(\u2013\u2014-]|$))(.*)$`,
   'u',
 );
+/** The rest of a line that lists the possible states and names none: two more, or one at its end. */
+const NEXT = `(?:[^\\p{L}\\p{N}]*(?:or[^\\p{L}\\p{N}]+)?${STATE.source})`;
+const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
+/** The rest of a line that states another one. */
+const SECOND = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'u');
 const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
 
 function stateIn(form: RegExp, line: string | undefined): ReportState | null {
   const [, state, rest = ''] = form.exec(line ?? '') ?? [];
-  return state === undefined || LISTED.test(rest) ? null : (state as ReportState);
+  const other = SECOND.exec(rest)?.[1] ?? state;
+  return state === undefined || other !== state || LISTED.test(rest)
+    ? null
+    : (state as ReportState);
 }
 
 // The report state of a QA or role answer is its first line. An answer that opens with a heading
