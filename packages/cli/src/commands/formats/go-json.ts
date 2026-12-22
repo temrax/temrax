@@ -1,6 +1,6 @@
 // go test -json multiplexes packages on stdout. Only a named test that ran
 // proves a pass. A package can pass with no tests, or fail before any ran.
-import { decodeJsonText } from '@temrax/schema/json-text';
+import { hasFixedSecret } from '@temrax/schema/json-text';
 import { UnreadableReport, type ReportCase } from './types.ts';
 
 const MAXIMUM_EVENT_LENGTH = 1024 * 1024;
@@ -17,20 +17,34 @@ function refuse(reason: string): never {
 
 function name(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) refuse('missing name');
+  if (hasFixedSecret([value])) refuse('private name');
   return value;
 }
 
-function event(line: string) {
-  const value = decodeJsonText(
-    line,
-    MAXIMUM_EVENT_LENGTH,
-    () => new UnreadableReport('Go: invalid JSON event'),
-  );
+// Go events are flat. Output is arbitrary log text, never part of a reported name.
+function fields(line: string): Record<string, unknown> {
+  if (line.length > MAXIMUM_EVENT_LENGTH) refuse('event too large');
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    refuse('invalid JSON event');
+  }
   if (!value || typeof value !== 'object' || Array.isArray(value)) refuse('expected an event');
-  const { Action, Package, Test, Output, ImportPath, FailedBuild } = value as Record<
-    string,
-    unknown
-  >;
+  // Count field separators outside JSON strings before trusting the last value
+  // JSON.parse retained for each key. Escaped spellings count as the same key.
+  const separators = line.match(/"(?:[^"\\]|\\.)*"|:/gu)?.filter((token) => token === ':');
+  const keys = Object.keys(value);
+  if (
+    separators?.length !== keys.length ||
+    keys.some((key) => ['__proto__', 'constructor', 'prototype'].includes(key))
+  )
+    refuse('invalid event fields');
+  return value as Record<string, unknown>;
+}
+
+function event(line: string) {
+  const { Action, Package, Test, Output, ImportPath, FailedBuild } = fields(line);
   if ((Action === 'output' || Action === 'build-output') && typeof Output !== 'string')
     refuse('missing output');
   if (Action === 'build-output' || Action === 'build-fail') {
