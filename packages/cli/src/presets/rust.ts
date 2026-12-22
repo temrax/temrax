@@ -50,14 +50,32 @@ function packageCommand(name: string, index: number): PresetCommand {
   };
 }
 
+const outside = /(?:^|\/)(?:target|vendor|node_modules|\.[^/]*)\//u;
+
+// A nested package owns its own sources. Treat unreadable sources as
+// potentially tested rather than silently losing their checks.
+function packagesWithTests(project: PresetProject, tracked: ReadonlySet<string>) {
+  const folders = new Set<string>();
+  for (const path of project.paths) {
+    if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
+      continue;
+    let folder = posix.dirname(path);
+    while (folder !== '.' && !tracked.has(folder + '/Cargo.toml')) folder = posix.dirname(folder);
+    if (folders.has(folder)) continue;
+    const source = project.read(path);
+    if (
+      source === null ||
+      /(?:^|[;{}\]])\s*#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|[a-z_]+_test)\s*[\](]/mu.test(
+        source,
+      )
+    )
+      folders.add(folder);
+  }
+  return folders;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const tracked = new Set(project.paths);
-  const config = tracked.has(profile) ? project.read(profile) : null;
-  const junit = config && table(config, '[profile.ci.junit]');
-  if (!junit || literal(junit, 'path') !== 'junit.xml')
-    return `Install cargo-nextest and commit ${profile} with [profile.ci.junit] and path = "junit.xml". ${usage}`;
-  if (!tracked.has('Cargo.lock'))
-    return `Commit Cargo.lock for cargo nextest run --frozen. ${usage}`;
   const root = project.read('Cargo.toml');
   if (!root) return `Cannot read Cargo.toml. ${usage}`;
   const workspace = table(root, '[workspace]');
@@ -69,12 +87,10 @@ export function commands(project: PresetProject): PresetAnswer {
 
   const commands: PresetCommand[] = [];
   const names = new Set<string>();
+  const withoutTests: string[] = [];
+  const tested = packagesWithTests(project, tracked);
   for (const file of project.paths) {
-    if (
-      posix.basename(file) !== 'Cargo.toml' ||
-      /(?:^|\/)(?:target|vendor|node_modules)\//u.test(file)
-    )
-      continue;
+    if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
     const text = file === 'Cargo.toml' ? root : project.read(file);
     if (!text) return `Cannot read "${file}". ${usage}`;
     const pkg = table(text, '[package]');
@@ -96,7 +112,20 @@ export function commands(project: PresetProject): PresetAnswer {
     )
       return `Cannot select the package in "${file}" from Cargo.toml. ${usage}`;
     names.add(name);
+    const folder = posix.dirname(file);
+    if (!tested.has(folder)) {
+      withoutTests.push(folder);
+      continue;
+    }
     commands.push(packageCommand(name, commands.length + 1));
   }
-  return { commands, environment: commands.length ? environment : [] };
+  if (commands.length) {
+    const config = tracked.has(profile) ? project.read(profile) : null;
+    const junit = config && table(config, '[profile.ci.junit]');
+    if (!junit || literal(junit, 'path') !== 'junit.xml')
+      return `Install cargo-nextest and commit ${profile} with [profile.ci.junit] and path = "junit.xml". ${usage}`;
+    if (!tracked.has('Cargo.lock'))
+      return `Commit Cargo.lock for cargo nextest run --frozen. ${usage}`;
+  }
+  return { commands, environment: commands.length ? environment : [], withoutTests };
 }

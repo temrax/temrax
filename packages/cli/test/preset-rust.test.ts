@@ -14,6 +14,7 @@ const setup = (files: Readonly<Record<string, string>>) =>
   commands({ paths: Object.keys(files).sort(), read: (name) => files[name] ?? null });
 const files = {
   'Cargo.toml': pkg('shop'),
+  'src/lib.rs': '#[test] fn total() {}',
   'Cargo.lock': '',
   '.config/nextest.toml': profile,
 };
@@ -51,10 +52,19 @@ test('a Rust package requires a configured JUnit profile and a lockfile', () => 
     'LIBPATH',
   ]);
   assert.match(
-    String(setup({ 'Cargo.toml': pkg('shop'), '.config/nextest.toml': profile })),
+    String(
+      setup({
+        'Cargo.toml': pkg('shop'),
+        'src/lib.rs': files['src/lib.rs'],
+        '.config/nextest.toml': profile,
+      }),
+    ),
     /Cargo.lock/u,
   );
-  assert.match(String(setup({ 'Cargo.toml': pkg('shop') })), /cargo-nextest/u);
+  assert.match(
+    String(setup({ 'Cargo.toml': pkg('shop'), 'src/lib.rs': files['src/lib.rs'] })),
+    /cargo-nextest/u,
+  );
   for (const text of [
     profile.replace('ci', 'dev'),
     profile.replace('junit.xml', 'other.xml'),
@@ -67,6 +77,8 @@ const workspace = {
   ...files,
   'Cargo.toml': '[workspace]\nmembers = ["orders", "tax"]\ndefault-members = ["orders"]',
   'orders/Cargo.toml': pkg('orders'),
+  'orders/src/lib.rs': 'mod tests { #[tokio::test] async fn adds() {} }',
+  'tax/tests/rate.rs': '#[test]\nfn rate() {}',
   'tax/Cargo.toml': "[package]\nname = 'tax-rate' # crate name",
   'vendor/copied/Cargo.toml': pkg('copy'),
 };
@@ -102,8 +114,27 @@ async function init(t: TestContext, files: Files) {
   const repository = makeRepository(root, files);
   const exit = await run(['init', '--repository', repository], host);
   assert.equal(exit, EXIT.passed, lines.at(-1));
-  return JSON.parse(readFileSync(join(repository, 'temrax.config.json'), 'utf8'));
+  return {
+    ...JSON.parse(readFileSync(join(repository, 'temrax.config.json'), 'utf8')),
+    answer: JSON.parse(lines.at(-1)!),
+  };
 }
+
+test('a crate without a test is named while other packages keep their commands', async (t) => {
+  const config = await init(t, {
+    ...workspace,
+    'orders/src/lib.rs': '/// #[test]\npub struct Unit;',
+    'orders/target/generated.rs': '#[test] fn stale() {}',
+  });
+  assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
+  assert.equal(config.evidence.stack.commands.length, 1);
+  assert.equal(config.evidence.stack.commands[0].args.at(-1), 'tax-rate');
+  assert.deepEqual(setup({ 'Cargo.toml': pkg('model'), 'src/lib.rs': 'pub struct Model;' }), {
+    commands: [],
+    environment: [],
+    withoutTests: ['.'],
+  });
+});
 
 test('init keeps the report path relative to a workspace nested in the checkout', async (t) => {
   const config = await init(

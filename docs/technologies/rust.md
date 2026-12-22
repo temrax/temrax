@@ -1,5 +1,8 @@
 # Test Rust packages with Temrax
 
+The preset runs unit and integration tests. **Doctests are excluded.** Run
+`cargo test --workspace --doc` separately for documentation examples.
+
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
 alongside stable Cargo on PATH. Cargo's [JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages)
 describe the build. Temrax reads individual test outcomes from
@@ -34,15 +37,17 @@ build or a failed test. The build cache can stay in place.
 The preset includes members outside Cargo's `default-members` and ignores the
 profile's default filter. Ignored tests stay ignored. The command uses default
 features. Select additional features explicitly when naming custom commands.
-[Nextest](https://nexte.st/docs/running/) covers unit and integration tests.
-Run `cargo test --workspace --doc` separately for documentation examples.
+See the [nextest test selection options](https://nexte.st/docs/running/).
 
 ## Setup limits
 
 Use ordinary `[package]` tables with literal names, one workspace root, standard
-target and report directories, and packages in the checkout. Review the commands
-after adding or moving members. If a package has no tests or the workspace uses
-different settings, select the packages yourself. Repeat both options for each
+target and report directories, and packages in the checkout. Setup looks for
+test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
+It lists packages without detected tests in `notCovered`. A configured package
+that later loses all its tests blocks verification. Review the commands after
+adding or moving members. For generated tests or other settings, select the
+packages yourself. Repeat both options for each
 package you want to cover.
 
 ```sh
