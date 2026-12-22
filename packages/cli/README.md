@@ -296,7 +296,8 @@ experimental.
 - `--image` adds the checker for `temrax image check` to any setup, or takes it out with `off`. `on`
   means `gpt-6.1-terra:max`. Only models of OpenAI check pictures. **The pictures you check then go to
   OpenAI.** Temrax cannot hide anything in a picture, so look at them first. The release for pictures
-  counts for every attachment to that provider, not for this role alone. `off` takes it back.
+  counts for every attachment to that provider, not for this role alone. `off` takes it back, for every
+  attachment too, and says so before it writes.
 - `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
   of these roles is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.

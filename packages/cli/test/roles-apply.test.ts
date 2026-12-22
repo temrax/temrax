@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
+import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { describeRoles } from '../src/roles/matrix.ts';
 import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
@@ -251,9 +252,20 @@ test('the image checker joins any setup, says where pictures go, and leaves with
   await apply(project, '--setup', 'review', '--writers', 'claude');
   const [beside] = fileOf(project).security.providerData;
   assert.deepEqual(beside, { ...openai, sides: ['base', 'candidate'] });
-  const off = await apply(project, '--setup', 'review', '--image', 'off');
-  assert.match(off, /The image checker turns off\./u);
-  assert.match(off, /OpenAI no longer receives pictures\./u);
+  // The reader learns that every attachment ends while the file is still the old one.
+  const old = textOf(project);
+  const said: [string, string][] = [];
+  const host = { ...project.host, write: (line: string) => said.push([line, textOf(project)]) };
+  const off = ['--repository', project.folder, '--setup', 'review', '--image', 'off'];
+  assert.equal(await run(['roles', 'apply', ...off], host), EXIT.passed);
+  const [[first, then], [second, now]] = said as [[string, string], [string, string]];
+  assert.match(
+    first,
+    /^Check: OpenAI will receive no pictures any more\. The release counts for every attachment to OpenAI, not for this role alone\. All of them end\.$/u,
+  );
+  assert.equal(then, old);
+  assert.match(second, /The image checker turns off\./u);
+  assert.notEqual(now, old);
   assert.deepEqual(fileOf(project), example());
 
   // Alone it takes every trace with it.

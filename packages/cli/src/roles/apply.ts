@@ -241,6 +241,25 @@ function scopeNotices(before: State, after: State, unknown: readonly string[]): 
   ];
 }
 
+const wholeRelease = (provider: string) =>
+  `The release counts for every attachment to ${labelOf(provider)}, not for this role alone.`;
+
+/**
+ * Said before the file is written: a project may have released attachments for a reason of its own,
+ * and they end with the pictures.
+ */
+function endingAttachments(before: State, after: State): string[] {
+  const receives = ({ matrix }: State) =>
+    matrix.shares.filter(({ attachments }) => attachments).map(({ provider }) => provider);
+  const kept = receives(after);
+  return receives(before)
+    .filter((provider) => !kept.includes(provider))
+    .map(
+      (provider) =>
+        `Check: ${labelOf(provider)} will receive no pictures any more. ${wholeRelease(provider)} All of them end.`,
+    );
+}
+
 /**
  * What the change means, in plain words. A protection that ends and a new release are marked.
  * `unknown` are the chosen paths the project does not have.
@@ -267,16 +286,14 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       now.sides.some((side) => !old?.sides.includes(side));
     const what = `${now.operations.join(', ')}, ${now.sides.join(' and ')}`;
     const pictures =
-      now.attachments === (old?.attachments ?? false)
-        ? []
-        : [
-            now.attachments
-              ? {
-                  check: true,
-                  text: `The pictures you check go to ${labelOf(provider)}. Temrax cannot hide anything in a picture. The release counts for every attachment to ${labelOf(provider)}, not for this role alone.`,
-                }
-              : { check: false, text: `${labelOf(provider)} no longer receives pictures.` },
-          ];
+      now.attachments && !old?.attachments
+        ? [
+            {
+              check: true,
+              text: `The pictures you check go to ${labelOf(provider)}. Temrax cannot hide anything in a picture. ${wholeRelease(provider)}`,
+            },
+          ]
+        : [];
     return [
       ...(more
         ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
@@ -383,6 +400,7 @@ export async function applyRoles(argv: readonly string[], host: Host): Promise<E
   const after = { config: nextConfig, matrix: describeRoles(nextConfig, computer) };
   checkSetup(after.matrix, choice.writers);
 
+  for (const line of endingAttachments(before, after)) host.write(line);
   if (changes.length > 0) replaceFile(root, text, edited);
   const { scope } = choice;
   const unknown =
