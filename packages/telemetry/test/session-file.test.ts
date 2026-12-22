@@ -131,7 +131,7 @@ test('a file is read up to the length it had when it was opened', (t) => {
 
 test('a file with bytes that are no text is one gap, and no line of it is judged', () => {
   for (const [source, text] of clients) {
-    const { bytes } = recordOf(`${text}"?"\n`);
+    const { bytes } = recordOf(`${text}{"broken":\n"?"\n`);
     bytes[bytes.lastIndexOf(0x3f)] = 0xff;
     const { lines, outside } = reading(source, inPieces(bytes, 4096));
     assert.deepEqual(
