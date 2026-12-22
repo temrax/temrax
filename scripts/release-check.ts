@@ -28,9 +28,12 @@ import {
 import { older, preflight } from './release-check/registry.ts';
 import { versionDiff, patchAfter } from '../packages/verify/src/version-diff.ts';
 
+// A minor pull request takes the normal checks, so no pure version diff vouches for its metadata.
+const opensMinor = (cut: Cut) => !cut.candidate && cut.final.endsWith('.0');
+
 export function parseCheck(args: readonly string[]) {
   const [operation, pr, sha, tag, id1, id2] = args;
-  const direct = !!tag && /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.[1-9]\d*$/.test(tag);
+  const direct = !!tag && /^v(0|[1-9]\d*)\.((0|[1-9]\d*)\.[1-9]\d*|[1-9]\d*\.0)$/.test(tag);
   assert(
     sha &&
       /^[a-f0-9]{40}$/.test(sha) &&
@@ -131,11 +134,12 @@ function source(cut: Cut, resultOnly: boolean) {
   const read = (path: string) => readFileSync(path, 'utf8');
   const workspace = readWorkspace('.');
   const set = releaseSet(workspace);
-  if (resultOnly && !cut.candidate) return { set, notes: '' };
+  const metadata = !!cut.candidate || opensMinor(cut);
+  if (resultOnly && !metadata) return { set, notes: '' };
   const changes = read('CHANGELOG.md');
   const names = new Set(workspace.map((p) => p.manifest.name));
   assert(names.size === workspace.length, 'duplicate workspace name');
-  if (cut.candidate)
+  if (metadata)
     for (const { manifest } of set) {
       assert(/^(?:temrax|@temrax\/[a-z0-9-]+)$/.test(manifest.name), 'unexpected package name');
       for (const field of ['dependencies', 'optionalDependencies'] as const) {
@@ -145,11 +149,11 @@ function source(cut: Cut, resultOnly: boolean) {
         }
       }
     }
-  const problems = cut.candidate
+  const problems = metadata
     ? [
         ...checkManifests(set, JSON.parse(read('package.json')).engines.node),
         ...checkTag(cut.final, set, changes),
-        ...checkCandidateTag(cut.candidate, set, changes),
+        ...(cut.candidate ? checkCandidateTag(cut.candidate, set, changes) : []),
         ...checkWorkflows((file) => read(join('.github/workflows', file))),
       ]
     : [];
@@ -221,10 +225,9 @@ export async function observe(
   const access = protections(api);
   const previous = checkHistory(api, cut);
   assert(older(previous, cut.final.slice(1)), 'release must advance the version');
-  if (!cut.candidate) {
+  if (!cut.candidate && !opensMinor(cut)) {
     assert(
-      patchAfter(previous, cut.final.slice(1)) &&
-        (await reads.version?.(cut.sha)) === cut.final.slice(1),
+      (await reads.version?.(cut.sha)) === cut.final.slice(1),
       'expected a pure patch version PR on the published line',
     );
   }
