@@ -5,8 +5,8 @@ on:
   # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue of `main`: the commit that would land, checked before it lands. A push to `main`
-  # runs nothing here: main-audit.yml audits the history and the queue rules.
+  # The merge queue of `main`: the full suite runs here once, on the commit that would land. A push
+  # to `main` runs nothing here: main-audit.yml audits the history and the queue rules.
   merge_group:
     types: [checks_requested]
   schedule:
@@ -42,9 +42,11 @@ concurrency:
 # the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
-# contract. The gate checks selected Windows jobs at PR admission. Merge groups retain
-# static, secret and integration checks. The verifier runs Linux for ordinary groups.
-# Scheduled and manual runs require full Linux and Windows coverage and the Windows proof.
+# contract. A pull request runs `static` and the tests near its change. A merge group runs the full
+# suite once: the required queue verifier takes Linux, format and types, this workflow takes the
+# secret scan and, where the change can alter their result, Windows and its proof. It takes Linux
+# and the rest too when the verifier does not run. The nightly run repeats Windows and adds the
+# lowest Node line; a manual run repeats both full suites and the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See
@@ -67,7 +69,6 @@ jobs:
       synthetic-suite: ${{ steps.plan.outputs.synthetic-suite }}
       windows-test-part: ${{ steps.plan.outputs.windows-test-part }}
       windows-proof: ${{ steps.plan.outputs.windows-proof }}
-      test-files: ${{ steps.plan.outputs.test-files }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
       test-gitleaks: ${{ steps.plan.outputs.test-gitleaks }}
       windows-parts: ${{ steps.plan.outputs.windows-parts }}
@@ -95,8 +96,8 @@ jobs:
           CI_RUNNER: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
         run: node scripts/ci/plan.ts
 
-  # The format of every change; the full type check unless the change is Markdown alone (the plan's
-  # `typecheck`, scripts/ci/select.ts).
+  # The format of every pull request, and its types unless it changes Markdown alone (the plan's
+  # `typecheck`, scripts/ci/select.ts). In a merge group the queue verifier makes both checks.
   static:
     name: static
     needs: plan
@@ -131,8 +132,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.plan.outputs.typecheck == 'true' }}
         run: pnpm typecheck
 
-  # Both Node lines run the same measured parts, or five Node shards without usable weights.
-  # Part 0 of 0 only keeps the skipped job readable and would fail the runner's check.
+  # The selected tests of a pull request, or the whole suite, in measured parts on each Node line of
+  # the plan. Part 0 of 0 only keeps the skipped job readable and would fail the runner's check.
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of ${{ matrix.parts }})
     needs: plan
@@ -170,7 +171,7 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Run this part of the test suite
-        # Compare all four patterns before checking the partition on this checkout.
+        # Compare all four patterns before checking the parts on this checkout.
         # A separate command keeps a failed check visible to bash before mapfile runs.
         shell: bash
         env:
@@ -179,14 +180,14 @@ jobs:
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
           test "$(node -p 'require("./package.json").scripts.test')" = "$expected"
-          node scripts/ci/linux-part.ts ${{ matrix.part }} ${{ matrix.parts }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"
+          node scripts/ci/linux-part.ts ${{ matrix.part }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"
           mapfile -t args < "$RUNNER_TEMP/test-args"
           test "${#args[@]}" -gt 0
           node --test --test-concurrency=3 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout "${args[@]}"
 
       - name: Trace the offline mechanics suite
-        # Runs once, in the first part of the Node 26 line, with the whole suite.
-        if: matrix.line == '26' && matrix.part == 1 && needs.plan.outputs.test-files == ''
+        # Runs once, in the first part of the lowest line, with the whole suite.
+        if: matrix.line == '24.12' && matrix.part == 1
         shell: bash
         run: |
           if ! command -v strace >/dev/null; then
@@ -239,9 +240,10 @@ jobs:
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
 
-  # A gate obligation, not a required check of its own: the resource provider postgres-docker against a real Docker with a Linux
-  # daemon, every adapter call through the supervisor. GitHub's runner image brings Docker; the test
-  # pulls one PostgreSQL image pinned by digest and publishes one loopback port.
+  # Runs only when the queue verifier does not: the verifier enables the same Docker tests. The
+  # resource provider postgres-docker against a real Docker with a Linux daemon, every adapter call
+  # through the supervisor. GitHub's runner image brings Docker; the test pulls one PostgreSQL image
+  # pinned by digest and publishes one loopback port.
   resources-docker:
     name: resources-docker
     needs: plan
@@ -268,8 +270,9 @@ jobs:
           TEMRAX_DOCKER_EVIDENCE: '1'
         run: node --test "packages/resources/test/**/*.test.ts" packages/bench/test/resources-docker.test.ts
 
-  # A gate obligation, not a required check of its own: the public synthetic suite (packages/bench/synthetic) on the second stack,
-  # Python with pytest. The suite's Python is one pinned release; pytest and its dependencies are
+  # Runs only when the queue verifier does not: the verifier brings the same pinned Python and
+  # pytest. The public synthetic suite (packages/bench/synthetic) on the second stack, Python with
+  # pytest. The suite's Python is one pinned release; pytest and its dependencies are
   # installed by their digests from .github/python/requirements.txt into a virtual environment of
   # the job. The tests that need them read TEMRAX_PYTHON (elsewhere they are skipped and named):
   # the suite's real run through the stack adapter and the supervisor, the pytest runner against
@@ -317,8 +320,9 @@ jobs:
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The plan
   # balances the test files over the parts by their measured times (scripts/ci/test-parts.ts);
-  # each part first proves on its checkout that every package test file is in exactly one part, then
-  # runs its files TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
+  # each part first proves on its checkout that every package test file is in exactly one part (on a
+  # pull request: that the selected files exist and none runs twice), then runs its files
+  # TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
   # successful plan, which writes the parts; the matrix fallback only keeps the expression readable
   # while the job is skipped, and its part 0 would fail. `ci-gate` reads the result of all parts.
   windows-test-part:
@@ -472,7 +476,7 @@ jobs:
   # The one required check of `main`. It runs whatever the other jobs' result, a failed plan
   # included, so a failed, cancelled or skipped obligation cannot leave it skipped (a skipped
   # required check would count as passed). On a pull request, green means admission to the queue
-  # only; on a merge group, green means every planned obligation passed, every part of a matrix job
+  # only; on a merge group, green means everything CI owes passed, every part of a matrix job
   # included. The contract is scripts/ci/gate.ts; its needs are `plan` and exactly the obligations
   # there.
   ci-gate:

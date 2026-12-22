@@ -1,7 +1,8 @@
 # Merge queue and `ci-gate`
 
 The merge queue checks the squash that would land on main. A pull request run admits
-one head. The group run decides whether that change can merge.
+one head after the tests near its change. The group run executes the full suite once, on
+the content that lands, and decides whether that change can merge.
 
 ## Jobs
 
@@ -17,58 +18,63 @@ It runs for every push to main. A failure freezes other merges until the repair 
 
 ## Events
 
-| Event                | CI                                                                   | Required queue workflow                                                 |
-| -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Draft PR             | Jobs skip                                                            | Check PR scope only                                                     |
-| Ready PR             | Check the current head, target, live rules and selected Windows jobs | Check PR scope, source and proposed workflow                            |
-| Ordinary merge group | Static checks, secret scan and selected integration jobs             | Plan, run Linux verification and judge the exact group                  |
-| Single-user repair   | Keep the selected Linux work as well                                 | Check the subject and successor without launching the tool under repair |
-| Nightly at 04:43 UTC | Full Linux suite on Node 24.12 and 26, full Windows matrix and proof | No group to judge                                                       |
-| Manual run           | The same full suites and proof                                       | No group to judge                                                       |
-| Push to main         | Main audit                                                           | No group to judge                                                       |
+| Event                | CI                                                                           | Required queue workflow                                                  |
+| -------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Draft PR             | Jobs skip                                                                    | Check PR scope only                                                      |
+| Ready PR             | Admission, format, types and the tests near the change                       | Check PR scope, source and proposed workflow                             |
+| Ordinary merge group | Secret scan, full Windows suite and proof where the change can matter there  | Plan, run the full Linux suite with format and types and judge the group |
+| Single-user repair   | The Linux share as well: Linux on both Node lines, static, Docker, synthetic | Check the subject and successor without launching the tool under repair  |
+| Version change       | Release checks and secret scan in the group, admission alone on the PR       | Plan, verify and judge the group                                         |
+| Nightly at 04:43 UTC | Full Linux suite on Node 24.12, full Windows suite and proof                 | No group to judge                                                        |
+| Manual run           | Full Linux suite on Node 24.12 and 26, full Windows suite and proof          | No group to judge                                                        |
+| Push to main         | Main audit                                                                   | No group to judge                                                        |
 
 ## Selection
 
-The [selector](../../scripts/ci/select.ts) classifies every path in the diff from
-the group base to its head. Static checks and the full secret scan are mandatory on
-every group. Static checks include formatting. Markdown-only changes outside broad
-inputs can omit type checking. Docker and synthetic checks follow the group selection.
+For a ready PR the planner compares the event base with the tested merge commit. The
+[selector](../../scripts/ci/select.ts) takes each changed test and the tests that read a
+changed file directly or through one file in between. Imports, package names and paths
+written in the text count as reading. Test support counts as part of the test that uses
+it. Three tests that read the whole tree always run. Changes to Windows code also run the
+selected package tests and the proof on Windows. A PR of Markdown alone skips the type
+check. An unreadable diff fails the plan.
 
-For a ready PR the planner compares the event base with the tested merge commit.
-The same dependency rule selects the Windows package matrix and the Windows proof
-independently. An unreadable diff requests both. A required Windows failure blocks
-admission for that head. Later changes on main can affect Windows behavior before
-the group lands. The full nightly run checks the integrated tree without making
-each merge group wait for another Windows run.
+The selection is short on purpose and can miss a test. That test then fails in the merge
+group and the change does not land. Fix the cause on the branch and submit the new head.
 
-The protected base determines whether the required [queue verifier](../design/queue-gate.md)
-covers Linux. Only when both `queue-gate` and `verify` are required can CI leave the
-Linux suite to V. An unknown change set or a [repair](recovery.md#repairing-the-pin-or-wrapper)
-keeps CI coverage. A single-user change confined to the pin, the required workflow and
+Apart from a version change every merge group runs the full Linux suite and the secret
+scan. The full Windows suite and the proof run where the change can alter their result. That holds for broad inputs
+such as the lock file and `scripts/ci/`, for every change in a package except its shipped
+Markdown, for code outside the packages that a package or a Windows script reads through
+any number of files, for data a Windows script reads that way, and for every path the
+selector cannot place. Documents, settings
+and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
+
+The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half
+of the Linux share or with one Windows job alone. The protected base determines whether
+the required [queue verifier](../design/queue-gate.md) covers Linux, format and types. Only when both `queue-gate` and `verify` are required does CI leave them to V.
+The static job returns to CI if the base's `evidence.stack.checks` names no format or type
+check. An unknown change set gives CI both full suites, a [repair](recovery.md#repairing-the-pin-or-wrapper)
+the full Linux suite. A single-user change confined to the pin, the required workflow and
 the wrapper folder retains CI coverage even when it replaces the repair classifier.
 Missing or failed verification stops an ordinary merge.
 
-Use `node scripts/checked-gh.ts ci run` to start `ci.yml` on main if a scheduled run
-is missing or a change needs a full check. Both triggers require complete coverage.
-Manual runs require `refs/heads/main` so a full run cannot satisfy a PR branch's
-admission check. Each plan belongs to its own event and commit.
-
-### Local selection before queueing
+Use `node scripts/checked-gh.ts ci run` to start `ci.yml` on main when a change needs both
+full suites again or a scheduled run is missing. Manual runs require `refs/heads/main` so a
+full run cannot satisfy a PR branch's admission check. Each plan belongs to its own event
+and commit.
 
 A worker without Git can check the selection rules on an invented tree with
 `node --test --test-name-pattern="^rules:" scripts/test/ci-select.test.ts`.
 The unfiltered suite also checks the tracked files and requires Git.
 
-Use `node scripts/ci/local-selection.ts` in a clean package worktree when a local
-reproduction is useful. The result cannot satisfy the server's checks. See the
-[delivery rules](../../AGENTS.md#delivery) for the conditions on a submission.
-
 ## Windows parts
 
 The [partitioner](../../scripts/ci/test-parts.ts) distributes files by measured time.
 A Windows matrix uses at most 16 parts. A Linux matrix uses at most eight parts per
-Node line. Each runner checks that the assigned partition covers the expected files
-exactly once. The timing reporter writes one `TEMRAX_FILE_TIME` record per completed
+Node line. Each runner of a full suite checks that the parts cover the files of its
+checkout exactly once. On a pull request it checks that every selected file exists and
+none runs twice. The timing reporter writes one `TEMRAX_FILE_TIME` record per completed
 file to the job log. Use those measurements to update the weights.
 
 ## Runners
