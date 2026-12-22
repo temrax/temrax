@@ -62,6 +62,7 @@ test('a Maven project runs every module anew and leaves no compiler process', ()
     [
       ['{module}/target/surefire-reports/TEST-*.xml', false],
       ['{module}/target/failsafe-reports/TEST-*.xml', true],
+      ['{module}/target/*-reports/TEST-*.xml', false],
     ],
   );
   assert.deepEqual(command.environment, ['JAVA_HOME', 'MAVEN_USER_HOME', 'MVNW_REPOURL']);
@@ -86,6 +87,29 @@ test('a Gradle project takes no result from the build cache and leaves no proces
       ['{module}/build/test-results/*/TEST-*.xml', true],
     ],
   );
+});
+
+/** The folders that must have a report, for each place of the command. */
+const requiredBy = (files: Readonly<Record<string, string>>) =>
+  placesOf(commandOf(files)).map((place) => requiredModules(place, Object.keys(files)));
+
+test('a module needs a report wherever the build finds its Kotlin tests', () => {
+  const taxTest = 'class TaxTest { @Test fun rounds() {} }';
+  const billing = { 'billing/src/test/java/InvoiceTest.java': '' };
+  // Surefire looks at the class, so a file of any name can hold a test.
+  const maven = { 'pom.xml': '', ...billing, 'tax/src/test/kotlin/Checks.kt': taxTest };
+  assert.deepEqual(requiredBy(maven), [['billing'], [], ['tax']]);
+  assert.deepEqual(requiredBy({ 'pom.xml': '', ...billing, 'tax/src/test/java/TaxTest.kt': '' }), [
+    ['billing', 'tax'],
+    [],
+    ['tax'],
+  ]);
+  const gradle = { 'build.gradle': '', ...billing, 'tax/src/test/java/Checks.kt': taxTest };
+  assert.deepEqual(requiredBy(gradle), [['billing', 'tax'], []]);
+  // Such a file alone is enough for a command.
+  for (const build of ['pom.xml', 'build.gradle'])
+    for (const folder of ['java', 'kotlin'])
+      assert.ok(commandOf({ [build]: '', [`src/test/${folder}/Checks.kt`]: taxTest }));
 });
 
 test('a tracked wrapper is the tool, with its tracked files as Git spells them', () => {
@@ -127,11 +151,13 @@ test('Maven and Gradle side by side are refused with one ready line for each', (
   assert.deepEqual(refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu), [
     "temrax init --test-command 'mvn --batch-mode --no-transfer-progress --fail-at-end " +
       "-Dkotlin.compiler.daemon=false -Dmaven.build.cache.enabled=false clean verify' " +
-      "--test-reports '**/target/*-reports/TEST-*.xml' --test-environment JAVA_HOME",
+      "--test-reports '**/target/*-reports/TEST-*.xml' --test-environment JAVA_HOME " +
+      '--test-environment MAVEN_USER_HOME --test-environment MVNW_REPOURL',
     "temrax init --test-command './gradlew --no-daemon --console=plain --continue " +
       '--no-build-cache -Pkotlin.compiler.execution.strategy=in-process ' +
       "-Pkotlin.project.persistent.dir=build/kotlin-project check' " +
-      "--test-reports '**/build/test-results/*/TEST-*.xml' --test-environment JAVA_HOME",
+      "--test-reports '**/build/test-results/*/TEST-*.xml' --test-environment JAVA_HOME " +
+      '--test-environment GRADLE_USER_HOME',
   ]);
   assert.match(refusal, /--test-folder/u);
   // The refusal reaches the user inside JSON and must survive a copy from there.
@@ -151,17 +177,34 @@ test('an Android project is refused, by its plugin, its catalog or its manifest'
     );
 });
 
-test('a Kotlin Multiplatform project is refused', () => {
-  assert.match(
-    refusalOf({ ...gradleFiles, 'shared/src/commonTest/kotlin/ATest.kt': '' }),
-    /Multiplatform.*--test-command.*--test-reports/u,
-  );
+test('a Kotlin Multiplatform project is refused, by its test folders or its plugin', () => {
+  const signs: readonly Readonly<Record<string, string>>[] = [
+    { 'shared/src/commonTest/kotlin/ATest.kt': '' },
+    { 'shared/build.gradle.kts': 'plugins {\n  kotlin("multiplatform")\n}' },
+    { 'shared/build.gradle': "apply plugin: 'org.jetbrains.kotlin.multiplatform'" },
+  ];
+  for (const sign of signs)
+    assert.match(
+      refusalOf({ ...gradleFiles, ...sign }),
+      /Multiplatform.*--test-command.*--test-reports/u,
+    );
+});
+
+test('a library of Android or a plugin in a comment does not stop a JVM build', () => {
+  const texts = [
+    "dependencies { implementation 'com.android.tools:sdklib:31.0.0' }",
+    'plugins {\n  // id("com.android.application")\n  java\n}',
+    '/*\n * kotlin("multiplatform")\n */\nplugins { java }',
+  ];
+  for (const text of texts)
+    assert.equal(commandOf({ ...gradleFiles, 'billing/build.gradle.kts': text }).tool, 'gradle');
 });
 
 test('a project without unit tests gets no command', () => {
   const untested: readonly Readonly<Record<string, string>>[] = [
     { 'pom.xml': '', 'src/main/java/A.java': '' },
     { 'pom.xml': '', 'src/test/java/OrderIT.java': '' },
+    { 'pom.xml': '', 'src/test/kotlin/OrderIT.kt': 'class OrderIT' },
     { 'build.gradle': '', 'src/test/resources/a.json': '' },
   ];
   for (const files of untested)
@@ -225,7 +268,8 @@ test('a module with tests but without a report is no proof', () => {
   // Maven ran with the unit tests switched off: exit code 0 and only an integration test.
   const { failed, problems } = judged('maven-module-without-report', mavenFiles);
   assert.deepEqual(failed, []);
-  assert.equal(problems.length, 3);
+  // No unit test report at all, none of billing, none of tax, and tax has none of either plugin.
+  assert.equal(problems.length, 4);
   assert.match(problems.join(' '), /No report at.*"!billing".*"!tax"/u);
   // The same reports prove a project whose module without a report has no tests.
   const { 'tax/src/test/kotlin/example/tax/VatTest.kt': _, ...withoutTax } = mavenFiles;

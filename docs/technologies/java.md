@@ -31,13 +31,16 @@ own test task and report folder.
 
 - Every module with unit tests must write a report. For Maven these are classes named `Test*`,
   `*Test`, `*Tests` or `*TestCase` below `src/test`, for Gradle all sources below `src/test`.
+- A Kotlin file may hold a class of another name. So with Maven every module with a Kotlin file below
+  `src/test` must write a report, from unit tests or from integration tests.
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
   Gradle runs a further test suite only if your build adds it to `check`.
 - A failed test is red, even if the build is set to ignore test failures.
 - A test that fails first and passes when Surefire repeats it counts as passed. The result names it.
 
-If a module has test sources but runs no tests on purpose, take it out in `temrax.config.json` with
-an entry under `modules` that starts with `!` and names its folder, such as `"!e2e"`.
+If a module has test sources but runs no tests on purpose, or only helpers for other modules, take it
+out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
+`"!e2e"`, to each `modules` list whose report is missing.
 
 ## Environment
 

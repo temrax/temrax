@@ -18,6 +18,9 @@ export const markers: readonly string[] = [mavenMarker, ...gradleMarkers];
 /** The class names Surefire runs by default; `*IT` classes belong to Failsafe. */
 const surefireNames = ['Test*', '*Test', '*Tests', '*TestCase'] as const;
 
+/** The Kotlin compiler reads both folders in Maven and in Gradle. */
+const kotlinTests = ['{module}/src/test/java/**/*.kt', '{module}/src/test/kotlin/**/*.kt'];
+
 const maven = {
   name: 'maven',
   program: 'mvn',
@@ -41,10 +44,13 @@ const maven = {
       files: '{module}/target/surefire-reports/TEST-*.xml',
       modules: surefireNames.flatMap((name) => [
         `{module}/src/test/java/**/${name}.java`,
+        `{module}/src/test/java/**/${name}.kt`,
         `{module}/src/test/kotlin/**/${name}.kt`,
       ]),
     },
     { files: '{module}/target/failsafe-reports/TEST-*.xml', optional: true },
+    // A Kotlin file need not carry the name of its class. Either plugin's report shows a run.
+    { files: '{module}/target/*-reports/TEST-*.xml', modules: kotlinTests },
   ],
   everyReport: '**/target/*-reports/TEST-*.xml',
   environment: ['JAVA_HOME', 'MAVEN_USER_HOME', 'MVNW_REPOURL'],
@@ -75,7 +81,7 @@ const gradle = {
       files: '{module}/build/test-results/test/TEST-*.xml',
       modules: [
         '{module}/src/test/java/**/*.java',
-        '{module}/src/test/kotlin/**/*.kt',
+        ...kotlinTests,
         '{module}/src/test/groovy/**/*.groovy',
       ],
     },
@@ -83,20 +89,29 @@ const gradle = {
   ],
   everyReport: '**/build/test-results/*/TEST-*.xml',
   environment: ['JAVA_HOME', 'GRADLE_USER_HOME'],
-  testFile: /(?:^|\/)src\/test\/(?:java\/.*\.java|kotlin\/.*\.kt|groovy\/.*\.groovy)$/u,
+  testFile: /(?:^|\/)src\/test\/(?:java\/.*\.(?:java|kt)|kotlin\/.*\.kt|groovy\/.*\.groovy)$/u,
 } as const;
 
 const gradleBuildFile = /(?:\.gradle|\.gradle\.kts)$|^gradle\/[^/]+\.versions\.toml$/u;
 const androidManifest = /(?:^|\/)src\/[^/]+\/AndroidManifest\.xml$/u;
 const multiplatformTest = /(?:^|\/)src\/(?:commonTest|jvmTest)\//u;
+/** Plugin names as a build file or a version catalog quotes them. */
+const androidPlugin =
+  /["']com\.android\.(?:application|library|test|dynamic-feature|kotlin\.multiplatform\.library)["':]/u;
+const multiplatformPlugin =
+  /["'](?:org\.jetbrains\.kotlin\.|kotlin-)multiplatform["':]|\bkotlin\(\s*["']multiplatform["']/u;
+const commentLine = /^\s*(?:\/[/*]|\*|#)/u;
 
-function isAndroid({ paths, read }: PresetProject): boolean {
-  return paths.some(
+/** Whether a tracked path shows the kind of project, or a build file names its plugin. */
+const isKind = ({ paths, read }: PresetProject, sign: RegExp, plugin: RegExp) =>
+  paths.some(
     (path) =>
-      androidManifest.test(path) ||
-      (gradleBuildFile.test(path) && /\bcom\.android\./u.test(read(path) ?? '')),
+      sign.test(path) ||
+      (gradleBuildFile.test(path) &&
+        (read(path) ?? '')
+          .split('\n')
+          .some((line) => plugin.test(line) && !commentLine.test(line))),
   );
-}
 
 type BuildTool = typeof maven | typeof gradle;
 
@@ -126,7 +141,8 @@ const toolName = (tool: BuildTool, paths: readonly string[]) => {
 /** Single quotes, because a refusal is printed as JSON, which would escape double ones. */
 function setupLine(tool: BuildTool, paths: readonly string[]): string {
   const command = [toolName(tool, paths), ...tool.args].join(' ');
-  return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}' --test-environment JAVA_HOME`;
+  const environment = tool.environment.map((name) => ` --test-environment ${name}`).join('');
+  return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}'${environment}`;
 }
 
 const NAME_IT = 'Name its test command with --test-command and its reports with --test-reports.';
@@ -142,18 +158,24 @@ function buildTool(project: PresetProject): BuildTool | string {
       'For a folder below the repository root add --test-folder with its name.'
     );
   if (!usesGradle) return maven;
-  if (isAndroid(project))
+  if (isKind(project, androidManifest, androidPlugin))
     return `This is an Android project. Temrax has no setup for it yet. ${NAME_IT}`;
-  if (project.paths.some((path) => multiplatformTest.test(path)))
+  if (isKind(project, multiplatformTest, multiplatformPlugin))
     return `This is a Kotlin Multiplatform project. Temrax has no setup for it yet. ${NAME_IT}`;
   return gradle;
 }
 
+const kotlinTestFile = /(?:^|\/)src\/test\/(?:java|kotlin)\/.*\.kt$/u;
+const surefireClass = /\bclass\s+(?:Test\w*|\w*(?:Test|Tests|TestCase))\b/u;
+
+const hasTests = ({ paths, read }: PresetProject, tool: BuildTool) =>
+  paths.some((path) => tool.testFile.test(path)) ||
+  paths.some((path) => kotlinTestFile.test(path) && surefireClass.test(read(path) ?? ''));
+
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
   if (typeof tool === 'string') return tool;
-  if (!project.paths.some((path) => tool.testFile.test(path)))
-    return { commands: [], environment: [] };
+  if (!hasTests(project, tool)) return { commands: [], environment: [] };
   const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
   return {
     commands: [
