@@ -177,6 +177,7 @@ export const SOURCE_OPTIONS = {
   '--queue-runs': 'list',
   '--record-repository': 'value',
   '--expect': 'list',
+  '--all-history': 'flag',
 } as const;
 const OBSERVE_OPTIONS = {
   ...CI_OPTIONS,
@@ -185,7 +186,6 @@ const OBSERVE_OPTIONS = {
   '--measurement-line': 'value',
   '--report-version': 'value',
   '--fetch': 'flag',
-  '--all-history': 'flag',
 } as const;
 
 const DEFAULT_HISTORY_DAYS = 90;

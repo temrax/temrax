@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { type ObservationReport } from '@temrax/observer';
 import { run } from '../src/cli.ts';
-import { OBSERVE_OPTIONS, observedProject } from '../src/observe.ts';
+import { SOURCE_OPTIONS, observedProject } from '../src/observe.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { costModel } from '../src/ui/cost-model.ts';
@@ -171,7 +171,7 @@ test('default window stretches back to the oldest open outcome recorded in the j
   // UI stored view carries the truncated window so the rendered page discloses the cut-off.
   const options = parseOptions(
     ['--repository', repo, '--main', MAIN, '--root', store],
-    OBSERVE_OPTIONS,
+    SOURCE_OPTIONS,
   );
   const opened = await (await observedProject(secondHost, options)).open();
   const view = await opened.stored();
@@ -187,4 +187,11 @@ test('default window stretches back to the oldest open outcome recorded in the j
   });
   assert.match(html, /historyWindowNote/u);
   assert.match(html, /2026-02-15T08:00:00\.000Z/u);
+
+  // `temrax ui --no-open --all-history` accepts `--all-history` cleanly.
+  const uiExit = await run(
+    ['ui', '--repository', repo, '--main', MAIN, '--root', store, '--no-open', '--all-history'],
+    captureHost(world, () => new Date('2026-10-01T12:02:00Z')).host,
+  );
+  assert.equal(uiExit, EXIT.passed);
 });
