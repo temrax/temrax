@@ -208,7 +208,8 @@ its usual location. A project can supply `.temrax/test-concept.md` at the merge 
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. `message` names the reason of a run
-that was refused, such as a missing client. Without `router.maxBudgetUsd` no paid API call starts,
+that was refused, such as a missing client, or that stopped because the client did not pass its read
+check. Without `router.maxBudgetUsd` no paid API call starts,
 and the message names the field. The subscription needs none.
 With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
