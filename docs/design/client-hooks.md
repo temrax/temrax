@@ -35,7 +35,7 @@ The collector never looks up a folder from a stored marker or transcript.
 ## Marks of the commands
 
 A hook marks a client's time. A session mark says for which commit a session worked, and needs no
-hook. This repository's `post-commit` hook leaves one for each commit. The client
+hook. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start. The client
 names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
@@ -45,6 +45,20 @@ A mark is one file in `<home>/.temrax/state/session-marks` with exactly `schemaV
 the digests a hook record holds. No path, name or text is kept. All projects of a host share the
 folder, because a session can serve several. A command never waits for a mark longer than Git needs
 to name the commit (two seconds at most) and runs the same without one.
+
+The collector reads the marks of each session in time:
+
+- The work before a mark went into the change of its commit. That is the change whose landing holds
+  the commit, has its tree or was decided for it. A commit below such a head, and one that the same
+  worktree replaced by it, count as well.
+- After the last mark before a landing, the change keeps the session until it has landed.
+- A mark for a change that has not landed divides, too. The work before it waits for that landing.
+- A mark on a commit that main held before says nothing and is ignored.
+
+These windows replace every other placement of the session from the first mark on. The landings that
+the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a
+commit that was amended. A session is read by its mark also when its file lies with another project.
+The threads that a Codex session starts have names and files of their own and are placed as before.
 
 ## Two boundaries
 

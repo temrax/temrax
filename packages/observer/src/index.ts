@@ -79,6 +79,7 @@ export {
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';
+export type { PlacedMark } from './mark-windows.ts';
 export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
 export {

@@ -256,6 +256,11 @@ export async function init(argv: readonly string[], host: Host) {
           `The Temrax section in AGENTS.md is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
         ]
       : []),
+    ...(changes.length > 0
+      ? [
+          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
+        ]
+      : []),
     changes.length
       ? 'Next, review the setup files with your client before committing them.'
       : 'Next, open the project in your client and ask it to deliver a change.',

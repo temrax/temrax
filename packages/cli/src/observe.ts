@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, join, posix, resolve, win32 } from 'node:path';
+import { basename, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
 import {
@@ -87,8 +87,10 @@ import {
   hookWorktree,
   codexRolloutSource,
   createCodexRolloutReading,
+  fileSession,
   readRecordFile,
   readTelemetryRecord,
+  recordGap,
   repositoryName,
   routerJobRecordSource,
   routerResultSource,
@@ -118,6 +120,7 @@ import {
   type ResultReading,
 } from './observe-sources.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { MARK_SOURCE as SESSION_MARKS, readSessionMarks } from './session-mark.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -528,6 +531,32 @@ function* entriesBelow(
 
 export { folderKey } from '@temrax/telemetry';
 
+// Claude Code names a session's file and the folder of its subagents after the session.
+const claudeSession = (folder: string, path: string) =>
+  fileSession(
+    'claude-code',
+    `${relative(folder, path)
+      .split(sep)[0]!
+      .replace(/\.jsonl$/u, '')}.jsonl`,
+  );
+
+/** The files of the marked sessions in a project folder that belongs to other work. */
+function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
+  let names: string[] = [];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    // The folder belongs to other work, so its state is no finding here.
+  }
+  for (const name of names) {
+    const path = join(folder, name);
+    if (!marked(claudeSession(folder, path))) continue;
+    if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+      yield* entriesBelow(path, (file) => file.endsWith('.jsonl'));
+    else yield { path, kind: 'file' as const };
+  }
+}
+
 // Claude Code names a project folder after the folder the session started in, every character
 // other than an ASCII letter or digit replaced by a dash. The name is lossy, so it only selects
 // candidate folders; each transcript's own recorded folder decides.
@@ -662,6 +691,7 @@ function readClients(
   host: Host,
   request: ObserveRequest,
   worktrees: readonly string[],
+  marked: ReadonlySet<string>,
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
@@ -718,6 +748,12 @@ function readClients(
       ? null
       : undefined;
   };
+  // A session that began elsewhere is read, without a place, when its marks name this project.
+  const isMarked = (session: string | null) => session !== null && marked.has(session);
+  const placeOf = (folder: string | null, session: string | null) => {
+    const worktree = place(folder);
+    return worktree === undefined && isMarked(session) ? null : worktree;
+  };
   // A Claude project folder belongs to the project when its name is a worktree's or starts with a
   // project folder's name.
   const prefixes = [...claudeNames];
@@ -742,20 +778,23 @@ function readClients(
       tally(collected, claude).refused += 1;
     }
     for (const entry of projects ?? []) {
-      if (!projectName(entry.name)) continue;
+      const own = projectName(entry.name);
+      if (!own && (marked.size === 0 || !entry.isDirectory())) continue;
       const folder = join(request.claudeProjects, entry.name);
       if (!entry.isDirectory()) {
         tally(collected, claude).refused += 1;
         continue;
       }
-      for (const found of entriesBelow(folder, (name) => name.endsWith('.jsonl'))) {
+      for (const found of own
+        ? entriesBelow(folder, (name) => name.endsWith('.jsonl'))
+        : markedEntries(folder, isMarked)) {
         if (found.kind === 'refused') {
           tally(collected, claude).refused += 1;
           continue;
         }
         const record = readSource(collected, claude, request.claudeProjects, found.path);
         if (record === null) continue;
-        const worktree = place(transcriptFolder(record.bytes));
+        const worktree = placeOf(transcriptFolder(record.bytes), claudeSession(folder, found.path));
         if (worktree !== undefined)
           readClientRecord(collected, claude, worktree, (outside) =>
             readTelemetryRecord(claudeTranscriptSource, record, context, outside),
@@ -778,7 +817,10 @@ function readClients(
       const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
       // A rollout of another folder belongs to another project and is not read.
-      const worktree = place(rolloutFolder(record.bytes));
+      const worktree = placeOf(
+        rolloutFolder(record.bytes),
+        fileSession('codex', basename(found.path)),
+      );
       if (worktree !== undefined)
         readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
@@ -1230,12 +1272,26 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
-  readClients(host, request, worktrees, collected, telemetry);
   const roots = new Map<string, string | null>();
   for (const worktree of worktrees) {
     const key = hookWorktree(request.platform, worktree, realpathSync.native);
     if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
   }
+  const { marks, refused } = readSessionMarks(host);
+  for (const mark of refused) {
+    tally(collected, SESSION_MARKS).refused++;
+    collected.lines.push(
+      recordGap(SESSION_MARKS, { ...telemetry, context: {} }, mark, 'invalid_record'),
+    );
+  }
+  // The marks of every project stand together. Only a session that worked here is read.
+  const here = await knownCommits(request.repository, [...new Set(marks.map(({ head }) => head))]);
+  const marked = new Set(
+    marks
+      .filter(({ head, worktree }) => here.has(head) || (worktree !== null && roots.has(worktree)))
+      .map(({ session }) => session),
+  );
+  readClients(host, request, worktrees, marked, collected, telemetry);
   const github =
     request.github === null
       ? null
@@ -1387,6 +1443,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       decided,
       landed,
       sessions: collected.sessions,
+      marks: marks.filter(({ session }) => marked.has(session)),
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)

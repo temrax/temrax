@@ -12,6 +12,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { route } from './route.ts';
+import { markCaller } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
@@ -147,6 +148,7 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(version);
       return EXIT.passed;
     }
+    await markCaller(host, argv);
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);

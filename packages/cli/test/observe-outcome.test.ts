@@ -2,7 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -11,6 +11,7 @@ import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
+import { markCaller } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import {
   API_MODEL,
@@ -284,4 +285,110 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
     assert.equal(exit, EXIT.passed);
     assert.ok(sentence?.startsWith(`Cost per verified outcome: unknown. ${reason}`), sentence);
   }
+});
+
+/** A session that began outside the project and answered at these minutes with this much output. */
+function sessionElsewhere(world: World, answers: Readonly<Record<string, number>>) {
+  const [line] = readFileSync(
+    new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
+    'utf8',
+  )
+    .split('\n')
+    .filter((text) => text.includes('"assistant"'));
+  const lines = Object.entries(answers).map(([minute, tokens]) => {
+    const entry = JSON.parse(line!);
+    Object.assign(entry, {
+      sessionId: SESSION_CANARY,
+      cwd: join(world.root, 'elsewhere'),
+      timestamp: `2030-01-02T${minute}:00.000Z`,
+      requestId: `request-${minute}`,
+    });
+    Object.assign(entry.message, { id: `message-${minute}`, model: MODEL });
+    // Only the output costs something.
+    return JSON.stringify(entry, (key, value) =>
+      typeof value === 'number' ? (key === 'output_tokens' ? tokens : 0) : value,
+    );
+  });
+  put(
+    join(world.home, '.claude', 'projects', 'elsewhere', `${SESSION_CANARY}.jsonl`),
+    lines.join('\n') + '\n',
+  );
+}
+
+test('a session with several changes is divided at the commands it ran for each', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const mark = (folder: string, minute: string) =>
+    markCaller({ ...world.host, environment, now: () => new Date(`2030-01-02T${minute}:30Z`) }, [
+      ...['verify', 'run', '--repository', folder],
+    ]);
+  const change = (name: string, at: string) => {
+    const worktree = join(world.root, name);
+    git(repository, at, ...['worktree', 'add', '--quiet', '-b', name, worktree], 'main');
+    commit(worktree, at, `${name}.txt`, `Change ${name}`);
+    return worktree;
+  };
+  const squash = (worktree: string, at: string, pull: number) => {
+    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
+    const main = git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
+    const message = `Land it (#${pull})`;
+    const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
+  };
+  git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+
+  // The first change: checked, amended, checked again and landed. Its folder is gone afterwards.
+  const first = change('first', '2030-01-02T10:01:00Z');
+  await mark(first, '10:02');
+  git(first, '2030-01-02T10:03:00Z', 'commit', '--quiet', '--no-gpg-sign', '--amend', '-m', 'New');
+  await mark(first, '10:05');
+  squash(first, '2030-01-02T10:07:00Z', 21);
+  // The second one starts at the new main line, and a third one never lands.
+  git(repository, null, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main');
+  const second = change('second', '2030-01-02T10:09:00Z');
+  await mark(second, '10:10');
+  await mark(change('third', '2030-01-02T10:11:00Z'), '10:12');
+  await mark(second, '10:14');
+  squash(second, '2030-01-02T10:16:00Z', 22);
+  // A check of the main line after the landing is no work on another change.
+  await mark(repository, '10:18');
+
+  // Each answer costs a different power of two, so a sum names its answers.
+  const unit = 100_000;
+  sessionElsewhere(world, {
+    '10:00': unit, // reading before the first change: first
+    '10:04': 2 * unit, // after the amended commit was checked: first
+    '10:06': 4 * unit, // while the first change lands: first
+    '10:08': 8 * unit, // after that landing: second
+    '10:11': 16 * unit, // before the check of the third: no landed change
+    '10:13': 32 * unit, // before the last check of the second: second
+    '10:17': 64 * unit, // after the last landing: no change
+  });
+  const observe = async () => {
+    const { exit, line } = await typed(t, world, repository);
+    assert.equal(exit, EXIT.passed);
+    const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const store = join(placesOf(world.home).state, 'observation', place!);
+    const file = join(store, line.reportJson);
+    const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
+    return { line, report };
+  };
+  const costs = ({ deliveries, figures }: ObservationReport) => ({
+    ...Object.fromEntries(
+      deliveries.flatMap(({ delivery, cost }) =>
+        cost.valued ? [[delivery, Number(cost.maxUsd)]] : [],
+      ),
+    ),
+    none: Number(figures.unattributed.maxUsd),
+  });
+  // 100,000 output tokens at 0.50 USD per million.
+  const usd = (units: number) => (units * unit * 0.5) / 1e6;
+  const expected = { 21: usd(1 + 2 + 4), 22: usd(8 + 32), none: usd(16 + 64) };
+  assert.deepEqual(costs((await observe()).report), expected);
+
+  // Nothing is needed any more: the folders and the session's own file are gone.
+  for (const folder of [first, second]) git(repository, null, 'worktree', 'remove', '-f', folder);
+  rmSync(join(world.home, '.claude'), { recursive: true });
+  const again = await observe();
+  assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
 });

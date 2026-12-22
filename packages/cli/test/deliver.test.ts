@@ -3,6 +3,7 @@ import { readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -332,4 +333,42 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(starts(), count * 2);
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
+});
+
+test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  const started: unknown[] = [];
+  const variables = { TEMRAX_OBS_REPOSITORY: 'other', TEMRAX_OBS_OBSERVATION_ROOT: 'other' };
+  const host = (background: Host['background']): Host => {
+    const plain = hostFor([row]);
+    return { ...plain, environment: { ...plain.environment, ...variables }, background };
+  };
+  // A refusal is no decision.
+  await assert.rejects(
+    deliverProject(
+      { ...hostFor([]), background: () => assert.fail('unexpected collection') },
+      target,
+    ),
+    { code: 'pull_refused' },
+  );
+  const exit = await deliverProject(
+    host((argv, environment) => {
+      // The decision was written before.
+      started.push([JSON.parse(world.world.lines.at(-1)!).outcome, argv]);
+      // The store the host names belongs to another project.
+      assert.deepEqual(environment, world.host.environment);
+    }),
+    target,
+  );
+  const line = JSON.parse(world.world.lines.at(-1)!);
+  assert.deepEqual(
+    [exit, started],
+    [EXIT.passed, [['merged', ['observe', '--repository', world.work]]]],
+  );
+  const failing = host(() => {
+    throw new Error('no process can start');
+  });
+  assert.equal(await deliverProject(failing, target), EXIT.passed);
+  const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
+  assert.deepEqual([outcome, green], ['merged', line.green]);
 });

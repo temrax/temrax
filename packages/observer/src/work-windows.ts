@@ -77,7 +77,8 @@ interface TimedStretch extends Omit<Stretch, 'held'> {
   readonly held: readonly TimedCommit[];
 }
 
-const ADAPTER = 'git-work-window';
+export const WINDOW_SOURCE = 'git-work-window';
+const ADAPTER = WINDOW_SOURCE;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a
 // branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, a pull, whose subject

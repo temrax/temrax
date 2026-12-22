@@ -2,7 +2,12 @@ import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:f
 import { dirname, isAbsolute, join } from 'node:path';
 import { mergeTree } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
-import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
+import {
+  mergeGovernanceSettings,
+  operationSettings,
+  type EffectiveConfig,
+} from '@temrax/core/config';
+import { collectsAfterDelivery } from '@temrax/core/observation';
 import {
   checkProvenance,
   githubCheckout,
@@ -11,6 +16,7 @@ import {
   repositoryHead,
   verifierLocation,
 } from '@temrax/verify';
+import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
@@ -163,6 +169,15 @@ export async function deliver(argv: readonly string[], host: Host) {
 }
 
 export async function deliverProject(host: Host, target: Project) {
+  let collects = false;
+  const exit = await decide(host, target, (config) => {
+    collects = collectsAfterDelivery(config);
+  });
+  if (collects) startCollection(host, target.repo.repository);
+  return exit;
+}
+
+async function decide(host: Host, target: Project, configured: (config: EffectiveConfig) => void) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
@@ -222,6 +237,7 @@ export async function deliverProject(host: Host, target: Project) {
         'Include overlapping changes from main before delivery.',
       );
   }
+  configured(configuration.config);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)

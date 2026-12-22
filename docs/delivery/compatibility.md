@@ -131,7 +131,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `mergeGovernance` | `approvers gate verdict` |
 | `mergeGovernance.gate` | `effectLevel` |
 | `mergeGovernance.verdict` | `effectLevel` |
-| `observation` | `destination namespace freeText paths predicate measurementLine` |
+| `observation` | `destination namespace freeText paths predicate measurementLine collectAfterDelivery` |
 | `execution` | `slots resources` |
 | `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
 | `execution.resources[]` | `name provider container port image` |
