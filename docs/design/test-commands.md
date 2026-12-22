@@ -239,6 +239,9 @@ Verification refuses these names, compared without case:
   whether a root adapter stays. When an earlier setup already uses the Node or Python adapter and
   another covered technology is present, setup keeps that adapter and lists the other technology
   under `notCovered`.
+- Tests a preset sees but its command does not start, because the build leaves them out, are listed
+  under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
+  left.
 - A project that already has test commands keeps them.
 - For everything else the caller names the command:
 
