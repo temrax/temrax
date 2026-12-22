@@ -17,12 +17,25 @@ pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or Playwright
 Workspaces (`package.json` `workspaces` array or `{ "packages": [...] }`, or `pnpm-workspace.yaml`)
 are supported:
 
-- With a root `jest.config.*` or `package.json#jest`, Jest runs once from the project root.
+- With a root `jest.config.*` or `package.json#jest`, Jest runs once from the project root. When a
+  workspace member also has its own Jest configuration, the root configuration must declare
+  `projects`; otherwise `temrax init` refuses and names the member configuration.
 - Without a root Jest configuration, `temrax init` appends `--projects <member>...` for each
   workspace member that configures or declares Jest.
-- When Playwright is configured inside a workspace member, `temrax init` adds
-  `--config=<member>/<config>` and writes artifacts to `{reports}/playwright` outside the checkout.
+- When Vitest is configured only in workspace members, `temrax init` writes one Vitest command per
+  member (`--root <member> --config <config>`) with its own report file. When both root and member
+  have Vitest configurations, the root configuration must declare `projects` or `workspace`.
+- Playwright configurations at the root and in workspace members each receive their own command
+  with `--config=<member>/<config>`, a unique step name, and a dedicated `--output={reports}/<name>`
+  folder outside the checkout.
 - `bun test` discovers tests across all workspace packages from the project root.
+- Script arguments in `scripts.test` that select configurations, projects, folders, or files (such
+  as `--config`, `--selectProjects`, or test paths) are kept in the generated command; harmless
+  interactive or display flags (`--watch`, `--reporter`) are dropped, and conflicting gate flags
+  (such as `--coverageThreshold` or `--update-snapshots=all`) are refused.
+- Additional `test:*` / `test-*` / `test_*` scripts that invoke a test runner with a configuration
+  not already covered by the emitted commands, as well as workspace members containing test files
+  without a covering runner or script, are refused with their path.
 
 ## Excluded setups (refused at `temrax init`)
 
