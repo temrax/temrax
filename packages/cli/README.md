@@ -1062,9 +1062,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
-  Antigravity gives no token counts, so the cost of work done with it is unknown. When only the
-  review of a change has a known cost, the sentence says so. A review or a QA run whose result is not
-  on this computer counts as usage without a known price.
+  When only the review of a change has a known cost, the sentence says so. A review or a QA run whose
+  result is not on this computer counts as usage without a known price.
 - **Where the data stands.** The journal and the reports are kept outside the project, below
   `<home>/.temrax/state/observation/<project>/`, one place for all worktrees of the project.
 

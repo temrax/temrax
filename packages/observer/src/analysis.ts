@@ -222,7 +222,11 @@ const JOB_RECORD = 'router-job-record';
 /** Adapters whose usage events each hold one router call: an attempt, or a profile probe's call. */
 const ROUTER_CALLS: ReadonlySet<string> = new Set([ROUTER, WORK, JOB_RECORD]);
 /** Adapters whose usage events each hold one model response. */
-const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
+const PER_RESPONSE: ReadonlySet<string> = new Set([
+  'claude-transcript',
+  'codex-rollout',
+  'antigravity-transcript',
+]);
 const PPM = 1_000_000n;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The event ids of a router adapter: SHA-256 of adapter, record digest, kind and place. A job

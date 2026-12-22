@@ -76,6 +76,7 @@ import {
   teamAccount,
   readObserverEvent,
   type ObservationStream,
+  type ObserverEvent,
 } from '@temrax/schema/observer-event';
 import {
   readRouterJobRecord,
@@ -635,6 +636,8 @@ interface Collected {
   readonly workResults: Map<string, string>;
   readonly sessions: SessionPlace[];
   readonly filePlaces: { observation: string; session: string; worktree: string | null }[];
+  /** The conversations of routed workers. Their results count them already. */
+  readonly workers: Set<string>;
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -697,6 +700,9 @@ function readClientRecord(
   }
 }
 
+const isWorkers = (event: ObserverEvent, workers: ReadonlySet<string>) =>
+  event.context.session !== undefined && workers.has(event.context.session);
+
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const decodeText = (bytes: Uint8Array): string | null => {
@@ -740,6 +746,23 @@ function transcriptFolder(bytes: Uint8Array): string | null {
   return null;
 }
 
+/** The folders of the marked Antigravity conversations. The others are only listed by name. */
+function markedConversations(host: Host, marked: ReadonlySet<string>): string[] {
+  if (marked.size === 0) return [];
+  return ['antigravity', 'antigravity-cli'].flatMap((client) => {
+    const brain = join(host.home, '.gemini', client, 'brain');
+    let names: string[];
+    try {
+      names = readdirSync(brain);
+    } catch {
+      return [];
+    }
+    return names
+      .filter((name) => marked.has(fileSession('antigravity', name) ?? ''))
+      .map((name) => join(brain, name));
+  });
+}
+
 function readClients(
   host: Host,
   request: ObserveRequest,
@@ -748,8 +771,12 @@ function readClients(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
-  // Each named folder binds exactly one conversation. No discovery or Git work window.
-  for (const folder of new Set(request.antigravityConversations)) {
+  // Each named folder binds exactly one conversation. Of the client's own folders only those that a
+  // mark names are opened.
+  for (const folder of new Set([
+    ...request.antigravityConversations,
+    ...markedConversations(host, marked),
+  ])) {
     const id = basename(folder);
     const source = antigravityTranscriptSourceFor(folds(host.platform) ? id.toLowerCase() : id);
     const logs = join(folder, '.system_generated', 'logs');
@@ -987,6 +1014,7 @@ async function readResults(
   let awaiting = 0;
   for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
+    if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
       candidate === null
         ? (witnesses.plans.get(digest)?.delivery ?? null)
@@ -1507,6 +1535,7 @@ async function collectProject(
     workResults: new Map(),
     sessions: [],
     filePlaces: [],
+    workers: new Set(),
     tallies: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
@@ -1654,6 +1683,8 @@ async function collectProject(
   let privateRefusals = 0;
   for (const line of collected.lines) {
     const event = JSON.parse(line);
+    if (event?.source?.adapter === 'antigravity-transcript' && isWorkers(event, collected.workers))
+      continue;
     const { status } = inbox.emit(event);
     emitted[status] += 1;
     if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;

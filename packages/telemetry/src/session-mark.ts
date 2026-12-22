@@ -102,8 +102,10 @@ export function keepMark(folder: string, mark: SessionMark | JobMark): void {
   renameSync(draft, join(folder, `${sha256(text)}.json`));
 }
 
-/** The session that a client's own file holds, by its file name. */
-export function fileSession(client: 'claude-code' | 'codex', name: string): string | null {
+/** The session that a client's own file holds, by its name. Antigravity names a folder after it. */
+export function fileSession(client: MarkClient, name: string): string | null {
+  if (client === 'antigravity')
+    return sessionId.test(name) ? clients[client].pseudonym(name) : null;
   const id = name.endsWith('.jsonl') ? name.slice(0, -6).slice(-36) : '';
   if (!sessionId.test(id) || (client === 'claude-code' && name.length !== 42)) return null;
   return clients[client].pseudonym(id);
