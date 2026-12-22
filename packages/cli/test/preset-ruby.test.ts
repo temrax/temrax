@@ -165,6 +165,16 @@ test('Minitest, Cucumber, nested specs, and RSpec without Gemfile are refused', 
   );
   assert.equal(typeof cucumber, 'string');
   assert.match(cucumber as string, /Cucumber.*features\/checkout\.feature/u);
+
+  // Minitest::Spec uses spec/*_spec.rb without declaring rspec in Gemfile.
+  const minitestSpec = commands(
+    project({
+      Gemfile: 'source "https://rubygems.org"\ngem "minitest"\n',
+      'spec/tax_spec.rb': 'require "minitest/autorun"\n',
+    }),
+  );
+  assert.equal(typeof minitestSpec, 'string');
+  assert.match(minitestSpec as string, /Gemfile does not declare RSpec/u);
 });
 
 test('mixed repository refuses unstartable Ruby tests instead of skipping them silently', async (t) => {

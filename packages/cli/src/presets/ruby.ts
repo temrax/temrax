@@ -20,7 +20,29 @@ const rspecExample =
 const minitestHint =
   'Minitest writes no structured test report by itself. Either add a JUnit reporter gem (such as minitest-junit or minitest-reporters) and pass --test-command and --test-reports, or run the suite with RSpec.';
 
-export function commands({ paths }: PresetProject): PresetAnswer {
+const rootGemspec = /^[^/]+\.gemspec$/u;
+const rspecMention = /\brspec\b/iu;
+
+function declaresRspec(paths: readonly string[], read: PresetProject['read']): boolean {
+  const candidates = paths.filter(
+    (path) =>
+      path === 'Gemfile' ||
+      path === 'gems.rb' ||
+      path === 'Gemfile.lock' ||
+      path === 'gems.locked' ||
+      rootGemspec.test(path),
+  );
+  let readAny = false;
+  for (const path of candidates) {
+    const text = read(path);
+    if (text === null) continue;
+    readAny = true;
+    if (rspecMention.test(text)) return true;
+  }
+  return !readAny;
+}
+
+export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
   const cucumber = ownPaths.find((path) => cucumberFile.test(path));
@@ -44,6 +66,11 @@ export function commands({ paths }: PresetProject): PresetAnswer {
 
   if (!tracked.has('Gemfile') && !tracked.has('gems.rb'))
     return `Found RSpec specs without a Gemfile. Name its test command directly, for example ${rspecExample}.`;
+
+  if (!tracked.has('.rspec') && !declaresRspec(ownPaths, read)) {
+    const manifest = tracked.has('Gemfile') ? 'Gemfile' : 'gems.rb';
+    return `Found spec/**/*_spec.rb files, but ${manifest} does not declare RSpec (for Minitest::Spec, ${minitestHint}). Otherwise name the test command directly, for example ${rspecExample}.`;
+  }
 
   const command: PresetCommand = {
     name: 'rspec',
