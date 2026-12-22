@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -106,7 +106,15 @@ for (const blocked of [false, true])
         const { status, cause: reason, attempts } = JSON.parse(kept!);
         assert.deepEqual([status, reason], [blocked ? 'blocked' : 'finished', cause]);
         assert.equal(attempts[0].usage.outputTokens, 50);
-        for (const text of [record!, kept!]) assert.ok(!text.includes('PLAN-MARK'));
+        // Neither the answer nor the pull request's text that the prompt held.
+        for (const text of [record!, project!, kept!]) assert.doesNotMatch(text, /-MARK/u);
+        if (process.platform !== 'win32')
+          for (const [path, mode] of [
+            [routerResults, 0o700],
+            [folder, 0o700],
+            ...names.map((name) => [join(folder, name), 0o600] as const),
+          ] as const)
+            assert.equal(statSync(path).mode & 0o777, mode, path);
       }
       w.stub.behave({ billing: 'api', answer: blocked ? response : answer });
       const qa = await w.invoke('qa');
@@ -250,6 +258,10 @@ test(
       w.respond(answer);
       await w.finish();
       await w.review('Review the change for correctness.');
+      // Observed before the landing, the plans wait for it. They are neither lost nor doubled.
+      w.local('update-ref', 'refs/remotes/origin/main', w.row.base);
+      const { exit, line } = await w.invoke('observe');
+      assert.deepEqual([exit, line.routerJobRecordsAwaiting], [0, 3]);
     });
     assert.deepEqual(
       plans.map(({ state, binding }) => [state, binding.assignment.round]),

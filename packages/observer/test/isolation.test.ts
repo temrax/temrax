@@ -127,6 +127,7 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
     `https://github.com:443/${name}`,
     `https://github.com./${name}`,
     `https://git\thub.com/${name}`,
+    `https://\uff47ithub.com/${name}`,
     `git@example.invalid:github.com/${name}`,
     `git@github.com.example.invalid:${name}`,
     `ssh://git@example.invalid/${name}`,

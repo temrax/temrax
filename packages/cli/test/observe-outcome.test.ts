@@ -355,7 +355,10 @@ test('the clones of one repository count the reviews of all, a renamed one still
 });
 
 test('without a GitHub origin a review counts in the clone that ran it, and in no other', async (t) => {
-  const { collected, cloneTo } = await reviewed(t, null);
+  const { collected, cloneTo, own } = await reviewed(t, null);
+  // `temrax route` takes no repository name, so its copy can lack one. No name is not the same name.
+  const nameless = { ...STRANGER, name: null };
+  keepAnother(own, readdirSync(own)[0]!, null, nameless);
   assert.deepEqual((await collected()).counts, [1, 0, 1]);
   assert.deepEqual((await collected([], cloneTo('second', null))).counts, [0, 0, 0]);
 });
@@ -380,6 +383,15 @@ test('naming the folder of the kept results gives the same as naming nothing', a
   ];
   for (const options of spellings)
     assert.deepEqual(facts(await collected(options)), unnamed, options.join(' '));
+});
+
+test('a role call beside the review does not stand for the cost of writing either', async (t) => {
+  const { p, collected } = await reviewed(t);
+  p.api.answer = 'finished\nNothing is missing.';
+  assert.equal(await run(p.args('run', ['--operation', 'role']), p.host), EXIT.passed);
+  const { counts, sentence } = await collected();
+  assert.deepEqual(counts, [2, 0, 2]);
+  assert.match(sentence!, /; the cost of writing 1 change is unknown[;)]/u);
 });
 
 test('folders that the call names replace the kept results', async (t) => {
