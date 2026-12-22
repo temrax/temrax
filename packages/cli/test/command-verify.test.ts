@@ -130,7 +130,9 @@ test('only a command that did not pass leaves its output, in one private file', 
       assert.ok(!JSON.stringify(line).includes(text.trim()));
     }
     assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
-    assert.deepEqual(holding(world.repository, COMPLAINT), [join(world.repository, 'plan.json')]);
+    assert.deepEqual(holding(world.repository, COMPLAINT.trim()), [
+      join(world.repository, 'plan.json'),
+    ]);
     return { line, output, state };
   };
   const [build, silent, green] = await Promise.all([
