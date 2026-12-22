@@ -94,8 +94,18 @@ test('every marker alone recognizes the project', () => {
   for (const marker of markers) assert.ok(commandOf({ [marker]: '', ...source }));
 });
 
-test('Maven and Gradle side by side are refused', () => {
-  assert.match(refusalOf({ ...mavenFiles, ...gradleFiles }), /Maven and for Gradle/u);
+test('Maven and Gradle side by side are refused with one ready line for each', () => {
+  const refusal = refusalOf({ ...mavenFiles, ...gradleFiles, gradlew: '' });
+  assert.deepEqual(refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu), [
+    "temrax init --test-command 'mvn --batch-mode --no-transfer-progress --fail-at-end " +
+      "-Dkotlin.compiler.daemon=false -Dmaven.build.cache.enabled=false clean verify' " +
+      "--test-reports '**/target/*-reports/TEST-*.xml' --test-environment JAVA_HOME",
+    "temrax init --test-command './gradlew --no-daemon --console=plain --continue " +
+      "--no-build-cache -Pkotlin.compiler.execution.strategy=in-process check' " +
+      "--test-reports '**/build/test-results/*/TEST-*.xml' --test-environment JAVA_HOME",
+  ]);
+  // The refusal reaches the user inside JSON and must survive a copy from there.
+  assert.equal(JSON.stringify(refusal), `"${refusal}"`);
 });
 
 test('an Android project is refused, by its plugin, its catalog or its manifest', () => {

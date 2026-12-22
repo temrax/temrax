@@ -70,6 +70,7 @@ const maven = {
     },
     { files: '{module}/target/failsafe-reports/TEST-*.xml', optional: true },
   ],
+  everyReport: '**/target/*-reports/TEST-*.xml',
   environment: ['JAVA_HOME', 'MAVEN_USER_HOME', 'MVNW_REPOURL'],
   testFile:
     /(?:^|\/)src\/test\/(?:java|kotlin)\/(?:.*\/)?(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase))\.(?:java|kt)$/u,
@@ -101,6 +102,7 @@ const gradle = {
     },
     { files: '{module}/build/test-results/*/TEST-*.xml', optional: true },
   ],
+  everyReport: '**/build/test-results/*/TEST-*.xml',
   environment: ['JAVA_HOME', 'GRADLE_USER_HOME'],
   testFile: /(?:^|\/)src\/test\/(?:java\/.*\.java|kotlin\/.*\.kt|groovy\/.*\.groovy)$/u,
 } as const;
@@ -117,11 +119,27 @@ function isAndroid({ paths, read }: PresetProject): boolean {
   );
 }
 
-function buildTool(project: PresetProject): typeof maven | typeof gradle | string {
+type BuildTool = typeof maven | typeof gradle;
+
+const isWrapped = (tool: BuildTool, paths: readonly string[]) => paths.includes(tool.script);
+const toolName = (tool: BuildTool, paths: readonly string[]) =>
+  isWrapped(tool, paths) ? `./${tool.script}` : tool.program;
+
+/** Single quotes, because a refusal is printed as JSON, which would escape double ones. */
+function setupLine(tool: BuildTool, paths: readonly string[]): string {
+  const command = [toolName(tool, paths), ...tool.args].join(' ');
+  return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}' --test-environment JAVA_HOME`;
+}
+
+function buildTool(project: PresetProject): BuildTool | string {
   const tracked = new Set(project.paths);
   const usesGradle = gradleMarkers.some((name) => tracked.has(name));
   if (tracked.has(mavenMarker) && usesGradle)
-    return 'This project has build files for Maven and for Gradle. Name the test command that counts.';
+    return (
+      'This project has build files for Maven and for Gradle. Choose the build that counts. ' +
+      `For Maven run \`${setupLine(maven, project.paths)}\`, ` +
+      `for Gradle run \`${setupLine(gradle, project.paths)}\`.`
+    );
   if (!usesGradle) return maven;
   if (isAndroid(project))
     return 'This is an Android project. Temrax has no setup for Android tests yet.';
@@ -137,13 +155,12 @@ export function commands(project: PresetProject): PresetAnswer {
     return {
       refusal: 'No test below src/test was found. A project without tests cannot be verified.',
     };
-  const wrapped = project.paths.includes(tool.script);
   return {
     commands: [
       {
         name: tool.name,
-        tool: wrapped ? `./${tool.script}` : tool.program,
-        ...(wrapped ? { wrapper: tool.wrapper } : {}),
+        tool: toolName(tool, project.paths),
+        ...(isWrapped(tool, project.paths) ? { wrapper: tool.wrapper } : {}),
         args: tool.args,
         format: 'junit-xml',
         reports: tool.reports,

@@ -18,8 +18,9 @@ that outlives the build blocks the run, and a cached result is no test run.
 
 Two kinds of project need a choice:
 
-- With build files for Maven and for Gradle, name the command that counts with
-  `temrax init --test-command`.
+- With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
+  line for each. Run the one for the build that counts. Set up this way, Temrax reads every report it
+  finds but does not notice a single module that writes none.
 - Kotlin Multiplatform projects keep their tests in other folders. Name the command and the reports.
 
 Android projects are not supported. Their tests need the Android SDK, and each build variant has its
