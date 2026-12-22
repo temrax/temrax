@@ -83,7 +83,8 @@ interface TimedStretch extends Omit<Stretch, 'held'> {
   readonly held: readonly TimedCommit[];
 }
 
-const ADAPTER = 'git-work-window';
+export const WINDOW_SOURCE = 'git-work-window';
+const ADAPTER = WINDOW_SOURCE;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a
 // branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, a pull, whose subject
@@ -227,6 +228,8 @@ export interface WindowEdge {
   readonly place: SessionPlace;
   readonly edge: 'start' | 'end';
   readonly at: string;
+  /** What the session was at work as, where it is known. */
+  readonly role?: string;
   /** Each end is an event of its own, so an earlier one can still close the window. */
   readonly ownEnd: boolean;
 }
@@ -234,7 +237,7 @@ export interface WindowEdge {
 /** One checked edge of a work window as an event line. */
 export function windowEdge(
   input: Pick<WorkWindowInput, 'observedAt' | 'stream'>,
-  { span, delivery, place, edge, at, ownEnd }: WindowEdge,
+  { span, delivery, place, role, edge, at, ownEnd }: WindowEdge,
 ): string {
   const line = JSON.stringify({
     schemaVersion: 1,
@@ -244,7 +247,12 @@ export function windowEdge(
     observedAt: input.observedAt,
     stream: input.stream,
     source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
-    context: { delivery, session: place.session, ...(place.hook ? { client: 'claude-code' } : {}) },
+    context: {
+      delivery,
+      session: place.session,
+      ...(role === undefined ? {} : { role }),
+      ...(place.hook ? { client: 'claude-code' } : {}),
+    },
     payload: { span, edge, phase: 'delivery', activity: 'work', waitReason: null },
   });
   parseObserverEvent(line);

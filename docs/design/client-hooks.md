@@ -34,16 +34,57 @@ The collector never looks up a folder from a stored marker or transcript.
 
 ## Marks of the commands
 
-A client hook marks a client's time. A session mark says for which commit a session worked. This
-repository's Git hook `post-commit` leaves one for each commit. The client names its session in the
-environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+A hook marks a client's time. A session mark says for which commit a session worked, and needs no
+hook of a client. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start, and
+the Git hook `post-commit` of this repository leaves one for each commit. The client names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
-A mark is one file in `<home>/.temrax/state/session-marks` with exactly `schemaVersion` 1, `kind`
-(`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session and the worktree are
-the digests a hook record holds. No path, name or text is kept. All projects of a host share the
-folder, because a session can serve several. A commit that cannot leave a mark stays as it is.
+A mark is one file in `<home>/.temrax/state/session-marks`. The one of a commit has exactly
+`schemaVersion` 1, `kind` (`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session
+and the worktree are the digests a hook record holds. No path, name or text is kept. All projects of a
+host share the folder, because a session can serve several. A command waits until Git has named the
+commit and the project, ten seconds at most, and runs the same without a mark.
+
+The collector reads the marks of each session in time:
+
+- The work before a mark went into the change of its commit. That is the change whose landing holds
+  the commit, has its tree or was decided for it. A commit below such a head, and one that the same
+  worktree replaced by it, count as well.
+- After the last mark before a landing, the change keeps the session until it has landed.
+- A mark for a change that has not landed divides, too. The work before it waits for that landing.
+- A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
+  reached main without a pull request.
+
+**The role.** A command cannot know what a session is at work as, so the session says it:
+`temrax observe session --role architect`. Any role name of the project counts, whether or not the
+configuration knows it. The name holds until the session gives another one. Work without a named role
+counts as the author's (`author`), so `implementer` is always the session's own word. `temrax-spec` and
+`temrax-define` name the architect, `temrax-ship` the implementer.
+
+**The project.** A repository and its fork can hold the same commit on one computer. So the mark of a
+command has `schemaVersion` 2 with three more members: `project`, the digests that `project.json` keeps
+beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. Each of them can be
+null. A mark of another project counts nothing here and only ends what the session did before it. A mark
+without a project, such as the one of a commit, counts where its commit or its worktree is known.
+
+**A session that steers several changes** commits little, so it names the pull request instead:
+`--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
+the next mark. This is an estimate, because such a session often works on several changes at once.
+
+**A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
+so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
+
+**The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
+that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
+program of the project: the search path loses every folder inside a checkout, and the Git and the GitHub CLI
+of the delivery serve it. Its fetch starts no hook and no configured credential helper. The GitHub CLI answers
+with the sign-in it holds.
+
+These windows replace every other placement of the session from the first mark on. The landings that
+the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a
+commit that was amended. A session is read by its mark also when its file lies with another project.
+The threads that a Codex session starts have names and files of their own and are placed as before.
 
 ## Two boundaries
 

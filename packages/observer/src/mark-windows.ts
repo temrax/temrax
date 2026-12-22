@@ -1,0 +1,257 @@
+// The work windows of sessions that left marks: a command such as `temrax deliver` noted which
+// session called it and on which commit. The work before a mark was for the change of that commit, so
+// a session with several changes is divided at its marks. A mark whose commit leads to no landed
+// change divides as well, and the work before it stays without a delivery until that change lands.
+import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
+import type { DeliveryMerge } from './deliveries.ts';
+import { pseudonym } from './digest.ts';
+import { commitsOffMain, isAncestor, knownCommits, reflog } from './local-git.ts';
+import { instant, markSpan } from './visits.ts';
+import { timedStretches, windowEdge, WINDOW_SOURCE, type SessionPlace } from './work-windows.ts';
+
+/** What a mark tells here; the file it was read from holds the client, too. */
+export interface PlacedMark {
+  readonly session: string;
+  readonly worktree: string | null;
+  readonly head: string;
+  readonly at: string;
+  /** It was left in another project, so it only ends what the session did here before. */
+  readonly elsewhere?: boolean;
+  /** What the session says about itself. */
+  readonly role?: string | null;
+  readonly pullRequest?: number | null;
+}
+
+export interface MarkInput {
+  readonly marks: readonly PlacedMark[];
+  readonly merges: readonly DeliveryMerge[];
+  readonly main: string;
+  readonly decided?: ReadonlyMap<string, string>;
+  /** The worktrees Git lists, by their digest. */
+  readonly roots: ReadonlyMap<string, string | null>;
+}
+
+type Merge = Pick<
+  DeliveryMerge,
+  'delivery' | 'mergedAt' | 'commit' | 'base' | 'tree' | 'pullRequest' | 'decision'
+>;
+/** The merge a mark worked for, `null` for none known, 'past' when its commit had landed before. */
+type Aim = Merge | null | 'past';
+
+const before = (a: string, b: string) => instant(a) < instant(b);
+const later = (a: string, b: string) => (before(a, b) ? b : a);
+
+/** Answers for one repository which merge the work at a commit went into. */
+async function readAims(repository: string, input: MarkInput) {
+  const merges = input.merges.toSorted((a, b) => (before(a.mergedAt, b.mergedAt) ? -1 : 1));
+  const heads = [...new Set(input.marks.map((mark) => mark.head))];
+  const known = await knownCommits(repository, heads);
+  const landings = new Map<string, Merge[]>();
+  const add = (commit: string, merge: Merge) => {
+    const held = landings.get(commit) ?? [];
+    if (!held.includes(merge)) landings.set(commit, [...held, merge]);
+  };
+  const onMain = new Set<string>();
+  const above = new Map<string, readonly string[]>();
+  for (const head of heads) {
+    if (!known.has(head)) continue;
+    if ((await isAncestor(repository, head, input.main)) === true) {
+      onMain.add(head);
+      const first = await firstHolding(repository, head, merges);
+      if (first && (await brought(repository, head, first))) add(head, first);
+      continue;
+    }
+    const rows = (await commitsOffMain(repository, [head], input.main))
+      .split('\n')
+      .filter(Boolean)
+      .map((row) => row.split('\0'));
+    above.set(
+      head,
+      rows.map(([commit]) => commit!),
+    );
+    const tree = rows.find(([commit]) => commit === head)?.[1];
+    for (const merge of merges)
+      if (merge.tree === tree || merge.delivery === input.decided?.get(head)) add(head, merge);
+  }
+  // Whatever a landed head holds went into the same change, unless it landed on its own.
+  const own = new Set(landings.keys());
+  for (const head of own)
+    for (const commit of above.get(head) ?? [])
+      if (!own.has(commit)) for (const merge of landings.get(head)!) add(commit, merge);
+  const pick = (commit: string, at: string): Aim => {
+    const all = landings.get(commit) ?? [];
+    const open = all.filter((merge) => !before(merge.mergedAt, at));
+    if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
+    if (open.length > 0) return open[0]!;
+    // Main held the commit already, or its change had landed: this is no work on another change.
+    return onMain.has(commit) || input.decided?.has(commit) ? 'past' : null;
+  };
+  const lines = new Map<string, string>();
+  for (const mark of input.marks) {
+    const root = mark.worktree && input.roots.get(mark.worktree);
+    if (root && !lines.has(mark.worktree!))
+      lines.set(mark.worktree!, await reflog(root).catch(() => ''));
+  }
+  return (mark: PlacedMark): Aim => {
+    if (mark.elsewhere) return null;
+    if (mark.pullRequest != null) {
+      const own = merges.filter((merge) => merge.pullRequest === mark.pullRequest);
+      const open = own.find((merge) => !before(merge.mergedAt, mark.at));
+      return open ?? (own.length > 0 ? 'past' : null);
+    }
+    const aim = pick(mark.head, mark.at);
+    if (aim !== null || onMain.has(mark.head)) return aim;
+    // An amended commit is in no history. Its folder still shows which commit replaced it.
+    const text = mark.worktree && lines.get(mark.worktree);
+    const stretch =
+      text &&
+      timedStretches(text).find(({ held }) => held.some((item) => item.commit === mark.head));
+    if (!stretch) return null;
+    const next = stretch.held
+      .toReversed()
+      .filter((item) => !before(item.at, mark.at.slice(0, 19) + 'Z'))
+      .map((item) => pick(item.commit, mark.at))
+      .find((found) => found !== null && found !== 'past');
+    return next ?? null;
+  };
+}
+
+/** The first merge whose commit holds `head`. Each later one holds it as well. */
+async function firstHolding(repository: string, head: string, merges: readonly Merge[]) {
+  let from = 0;
+  let to = merges.length;
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if ((await isAncestor(repository, head, merges[middle]!.commit)) === true) to = middle;
+    else from = middle + 1;
+  }
+  return merges[from];
+}
+
+/** Whether the merge itself put the commit on the main line, which did not hold it before. */
+async function brought(repository: string, head: string, { commit, base, decision }: Merge) {
+  if (head === commit) return true;
+  // A fast-forward puts several commits there. The first parent of its last one is one of them.
+  const before = decision?.headOnMain ? decision.base : base;
+  return !!before && (await isAncestor(repository, head, before)) === false;
+}
+
+/** A marked session: its name in a client file, and its marks in time with what they were for. */
+export interface MarkedSession {
+  readonly id: string;
+  readonly marks: readonly TimedMark[];
+}
+
+interface TimedMark {
+  readonly at: string;
+  readonly aim: Merge | null;
+  /** The role of the work before this mark, and of the work after it. */
+  readonly role: string;
+  readonly next: string;
+  /** The command that left the mark works on, unlike a session that names a pull request. */
+  readonly runsOn: boolean;
+}
+
+// A session keeps the role it named until it names another one. Its work before the first name was
+// in that role, unless a command of its own shows that it was writing a change by then.
+function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Aim) {
+  let current: string | undefined;
+  return marks
+    .toSorted((a, b) => (before(a.at, b.at) ? -1 : 1))
+    .map((mark) => {
+      const role = current ?? mark.role ?? UNNAMED;
+      current = mark.role ?? role;
+      const runsOn = mark.pullRequest == null;
+      return { at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
+    });
+}
+// Not `implementer`: that one is always the session's own word.
+const UNNAMED = 'author';
+
+/** The marked sessions by the name the journal stores. A mark after a landing tells nothing new. */
+export async function readMarkedSessions(
+  repository: string,
+  input: MarkInput,
+): Promise<ReadonlyMap<string, MarkedSession>> {
+  const sessions = new Map<string, MarkedSession>();
+  if (input.marks.length === 0) return sessions;
+  const aimOf = await readAims(repository, input);
+  for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
+    const marks = withRoles(own, aimOf).filter((mark): mark is TimedMark => mark.aim !== 'past');
+    if (marks.length > 0) sessions.set(pseudonym('session', id), { id, marks });
+  }
+  return sessions;
+}
+
+/** Any other evidence places a marked session up to its first mark only. */
+export function untilFirstMark(
+  visits: readonly SessionPlace[],
+  sessions: ReadonlyMap<string, MarkedSession>,
+): SessionPlace[] {
+  return visits.flatMap((visit) => {
+    const name = visit.hook === undefined ? pseudonym('session', visit.session) : visit.session;
+    const first = sessions.get(name)?.marks[0]!.at;
+    if (first === undefined || (visit.until && before(visit.until, first))) return [visit];
+    return before(visit.since, first) ? [{ ...visit, until: first }] : [];
+  });
+}
+
+/**
+ * The windows between the marks of each session. `since` names the time from which the marks of a
+ * session decide alone.
+ */
+export function markWindows(
+  sessions: ReadonlyMap<string, MarkedSession>,
+  input: Pick<MarkInput, 'merges'> & {
+    /** The events the journal holds with this collection. */
+    readonly events: readonly ObserverEvent[];
+    readonly observedAt: string;
+    readonly stream: ObservationStream;
+  },
+) {
+  const lines: string[] = [];
+  const since = new Map<string, string>();
+  const landed = new Map(input.merges.map((merge) => [merge.delivery, merge.mergedAt]));
+  const starts = new Map<string, string>();
+  const landings = new Map<string, string[]>();
+  for (const event of input.events) {
+    const { session, delivery } = event.context;
+    if (session === undefined || event.occurredAt === null || !sessions.has(session)) continue;
+    const start = starts.get(session);
+    if (event.kind === 'usage' && (start === undefined || before(event.occurredAt, start)))
+      starts.set(session, event.occurredAt);
+    const landing = delivery === undefined ? undefined : landed.get(delivery);
+    if (event.source.adapter === WINDOW_SOURCE && landing !== undefined)
+      landings.set(session, [...(landings.get(session) ?? []), landing]);
+  }
+  for (const [name, { id, marks }] of sessions) {
+    const start = starts.get(name);
+    if (start === undefined) continue;
+    // What the session did for changes that landed before its first mark is placed already.
+    let from = (landings.get(name) ?? [])
+      .filter((landing) => !before(marks[0]!.at, landing))
+      .reduce(later, start);
+    since.set(name, from);
+    const window = (delivery: string, role: string, end: string) => {
+      const start = from;
+      if (!before(start, end)) return;
+      from = end;
+      const place = { session: id, worktree: '', since: start };
+      const span = markSpan(name, delivery, start);
+      const both = { span, delivery, place, role, ownEnd: true };
+      lines.push(
+        windowEdge(input, { ...both, edge: 'start', at: start }),
+        windowEdge(input, { ...both, edge: 'end', at: end }),
+      );
+    };
+    for (const [index, { at, aim, role, next, runsOn }] of marks.entries()) {
+      if (aim) window(aim.delivery, role, at);
+      from = later(from, at);
+      // The command that lands a change runs on after its mark, and so does the session.
+      const following = marks[index + 1]?.at;
+      if (aim && runsOn && (following === undefined || !before(following, aim.mergedAt)))
+        window(aim.delivery, next, aim.mergedAt);
+    }
+  }
+  return { lines, since };
+}
