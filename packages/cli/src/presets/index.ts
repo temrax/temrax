@@ -36,31 +36,61 @@ export interface FoundProject {
 
 const inTests = /^tests?\/[^/]*$/u;
 
+/** The files among `paths` that mark a project of the technology. */
+function markersOf(preset: Preset, paths: readonly string[]): readonly string[] {
+  const markers = preset.markers.map(
+    (marker) =>
+      new RegExp(
+        `^${marker
+          .split('*')
+          .map((part) => part.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&'))
+          .join('.*')}$`,
+        'u',
+      ),
+  );
+  return paths.filter((path) => markers.some((marker) => marker.test(posix.basename(path))));
+}
+
+const foldersOf = (files: readonly string[]) => new Set(files.map((path) => posix.dirname(path)));
+
+// A file in `test` or `tests`, or one folder below.
+const nearTests = /^((?:[^/]+\/)*?)tests?\/([^/]+\/)?[^/]+$/u;
+
+/**
+ * The folders with a marker in `test` or `tests`, or one folder below, that `findProjects` passes
+ * over. Such a folder can hold a test project or a fixture.
+ */
+export function projectsInTests(paths: readonly string[]): readonly FoundProject[] {
+  const found = findProjects(paths);
+  const files = paths.filter((path) => {
+    const [, outer = '', inner = ''] = nearTests.exec(path) ?? [null, 'tests/'];
+    return !passedOver.test(outer + inner);
+  });
+  return presets.flatMap((preset) =>
+    [...foldersOf(markersOf(preset, files))]
+      .filter((folder) => !found.some((own) => own.preset === preset && own.folder === folder))
+      .sort()
+      .map((folder) => ({ preset, folder })),
+  );
+}
+
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
 export function findProjects(paths: readonly string[]): readonly FoundProject[] {
   const own = paths.filter((path) => !passedOver.test(path));
   return presets.flatMap((preset) => {
-    const markers = preset.markers.map(
-      (marker) =>
-        new RegExp(
-          `^${marker
-            .split('*')
-            .map((part) => part.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&'))
-            .join('.*')}$`,
-          'u',
-        ),
-    );
-    const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
-    let files = own.filter(matches);
+    let files = markersOf(preset, own);
     if (files.length === 0 && preset.onlyInTests)
-      files = paths.filter((path) => inTests.test(path) && matches(path));
+      files = markersOf(
+        preset,
+        paths.filter((path) => inTests.test(path)),
+      );
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.
       if (!files.some(dotnet.projectPath)) return [];
-      files = paths.filter((path) => dotnet.projectPath(path) && matches(path));
+      files = markersOf(preset, paths.filter(dotnet.projectPath));
     }
-    const folders = new Set(files.map((path) => posix.dirname(path)));
+    const folders = foldersOf(files);
     return [...folders]
       .filter((folder) => {
         const parts = folder.split('/');

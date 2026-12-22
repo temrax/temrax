@@ -22,6 +22,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
+import { passedOverProjects } from './passed-over.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -186,6 +187,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     settings: json(own === 'python' ? withStack({ adapter: 'python' }) : configuration),
     commands: [],
     notCovered: [],
+    passedOver: [],
   };
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
@@ -198,7 +200,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: withoutTests };
+    return { stack: COMMAND_STACK, settings, commands, notCovered: withoutTests, passedOver: [] };
   };
 
   const named = namedCommands(options, files);
@@ -211,10 +213,11 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
+  const passedOver = passedOverProjects(root, paths);
   if (setup && !isSetUp)
-    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths) };
+    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths), passedOver };
   if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered };
+  return { ...standard, notCovered, passedOver };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -225,6 +228,8 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
+  const passedOver = selected.passedOver.slice(0, 5);
+  const morePassedOver = selected.passedOver.length - passedOver.length;
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -292,6 +297,8 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(passedOver.length > 0 ? { passedOver } : {}),
+      ...(morePassedOver > 0 ? { morePassedOver } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(hint === null ? {} : { hint }),
       clients,
@@ -313,6 +320,11 @@ export async function init(argv: readonly string[], host: Host) {
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
           ]
         : []),
+    ...(passedOver.length > 0
+      ? [
+          `Temrax does not run the tests of ${passedOver.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}${morePassedOver > 0 ? ` and ${morePassedOver} more` : ''}. To add them, delete temrax.config.json and run temrax init again with every test command of the project, for example ${passedOver[0]!.example}`,
+        ]
+      : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
