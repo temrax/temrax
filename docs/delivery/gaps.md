@@ -92,6 +92,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Identity and configuration.** The author model declaration can use an
   unrecognized alias in single-family mode. The core library accepts assignment
   overrides that the CLI does not forward. Keep control of the host and its settings.
+- **Team cost.** A team report does not yet show a QA run, or a stored review whose
+  result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
   at the merge base. It does not rebuild the plan under today's provider release
   or reject omitted base files. Replan after restricting access. Keep QA inputs

@@ -388,14 +388,20 @@ test(
 );
 
 test(
-  'A1c-5 and A1c-6: the job record is written beside the result without an option; an unwritable record leaves the result and the exit as they are; a job writes nothing to the observation namespace',
+  'A1c-5 and A1c-6: the job record is written beside the result without an option; an unwritable record or kept copy leaves the result and the exit as they are; a job writes nothing to the observation namespace',
   compiledToyOptions(),
   async (t) => {
     for (const unwritable of [false, true]) {
       const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
       const record = join(world.root, 'job-record.json');
-      // A folder at the record's place: the record cannot be written there.
-      if (unwritable) mkdirSync(record);
+      const { state, routerResults } = placesOf(world.home);
+      if (unwritable) {
+        // A folder at the record's place and a file at the folder of the kept copies: neither the
+        // record nor the copy can be written there.
+        mkdirSync(record);
+        mkdirSync(state, { recursive: true, mode: 0o700 });
+        writeFileSync(join(state, 'router'), 'A file in place of the folder');
+      }
       const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
       assert.equal(exit, EXIT.passed, String(unwritable));
       const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
@@ -404,6 +410,11 @@ test(
       const resultFile = join(world.root, 'result.json');
       assert.equal(parseResult(readFileSync(resultFile, 'utf8')).status, 'finished');
       assert.equal(summary.probeRecord, unwritable ? null : record);
+      const kept = join(routerResults, resultOf(world).job);
+      assert.deepEqual(
+        summary.warnings,
+        unwritable ? [{ code: 'result_not_kept', folder: kept }] : undefined,
+      );
       if (!unwritable) {
         const read = parseRouterJobRecord(readFileSync(record, 'utf8'));
         assert.equal(
