@@ -48,8 +48,14 @@ test('a checkout cannot supply a verification fact', async (t) => {
   const initial = refs();
   const unrelated = join(w.repository, 'store');
   mkdirSync(unrelated);
+  // Without a root the data stands outside the checkout, so nothing in it can supply the fact.
+  assert.equal(await run(['observe', ...base], w.host), 0);
+  assert.deepEqual(w.listing(repository), before);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), event);
+  const [own] = readdirSync(join(w.home, '.temrax', 'state', 'observation'));
+  const journal = await lines(join(w.home, '.temrax', 'state', 'observation', own!));
+  assert.ok(!journal.some((line) => JSON.parse(line).event.eventId === event.eventId));
   for (const root of [
-    [],
     ['--root', repository],
     ['--root', join(repository, '.temrax')],
     ['--root', unrelated],

@@ -32,6 +32,7 @@ import type {
 } from './analysis.ts';
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
+import type { OutcomeLevel } from './deliveries.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
 import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
@@ -616,7 +617,7 @@ export function buildReport(given: ReportInput): ObservationReport {
 }
 
 // Markdown rendering: English, every state and gap by its fixed id in backticks.
-const cents = (text: string | null, up: boolean) => {
+export const cents = (text: string | null, up: boolean) => {
   if (text === null) return null;
   const [whole, fraction] = text.split('.') as [string, string];
   const value = BigInt(whole + fraction.slice(0, 2));
@@ -661,8 +662,27 @@ const seconds = (value: number | undefined) =>
   value === undefined ? '`unknown`' : `${Math.round(value)} s`;
 const cell = (text: string) => text.replaceAll('|', '\\|');
 
-/** The report as English Markdown with fixed identifiers. */
-export function renderReport(report: Report): string {
+/** What was green for each delivery that a stored merge decision proves. */
+export type OutcomeLevels = ReadonlyMap<string, OutcomeLevel>;
+
+export const outcomeLevels = (analysis: Pick<Analysis, 'deliveries'>): OutcomeLevels =>
+  new Map(
+    analysis.deliveries.flatMap(({ delivery, judgement: { level } }) =>
+      level === undefined ? [] : [[delivery, level] as const],
+    ),
+  );
+
+const stateText = (item: Report['deliveries'][number], level: OutcomeLevel | undefined) => {
+  const details = level === undefined ? item.reasons : [level];
+  const list = details.map((detail) => `\`${detail}\``).join(', ');
+  return `\`${item.state}\`${list === '' ? '' : ` (${list})`}`;
+};
+
+/**
+ * The report as English Markdown with fixed identifiers. The closed JSON format has no place for a
+ * delivery's level, so only this form names it.
+ */
+export function renderReport(report: Report, levels: OutcomeLevels = new Map()): string {
   const out: string[] = [];
   const { figures } = report;
   out.push(`# Observation report (\`${report.format}\`)`, '');
@@ -719,7 +739,7 @@ export function renderReport(report: Report): string {
         `operations ${item.coverage.operations.map(cell).join(', ') || '`unknown`'}`,
       ].join('; ');
       out.push(
-        `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
+        `| ${cell(item.delivery)} | ${stateText(item, levels.get(item.delivery))} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
       );
     }
   }
@@ -802,6 +822,7 @@ export function writeReport(
   root: string,
   settings: Pick<ObservationSettings, 'namespace'>,
   report: Report,
+  outcomes: OutcomeLevels = new Map(),
 ): { readonly markdown: string; readonly json: string } {
   // The file name comes from the report's own time; anything but a UTC time is refused.
   if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
@@ -810,7 +831,10 @@ export function writeReport(
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
   const name = STAMP(report.observedAt);
-  writeFileSync(join(folder, `${name}.md`), renderReport(report), { flag: 'wx', mode: 0o600 });
+  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes), {
+    flag: 'wx',
+    mode: 0o600,
+  });
   writeFileSync(join(folder, `${name}.json`), reportJson(report), { flag: 'wx', mode: 0o600 });
   const relative = [...levels, name].join('/');
   return { markdown: `${relative}.md`, json: `${relative}.json` };

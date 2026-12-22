@@ -1,9 +1,10 @@
 // Predicate plug-ins decide whether a delivery counts as checked (REQ-OBS-004). The product's
-// default asks for a known merge, a last complete green verification before it with a valid gate,
-// and a last valid approval per review assignment; the interim predicate asks only what a project
-// without its own verification and gate records can show locally.
+// default asks for a known merge and the gate's stored decision to merge that very content. Without
+// one it asks for a last complete green verification before the merge with a valid gate, and a last
+// valid approval per review assignment. The interim predicate asks only what a project without its
+// own verification and gate records can show locally.
 import type { ObserverEvent, TeamReview, TeamEvent } from '@temrax/schema/observer-event';
-import { checkMerges, type DeliveryMerge } from './deliveries.ts';
+import { checkMerges, type DeliveryMerge, type OutcomeLevel } from './deliveries.ts';
 
 /** What Git says about a delivery: its merges on the main line. */
 export interface DeliveryFacts {
@@ -25,6 +26,8 @@ export interface Judgement {
   readonly checked: boolean;
   /** Why the delivery is not checked; empty when it is. */
   readonly reasons: readonly PredicateReason[];
+  /** What was green, when the gate's stored decisions show it. */
+  readonly level?: OutcomeLevel;
 }
 
 export interface DeliveryPredicate {
@@ -53,6 +56,14 @@ const judgement = (reasons: readonly PredicateReason[]): Judgement => ({
   checked: reasons.length === 0,
   reasons,
 });
+// The gate decides to merge only when everything the project requires was green, so its decision on
+// every merge of the delivery needs no second look at single events.
+function decidedLevel({ merges }: DeliveryFacts): OutcomeLevel | null {
+  if (!merges.every((merge) => merge.decision !== undefined)) return null;
+  return merges.every((merge) => merge.decision?.level === 'tests + review')
+    ? 'tests + review'
+    : 'tests';
+}
 const instant = (at: string) => Date.parse(at);
 const lastMergeAt = (facts: DeliveryFacts) =>
   Math.max(...facts.merges.map((merge) => instant(merge.mergedAt)));
@@ -168,15 +179,18 @@ function reviewReasons(reviews: readonly Review[], routed: ReadonlySet<string>) 
 }
 
 /**
- * The product's default (REQ-OBS-004): a known merge; the last complete green verification run of
- * the delivery before its last merge, with a valid gate; at least one review assignment and, for
- * each assignment (`context.role`), a last outcome that is a finished approval. QA and role calls
- * are no review. An order that the records cannot show is no approval.
+ * The product's default (REQ-OBS-004): a known merge that the required gate's stored decision let
+ * onto the main line. Without that decision: the last complete green verification run of the
+ * delivery before its last merge, with a valid gate; at least one review assignment and, for each
+ * assignment (`context.role`), a last outcome that is a finished approval. QA and role calls are no
+ * review. An order that the records cannot show is no approval.
  */
 export const defaultPredicate: DeliveryPredicate = Object.freeze({
   id: 'default',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
     if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
+    const level = decidedLevel(facts);
+    if (level !== null) return { ...judgement([]), level };
     const reviews: Review[] = [];
     const runs: Verification[] = [];
     const routed = new Set<string>();
@@ -239,6 +253,7 @@ export function judgeTeamDelivery(
       router.some((event) => event.payload.approved) ? [] : ['pinned_approval_missing'],
     );
   if (predicate.id !== defaultPredicate.id) throw new TypeError('Unknown team predicate');
+  if (decidedLevel(facts) !== null) return judgement([]);
   const runs = events.filter((event) => event.kind === 'verification_outcome');
   const routed = new Set(router.map((event) => event.payload.result));
   return judgement([

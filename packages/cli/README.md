@@ -1005,6 +1005,26 @@ temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
 ```
 
+Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
+sentence:
+
+```text
+Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (estimate at API list prices)
+```
+
+- **A verified outcome** is a change on the main line for which everything the project requires was
+  green. `temrax deliver` stores that decision on this computer. A review counts only where the project
+  requires one, and the sentence names the level. After a delivery run `git fetch` first, since
+  `observe` reads `refs/remotes/origin/main` and uses no network.
+- **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
+  a subscription this is not the price paid. A range stands where a token's rate is not certain.
+- **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
+  Antigravity gives no token counts, so the cost of work done with it is unknown.
+- **Where the data stands.** The journal and the reports are kept outside the project, below
+  `<home>/.temrax/state/observation/<project>/`, one place for all worktrees of the project.
+
+The sentence goes to standard error. Standard output holds one JSON line for programs (below).
+
 `observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
 package. It reads this host's telemetry of one repository and the repository's own Git records,
 appends them to the journal of one stream and writes that stream's report. `--codex-home`,
@@ -1017,8 +1037,12 @@ prefix (`TEMRAX_OBS_<NAMESPACE>_`, for example `TEMRAX_OBS_OBSERVATION_`) the re
 `CLAUDE_PROJECTS`, and the lists `CODEX_HOMES`, `PROJECT_FOLDERS`, `ROUTER_RESULTS`,
 `ROUTER_JOB_RECORDS` and `VERIFY_RESULTS` (separated by the platform's path list separator). An
 option replaces its variable. These variables lie in the observation prefix, which verification
-keeps out of its evidence. A host that names no repository and a call without `--repository` are
-refused before anything is read or written.
+keeps out of its evidence. Without an option and a variable the repository is the checkout around the
+current folder. Its data then stands in the project's own place named above, even when the host sets
+`ROOT`, since that store belongs to the repository the host names. The verify results are those in
+`<home>/.temrax/state/verify/results` whose candidate this repository knows. Results of other projects
+in that folder are neither read nor counted. Outside a checkout the call is refused before anything is
+read or written (`missing_option`). `observe emit` still needs the repository and the root.
 
 1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
    (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
@@ -1030,9 +1054,10 @@ refused before anything is read or written.
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
    not know exits 3 (`predicate_unknown`).
 2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
-   names a pull request; the delivery is the subject's first word when `--delivery-pattern`
-   (default: any event identifier) matches it whole, and a merge without one is counted as
-   unregistered. No package list is read. Worktrees from `git worktree list`; work windows from
+   names a pull request, and commits that a stored merge decision let onto it (a fast-forward or a
+   merge commit of `temrax deliver`, whatever the subject says). A delivery is named by its pull
+   request number. With `--delivery-pattern` it is the subject's first word when the pattern matches
+   it whole, and a merge without one is counted as unregistered. No package list is read. Worktrees from `git worktree list`; work windows from
    each worktree's `HEAD` reflog. **Decided heads:** the gate decision records of the local store
    (`refs/temrax/decisions`, written at submit and read with the schema's exact reader under their
    digest) bind the head of a merged pull request, and every commit off the main line it holds, to
@@ -1088,15 +1113,16 @@ refused before anything is read or written.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
-   `<root>/.temrax/<namespace>/<stream>/reports/<UTC time>.md` and `.json`; `--root` or the
-   namespace's `ROOT` variable must name an existing folder outside every checkout.
-   Falling back to the checkout also gives `root_inside_checkout`. Collection refuses,
-   `observe emit` warns and exits zero, and the hook silently skips publication.
+   `<root>/.temrax/<namespace>/<stream>/reports/<UTC time>.md` and `.json`. A root named with
+   `--root` or the namespace's `ROOT` variable must be an existing folder outside every checkout;
+   the project's own place is created when it is missing. A root inside a checkout gives
+   `root_inside_checkout`: collection refuses, `observe emit` warns and exits zero (also when it
+   falls back to the checkout), and the hook silently skips publication.
    For `git-ref`, the journal refs belong to `--repository`. Inbox and reports still
    live under the external root.
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
-configuration, no telemetry file. The output line: `command`, `exit`, `stream`, `collect` (the
+configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;

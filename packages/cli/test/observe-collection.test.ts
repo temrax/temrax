@@ -87,12 +87,16 @@ test('the host names the root and the sources: a call names no folder', async (t
   assert.equal(report.run!.sources.find((source) => source.adapter === 'router-result')!.read, 3);
   assert.equal(report.deliveries[0]!.cost.valued, 3);
   assert.ok(!existsSync(join(project.repository, '.temrax')));
-  // Twin: a host that names nothing and a call without the repository write nothing anywhere.
+  // Twin: a host that names nothing and a call outside a project write nothing anywhere.
   const before = readdirSync(world.root).sort();
+  const folder = process.cwd();
+  t.after(() => process.chdir(folder));
+  process.chdir(world.root);
   assert.notEqual(
     await run(['observe', '--main', MAIN, '--delivery-pattern', PATTERN], world.host),
     EXIT.passed,
   );
+  process.chdir(folder);
   assert.deepEqual(readdirSync(world.root).sort(), before);
   assert.ok(!existsSync(join(project.repository, '.temrax')));
 });

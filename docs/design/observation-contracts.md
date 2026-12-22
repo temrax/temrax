@@ -127,7 +127,10 @@ hash of its location. Inserting an earlier refusal cannot renumber existing gaps
 In version 1, `review_outcome` holds the job result digest, operation, status, verdict and finding
 counts, with the role in `context.role`. A `verification_outcome` holds the pseudonymous run,
 candidate, status, plan binding as `complete` and the recorded `gateValid` at the run's end.
-The default predicate requires the last verification before merge to have passed with
+A stored decision to merge the landed content satisfies the default predicate by itself: the
+required gate counted the tests and every review the project requires. For a merge without such a
+decision, and for a merge that a subject names in a project with its own delivery pattern,
+the default predicate requires the last verification before merge to have passed with
 `complete: true` and `gateValid: true`, plus a last valid approval per observed review assignment
 and at least one such assignment. An observing run with `gateValid: null` fails that test. Only an
 actual landing supplies a `merge` with delivery, commit and merge time. A gate's `would-merge`

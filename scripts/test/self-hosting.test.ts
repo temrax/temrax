@@ -155,6 +155,7 @@ test('without a verdict the gate blocks protective changes and admits verified r
     judgeDelivery(deliveryOf({ changed: [path], verdicts: [] }), config);
   for (const path of [
     'packages/cli/src/cli.ts',
+    'packages/cli/src/commands/formats/junit-xml.ts',
     'packages/cli/src/deliver.ts',
     'packages/cli/src/qa-engineer.ts',
     'packages/cli/src/qa-order.ts',
@@ -233,6 +234,7 @@ test('without a verdict the gate blocks protective changes and admits verified r
   for (const path of [
     'packages/cli/src/doctor.ts',
     'packages/cli/src/observe.ts',
+    'packages/cli/src/presets/java.ts',
     'packages/observer/src/index.ts',
     'packages/gate/src/report.ts',
     'packages/router/src/billing.ts',

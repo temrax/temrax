@@ -50,12 +50,16 @@ export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome }
 export {
   DECISION_STORE,
   readDecisionCommits,
+  readDecisions,
   storedRecords,
-  type DecisionCommits,
   type DecisionReader,
+  type GateDecisionFacts,
+  type MergeProof,
+  type StoredDecision,
+  type StoredDecisions,
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
-export { GitReadFailure, gitReadForms, recordAdditions } from './local-git.ts';
+export { GitReadFailure, gitReadForms, knownCommits, recordAdditions } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,
@@ -65,7 +69,10 @@ export {
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
+  type LandingDecision,
+  type OutcomeLevel,
 } from './deliveries.ts';
+export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
 export {
   readCommitDeliveries,
@@ -140,4 +147,7 @@ export {
   type ReportInput,
   type RunFacts,
   type UnattributedView,
+  outcomeLevels,
+  type OutcomeLevels,
 } from './report.ts';
+export { outcomeLine } from './outcome-line.ts';

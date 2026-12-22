@@ -1,13 +1,31 @@
-// Deliveries as Git records them: a merge on the main line whose subject names its pull request,
-// with the delivery the subject's first word names.
+// Deliveries as Git records them: a merge on the main line that a stored merge decision or its
+// subject names, with the delivery that its pull request number or the subject's first word names.
+import type { StoredDecision } from './decision-commits.ts';
 import { firstParentLog, refName } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
   /** The main line, for example `refs/remotes/origin/main`. */
   readonly main: string;
-  /** The pattern a delivery id, the merge subject's first word, matches whole. */
-  readonly idPattern: string;
+  /**
+   * The pattern a delivery id, the merge subject's first word, matches whole. `null`: the project
+   * sets none, and a delivery is named by its pull request number.
+   */
+  readonly idPattern: string | null;
+}
+
+/** What had to be green: the tests, or the tests and a review the project requires. */
+export type OutcomeLevel = 'tests' | 'tests + review';
+
+/** The required gate's decision that let a merge onto the main line. */
+export interface LandingDecision {
+  readonly base: string;
+  readonly head: string;
+  /** The main line holds the head's own commits: a fast-forward or a merge commit, no squash. */
+  readonly headOnMain: boolean;
+  /** The digest of the test result the gate counted. */
+  readonly verify: string;
+  readonly level: OutcomeLevel;
 }
 
 export interface DeliveryMerge {
@@ -17,9 +35,14 @@ export interface DeliveryMerge {
   /** The first parent when Git knows it. */
   readonly base?: string | null;
   readonly tree: string;
-  /** The merge commit's committer time in UTC. */
+  /**
+   * The merge commit's committer time in UTC. A commit the pull request brought itself is older than
+   * its merge, so there it is the time the decision was stored.
+   */
   readonly mergedAt: string;
   readonly pullRequest: number;
+  /** Absent: no stored decision shows what was green at this commit. */
+  readonly decision?: LandingDecision;
 }
 
 export interface DeliveryMerges {
@@ -35,6 +58,7 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // GitHub's squash and merge subjects end with the pull request number.
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+const DIGEST = /^[0-9a-f]{64}$/u;
 const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
 
 function idMatcher(pattern: string): RegExp {
@@ -52,6 +76,10 @@ function idMatcher(pattern: string): RegExp {
  */
 export function subjectDelivery(subject: string, idPattern: string): string | null {
   return deliveryOf(subject, idMatcher(idPattern));
+}
+
+function nameOf(subject: string, pullRequest: number, matcher: RegExp | null): string | null {
+  return matcher === null ? String(pullRequest) : deliveryOf(subject, matcher);
 }
 
 function deliveryOf(subject: string, matcher: RegExp): string | null {
@@ -73,8 +101,79 @@ export async function readDeliveryMerges(
   return { merges, unregistered };
 }
 
-/** Keep unregistered landings and native merges for process changes, without guessing an id. */
-export async function readMainLine(repository: string, settings: DeliverySettings) {
+interface LineCommit {
+  readonly commit: string;
+  readonly tree: string;
+  readonly parents: readonly string[];
+  readonly committedAt: string;
+  readonly subject: string;
+}
+
+function lineCommits(log: string): readonly LineCommit[] {
+  const commits: LineCommit[] = [];
+  for (const line of log.split('\n')) {
+    const [commit, tree, committed, subject, parents] = line.split('\0');
+    if (commit === undefined || tree === undefined || committed === undefined) continue;
+    if (subject === undefined || !COMMIT.test(commit) || !COMMIT.test(tree)) continue;
+    // Git writes the committer time in strict ISO 8601 with an offset; anything else is no time.
+    if (!COMMITTED.test(committed) || !Number.isFinite(Date.parse(committed))) continue;
+    commits.push({
+      commit,
+      tree,
+      parents: (parents ?? '').split(' ').filter((parent) => COMMIT.test(parent)),
+      committedAt: new Date(committed).toISOString(),
+      subject,
+    });
+  }
+  return commits;
+}
+
+type MergeDecision = StoredDecision & {
+  readonly merge: NonNullable<StoredDecision['merge']>;
+  readonly decidedAt: string;
+};
+
+const treeKey = (base: string | undefined, tree: string) => `${base}\n${tree}`;
+
+/**
+ * The decisions to merge, by the commit they let onto the main line: the head itself, or a commit
+ * with the decided tree on the decided base. A repeated decision replaces the earlier one.
+ */
+function mergeDecisions(decisions: readonly StoredDecision[]) {
+  const byHead = new Map<string, MergeDecision>();
+  const byTree = new Map<string, MergeDecision>();
+  const merges = decisions
+    .filter((item): item is MergeDecision => item.merge !== null && item.decidedAt !== null)
+    .sort((a, b) => Date.parse(a.decidedAt) - Date.parse(b.decidedAt));
+  for (const decision of merges) {
+    byHead.set(decision.head, decision);
+    byTree.set(treeKey(decision.merge.base, decision.merge.tree), decision);
+  }
+  return { byHead, byTree };
+}
+
+/** The commits a fast-forward brought below its head: they are parts of it, no merges. */
+function fastForwarded(commits: readonly LineCommit[], byHead: ReadonlyMap<string, MergeDecision>) {
+  const place = new Map(commits.map((item, index) => [item.commit, index]));
+  const parts = new Set<string>();
+  for (const [index, { commit }] of commits.entries()) {
+    const base = byHead.get(commit)?.merge.base;
+    const first = base === undefined ? undefined : place.get(base);
+    if (first === undefined) continue;
+    for (const part of commits.slice(first + 1, index)) parts.add(part.commit);
+  }
+  return parts;
+}
+
+/**
+ * Keep unregistered landings and native merges for process changes, without guessing an id. With
+ * the stored decisions a commit the gate let onto the main line is a merge whatever its subject is.
+ */
+export async function readMainLine(
+  repository: string,
+  settings: DeliverySettings,
+  decisions: readonly StoredDecision[] = [],
+) {
   if (
     typeof settings !== 'object' ||
     settings === null ||
@@ -82,34 +181,34 @@ export async function readMainLine(repository: string, settings: DeliverySetting
     !refName.test(settings.main)
   )
     throw new TypeError('main must be a branch ref');
-  const matcher = idMatcher(settings.idPattern);
+  const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
+  const commits = lineCommits(await firstParentLog(repository, settings.main));
+  const { byHead, byTree } = mergeDecisions(decisions);
+  const parts = fastForwarded(commits, byHead);
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
   let unregistered = 0;
-  for (const line of (await firstParentLog(repository, settings.main)).split('\n')) {
-    if (line === '') continue;
-    const [commit, tree, committed, subject, parents] = line.split('\0');
-    const parent = parents?.split(' ')[0];
-    if (
-      commit === undefined ||
-      tree === undefined ||
-      committed === undefined ||
-      subject === undefined
-    )
-      continue;
-    const number = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
-    if (number === undefined && !parents?.includes(' ')) continue;
-    if (!COMMIT.test(commit) || !COMMIT.test(tree)) continue;
-    // Git writes the committer time in strict ISO 8601 with an offset; anything else is no time.
-    if (!COMMITTED.test(committed) || !Number.isFinite(Date.parse(committed))) continue;
+  for (const { commit, tree, parents, committedAt, subject } of commits) {
+    if (parts.has(commit)) continue;
+    const suffix = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
+    const titled = suffix === undefined ? null : Number.parseInt(suffix, 10);
+    const own = byHead.get(commit);
+    const merged = byTree.get(treeKey(parents[0], tree));
+    // The decision for this very commit outweighs its subject, which can name an issue. A tree alone
+    // does not: another pull request can lead to the same one. A project with its own pattern keeps
+    // judging the merges its subjects name by their single events.
+    const named = titled !== null && (matcher !== null || merged?.pullRequest !== titled);
+    const decided = own ?? (named ? undefined : merged);
+    const pullRequest = own?.pullRequest ?? titled ?? decided?.pullRequest;
+    if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,
-      base: parent && COMMIT.test(parent) ? parent : null,
-      mergedAt: new Date(committed).toISOString(),
+      base: own?.merge.base ?? parents[0] ?? null,
+      mergedAt: own?.decidedAt ?? (titled === null ? decided?.decidedAt : undefined) ?? committedAt,
     };
     landings.push(landing);
-    if (number === undefined) continue;
-    const delivery = deliveryOf(subject, matcher);
+    if (pullRequest === undefined) continue;
+    const delivery = nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
     else
       merges.push({
@@ -118,18 +217,34 @@ export async function readMainLine(repository: string, settings: DeliverySetting
         base: landing.base,
         tree,
         mergedAt: landing.mergedAt,
-        pullRequest: Number.parseInt(number, 10),
+        pullRequest,
+        ...(decided === undefined ? {} : { decision: landingDecision(decided, commit, parents) }),
       });
   }
   return { merges, unregistered, landings };
 }
+
+const landingDecision = (
+  { head, merge }: MergeDecision,
+  commit: string,
+  parents: readonly string[],
+): LandingDecision => ({
+  base: merge.base,
+  head,
+  headOnMain: head === commit || parents.includes(head),
+  verify: merge.verify,
+  level: merge.reviewed ? 'tests + review' : 'tests',
+});
 
 const MERGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 
 /** Whether a value is a delivery merge as `readDeliveryMerges` gives it, by exact type and form. */
 export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const { delivery, commit, tree, mergedAt, pullRequest } = value as Record<string, unknown>;
+  const { delivery, commit, tree, mergedAt, pullRequest, decision } = value as Record<
+    string,
+    unknown
+  >;
   if (typeof mergedAt !== 'string' || !MERGED_AT.test(mergedAt)) return false;
   const time = Date.parse(mergedAt);
   return (
@@ -142,7 +257,20 @@ export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
     Number.isFinite(time) &&
     new Date(time).toISOString().slice(0, 10) === mergedAt.slice(0, 10) &&
     Number.isSafeInteger(pullRequest) &&
-    (pullRequest as number) > 0
+    (pullRequest as number) > 0 &&
+    (decision === undefined || isLandingDecision(decision))
+  );
+}
+
+function isLandingDecision(value: unknown): value is LandingDecision {
+  if (typeof value !== 'object' || value === null) return false;
+  const { base, head, headOnMain, verify, level } = value as Record<string, unknown>;
+  return (
+    [base, head].every((id) => typeof id === 'string' && COMMIT.test(id)) &&
+    typeof headOnMain === 'boolean' &&
+    typeof verify === 'string' &&
+    DIGEST.test(verify) &&
+    (level === 'tests' || level === 'tests + review')
   );
 }
 

@@ -367,7 +367,13 @@ export async function collectRecords(
     const counts = collection.tally(gitMergeSource.adapter);
     for (const merge of merges) {
       const record = bytesOf(
-        JSON.stringify({ ...merge, base: merge.base ?? null, repository: input.recordRepository }),
+        JSON.stringify({
+          ...merge,
+          base: merge.base ?? null,
+          // The merge record states what Git holds; the gate's decision is a record of its own.
+          decision: undefined,
+          repository: input.recordRepository,
+        }),
       );
       counts.read++;
       collection.lines.push(

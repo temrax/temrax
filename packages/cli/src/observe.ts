@@ -33,7 +33,13 @@ import {
   measurementLine,
   readCollectionState,
   readCommitDeliveries,
+  knownCommits,
+  landedCommits,
+  outcomeLevels,
+  outcomeLine,
   readDecisionCommits,
+  readDecisions,
+  readLandedLines,
   processChanges,
   readMainLine,
   readReportHistory,
@@ -48,6 +54,7 @@ import {
   createInbox,
   GitReadFailure,
   type CollectResult,
+  type DecisionReader,
   type DeliveryMerge,
   type RunFacts,
 } from '@temrax/observer';
@@ -98,7 +105,7 @@ import { reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
-import { insideCheckout, rootState } from './observe-root.ts';
+import { checkoutOf, insideCheckout, rootState } from './observe-root.ts';
 import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords } from './observe-records.ts';
@@ -109,7 +116,7 @@ import {
   type ResultKind,
   type ResultReading,
 } from './observe-sources.ts';
-import { placesOf } from './places.ts';
+import { createPrivateFolder, placesOf } from './places.ts';
 import {
   collectGitHub,
   githubObservation,
@@ -151,8 +158,6 @@ export const OBSERVE_OPTIONS = {
 const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
-/** Any identifier the event schema allows as a delivery id. */
-export const DEFAULT_DELIVERY_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
 const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
@@ -168,7 +173,8 @@ interface ObserveRequest {
   readonly root: string;
   readonly stream: ObservationStream;
   readonly main: string;
-  readonly deliveryPattern: string;
+  /** `null`: a delivery is named by its pull request number. */
+  readonly deliveryPattern: string | null;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
   readonly antigravityConversations: readonly string[];
@@ -181,6 +187,8 @@ interface ObserveRequest {
   readonly routerResults: readonly string[];
   readonly routerJobRecords: readonly string[];
   readonly verifyResults: readonly string[];
+  /** The verify results come from the folder that all projects of this user share. */
+  readonly sharedResults: boolean;
   readonly verifyEvidence: readonly string[];
   readonly queueRuns: readonly string[];
   readonly recordRepository: string | null;
@@ -218,22 +226,40 @@ function folderList(host: Host, options: ParsedOptions, name: string, variable: 
 
 export { rootState } from './observe-root.ts';
 
+// The checkout around the folder the command was typed in, by its real name.
+function currentCheckout(): string {
+  const checkout = checkoutOf(realpathSync.native(process.cwd()));
+  if (checkout === null)
+    throw new CliRefusal(
+      'missing_option',
+      'Type temrax observe in a project folder, or name the project with --repository.',
+    );
+  return checkout;
+}
+
 // Reads the request from the command line; every refusal happens before anything is read or written.
-// What the command needs before it reads the configuration: the repository (from its option or
-// the host's `TEMRAX_OBS_REPOSITORY`) and the configuration folder.
-function observeBase(host: Host, options: ParsedOptions) {
-  const named = host.environment[`${observationVariablePrefix}REPOSITORY`];
-  const repository = resolve(
-    options.value('--repository') === undefined && named !== undefined && named !== ''
-      ? hostPath(host, named, `${observationVariablePrefix}REPOSITORY`)
-      : hostPath(host, requiredValue(options, '--repository'), '--repository'),
-  );
+// What the command needs before it reads the configuration: the repository (from its option, the
+// host's `TEMRAX_OBS_REPOSITORY` or `current`) and the configuration folder.
+function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+  const variable = `${observationVariablePrefix}REPOSITORY`;
+  const named = host.environment[variable] || undefined;
+  const given = options.value('--repository');
+  const found = given === undefined && named === undefined && current !== undefined;
+  const repository = found
+    ? current()
+    : resolve(
+        given === undefined && named !== undefined
+          ? hostPath(host, named, variable)
+          : hostPath(host, requiredValue(options, '--repository'), '--repository'),
+      );
   const main = options.value('--main') ?? DEFAULT_MAIN;
   if (!MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
+    // The project is the one around the current folder; neither the call nor the host names it.
+    found,
     main,
     configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
@@ -256,22 +282,52 @@ function observeBase(host: Host, options: ParsedOptions) {
   return base;
 }
 
+// The home folder by its real name, so the command's own folders below it are reached without a link.
+function realHome(home: string): string {
+  try {
+    return realpathSync.native(home);
+  } catch {
+    return home;
+  }
+}
+
+// Where the observation data of a project stands when the call names no root: below the user's own
+// state, one place for all worktrees of the project.
+async function ownRoot(host: Host, state: string, repository: string): Promise<string> {
+  let main;
+  try {
+    main = (await readWorktrees(repository))[0] ?? repository;
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+  }
+  const name = basename(main).replace(/[^A-Za-z0-9._-]/gu, '-');
+  const key = sha256(Buffer.from(folderKey(host.platform, main) ?? main));
+  return join(state, 'observation', `${name.slice(0, 40)}-${key.slice(0, 12)}`);
+}
+
 // The rest of the request. Every folder comes from its option, else from the host's variable of the
 // declared namespace (`prefix`, for example `TEMRAX_OBS_OBSERVATION_ROOT`), so a call on a host
 // that names them needs no option.
-function observeRequest(
+async function observeRequest(
   host: Host,
   options: ParsedOptions,
   base: ReturnType<typeof observeBase>,
   prefix: string,
-): ObserveRequest {
+): Promise<ObserveRequest> {
   const { repository } = base;
-  const root = folderOption(host, options, '--root', `${prefix}ROOT`, repository);
+  const { state } = placesOf(realHome(host.home));
+  // The host's root holds the project the host works for. A project found from the current folder
+  // never writes into it.
+  const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
+  const root = named.given ? named.path : await ownRoot(host, state, repository);
   const { main } = base;
-  const deliveryPattern = options.value('--delivery-pattern') ?? DEFAULT_DELIVERY_PATTERN;
+  // Without a pattern a delivery is named by its pull request number.
+  const deliveryPattern = options.value('--delivery-pattern') ?? null;
   try {
-    if (deliveryPattern.length === 0 || deliveryPattern.length > 200) throw new SyntaxError();
-    new RegExp(deliveryPattern, 'u');
+    if (deliveryPattern?.length === 0 || (deliveryPattern?.length ?? 0) > 200)
+      throw new SyntaxError();
+    if (deliveryPattern !== null) new RegExp(deliveryPattern, 'u');
   } catch {
     throw new CliRefusal(
       'invalid_option',
@@ -309,7 +365,12 @@ function observeRequest(
     '--router-job-records',
     `${prefix}ROUTER_JOB_RECORDS`,
   );
-  const verifyResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
+  const namedResults = folderList(host, options, '--verify-results', `${prefix}VERIFY_RESULTS`);
+  // `temrax deliver` and `temrax verify run` keep every result here.
+  const ownResults = join(state, 'verify', 'results');
+  const sharedResults =
+    namedResults.length === 0 && rootState(host.platform, ownResults) !== 'absent';
+  const verifyResults = sharedResults ? [ownResults] : namedResults;
   const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const recordRepository =
@@ -325,7 +386,7 @@ function observeRequest(
     github: githubObservation(host, options, prefix),
     platform: host.platform,
     repository,
-    root: root.path,
+    root,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -344,6 +405,7 @@ function observeRequest(
     routerResults,
     routerJobRecords,
     verifyResults,
+    sharedResults,
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -351,14 +413,14 @@ function observeRequest(
   };
   for (const [path, name] of [
     [request.repository, '--repository'],
-    [request.root, '--root'],
+    ...(named.given ? [[request.root, '--root']] : []),
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
     ...projectFolders.map((path) => [path, '--project-folder']),
     ...routerResults.map((path) => [path, '--router-results']),
     ...routerJobRecords.map((path) => [path, '--router-job-records']),
-    ...verifyResults.map((path) => [path, '--verify-results']),
+    ...namedResults.map((path) => [path, '--verify-results']),
     ...verifyEvidence.map((path) => [path, '--verify-evidence']),
     ...queueRuns.map((path) => [path, '--queue-runs']),
   ] as const) {
@@ -369,6 +431,11 @@ function observeRequest(
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
   requireExternalRoot(request.root);
+  if (!named.given) {
+    createPrivateFolder(root, host.platform, host.environment);
+    if (rootState(host.platform, root) !== 'folder')
+      throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
+  }
   return request;
 }
 
@@ -745,10 +812,10 @@ async function readResults(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
   places: ResultPlaces,
-  decided: ReadonlyMap<string, string>,
+  commits: Record<'decided' | 'landed', ReadonlyMap<string, string>>,
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
 ): Promise<number> {
-  const records: (ResultReading & {
+  let records: (ResultReading & {
     record: { bytes: Uint8Array };
     digest: string;
     path: string;
@@ -774,10 +841,24 @@ async function readResults(
       }
       const digest = sha256(record.bytes);
       const reading = kind.inspect(candidateRecord(record), digest);
-      tally(collected, reading.sources[0].adapter).read += 1;
       records.push({ record, digest, ...reading, path: found.path });
     }
   }
+  const verify = kind.adapter === verifyResultSource.adapter;
+  if (verify && request.sharedResults) {
+    // A result of another project is neither read nor waited for: this repository knows its
+    // candidate neither as a commit nor from a decision.
+    const known = await knownCommits(
+      request.repository,
+      records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
+    );
+    records = records.filter(
+      ({ candidate }) =>
+        candidate !== null &&
+        [known, commits.decided, commits.landed].some((held) => held.has(candidate)),
+    );
+  }
+  for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
   const candidates = [
     ...new Set(records.flatMap((item) => (item.candidate === null ? [] : [item.candidate]))),
   ];
@@ -788,16 +869,16 @@ async function readResults(
           commits: candidates,
           merges,
           main: request.main,
-          decided,
+          decided: commits.decided,
         });
   let awaiting = 0;
-  const verify = kind.adapter === verifyResultSource.adapter;
   for (const { record, digest, sources, candidate, work, review, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     const resolved =
       candidate === null
         ? null
         : (bound.get(candidate) ??
+          commits.landed.get(candidate) ??
           (verify
             ? witnesses.queueDelivery(record, candidate)
             : work
@@ -947,11 +1028,17 @@ function readJobRecords(
   return awaiting;
 }
 
-// The gate decision record's exact reader (claim 8): the pull request and the head it names.
-const readDecision = (text: string) => {
+// The gate decision record's exact reader (claim 8): the pull request and the head it names, and
+// what a decision to merge counted. The gate counts a verdict only for a review the base requires.
+const readDecision: DecisionReader = (text) => {
   try {
-    const { subject } = parseGovernanceRecord(text, 'gate-decision');
-    return { pullRequest: subject.pullRequest, head: subject.head };
+    const { subject, decision, inputs } = parseGovernanceRecord(text, 'gate-decision');
+    const { pullRequest, head, base, tree } = subject;
+    const merge =
+      decision === 'merge' && inputs.verify !== null
+        ? { base, tree, verify: inputs.verify, reviewed: inputs.verdicts.length > 0 }
+        : null;
+    return { pullRequest, head, merge };
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return null;
     throw error;
@@ -1054,13 +1141,14 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
  * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
  * appends everything to the journal of one stream through the inbox and the collector, and writes
  * the report of that stream below the observation namespace. It needs no router, no network and no
- * procedure package, and it writes nothing outside the namespace.
+ * procedure package, and it writes nothing outside the namespace. Standard output holds one JSON line
+ * for programs; the sentence for the person at the terminal goes to standard error.
  */
 export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const base = observeBase(host, options);
+  const base = observeBase(host, options, currentCheckout);
   const ci = ciChoice(options);
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
@@ -1071,7 +1159,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
-  const request = observeRequest(
+  const request = await observeRequest(
     host,
     options,
     base,
@@ -1079,13 +1167,15 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   );
   const observedAt = new Date().toISOString();
   const telemetry = { stream: request.stream, observedAt };
+  const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
   try {
-    merges = await readMainLine(request.repository, {
-      main: request.main,
-      idPattern: request.deliveryPattern,
-    });
+    merges = await readMainLine(
+      request.repository,
+      { main: request.main, idPattern: request.deliveryPattern },
+      decisions,
+    );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
     if (error instanceof GitReadFailure)
@@ -1098,17 +1188,16 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   // A head binds to its delivery through the gate decision record written at submit.
   let decided: ReadonlyMap<string, string>;
   try {
-    decided = (
-      await readDecisionCommits(request.repository, {
-        merges: merges.merges,
-        main: request.main,
-        read: readDecision,
-      })
-    ).commits;
+    decided = await readDecisionCommits(request.repository, {
+      merges: merges.merges,
+      main: request.main,
+      decisions,
+    });
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
     decided = new Map();
   }
+  const landed = await readLandedLines(request.repository, merges.merges);
   const collected: Collected = {
     oldestUnstored: null,
     lines: [],
@@ -1203,7 +1292,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       collected,
       telemetry,
       resultPlaces,
-      decided,
+      { decided, landed: landedCommits(landed) },
       witnesses,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
@@ -1274,6 +1363,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       main: request.main,
       merges: merges.merges,
       decided,
+      landed,
       sessions: collected.sessions,
       filePlaces: collected.filePlaces,
       primary:
@@ -1344,7 +1434,8 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       : request.reportVersion === '3'
         ? reportVersion3(current)
         : current;
-  const written = writeReport(request.root, local, report);
+  const levels = outcomeLevels(analysis);
+  const written = writeReport(request.root, local, report, levels);
   let companion;
   if (account && measurements && accounts) {
     const facts = teamFacts(account, request.stream, selected.lines, measurements);
@@ -1424,5 +1515,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
         : { measurementLine: measurementLine(report, request.measurementLine) }),
     }),
   );
+  host.output('stderr', Buffer.from(`${outcomeLine(current, levels)}\n`));
   return exit;
 }

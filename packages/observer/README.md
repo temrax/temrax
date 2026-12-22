@@ -83,7 +83,17 @@ A delivery is a merge on the main line (`main`, a full ref name) whose subject e
 `idPattern` matches whole: that word is the delivery. Every first-parent commit is read; a merge
 whose first word names no delivery is counted as `unregistered`; nothing is guessed.
 `subjectDelivery(subject, idPattern)` gives the delivery one subject names, or `null`. A delivery
-may have several merges (a package delivered in parts under one ID).
+may have several merges (a package delivered in parts under one ID). With `idPattern: null` the
+project sets no pattern, and a delivery is named by its pull request number.
+
+`readMainLine(repository, settings, decisions)` also takes the gate's stored decisions
+(`readDecisions`). A decision to merge makes a commit of the main line a merge of its pull request,
+whatever the subject says, in two cases: the commit is the decided head (`temrax deliver` moved the
+main line to it), or it holds the decided tree on the decided base. The merge then carries its
+`decision`: base, head, the digest of the test result and the `level`, `tests` or `tests + review`
+when the gate counted a required review. The commits a fast-forward brought below its head are parts
+of it. A head is older than its merge, so `mergedAt` is the time the store took the decision. A
+project with a pattern keeps the subject rule for every merge a subject names.
 
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
@@ -114,6 +124,20 @@ name can be deleted and reused; the commits a reflog records cannot):
   SHA-256 over the session, a SHA-256 of the worktree folder and the stretch, so no folder, commit
   or branch name leaves.
 
+**Landed heads:** a fast-forward or a merge commit leaves no commit off the main line, so these
+stretches find none. `readLandedLines(repository, merges)` gives the pull request's own commits for
+each merge with a decision, and the collector derives the windows of the sessions that made them:
+
+- A session made the merge when it responded in a worktree whose `HEAD` held one of the commits
+  before they landed. It must have responded while the worktree was on that line, or at most half an
+  hour before the last commit. A later pull, or a branch from the merged commit, holds the commits
+  only afterwards and binds nothing.
+- An agent in the main folder can commit in a worktree of its own making. When no session is bound
+  by the first rule, the one session that responded in the main folder in the half hour before the
+  last commit, or from there to the merge, is bound. Two such sessions leave the usage unattributed.
+- A session serves its merges one after the other: from its start, or its previous landing, to the
+  next one. The last window stays open.
+
 Limits: usage of a delivery not merged yet stays unattributed until its merge (a pull request's head
 branch is GitHub's record, not a local one); a squash merge of a head that did not contain the main
 line has another tree, and a merged head the worktree never held (committed elsewhere and never
@@ -129,18 +153,21 @@ commit with the merge's tree, reachable from a branch that contains the commit, 
 line). A commit the main line already holds is in every later branch and binds to none; so does an
 unknown commit, one no branch contains, and one that leads to none or several deliveries.
 
-**Decided heads:** `readDecisionCommits(repository, { merges, main, read })` reads the local store of
+**Decided heads:** `readDecisions(repository, read)` reads the local store of
 gate decision records (`DECISION_STORE`, `refs/temrax/decisions`): every entry of its tip tree, a
 blob named by the SHA-256 of its text, read by the exact reader the caller gives (`read`; the entry
 layer gives the schema's governance reader, so the observer imports no governance module), which
-returns the pull request and head the record names or `null`. A record whose name is not its digest
-or that the reader refuses is counted (`refused`). The head of a pull request the main line merged,
+returns the pull request and head the record names, and what a decision to merge counted, or `null`.
+A record whose name is not its digest or that the reader refuses is counted (`refused`).
+`readDecisionCommits(repository, { merges, main, decisions })` binds their commits. The head of a
+pull request the main line merged without holding that head,
 and every commit off the main line it holds, binds to that merge's delivery; a commit two
 deliveries' heads hold binds to neither; no store binds nothing. Given as `decided`, the commits
 bind a window's stretch (`readWorkWindows`) when no merge's tree names a commit it held, and a
 reviewed commit (`readCommitDeliveries`) when no branch or tree binds it: the merge queue lands a
-head on a moved base, and a branch is deleted after its merge. Git reads the store with two more
-read-only forms (`record-store`: `ls-tree`; `record-blob`: `cat-file blob`).
+head on a moved base, and a branch is deleted after its merge. Git reads the store with three more
+read-only forms (`record-store`: `ls-tree`; `record-blob`: `cat-file blob`; `record-additions`:
+`log`, for the time the store took each record).
 
 Every list these readers and the analysis take (sessions, merges, commits, deliveries, journal
 lines, attributed items, expected sources, process paths) is read by one reader (`readList`): a real
@@ -159,14 +186,16 @@ names the groups whose fingerprint differs.
 A predicate plug-in judges a delivery from its merges (Git) and the journal's events
 (REQ-OBS-004); the configuration names it (`observation.predicate`).
 
-- `default`: a known merge; the last verification outcome of the delivery before its last merge
-  (by time; an outcome without time cannot be placed before the merge) is passed, complete and with
-  a valid gate; at least one review assignment (`context.role`, operation `review`; QA and role
-  calls excluded), each with a last outcome that is a finished approval with no blocker or major
-  finding. Outcomes without time are ordered only when they all agree; otherwise
-  `review_order_unknown`. A verification outcome without time never makes a delivery checked, and
-  one that is not green leaves the order unknown (`verification_order_unknown`), since it could have
-  been the last.
+- `default`: a known merge with the gate's decision on every merge of the delivery. The required gate
+  decides to merge only when everything the project requires was green, so the delivery is checked at
+  the `level` the decisions show. Without such a decision: the last verification outcome of the
+  delivery before its last merge (by time; an outcome without time cannot be placed before the merge)
+  is passed, complete and with a valid gate; at least one review assignment (`context.role`,
+  operation `review`; QA and role calls excluded), each with a last outcome that is a finished
+  approval with no blocker or major finding. Outcomes without time are ordered only when they all
+  agree; otherwise `review_order_unknown`. A verification outcome without time never makes a delivery
+  checked, and one that is not green leaves the order unknown (`verification_order_unknown`), since
+  it could have been the last.
 - `merged-router-approval` (interim, for a project without its own verification and gate records):
   merged on the main line; required checks passed, because the main line's ruleset refuses a merge
   without them (the records cannot show a bypass or a ruleset change, a named limit); and at least
@@ -232,10 +261,11 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
-The default format is `temrax-observation-report/3`. Read `format` before interpreting a
-report. `temrax observe --report-version 3` includes the delivery process and comparisons
-in JSON and Markdown. For earlier readers use `--report-version 2` or `reportVersion2(report)`.
-The projection omits both additions and keeps the original figures and measurement line.
+The default format is `temrax-observation-report/4`. Read `format` before interpreting a
+report. `temrax observe --report-version 3` leaves out its timing details and keeps the delivery
+process and comparisons in JSON and Markdown. For earlier readers use `--report-version 2` or
+`reportVersion2(report)`. That projection omits both and keeps the original figures and measurement
+line.
 
 Reports use one stream's analysis and fixed English identifiers (record 0014 decision 11).
 They contain measurements and identifiers, including fingerprints. A run is named
@@ -321,9 +351,12 @@ Named gaps, each with its records and, where it applies, its adapter or key:
 | `router_results_awaiting_binding`, `sessions_unplaced` | from the run: router results not journaled yet; client sessions not in a worktree of the repository                |
 | `merges_unregistered`, `source_refused`                | from the run: merges whose subject names no delivery; source files refused before their adapter (link, bound)      |
 
-`renderReport(report)` gives English Markdown with every identifier in backticks: an exact amount
-in full, a range rounded outward to cents, an upper bound as `≤`, an unknown as `` `unknown` ``.
-`reportJson(report)` gives the JSON. `writeReport(root, settings, report)` writes both as new
+`renderReport(report, levels)` gives English Markdown with every identifier in backticks. It names
+the level of a delivery beside its state (`outcomeLevels(analysis)`), for which the closed JSON
+format has no member. An exact amount stands in full, a range rounded outward to cents, an upper bound as `≤`, an unknown as `` `unknown` ``.
+`outcomeLine(report, levels)` gives the one sentence `temrax observe` ends with: the cost per checked
+delivery rounded outward to cents, the level and what is missing, or `unknown` with the reason.
+`reportJson(report)` gives the JSON. `writeReport(root, settings, report, levels)` writes both as new
 files, `<stream>/reports/<UTC time>.md` and `.json`, below the namespace; every folder level passes
 the namespace's real-path check, so a link stops the write before any file, and an existing report
 is never replaced. It returns the two places relative to the root.
