@@ -101,7 +101,12 @@ test('setup names what keeps the project from being verified and still sets it u
   const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
   const rows: [string, Files, string[], string | undefined][] = [
     ['a readable script with a test', NODE, [], undefined],
-    ['a script Temrax does not read', { ...NODE, ...script('mocha') }, [], cures.scriptUnread],
+    [
+      'the script that npm init writes',
+      script('echo "Error: no test specified" && exit 1'),
+      [],
+      cures.scriptUnread,
+    ],
     ['no test file', script('node --test'), [], cures.noNodeTest],
     [
       'a test tool that is not installed',
@@ -125,6 +130,14 @@ test('setup names what keeps the project from being verified and still sets it u
     assert.equal(answer.hint, hint, label);
     assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
   }
+  // A runner without a preset is refused before anything is written, so the project can be set up
+  // at once with the command that the message asks for.
+  const other = project(t, { ...NODE, ...script('mocha') });
+  const { exit, answer } = await other.init();
+  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
+  assert.match(String(answer.message), /Name its test command, .*--test-command .*--test-reports/u);
+  assert.ok(other.untouched() && !existsSync(join(other.folder, 'temrax.config.json')));
+  assert.equal((await other.init(...make('git version'))).exit, EXIT.passed);
 });
 
 test('the configuration for Node and Python can be planned', async (t) => {
