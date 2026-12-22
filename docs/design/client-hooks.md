@@ -80,8 +80,10 @@ role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as it
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does.
 
-It runs no program that the files of the project name. Temrax reads the project's `temrax.config.json` from
-the main line. The `.git` folder belongs to the user: Git reads `.git/config` as in every other call there.
+It runs no program that the project names. Temrax reads the project's `temrax.config.json` from the main line.
+`temrax deliver` refuses a checkout whose `.git/config` can name a program, and a refusal starts no collection.
+The tests of the project run after that check and could write the file. So the run reads it again before it
+fetches, and with such a setting it fetches nothing.
 
 The environment of the run is made and not inherited, so a setting meant for another program does not reach
 it. That is no wall against the user's own shell, since `temrax deliver` itself takes its environment from
@@ -95,7 +97,8 @@ So a moved folder of the GitHub CLI, certificates that a variable names and the 
 the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
 up, since it runs with the whole environment of the user.
 
-Its fetch reads GitHub over HTTPS, also when the origin has an SSH address, and the GitHub CLI answers with
+Its fetch reads GitHub over HTTPS, also when the origin has an SSH address. It asks under a name of its own,
+so no section for a remote in `.git/config` leads it elsewhere, and the GitHub CLI answers with
 the sign-in it holds. It starts no hook, no SSH and no configured credential helper, leaves the user's global
 Git configuration aside and moves only `refs/remotes/origin/<main>`. It gets 35 seconds and is ended with
 every program it started. All questions to GitHub together get 15 seconds. The collection then goes on with
