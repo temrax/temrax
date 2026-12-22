@@ -1,0 +1,80 @@
+# Dart and Flutter
+
+`dart test` and `flutter test` write structured test results as JSON lines
+(`--file-reporter json:<file>` / `--machine`), not JUnit XML. Because Temrax does not include a
+built-in Dart JSON-lines reader yet, `temrax init` refuses Dart and Flutter projects with tests,
+names every tested package member, and points to `junitreport`.
+
+## Setup with `junitreport`
+
+1. Install `junitreport` globally:
+
+   ```sh
+   dart pub global activate junitreport
+   ```
+
+2. Add a small tracked runner script (for example `tool/test_junit.dart`) that runs `dart test`
+   (or `flutter test`) with `--file-reporter json:` and converts the JSON lines to JUnit XML with
+   `junitreport:tojunit` without shell pipes:
+
+   ```dart
+   import 'dart:io';
+
+   Future<void> main(List<String> args) async {
+     final output = args.single;
+     final raw = '$output.jsonl';
+     final testRun = await Process.run(
+       'dart', // use 'flutter' for Flutter packages
+       ['test', '--file-reporter', 'json:$raw'],
+     );
+     if (File(raw).existsSync()) {
+       await Process.run('dart', [
+         'pub',
+         'global',
+         'run',
+         'junitreport:tojunit',
+         '--input',
+         raw,
+         '--output',
+         output,
+       ]);
+     }
+     exit(testRun.exitCode);
+   }
+   ```
+
+3. Configure Temrax with the runner script and JUnit XML report:
+
+   - **Pure Dart package:**
+
+     ```sh
+     temrax init --test-command 'dart run tool/test_junit.dart {reports}/junit.xml' --test-reports '{reports}/junit.xml' --test-environment PUB_CACHE --test-environment DART_SDK
+     ```
+
+   - **Flutter package or app:**
+
+     ```sh
+     temrax init --test-command 'dart run tool/test_junit.dart {reports}/junit.xml' --test-reports '{reports}/junit.xml' --test-environment PUB_CACHE --test-environment FLUTTER_ROOT --test-environment DART_SDK
+     ```
+
+   For Pub workspaces (`workspace:` in `pubspec.yaml`) or Melos monorepos, repeat `--test-folder`,
+   `--test-command`, and `--test-reports` for each member package because neither `dart test` nor
+   `flutter test` recurses into workspace members automatically.
+
+## What counts
+
+- Every generated `{reports}/junit.xml` file is verified by Temrax's `junit-xml` reader.
+- A failed test or load/compile error is red. Zero executed tests or a missing report is blocked,
+  never green.
+- Dart or Flutter folders without `*_test.dart` files return no command so they do not block mixed
+  repositories.
+
+## Device integration tests and environment
+
+- Flutter tests under `integration_test/` require a connected device or emulator and do not run
+  under headless unit/widget test commands. `temrax init` names `integration_test/` folders in its
+  refusal when present.
+- Pass `PUB_CACHE`, `DART_SDK`, and (for Flutter) `FLUTTER_ROOT` through `--test-environment` (and
+  `CHROME_EXECUTABLE` if running browser tests).
+- Ignore `.dart_tool/` and `build/` in `.gitignore` so temporary build artifacts do not trigger
+  `dirty_tree`.

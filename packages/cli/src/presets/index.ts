@@ -2,6 +2,7 @@
 // import and one entry each.
 import { posix } from 'node:path';
 import * as cpp from './cpp.ts';
+import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
@@ -22,6 +23,7 @@ export const presets: readonly Preset[] = [
   python,
   php,
   ruby,
+  dart,
 ];
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
