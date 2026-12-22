@@ -79,8 +79,8 @@ role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as it
 
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does. It runs no
-program of the project: it inherits a closed list of variables and none whose value leads into the project,
-the search path loses every folder inside a checkout, and the Git and the GitHub CLI of the delivery serve it.
+program of the project: it inherits a closed list of variables. One that names a place passes only with a full
+path outside the project. The search path loses every folder inside a checkout, and the Git and the GitHub CLI of the delivery serve it.
 Its fetch starts no hook and no configured credential helper, and moves only `refs/remotes/origin/<main>`. The
 GitHub CLI answers with the sign-in it holds. The fetch gets 35 seconds and is ended with every program it
 started, all questions to GitHub together get 15. The collection then goes on with what is there.

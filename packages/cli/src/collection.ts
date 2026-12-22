@@ -1,7 +1,7 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
 import { readFileSync, realpathSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { observationVariablePrefix } from '@temrax/core/observation';
 import type { Host } from './host.ts';
 import { insideCheckout } from './observe-root.ts';
@@ -51,8 +51,20 @@ function projectFolders(checkout: string): readonly string[] {
 
 const isInside = (folder: string, path: string) => {
   const way = relative(folder, path);
-  return way === '' || !(way.startsWith('..') || isAbsolute(way));
+  return !(way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way));
 };
+
+// The inherited variables that name a folder or a file. A home or a configuration inside the project
+// would name programs of its own, and a relative one leads there, since Git runs in the project.
+const PLACE = new RegExp(
+  `^(?:${[
+    ...['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_[A-Z_]+', 'GH_CONFIG_DIR'],
+    ...['TEMP', 'TMP', 'TMPDIR', 'SHELL', 'ComSpec', 'SystemRoot', 'windir'],
+    ...['ProgramData', 'ProgramFiles', 'SSH_AUTH_SOCK'],
+    ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
+  ].join('|')})$`,
+  'iu',
+);
 
 // The search path without any folder of a project, such as the `node_modules/.bin` that `npx` puts
 // first. The Git that served the delivery comes first.
@@ -72,18 +84,25 @@ function backgroundEnvironment({ platform, environment }: Host, checkout: string
   const base = cliBaseEnvironment(platform, environment);
   const passes = (name: string) =>
     CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
-  // A home or a configuration inside the project would name programs of its own.
   const project = projectFolders(checkout);
-  const leadsInside = (value: string | undefined) =>
-    value !== undefined &&
-    isAbsolute(value) &&
-    project.some((folder) => isInside(folder, realPath(value)));
-  const inherited = {
+  const outside = (path: string) =>
+    isAbsolute(path) && !project.some((folder) => isInside(folder, realPath(path)));
+  const inherited: Record<string, string | undefined> = {
     ...base,
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
   };
+  // Git on Windows takes both together for the home.
+  const { HOMEDRIVE = '', HOMEPATH = '' } = inherited;
+  if (!outside(HOMEDRIVE + HOMEPATH)) {
+    delete inherited.HOMEDRIVE;
+    delete inherited.HOMEPATH;
+  }
   return {
-    ...Object.fromEntries(Object.entries(inherited).filter(([, value]) => !leadsInside(value))),
+    ...Object.fromEntries(
+      Object.entries(inherited).filter(
+        ([name, value]) => !PLACE.test(name) || outside(value ?? ''),
+      ),
+    ),
     PATH: searchPath(base.PATH ?? '', git),
     // Windows would look for a program in the working folder first.
     NoDefaultCurrentDirectoryInExePath: '1',
