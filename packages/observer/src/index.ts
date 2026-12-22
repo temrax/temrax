@@ -60,12 +60,14 @@ export {
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
+  blobsAt,
   commonGitFolder,
   githubOrigin,
   GitReadFailure,
   gitReadForms,
   knownCommits,
   recordAdditions,
+  recordBlob,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
