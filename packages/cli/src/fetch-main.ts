@@ -24,6 +24,8 @@ const SETTINGS = [
   // Some versions would set `origin/HEAD`, and a bundle brings refs of its own.
   ...['remote.origin.followRemoteHEAD=never', 'fetch.bundleURI='],
   ...[`core.hooksPath=${noHooksPath}`, 'core.fsmonitor=false'],
+  // Windows keeps the certificates that the GitHub CLI trusts as well, those of a company included.
+  ...(process.platform === 'win32' ? ['http.sslBackend=schannel'] : []),
   // SSH would start what its own configuration names.
   ...[
     'protocol.allow=never',

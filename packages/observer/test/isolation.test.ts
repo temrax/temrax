@@ -2,7 +2,7 @@
 // shared kernel and local Node modules, and Git runs only the listed plumbing subcommands.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   checkedOutCommit,
@@ -15,6 +15,7 @@ import {
   readProcessState,
 } from '../src/index.ts';
 import { runGit } from '../src/git-ref-destination.ts';
+import { commitsOffMain, reflog } from '../src/local-git.ts';
 import { git, world } from './support/world.ts';
 
 const source = join(import.meta.dirname, '..', 'src');
@@ -98,6 +99,35 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'remove',
   ])
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
+});
+
+test('reading a log starts no program that the configuration names for signatures', async (t) => {
+  const root = world(t);
+  const slashes = (path: string) => path.replaceAll('\\', '/');
+  const program = join(root, 'check');
+  const witness = join(root, 'started');
+  writeFileSync(program, `#!/bin/sh\necho started >> '${slashes(witness)}'\n`);
+  chmodSync(program, 0o755);
+  git(root, 'config', 'log.showSignature', 'true');
+  git(root, 'config', 'gpg.program', slashes(program));
+  const start = git(root, 'rev-parse', 'HEAD').trim();
+  // A commit that says it is signed. Its text is Git's own, the signature is invented.
+  const text = git(root, 'cat-file', 'commit', 'HEAD');
+  const signature =
+    'gpgsig -----BEGIN PGP SIGNATURE-----\n \n dG95\n -----END PGP SIGNATURE-----\n';
+  const commit = join(root, 'signed');
+  writeFileSync(
+    commit,
+    text.replace(/^(committer .*\n)/mu, (line) => line + signature),
+  );
+  const signed = git(root, 'hash-object', '-t', 'commit', '-w', commit).trim();
+  git(root, 'update-ref', '-m', 'commit: signed', 'HEAD', signed);
+  git(root, 'log', '-1', '--format=%H');
+  assert.ok(existsSync(witness), 'Git by itself starts it');
+  rmSync(witness);
+  assert.ok((await reflog(root)).includes(signed));
+  assert.ok((await commitsOffMain(root, [signed], start)).includes(signed));
+  assert.ok(!existsSync(witness));
 });
 
 test('of the origin only the name on GitHub is kept, never a credential or another address', async (t) => {
