@@ -164,29 +164,44 @@ test('Maven and Gradle side by side are refused with one ready line for each', (
   assert.equal(JSON.stringify(refusal), `"${refusal}"`);
 });
 
-test('an Android project is refused, by its plugin, its catalog or its manifest', () => {
+test('an Android project configures unit tests by plugin, catalog, or manifest', () => {
+  const withTests = { 'app/src/test/java/AppTest.java': '' };
   const signs: readonly Readonly<Record<string, string>>[] = [
-    { 'app/build.gradle': "plugins { id 'com.android.application' }" },
-    { 'gradle/libs.versions.toml': 'android = { id = "com.android.library", version = "9.0.0" }' },
-    { 'app/src/main/AndroidManifest.xml': '' },
+    { 'app/build.gradle': "plugins { id 'com.android.application' }", ...withTests },
+    {
+      'gradle/libs.versions.toml':
+        '[plugins]\nandroid = { id = "com.android.library", version = "9.0.0" }',
+      'app/build.gradle.kts': 'plugins { alias(libs.plugins.android) }',
+      ...withTests,
+    },
+    { 'app/src/main/AndroidManifest.xml': '', ...withTests },
   ];
-  for (const sign of signs)
-    assert.match(
-      refusalOf({ ...gradleFiles, ...sign }),
-      /Android.*--test-command.*--test-reports/u,
-    );
+  for (const sign of signs) {
+    const command = commandOf({ ...gradleFiles, ...sign });
+    assert.ok(command.args!.includes('testDebugUnitTest'));
+    assert.ok(command.environment.includes('ANDROID_HOME'));
+  }
 });
 
-test('a Kotlin Multiplatform project is refused, by its test folders or its plugin', () => {
-  const signs: readonly Readonly<Record<string, string>>[] = [
+test('a Kotlin Multiplatform project configures jvmTest when declared or refuses when opaque', () => {
+  const configured = commandOf({
+    'settings.gradle.kts': 'include("shared")',
+    'shared/build.gradle.kts': 'plugins { kotlin("multiplatform") }\nkotlin { jvm() }',
+    'shared/src/commonTest/kotlin/ATest.kt': '',
+  });
+  assert.equal(configured.args!.at(-1), 'jvmTest');
+
+  const opaqueSigns: readonly Readonly<Record<string, string>>[] = [
     { 'shared/src/commonTest/kotlin/ATest.kt': '' },
-    { 'shared/build.gradle.kts': 'plugins {\n  kotlin("multiplatform")\n}' },
-    { 'shared/build.gradle': "apply plugin: 'org.jetbrains.kotlin.multiplatform'" },
+    {
+      'shared/build.gradle': "apply plugin: 'org.jetbrains.kotlin.multiplatform'",
+      'shared/src/commonTest/kotlin/ATest.kt': '',
+    },
   ];
-  for (const sign of signs)
+  for (const sign of opaqueSigns)
     assert.match(
       refusalOf({ ...gradleFiles, ...sign }),
-      /Multiplatform.*--test-command.*--test-reports/u,
+      /Multiplatform.*jvmTest.*allTests.*--test-command.*--test-reports/u,
     );
 });
 

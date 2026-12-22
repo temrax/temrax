@@ -11,6 +11,12 @@ Read these limits alongside the [guarantees](guarantees.md). The
   The whole suite then runs for every change. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
+- **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
+  [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
+  (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
+  (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
+  iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
+  matching host OS.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
