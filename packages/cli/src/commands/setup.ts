@@ -220,7 +220,11 @@ export function recognizedCommands(
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
   projects: readonly FoundProject[] = findProjects(paths),
-): { readonly setup: CommandSetup | null; readonly notCovered: readonly NotCovered[] } {
+): {
+  readonly setup: CommandSetup | null;
+  readonly notCovered: readonly NotCovered[];
+  readonly notes: readonly string[];
+} {
   const own = { node: 'JavaScript', python: 'Python' };
   const found = projects.map((project) => ({
     project,
@@ -238,18 +242,21 @@ export function recognizedCommands(
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
-  const stays =
-    adapter !== null &&
-    found.some(
-      ({ project, answer }) =>
-        project.folder === '.' &&
-        project.preset.title === own[adapter] &&
-        typeof answer !== 'string' &&
-        answer.keepAdapter !== false,
-    );
-  const others = !stays
-    ? []
-    : covered.filter(({ project }) => project.preset.title !== own[adapter]);
+  const kept =
+    adapter === null
+      ? undefined
+      : found.find(
+          ({ project, answer }) =>
+            project.folder === '.' &&
+            project.preset.title === own[adapter] &&
+            typeof answer !== 'string' &&
+            answer.keepAdapter !== false,
+        );
+  const stays = kept !== undefined;
+  const others =
+    adapter === null || !stays
+      ? []
+      : covered.filter(({ project }) => project.preset.title !== own[adapter]);
   const notCovered = others.map(({ project }) => ({
     technology: project.preset.title,
     folder: project.folder,
@@ -265,7 +272,10 @@ export function recognizedCommands(
       if (!others.includes(item)) notCovered.push(folder);
     }
   }
-  if (stays && others.length === 0) return { setup: null, notCovered };
+  if (stays && others.length === 0) {
+    const own = typeof kept.answer === 'string' ? [] : (kept.answer.notes ?? []);
+    return { setup: null, notCovered, notes: [...new Set(own)] };
+  }
   if (found.length > 0 && covered.length === 0) {
     const folders = withoutTests.map(({ folder }) => `"${folder}"`).join(', ');
     throw new CliRefusal(
@@ -273,13 +283,15 @@ export function recognizedCommands(
       `Found ${found.map(({ project }) => placeOf(project)).join(', ')}, but no test${folders ? ' in ' + folders : ''}. ${HOW}`,
     );
   }
-  if (covered.length === 0) return { setup: null, notCovered: [] };
+  if (covered.length === 0) return { setup: null, notCovered: [], notes: [] };
 
   const commands: TestCommandConfig[] = [];
   const environment = new Set<string>();
+  const notes = new Set<string>();
   for (const { project, answer } of covered) {
     if (typeof answer === 'string') continue;
     for (const name of answer.environment) environment.add(name);
+    for (const note of answer.notes ?? []) notes.add(note);
     const root = project.folder === '.';
     for (const { name, wrapper, ...command } of answer.commands) {
       const taken = commands.some((other) => other.name === name);
@@ -303,7 +315,7 @@ export function recognizedCommands(
     environment: [...environment],
     ...(withoutTests.length ? { withoutTests } : {}),
   };
-  return { setup, notCovered };
+  return { setup, notCovered, notes: [...notes] };
 }
 
 export const noProject = () =>

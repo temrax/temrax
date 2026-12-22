@@ -26,6 +26,8 @@ export type PresetAnswer =
       readonly keepAdapter?: boolean;
       /** Project-relative folders left out because they have no tests. */
       readonly withoutTests?: readonly string[];
+      /** Optional notes printed by `temrax init` without changing the written configuration. */
+      readonly notes?: readonly string[];
     }
   | string;
 

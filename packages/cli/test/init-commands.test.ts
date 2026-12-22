@@ -200,6 +200,7 @@ test('setup names untested folders once, relative to the project that owns them'
   assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
     setup: null,
     notCovered: expected,
+    notes: [],
   });
   assert.throws(() => recognizedCommands('.', [], null, [empty]), {
     code: 'stack_unknown',
@@ -562,7 +563,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       recognizedCommands(root, [], 'node', [
         { folder: '.', preset: presetOf('JavaScript', answer) },
       ]),
-      { setup: null, notCovered: [] },
+      { setup: null, notCovered: [], notes: [] },
     );
   }
 
@@ -586,6 +587,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       {
         setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
         notCovered: [],
+        notes: [],
       },
       `${adapter} keepAdapter: false hands over commands`,
     );
@@ -603,6 +605,43 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       `${adapter} keepAdapter: false with empty commands throws stack_unknown`,
     );
   }
+
+  // Preset notes are preserved and deduplicated both when keeping an adapter and when emitting commands.
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: true,
+          notes: ['Install pytest.', 'Install pytest.'],
+        }),
+      },
+    ]),
+    { setup: null, notCovered: [], notes: ['Install pytest.'] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], null, [
+      {
+        folder: 'a',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Install pytest.'],
+        }),
+      },
+      {
+        folder: 'b',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Install pytest.', 'Second note.'],
+        }),
+      },
+    ]).notes,
+    ['Install pytest.', 'Second note.'],
+  );
 
   // A refusal string from the root preset overrides the standard adapter and refuses directly.
   assert.throws(
@@ -746,14 +785,6 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
   const rows: [string, Files][] = [
     ['no tests', { ...SHOP, 'tests/requirements.txt': '', 'tests/package.json': '{}' }],
     ['the module type of a Node project', { ...NODE, 'test/package.json': '{"type":"module"}' }],
-    ['the command of the outer package', { ...NODE, ...moved('test/unit', NODE) }],
-    [
-      'a folder that the outer package runs',
-      {
-        ...moved('test/unit', { ...NODE, ...script('node --test') }),
-        ...script('node --test test/unit/a.js'),
-      },
-    ],
     ['a module of the outer build', { ...SHOP, ...moved('tests', SHOP) }],
     [
       'a folder of the outer build',
@@ -771,14 +802,18 @@ test('setup says nothing about a folder without tests, a fixture or a part of an
     assert.equal(exit, EXIT.passed, `${what}: ${JSON.stringify(answer)}`);
     assert.equal(answer.passedOver, undefined, what);
   }
-  // Another runner or other files of the same runner are named.
+  // A nested project of the same technology stops setup, so nothing passes over it.
   for (const [folder, inner] of [
     ['test', PLAYWRIGHT],
     ['tests/e2e', PLAYWRIGHT],
     ['tests/e2e', { ...NODE, ...script('node --test') }],
   ] as const) {
-    const { answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
-    assert.deepEqual(placesOf(answer.passedOver), [['JavaScript', folder]]);
+    const { exit, answer } = await project(t, { ...NODE, ...moved(folder, inner) }).init();
+    assert.equal(exit, EXIT.refused);
+    assert.match(
+      answer.message,
+      new RegExp(`nested JavaScript project with tests in "${folder}"`, 'u'),
+    );
   }
   // .NET takes the test projects beside a solution along.
   assert.deepEqual(passedOverProjects('.', ['Shop.sln', 'tests/Shop.Tests/Shop.Tests.csproj']), []);
