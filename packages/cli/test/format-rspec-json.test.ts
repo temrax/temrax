@@ -1,0 +1,169 @@
+// RSpec native JSON report reader (`packages/cli/src/commands/formats/rspec-json.ts`): real
+// RSpec 3.13.7 fixtures (green, failures, syntax/load errors outside examples, pending, empty),
+// command adapter verdicts, and fail-closed refusals for malformed JSON or contradicting totals.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { reportReader } from '../src/commands/formats/index.ts';
+import { rspecJson } from '../src/commands/formats/rspec-json.ts';
+import { UnreadableReport } from '../src/commands/formats/types.ts';
+import { command, runOnce, type ToolPlan } from './support/test-command.ts';
+
+const saved = join(import.meta.dirname, 'fixtures', 'reports', 'ruby');
+const readFixture = (name: string) => rspecJson(readFileSync(join(saved, name)));
+const fixtureText = (name: string) => readFileSync(join(saved, name), 'utf8');
+const asBytes = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8');
+const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
+
+test('reportReader registers rspec-json beside existing readers', () => {
+  assert.equal(reportReader('rspec-json'), rspecJson);
+  assert.ok(reportReader('junit-xml') !== null);
+  assert.ok(reportReader('jest-json') !== null);
+  assert.ok(reportReader('trx') !== null);
+});
+
+test('real RSpec 3.13.7 JSON fixtures parse accurately across every outcome class', () => {
+  const green = readFixture('rspec-green.json');
+  assert.equal(green.length, 5);
+  assert.ok(green.every((entry) => entry.outcome === 'passed'));
+
+  const red = readFixture('rspec-red-failure.json');
+  assert.equal(red.filter((entry) => entry.outcome === 'passed').length, 4);
+  assert.deepEqual(
+    red.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id),
+    ['Tax::Calculator#add_tax adds ten percent'],
+  );
+
+  const runtimeError = readFixture('rspec-runtime-error.json');
+  assert.equal(runtimeError.filter((entry) => entry.outcome === 'passed').length, 4);
+  assert.deepEqual(
+    runtimeError.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id),
+    ['Billing::Invoice totals a single item'],
+  );
+
+  // Critical: syntax error leaves 2 passed examples and failure_count: 0, but outside errors > 0.
+  const syntaxError = readFixture('rspec-syntax-error-spec.json');
+  assert.equal(syntaxError.filter((entry) => entry.outcome === 'passed').length, 2);
+  assert.deepEqual(
+    syntaxError.filter((entry) => entry.outcome === 'failed'),
+    [{ id: '(errors outside of examples)', outcome: 'failed' }],
+  );
+
+  // Load error: 0 examples, outside errors = 1 -> still produces a failed case.
+  const loadError = readFixture('rspec-load-error-spec.json');
+  assert.deepEqual(loadError, [{ id: '(errors outside of examples)', outcome: 'failed' }]);
+
+  const hookError = readFixture('rspec-before-all-error.json');
+  assert.equal(hookError.filter((entry) => entry.outcome === 'passed').length, 2);
+  assert.deepEqual(
+    hookError.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id),
+    ['Hook failure never runs'],
+  );
+
+  assert.deepEqual(readFixture('rspec-empty-suite.json'), []);
+
+  const allPending = readFixture('rspec-all-pending.json');
+  assert.equal(allPending.length, 3);
+  assert.ok(allPending.every((entry) => entry.outcome === 'skipped'));
+
+  const fixedPending = readFixture('rspec-fixed-pending.json');
+  assert.deepEqual(fixedPending, [{ id: 'Fixed pending unexpectedly passes', outcome: 'failed' }]);
+
+  const mixed = readFixture('rspec-mixed-pending.json');
+  assert.equal(mixed.filter((entry) => entry.outcome === 'passed').length, 4);
+  assert.equal(mixed.filter((entry) => entry.outcome === 'skipped').length, 1);
+});
+
+test('real RSpec reports yield green, red and blocked verdicts through the command adapter', async (t) => {
+  const rspecCommand = command({
+    name: 'rspec',
+    format: 'rspec-json',
+    reports: [{ files: '{reports}/rspec.json' }],
+  });
+  const rows: readonly [string, string, number, unknown][] = [
+    ['all green', 'rspec-green.json', 0, { total: 5, passed: 5, failed: 0, skipped: 0 }],
+    [
+      'assertion failure',
+      'rspec-red-failure.json',
+      1,
+      { total: 5, passed: 4, failed: 1, skipped: 0 },
+    ],
+    [
+      'syntax error outside examples even with exit 0',
+      'rspec-syntax-error-spec.json',
+      0,
+      { total: 3, passed: 2, failed: 1, skipped: 0 },
+    ],
+    ['empty suite is blocked', 'rspec-empty-suite.json', 0, 'tool_failed'],
+    ['all pending is blocked', 'rspec-all-pending.json', 0, 'tool_failed'],
+    [
+      'mixed passing and pending is green',
+      'rspec-mixed-pending.json',
+      0,
+      { total: 5, passed: 4, failed: 0, skipped: 1 },
+    ],
+  ];
+  for (const [label, file, exit, expected] of rows) {
+    const result = await runOnce(
+      t,
+      rspecCommand,
+      plan({ write: { '{reports}/rspec.json': fixtureText(file) }, exit }),
+    );
+    assert.deepEqual(result.evidence, expected, label);
+  }
+  const missing = await runOnce(t, rspecCommand, plan({ exit: 0 }));
+  assert.equal(missing.evidence, 'tool_failed');
+});
+
+test('rspecJson refuses malformed input, unknown statuses, passed exceptions and contradicting totals', () => {
+  assert.throws(() => rspecJson(Buffer.from([0xff, 0xfe])), UnreadableReport);
+  assert.throws(() => rspecJson(Buffer.from('{not json', 'utf8')), UnreadableReport);
+
+  const invalidDocuments: readonly unknown[] = [
+    null,
+    [],
+    { summary: {} },
+    { examples: [] },
+    {
+      examples: [{ full_description: 'ok', status: 'weird' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [
+        { full_description: 'ok', status: 'passed', exception: { class: 'RuntimeError' } },
+      ],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [
+        { full_description: 'ok', status: 'passed', pending_message: 'not yet implemented' },
+      ],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'passed' }],
+      summary: { example_count: 2, failure_count: 0, pending_count: 0 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'passed' }],
+      summary: { example_count: 1, failure_count: 1, pending_count: 0 },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'passed' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 1 },
+    },
+    {
+      examples: [],
+      summary: {
+        example_count: 0,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: -1,
+      },
+    },
+  ];
+  for (const doc of invalidDocuments) {
+    assert.throws(() => rspecJson(asBytes(doc)), UnreadableReport, JSON.stringify(doc));
+  }
+});
