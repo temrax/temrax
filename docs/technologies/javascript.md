@@ -1,0 +1,65 @@
+# JavaScript and TypeScript (Jest, Yarn and Bun)
+
+`temrax init` configures JavaScript and TypeScript projects that use Jest, Yarn or Bun through
+[project test commands](../design/test-commands.md). Existing npm (`package-lock.json` v3) and
+pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or Playwright keep the
+[Node stack adapter](../../packages/stack-node/README.md) unchanged.
+
+## Supported setups
+
+| Tool or package manager                                       | Setup written by `temrax init`                                                                                                                                       | Report format                        |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Jest (npm, pnpm, Yarn, Bun as PM)                             | `npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json`                                                                        | `jest-json` (built-in)               |
+| Yarn Classic (v1) and Yarn Berry (`nodeLinker: node-modules`) | Uses `npx --no-install` for Jest, Vitest or Playwright, and `node` for `node --test`                                                                                 | `jest-json` or `junit-xml`           |
+| Bun (`bun test`)                                              | `bun test --reporter=junit --reporter-outfile={reports}/bun.xml`                                                                                                     | `junit-xml` (built-in)               |
+| Jest alongside Playwright                                     | One command for Jest and one for `npx --no-install playwright test --reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/playwright` | `jest-json` and `junit-xml` (stdout) |
+
+Workspaces (`package.json` `workspaces` array or `{ "packages": [...] }`, or `pnpm-workspace.yaml`)
+are supported:
+
+- With a root `jest.config.*` or `package.json#jest`, Jest runs once from the project root.
+- Without a root Jest configuration, `temrax init` appends `--projects <member>...` for each
+  workspace member that configures or declares Jest.
+- When Playwright is configured inside a workspace member, `temrax init` adds
+  `--config=<member>/<config>` and writes artifacts to `{reports}/playwright` outside the checkout.
+- `bun test` discovers tests across all workspace packages from the project root.
+
+## Excluded setups (refused at `temrax init`)
+
+`temrax init` refuses unsupported setups early rather than writing a configuration that fails
+during delivery:
+
+- **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in
+  `.yarnrc.yml`, or pass `--test-command` and `--test-reports` explicitly.
+- **Competing lockfiles** (for example `yarn.lock` beside `package-lock.json`). Keep one lockfile.
+- **`bunfig.toml` with `[test.reporter] junit = "..."`**. Bun ignores `--reporter-outfile` when
+  `bunfig.toml` fixes a JUnit path and writes inside the checkout. Remove that entry or configure
+  `--test-command` and `--test-reports` explicitly.
+- **Other runners** (Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, Deno) and unrecognized
+  `scripts.test` commands. Pass `--test-command` and `--test-reports` directly.
+
+## Report reading (`jest-json`)
+
+Jest writes its native JSON report with `--json --outputFile={reports}/jest.json`, so no extra
+package such as `jest-junit` is required.
+
+- Failed assertions, suite-level failures with empty `assertionResults` (TypeScript compile errors,
+  syntax errors, top-level throws, worker `process.exit(0)`), failed snapshots (`--ci`), and
+  top-level failure flags (`success: false`) always mark the run red.
+- Zero executed tests (including `--passWithNoTests`) and suites with only `test.skip` or
+  `test.todo` cases are blocked (`no_results`), never green.
+- Cases that passed only after `jest.retryTimes()` (`invocations > 1` or non-empty `retryReasons`)
+  count as passed and are named as flaky.
+
+## Caches, daemons, environment and Windows
+
+- **Caches and daemons:** `--no-cache` disables Jest's transform and Haste caches; `--no-watchman`
+  prevents spawning a Watchman daemon; `--ci` prevents writing new snapshots into the checkout.
+  `bun test` keeps no test-result cache and starts no background daemon.
+- **Environment:** Jest, Vitest, `node --test` and Bun need no extra variables. When Playwright is
+  included, `temrax init` adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
+- **Windows:** `temrax` resolves `npx` to `npx.cmd` (never `npx.ps1`, avoiding PowerShell script
+  policy refusals) and runs `bun.exe` directly. None of the preset arguments use characters refused
+  for Windows `.cmd` scripts.
+- **Known limit:** Neither Jest nor `bun test` has a CLI flag equivalent to Playwright's
+  `--forbid-only`. A committed `test.only` runs only the focused tests and can exit 0.

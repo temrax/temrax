@@ -1,0 +1,521 @@
+// `temrax init` for JavaScript and TypeScript (`docs/technologies/javascript.md`): Jest, Yarn,
+// Bun, workspaces, Jest alongside Playwright, early refusals for unsupported setups, and byte-for-
+// byte preservation of existing npm, pnpm and Python configurations.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
+
+function project(t: TestContext, files: Files) {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, files);
+  const read = () => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+  return {
+    folder,
+    read,
+    stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
+    async init(...options: string[]) {
+      const exit = await run(['init', '--repository', folder, ...options], host);
+      return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+    untouched: () =>
+      ['temrax.config.json', 'AGENTS.md', 'CLAUDE.md', '.claude'].every(
+        (name) => !existsSync(join(folder, name)),
+      ),
+  };
+}
+
+const before = (stack: string) => `{
+  "schemaVersion": 7,
+  "operation": {
+    "mode": "single-user"
+  },
+  "evidence": {
+    "verify": {
+      "effectLevel": "required"
+    }${stack}
+  },
+  "mergeGovernance": {
+    "gate": {
+      "effectLevel": "required"
+    }
+  }
+}
+`;
+const NODE_BEFORE = before('');
+const PYTHON_BEFORE = before(',\n    "stack": {\n      "adapter": "python"\n    }');
+
+const NPM_LOCK_V3 = JSON.stringify({ lockfileVersion: 3, packages: {} });
+const PNPM_LOCK_V9 = "lockfileVersion: '9.0'\n";
+const YARN_CLASSIC_LOCK = '# yarn lockfile v1\n';
+const YARN_BERRY_LOCK = '__metadata:\n  version: 10\n';
+
+test('supported npm, pnpm and Python projects keep their exact version 7 configuration byte for byte', async (t) => {
+  const rows: readonly [string, Files, string, string][] = [
+    [
+      'npm with node --test patterns',
+      {
+        'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+        'package-lock.json': NPM_LOCK_V3,
+        'test/sum.test.js': '',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'npm with plain node --test (V1.41)',
+      {
+        'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+        'package-lock.json': NPM_LOCK_V3,
+        'test/sum.test.js': '',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'npm with Vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'src/sum.test.ts': '',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'pnpm with Vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'src/sum.test.ts': '',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'npm with Playwright',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'playwright test' },
+          devDependencies: { '@playwright/test': '1.66.1' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'playwright.config.ts': 'export default {};\n',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'npm with Vitest and Playwright',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'playwright.config.ts': 'export default {};\n',
+      },
+      NODE_BEFORE,
+      'node',
+    ],
+    [
+      'Python with pytest',
+      { 'pyproject.toml': '[project]\nname = "toy"\n', 'tests/test_sum.py': '' },
+      PYTHON_BEFORE,
+      'python',
+    ],
+  ];
+  for (const [label, files, expectedConfig, expectedStack] of rows) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.stack, expectedStack, label);
+    assert.equal(world.read(), expectedConfig, label);
+  }
+});
+
+test('init configures Jest with npm, Yarn Classic, Yarn Berry node-modules and workspaces', async (t) => {
+  const expectedJest = {
+    name: 'jest',
+    tool: 'npx',
+    args: [
+      '--no-install',
+      'jest',
+      '--ci',
+      '--no-cache',
+      '--no-watchman',
+      '--json',
+      '--outputFile={reports}/jest.json',
+    ],
+    format: 'jest-json',
+    reports: [{ files: '{reports}/jest.json' }],
+  };
+
+  for (const [label, files] of [
+    [
+      'npm + Jest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+    [
+      'Yarn Classic + Jest workspace with root config',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'yarn.lock': YARN_CLASSIC_LOCK,
+        'jest.config.cjs': 'module.exports = { projects: ["<rootDir>/packages/*"] };\n',
+        'packages/billing/package.json': '{"name":"@sample/billing"}',
+        'packages/tax/package.json': '{"name":"@sample/tax"}',
+      },
+    ],
+    [
+      'Yarn Berry with nodeLinker: node-modules + Jest',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          packageManager: 'yarn@4.19.0',
+          workspaces: ['packages/*'],
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'yarn.lock': YARN_BERRY_LOCK,
+        '.yarnrc.yml': 'nodeLinker: node-modules\n',
+        'jest.config.cjs': 'module.exports = {};\n',
+        'packages/billing/package.json': '{"name":"@sample/billing"}',
+      },
+    ],
+  ] as const) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.stack, 'command', label);
+    assert.deepEqual(world.stack(), { adapter: 'command', commands: [expectedJest] }, label);
+  }
+
+  // Workspace without root jest.config passes --projects for declaring members.
+  const memberOnly = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: { packages: ['packages/*'] },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'packages/billing/package.json': '{"name":"@sample/billing"}',
+    'packages/billing/jest.config.cjs': 'module.exports = {};\n',
+    'packages/tax/package.json': '{"name":"@sample/tax"}',
+    'packages/tax/jest.config.cjs': 'module.exports = {};\n',
+    'packages/shared/package.json': '{"name":"@sample/shared"}',
+  });
+  const { exit, answer } = await memberOnly.init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(memberOnly.stack().commands![0]!.args, [
+    ...expectedJest.args,
+    '--projects',
+    'packages/billing',
+    'packages/tax',
+  ]);
+});
+
+test('init configures Yarn with Vitest or node --test, and Jest alongside Playwright', async (t) => {
+  const yarnVitest = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+  });
+  assert.equal((await yarnVitest.init()).exit, EXIT.passed);
+  assert.deepEqual(yarnVitest.stack(), {
+    adapter: 'command',
+    commands: [
+      {
+        name: 'javascript',
+        tool: 'npx',
+        args: [
+          '--no-install',
+          'vitest',
+          'run',
+          '--reporter=junit',
+          '--outputFile={reports}/vitest.xml',
+        ],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/vitest.xml' }],
+      },
+    ],
+  });
+
+  const jestAndPlaywright = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest', 'test:e2e': 'playwright test' },
+      devDependencies: { jest: '30.5.2', '@playwright/test': '1.66.1' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'jest.config.cjs': 'module.exports = {};\n',
+    'playwright.config.ts': 'export default {};\n',
+  });
+  const { exit, answer } = await jestAndPlaywright.init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(jestAndPlaywright.stack(), {
+    adapter: 'command',
+    commands: [
+      {
+        name: 'jest',
+        tool: 'npx',
+        args: [
+          '--no-install',
+          'jest',
+          '--ci',
+          '--no-cache',
+          '--no-watchman',
+          '--json',
+          '--outputFile={reports}/jest.json',
+        ],
+        format: 'jest-json',
+        reports: [{ files: '{reports}/jest.json' }],
+      },
+      {
+        name: 'playwright',
+        tool: 'npx',
+        args: [
+          '--no-install',
+          'playwright',
+          'test',
+          '--reporter=junit',
+          '--retries=0',
+          '--forbid-only',
+          '--update-snapshots=none',
+          '--output={reports}/playwright',
+        ],
+        format: 'junit-xml',
+        reports: 'stdout',
+      },
+    ],
+    environment: ['PLAYWRIGHT_BROWSERS_PATH'],
+  });
+
+  // Workspace member Playwright config alongside root Jest.
+  const memberPw = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['apps/*', 'packages/*'],
+      devDependencies: { jest: '30.5.2', '@playwright/test': '1.66.1' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'jest.config.cjs': 'module.exports = {};\n',
+    'apps/web/package.json': '{"name":"@sample/web"}',
+    'apps/web/playwright.config.ts': 'export default {};\n',
+    'packages/tax/package.json': '{"name":"@sample/tax"}',
+  });
+  assert.equal((await memberPw.init()).exit, EXIT.passed);
+  assert.ok(
+    memberPw.stack().commands![1]!.args!.includes('--config=apps/web/playwright.config.ts'),
+  );
+});
+
+test('init configures Bun test projects and Bun as package manager for Jest', async (t) => {
+  const expectedBun = {
+    name: 'bun',
+    tool: 'bun',
+    args: ['test', '--reporter=junit', '--reporter-outfile={reports}/bun.xml'],
+    format: 'junit-xml',
+    reports: [{ files: '{reports}/bun.xml' }],
+  };
+
+  for (const [label, files] of [
+    [
+      'Bun workspace with bun.lock and test script',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          scripts: { test: 'bun test' },
+        }),
+        'bun.lock': '{ "lockfileVersion": 2 }\n',
+        'packages/tax/package.json': '{"name":"@sample/tax"}',
+        'packages/tax/src/vat.test.ts': '',
+      },
+    ],
+    [
+      'Bun with binary bun.lockb and test files without scripts.test',
+      {
+        'package.json': JSON.stringify({ name: 'bun-app' }),
+        'bun.lockb': 'binary-placeholder',
+        'src/app.test.ts': '',
+      },
+    ],
+  ] as const) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
+    assert.deepEqual(world.stack(), { adapter: 'command', commands: [expectedBun] }, label);
+  }
+
+  // Bun as package manager running Jest.
+  const bunJest = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'bun.lock': '{ "lockfileVersion": 2 }\n',
+  });
+  assert.equal((await bunJest.init()).exit, EXIT.passed);
+  assert.equal(bunJest.stack().commands![0]!.name, 'jest');
+  assert.equal(bunJest.stack().commands![0]!.format, 'jest-json');
+});
+
+test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit and other runners early', async (t) => {
+  const rows: readonly [string, Files, string, RegExp][] = [
+    [
+      'Yarn Berry Plug n Play file',
+      {
+        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
+        'yarn.lock': YARN_BERRY_LOCK,
+        '.pnp.cjs': '',
+      },
+      'stack_unsupported',
+      /Plug'n'Play/u,
+    ],
+    [
+      'Yarn Berry without .yarnrc.yml (defaults to PnP)',
+      {
+        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
+        'yarn.lock': YARN_BERRY_LOCK,
+      },
+      'stack_unsupported',
+      /Plug'n'Play/u,
+    ],
+    [
+      'Yarn Berry with nodeLinker: pnp',
+      {
+        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
+        'yarn.lock': YARN_BERRY_LOCK,
+        '.yarnrc.yml': 'nodeLinker: pnp\n',
+      },
+      'stack_unsupported',
+      /nodeLinker "pnp"/u,
+    ],
+    [
+      'Yarn Berry with nodeLinker: pnpm',
+      {
+        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
+        'yarn.lock': YARN_BERRY_LOCK,
+        '.yarnrc.yml': 'nodeLinker: pnpm\n',
+      },
+      'stack_unsupported',
+      /nodeLinker "pnpm"/u,
+    ],
+    [
+      'competing root lockfiles',
+      {
+        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
+        'yarn.lock': YARN_CLASSIC_LOCK,
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      'stack_unsupported',
+      /Competing lockfiles/u,
+    ],
+    [
+      'bunfig.toml overriding JUnit output',
+      {
+        'package.json': JSON.stringify({ scripts: { test: 'bun test' } }),
+        'bun.lock': '{ "lockfileVersion": 2 }\n',
+        'bunfig.toml': '[test.reporter]\njunit = "./junit.xml"\n',
+      },
+      'stack_unsupported',
+      /bunfig\.toml.*junit/u,
+    ],
+    [
+      'unsupported Mocha runner',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      'stack_unsupported',
+      /no preset for mocha/u,
+    ],
+    [
+      'unrecognized test script',
+      {
+        'package.json': JSON.stringify({ scripts: { test: 'turbo run test' } }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      'stack_unsupported',
+      /does not know the test script/u,
+    ],
+    [
+      'Deno project not confused with Node or Bun',
+      {
+        'package.json': JSON.stringify({ name: 'helper' }),
+        'deno.json': '{ "tasks": { "test": "deno test" } }\n',
+      },
+      'stack_unsupported',
+      /Deno/u,
+    ],
+    [
+      'Yarn project with no tests',
+      {
+        'package.json': JSON.stringify({ name: 'empty-yarn' }),
+        'yarn.lock': YARN_CLASSIC_LOCK,
+      },
+      'stack_unknown',
+      /but no test/u,
+    ],
+  ];
+
+  for (const [label, files, refusal, pattern] of rows) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.refused, `${label}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.refusal, refusal, label);
+    assert.match(answer.message, pattern, label);
+    assert.ok(world.untouched(), label);
+  }
+});
+
+test('init handles mixed repositories without confusing helper package.json files', async (t) => {
+  const mixed = project(t, {
+    'backend/pyproject.toml': '[project]\nname = "api"\n',
+    'backend/tests/test_api.py': '',
+    'frontend/package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'frontend/yarn.lock': YARN_CLASSIC_LOCK,
+  });
+  const { exit, answer } = await mixed.init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(
+    mixed.stack().commands!.map(({ name, cwd, format }) => [name, cwd, format]),
+    [
+      ['jest', 'frontend', 'jest-json'],
+      ['python', 'backend', 'junit-xml'],
+    ],
+  );
+});

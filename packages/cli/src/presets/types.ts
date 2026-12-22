@@ -19,6 +19,8 @@ export type PresetAnswer =
       /** Empty when the folder has nothing to test. */
       readonly commands: readonly PresetCommand[];
       readonly environment: readonly string[];
+      /** Keep the standard Node or Python stack adapter when this project stands alone. */
+      readonly keepAdapter?: boolean;
     }
   | string;
 
