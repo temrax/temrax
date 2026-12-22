@@ -655,6 +655,9 @@ test('a title alone cannot bind a store, a matching pull timeline can', async (t
 test('a queue pair and store records await landing, then enter the journal once', async (t) => {
   const collect = projectWithRecords(t, 'required');
   const { project, world, options, subject } = collect;
+  // The option names the repository of the records. The origin would give another name.
+  const origin = 'https://github.com/toy-org/another-repo.git';
+  git(project.repository, null, 'remote', 'add', 'origin', origin);
   git(project.repository, null, 'branch', 'before-landing', subject.base);
   const pending = await collect(options, world.host, 'refs/heads/before-landing');
   assert.equal(pending.line.recordsAwaitingBinding, 4);
