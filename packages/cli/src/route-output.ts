@@ -67,13 +67,13 @@ function keepResult(results: string, job: string, result: string, record: string
 }
 
 // Writes the job record of a job that wrote its result: to `--probe-record` when given, else beside
-// the result, and keeps both in `results`. `route` and `review run` share it, so both give one form.
-// It answers the file, or null when the record could not be written; the job's result and exit stay
-// as they are (claim 7).
+// the result, and keeps both in `results`. `route`, `review run` and `qa` share it, so all give one
+// form. `qa` has no result file of its own, so its job record is only kept. It answers the file, or
+// null when no record was written; the job's result and exit stay as they are (claim 7).
 export function writeJobRecordOf(
   results: string,
   jobId: string,
-  resultFile: string,
+  resultFile: string | null,
   resultText: string,
   named: string | null,
   job: {
@@ -101,9 +101,9 @@ export function writeJobRecordOf(
     attempts: job.job?.attempts ?? [],
     switches: job.job?.switches ?? [],
   });
-  const file = jobRecordPath(resultFile, named);
+  const file = resultFile === null ? null : jobRecordPath(resultFile, named);
   const requests = job.job?.requests;
-  if (requests?.length && file !== resultFile + '.requests.jsonl') {
+  if (requests?.length && file !== null && file !== resultFile + '.requests.jsonl') {
     // Only numeric evidence. The answer, model parts, tool results and signatures stay out.
     const lines = requests.map(
       ({
@@ -140,7 +140,7 @@ export function writeJobRecordOf(
     ? { schemaVersion: 3 as const, kind: 'router-job-record' as const, record, timing: job.timing }
     : record;
   return {
-    file: writeJobRecord(file, written) ? file : null,
+    file: file !== null && writeJobRecord(file, written) ? file : null,
     record,
     warnings: keepResult(results, jobId, resultText, jobRecordText(written)),
   };

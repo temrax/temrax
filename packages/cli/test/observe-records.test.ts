@@ -606,11 +606,15 @@ test('a title alone cannot bind a store, a matching pull timeline can', async (t
   ];
   const first = await collect(options);
   assert.equal(first.delivery.state, 'not_checked');
-  assert.equal(first.line.recordsAwaitingBinding, 3);
-  assert.ok(
-    !first.events.some(
-      (event) => event.kind === 'review_outcome' || event.kind === 'gate_decision',
+  // The verdict and the decision wait. A QA record needs no head, and it approves nothing.
+  assert.equal(first.line.recordsAwaitingBinding, 2);
+  assert.deepEqual(
+    first.events.flatMap((event) =>
+      event.kind === 'review_outcome' || event.kind === 'gate_decision'
+        ? [event.source.adapter]
+        : [],
     ),
+    ['role-result'],
   );
   const answers = JSON.parse(
     readFileSync(

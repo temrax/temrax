@@ -11,8 +11,9 @@ The digest, result readers and verification witnesses use the original bytes.
 A marked result can therefore name a candidate while the reader reports
 `source/invalid_record`. It supplies no measurements or approval.
 
-Without `--router-results` the command reads the copies that `temrax review run` and `temrax route`
-keep in the private state folder `router/results`, as far as this repository knows their commit.
+Without `--router-results` the command reads the copies that `temrax review run`, `temrax qa` and
+`temrax route` keep in the private state folder `router/results`, as far as this repository knows
+their commit. For `temrax qa` it must hold the stored QA record.
 A named folder replaces it. The reader is selected by the exact version of `result.json`.
 Version 1 keeps its reader and probe accounting. Version 2 goes to a separate
 `router-work-result` adapter and must pass `parseWorkResult`. A malformed record

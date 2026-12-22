@@ -33,6 +33,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blob',
   'record-additions',
   'known-commits',
+  'origin',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -81,6 +82,17 @@ function run(folder: string, form: string, args: readonly string[], timeout = 0,
 
 function checked(condition: boolean): void {
   if (!condition) throw new TypeError('Git read argument not allowed');
+}
+
+const GITHUB_ORIGIN =
+  /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u;
+
+/** `owner/name` when the project's origin is on GitHub. Nothing else of the address is kept. */
+export async function githubOrigin(repository: string): Promise<string | null> {
+  const origin = await run(repository, 'origin', ['config', '--get', 'remote.origin.url']).catch(
+    () => '',
+  );
+  return GITHUB_ORIGIN.exec(origin.trim())?.[1] ?? null;
 }
 
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */

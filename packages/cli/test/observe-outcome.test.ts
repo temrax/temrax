@@ -15,6 +15,7 @@ import { git, SESSION_CANARY } from './support/observed.ts';
 import {
   API_MODEL,
   git as gitIn,
+  NAME as REVIEWED_IN,
   onPlatform,
   PULL as REVIEWED,
 } from './support/review-platform.ts';
@@ -200,9 +201,10 @@ async function reviewed(t: TestContext) {
   assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
   const line = p.last();
   const tree = gitIn(repository, ['rev-parse', `${head}^{tree}`]);
-  const subject = { repository: 'toy-org/toy-repo', pullRequest: REVIEWED, base, head, tree };
+  const subject = { repository: REVIEWED_IN, pullRequest: REVIEWED, base, head, tree };
   store(repository, 'decisions', [decisionText('tests + review', subject)]);
   gitIn(repository, ['update-ref', 'refs/remotes/origin/main', head]);
+  gitIn(repository, ['remote', 'add', 'origin', `https://github.com/${REVIEWED_IN}.git`]);
   return { p, line, repository, own: placesOf(p.world.home).routerResults };
 }
 
@@ -233,8 +235,10 @@ test('the cost of a review counts without an option, once, and never for another
   const [delivery, ...others] = report.deliveries;
   assert.deepEqual([delivery?.delivery, others], [String(REVIEWED), []]);
   assert.deepEqual(delivery?.process.roles, [
-    { role: null, client: 'router', model: API_MODEL, effort: 'high' },
+    { role: 'code-review', client: 'router', model: API_MODEL, effort: 'high' },
   ]);
+  assert.ok(delivery!.time.secondsByPhase.review !== undefined);
+  assert.ok(!report.gaps.some((gap) => gap.adapter === 'role-result'), 'no QA store is a gap');
   const { perDelivery, total } = report.figures.costPerCheckedDelivery;
   assert.equal(total.valued, 1);
   assert.equal(Number(perDelivery?.maxUsd).toFixed(4), listed.toFixed(4));

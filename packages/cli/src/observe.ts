@@ -52,6 +52,7 @@ import {
   streamLayout,
   writeReport,
   createInbox,
+  githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -101,7 +102,7 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { reviewTimes, timingGap } from './observe-timing.ts';
+import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
@@ -192,6 +193,7 @@ interface ObserveRequest {
   readonly verifyEvidence: readonly string[];
   readonly queueRuns: readonly string[];
   readonly recordRepository: string | null;
+  readonly recordsNamed: boolean;
   readonly expected: readonly string[];
 }
 
@@ -379,8 +381,9 @@ async function observeRequest(
   const routerJobRecords = shared.has(ownRuns) ? ownOr(namedJobRecords, ownRuns) : namedJobRecords;
   const verifyEvidence = folderList(host, options, '--verify-evidence', `${prefix}VERIFY_EVIDENCE`);
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
-  const recordRepository =
-    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`] ?? null;
+  const namedRecords =
+    options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
+  const recordRepository = namedRecords ?? (await githubOrigin(repository));
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -415,6 +418,7 @@ async function observeRequest(
     verifyEvidence,
     queueRuns,
     recordRepository,
+    recordsNamed: namedRecords !== undefined,
     expected,
   };
   for (const [path, name] of [
@@ -806,7 +810,8 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<
   string,
-  { readonly delivery: string | null; review?: ResultReading['review'] } | 'awaiting'
+  | ({ readonly delivery: string | null } & Partial<Pick<ResultReading, 'review' | 'qa'>>)
+  | 'awaiting'
 >;
 
 // A candidate awaiting its delivery is counted and retried later. A work job can
@@ -858,10 +863,11 @@ async function readResults(
       request.repository,
       records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
     );
-    records = records.filter(
-      ({ candidate }) =>
-        candidate !== null &&
-        [known, commits.decided, commits.landed].some((held) => held.has(candidate)),
+    records = records.filter(({ candidate, digest, qa }) =>
+      qa === undefined
+        ? candidate !== null &&
+          [known, commits.decided, commits.landed].some((held) => held.has(candidate))
+        : witnesses.plans.has(digest),
     );
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
@@ -878,11 +884,11 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, path } of records) {
+  for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     const resolved =
       candidate === null
-        ? null
+        ? (witnesses.plans.get(digest)?.delivery ?? null)
         : (bound.get(candidate) ??
           commits.landed.get(candidate) ??
           (verify
@@ -892,13 +898,13 @@ async function readResults(
               : witnesses.routerDelivery(candidate)));
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
-    if (candidate !== null && resolved === null) {
+    if ((candidate !== null || qa !== undefined) && resolved === null) {
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
       if (!work) continue;
     } else {
-      places.set(digest, { delivery, review });
+      places.set(digest, { delivery, review, qa });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
@@ -1027,6 +1033,13 @@ function readJobRecords(
           else if (timing)
             collected.lines.push(...reviewTimes(input, job.result, timing, result.attempts));
           else collected.lines.push(timingGap(input, 'review-timing', job.result, 'missing_time'));
+        }
+        if (place.qa !== undefined) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (place.qa !== job.job)
+            collected.lines.push(timingGap(input, 'qa-timing', job.result, 'invalid_record'));
+          else if (timing) collected.lines.push(...qaTimes(input, job.result, timing));
+          else collected.lines.push(timingGap(input, 'qa-timing', job.result, 'missing_time'));
         }
       }
     }

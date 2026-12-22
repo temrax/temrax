@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
 import { vcsAccountKind } from '@temrax/core/vcs';
-import type { DeliveryMerge, storedRecords } from '@temrax/observer';
+import { GitReadFailure, type DeliveryMerge, type storedRecords } from '@temrax/observer';
 import { governanceRefs, parseGovernanceRecord } from '@temrax/schema/governance';
 import { readObserverEvent } from '@temrax/schema/observer-event';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
@@ -27,6 +27,8 @@ type Observation = Omit<TelemetryContext, 'context'>;
 interface RecordInput {
   readonly repository: string;
   readonly recordRepository: string | null;
+  /** The call or the host names the repository, so each of its stores is expected. */
+  readonly recordsNamed: boolean;
   readonly queueRuns: readonly string[];
   readonly verifyEvidence: readonly string[];
 }
@@ -86,8 +88,16 @@ export interface BoundActivity {
   readonly contract?: string;
 }
 
+/** The stored record of a QA plan. No delivery: its pull request has not landed yet. */
+interface PlanWitness {
+  readonly job: string;
+  readonly delivery: string | null;
+}
+
 interface Bindings {
   readonly activities: BoundActivity[];
+  /** By the digest of the job's result. */
+  readonly plans: Map<string, PlanWitness>;
   readonly reviews: Map<string, ReviewWitness | null>;
   readonly merges: readonly DeliveryMerge[];
   readonly heads: Map<string, string | null>;
@@ -152,12 +162,16 @@ async function collectStore(
       }
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
       const landing = landingOf(bindings.merges, binding.pullRequest);
+      // A QA plan judges no head: it is made for the merge base, before there is a change. The
+      // delivery of its pull request is its own, whatever landed at that base.
+      const plan = parsed.kind === 'role-result' && parsed.operation === 'qa' ? parsed.job : null;
       // A title is a lookup hint. Only a checked queue entry or pull timeline establishes H.
       if (
         binding.repository === input.recordRepository &&
-        (!landing || !bindings.heads.has(landing.commit))
+        (!landing || (!plan && !bindings.heads.has(landing.commit)))
       ) {
         bindings.awaiting++;
+        if (plan) bindings.plans.set(plan.result, { job: plan.id, delivery: null });
         if (parsed.kind === 'verdict' || parsed.kind === 'gate-decision')
           bindings.activities.push({
             digest,
@@ -169,7 +183,7 @@ async function collectStore(
       if (
         !landing ||
         binding.repository !== input.recordRepository ||
-        bindings.heads.get(landing.commit) !== binding.head
+        (!plan && bindings.heads.get(landing.commit) !== binding.head)
       ) {
         collection.lines.push(
           recordGap(
@@ -208,6 +222,7 @@ async function collectStore(
         if (vcsAccountKind(parsed.team.account) !== 'bot')
           bindings.accounts.add(parsed.team.account);
       }
+      if (plan) bindings.plans.set(plan.result, { job: plan.id, delivery });
       const { role, round } = parsed.binding.assignment;
       const key = JSON.stringify([binding.pullRequest, role, round]);
       const previous = rounds.get(key);
@@ -232,8 +247,10 @@ async function collectStore(
         refuse(collection, adapter, digest, 'invalid_record', delivery);
       }
     }
-  } catch {
-    refuse(collection, adapter, governanceRefs[kind], 'missing_source');
+  } catch (error) {
+    // A project known by its origin alone holds only the stores that it uses.
+    if (input.recordsNamed || !(error instanceof GitReadFailure))
+      refuse(collection, adapter, governanceRefs[kind], 'missing_source');
   }
   for (const [key, round] of rounds) {
     if (round.conflict) refuse(collection, adapter, key, 'invalid_record', round.delivery);
@@ -348,6 +365,7 @@ export async function collectRecords(
 ) {
   const bindings: Bindings = {
     activities: [],
+    plans: new Map(),
     accounts,
     merges,
     reviews: new Map(),
@@ -362,6 +380,9 @@ export async function collectRecords(
     landingOf(merges, pull.pullRequest)?.commit === pull.commit
   )
     bindHead(bindings, pull.commit, pull.head);
+  // The stored decision that let a change land names the head it judged.
+  for (const { commit, decision } of merges)
+    if (decision) bindHead(bindings, commit, decision.head);
   const groups = collectQueue(collection, input, bindings);
   if (input.recordRepository !== null) {
     const counts = collection.tally(gitMergeSource.adapter);
@@ -388,6 +409,7 @@ export async function collectRecords(
   }
   return {
     reviews: bindings.reviews,
+    plans: bindings.plans,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
     // Router results name the reviewed head, whereas verification names the landed group.

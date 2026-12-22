@@ -186,6 +186,8 @@ its usual location. A project can supply `.temrax/test-concept.md` at the merge 
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
+A copy of each job's result and job record is kept for `temrax observe`, also when the job was
+blocked, so the cost and time of every run count at the change they were for.
 
 ## `temrax route`
 
@@ -1061,9 +1063,11 @@ keeps out of its evidence. Without an option and a variable the repository is th
 current folder. Its data then stands in the project's own place named above, even when the host sets
 `ROOT`, since that store belongs to the repository the host names. The verify results are those in
 `<home>/.temrax/state/verify/results` whose candidate this repository knows. The router results and their
-job records are those in `<home>/.temrax/state/router/results`, where `temrax review run` and
-`temrax route` keep a copy of each, so the cost of a review counts without an option. Results of other
-projects in these folders are neither read nor counted. A copy that cannot be written is named in
+job records are those in `<home>/.temrax/state/router/results`, where `temrax review run`, `temrax qa`
+and `temrax route` keep a copy of each, so the cost of a review and of a QA plan counts without an
+option. Results of other projects in these folders are neither read nor counted. The stored review,
+QA and gate records are read under the repository name of the GitHub address of `origin`;
+`--record-repository` or `RECORD_REPOSITORY` names another one. A copy that cannot be written is named in
 the output as the warning `result_not_kept` and changes neither the result nor the exit code. Outside a
 checkout the call is refused before anything is read or written (`missing_option`). `observe emit` still
 needs the repository and the root.

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  githubOrigin,
   gitReadForms,
   gitSubcommands,
   readCommitDeliveries,
@@ -12,7 +13,7 @@ import {
   readProcessState,
 } from '../src/index.ts';
 import { runGit } from '../src/git-ref-destination.ts';
-import { world } from './support/world.ts';
+import { git, world } from './support/world.ts';
 
 const source = join(import.meta.dirname, '..', 'src');
 const allowed = new Set([
@@ -54,6 +55,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'first-parent-log',
     'is-ancestor',
     'known-commits',
+    'origin',
     'process-history',
     'record-additions',
     'record-blob',
@@ -87,6 +89,20 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'remove',
   ])
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
+});
+
+test('of the origin only the name on GitHub is kept, never a credential or another address', async (t) => {
+  const root = world(t);
+  assert.equal(await githubOrigin(root), null);
+  for (const [origin, name] of [
+    ['https://toy-user:toy-token@github.com/toy-org/toy.repo.git', 'toy-org/toy.repo'],
+    ['git@github.com:toy-org/toy-repo.git', 'toy-org/toy-repo'],
+    ['https://github.com.example.invalid/toy-org/toy-repo', null],
+    ['https://example.invalid/github.com/toy-org/toy-repo', null],
+  ] as const) {
+    git(root, 'config', 'remote.origin.url', origin);
+    assert.equal(await githubOrigin(root), name);
+  }
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {

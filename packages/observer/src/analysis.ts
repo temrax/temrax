@@ -284,6 +284,21 @@ interface RouterAttempt {
   readonly operation: 'review' | 'qa' | 'role' | 'work';
 }
 
+// Two records that disagree about a result leave its role open.
+function rolesByResult(events: readonly ObserverEvent[]) {
+  const roles = new Map<string, string | null>();
+  for (const event of events) {
+    const { role } = event.context;
+    if (event.kind !== 'review_outcome' || !role) continue;
+    const { result } = event.payload;
+    roles.set(
+      result,
+      (roles.get(result) ?? role) === role && roles.get(result) !== null ? role : null,
+    );
+  }
+  return roles;
+}
+
 // A job record holds at most this many probes; its probe calls take the places `probe-0` onward.
 const MAXIMUM_PROBES = 64;
 const routerProbeGateId = (digest: string) =>
@@ -860,6 +875,12 @@ export function analyze(
   const deliveryOf = (event: ObserverEvent) =>
     event.context.delivery ?? workDelivery(event) ?? units.get(event.eventId)?.delivery;
   const attempts = routerAttempts(events);
+  // The stored record of a review or a QA plan names the role that its result does not.
+  const resultRoles = rolesByResult(events);
+  for (const { result, usage } of attempts.values()) {
+    const role = result === undefined ? undefined : resultRoles.get(result);
+    if (role) units.set(usage.eventId, { ...units.get(usage.eventId), role });
+  }
   const workValues = new Map<string, Valuation>();
   // The operation of each run's router attempts, so a response that supersedes them keeps its part.
   const operations = new Map<string, Set<RouterAttempt['operation']>>();
