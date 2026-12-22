@@ -19,6 +19,8 @@ export type PresetAnswer =
       /** Empty when the folder has nothing to test. */
       readonly commands: readonly PresetCommand[];
       readonly environment: readonly string[];
+      /** Project-relative folders left out because they have no tests. */
+      readonly withoutTests?: readonly string[];
     }
   | string;
 

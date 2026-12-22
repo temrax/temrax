@@ -1,7 +1,7 @@
 // The test commands `temrax init` writes: those the caller names, or those the presets answer for
 // the tracked files (`docs/design/test-commands.md`, "Setup"). Nothing of the project is started.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { join, posix, sep } from 'node:path';
 import {
   ConfigRefusal,
   mergeGovernanceSettings,
@@ -36,6 +36,7 @@ const HOW =
 export interface CommandSetup {
   readonly commands: readonly TestCommandConfig[];
   readonly environment: readonly string[];
+  readonly withoutTests?: readonly NotCovered[];
 }
 
 /** The committed files of the checkout, or the names in a folder that is none. */
@@ -231,24 +232,33 @@ export function recognizedCommands(
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
+  const withoutTests = found.flatMap(({ project, answer }) =>
+    (typeof answer === 'string' ? [] : (answer.withoutTests ?? [])).map((folder) => ({
+      technology: project.preset.title,
+      folder: posix.join(project.folder, folder),
+    })),
+  );
   const others =
     adapter === null
       ? []
       : [...refused, ...covered]
           .filter(({ project }) => project.preset.title !== own[adapter])
           .map(({ project }) => ({ technology: project.preset.title, folder: project.folder }));
+  const notCovered = [...others, ...withoutTests];
   if (adapter !== null && (others.length === 0 || refused.length > 0))
-    return { setup: null, notCovered: others };
+    return { setup: null, notCovered };
   if (refused.length > 0)
     throw new CliRefusal(
       'stack_unsupported',
       refused.map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`).join(' '),
     );
-  if (found.length > 0 && covered.length === 0)
+  if (found.length > 0 && covered.length === 0) {
+    const folders = withoutTests.map(({ folder }) => `"${folder}"`).join(', ');
     throw new CliRefusal(
       'stack_unknown',
-      `Found ${found.map(({ project }) => placeOf(project)).join(', ')}, but no test. ${HOW}`,
+      `Found ${found.map(({ project }) => placeOf(project)).join(', ')}, but no test${folders ? ' in ' + folders : ''}. ${HOW}`,
     );
+  }
   if (covered.length === 0) return { setup: null, notCovered: [] };
 
   const commands: TestCommandConfig[] = [];
@@ -274,7 +284,7 @@ export function recognizedCommands(
       'stack_unsupported',
       `Found ${commands.length} projects, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${HOW}`,
     );
-  return { setup: { commands, environment: [...environment] }, notCovered: others };
+  return { setup: { commands, environment: [...environment], withoutTests }, notCovered };
 }
 
 export const noProject = () =>
