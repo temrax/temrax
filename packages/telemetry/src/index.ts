@@ -34,6 +34,15 @@ export {
 export { routerProbeGateSource } from './router-probe-gate.ts';
 export { routerResultSource, routerResultSourceFor } from './router-result.ts';
 export type { AttemptBilling } from './router-result.ts';
+export {
+  callingSession,
+  fileSession,
+  keepSessionMark,
+  MARK_BYTES,
+  parseSessionMark,
+  type MarkClient,
+  type SessionMark,
+} from './session-mark.ts';
 export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';
 export { workResultBinding, workResultSourceFor, type WorkTimes } from './work-result.ts';

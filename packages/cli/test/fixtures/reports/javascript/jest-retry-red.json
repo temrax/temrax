@@ -1,0 +1,146 @@
+{
+  "numFailedTestSuites": 1,
+  "numFailedTests": 1,
+  "numPassedTestSuites": 1,
+  "numPassedTests": 4,
+  "numPendingTestSuites": 0,
+  "numPendingTests": 0,
+  "numRuntimeErrorTestSuites": 0,
+  "numTodoTests": 0,
+  "numTotalTestSuites": 2,
+  "numTotalTests": 5,
+  "openHandles": [],
+  "snapshot": {
+    "added": 0,
+    "didUpdate": false,
+    "failure": false,
+    "filesAdded": 0,
+    "filesRemoved": 0,
+    "filesRemovedList": [],
+    "filesUnmatched": 0,
+    "filesUpdated": 0,
+    "matched": 0,
+    "total": 0,
+    "unchecked": 0,
+    "uncheckedKeysByFile": [],
+    "unmatched": 0,
+    "updated": 0
+  },
+  "startTime": 1797939465376,
+  "success": false,
+  "testResults": [
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": ["invoiceTotal"],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [
+            {
+              "matcherResult": {
+                "actual": 1,
+                "expected": 2,
+                "message": "expect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 1",
+                "name": "toBe",
+                "pass": false
+              }
+            }
+          ],
+          "failureMessages": [
+            "Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 1\n    at Object.<anonymous> (/w/packages/billing/src/invoice.test.ts:4:15)\n    at Promise.finally.completed (/w/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at _runTestInContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)\n    at rerunTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:977:7)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1033:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1003:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at run (/w/node_modules/jest-circus/build/jestAdapterInit.js:789:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/runner.js:111:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/testWorker.js:247:16)\n    at runTest (/w/node_modules/jest-runner/build/testWorker.js:315:7)\n    at Object.worker (/w/node_modules/jest-runner/build/testWorker.js:479:12)"
+          ],
+          "fullName": "invoiceTotal always fails after retries",
+          "invocations": 3,
+          "location": null,
+          "numPassingAsserts": 0,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "failed",
+          "title": "always fails after retries",
+          "startAt": 1797939466238
+        }
+      ],
+      "endTime": 1797939466246,
+      "message": "  ● invoiceTotal › always fails after retries\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2\n    Received: 1\n\n      2 | describe('invoiceTotal', () => {\n      3 |   test('always fails after retries', () => {\n    > 4 |     expect(1).toBe(2);\n        |               ^\n      5 |   });\n      6 | });\n      7 |\n\n      at Object.<anonymous> (src/invoice.test.ts:4:15)\n",
+      "name": "/w/packages/billing/src/invoice.test.ts",
+      "startTime": 1797939465683,
+      "status": "failed",
+      "summary": ""
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 2,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount calculates standard VAT",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "calculates standard VAT",
+          "startAt": 1797939466250
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rounds net 105 at 19% to 20",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rounds net 105 at 19% to 20",
+          "startAt": 1797939466253
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 0,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rounds net 0 at 19% to 0",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rounds net 0 at 19% to 0",
+          "startAt": 1797939466253
+        },
+        {
+          "ancestorTitles": ["vatAmount"],
+          "duration": 5,
+          "failing": false,
+          "failureDetails": [],
+          "failureMessages": [],
+          "fullName": "vatAmount rejects negative net amounts",
+          "invocations": 1,
+          "location": null,
+          "numPassingAsserts": 1,
+          "retryMessages": [],
+          "retryReasons": [],
+          "status": "passed",
+          "title": "rejects negative net amounts",
+          "startAt": 1797939466253
+        }
+      ],
+      "endTime": 1797939466259,
+      "message": "",
+      "name": "/w/packages/tax/src/vat.test.ts",
+      "startTime": 1797939465687,
+      "status": "passed",
+      "summary": ""
+    }
+  ],
+  "wasInterrupted": false
+}
