@@ -19,7 +19,14 @@ const NAMES = [
   ...['PATH', 'SHELL', 'ENV', 'BASH_ENV', 'LANG', 'LC_ALL', 'LANGUAGE', 'LOCPATH', 'TERMINFO'],
   ...['GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL', 'GIT_EXEC_PATH', 'SSH_AUTH_SOCK', 'SSH_ASKPASS'],
   ...['GH_CONFIG_DIR', 'GH_PATH', 'GH_HOST', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_HOME'],
-  ...['NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'OPENSSL_CONF', 'LD_PRELOAD'],
+  ...[
+    'NODE_OPTIONS',
+    'NODE_PATH',
+    'NODE_EXTRA_CA_CERTS',
+    'NODE_V8_COVERAGE',
+    'OPENSSL_CONF',
+    'LD_PRELOAD',
+  ],
   ...['LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DBUS_SESSION_BUS_ADDRESS', 'TOY'],
   ...['TEMRAX_OBS_REPOSITORY', 'TEMRAX_OBS_TOY_ROOT', 'TEMRAX_OBS_TOY_CLAUDE_PROJECTS'],
 ];
@@ -70,7 +77,7 @@ test('the run starts only from the home of the user account', (t) => {
   assert.deepEqual(made({}, link), made({}));
 });
 
-test('Windows puts back no variable and finds no program in the working folder', (t) => {
+test('neither Windows nor Node puts back a variable, and no program is found in the working folder', (t) => {
   const { root, foreign, made } = world(t);
   const show = join(root, 'show.mjs');
   // As the observer does, it calls Git by its name in the folder of the project.
@@ -90,7 +97,17 @@ const env = JSON.parse(environment);
 process.stdout.write(spawnSync(process.execPath, [show, folder], { env }).stdout);`,
   );
   // The process that delivers has the foreign values itself.
-  const names = ['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'windir', 'TOY'];
+  const names = [
+    'HOME',
+    'USERPROFILE',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'TEMP',
+    'TMP',
+    'windir',
+    'NODE_V8_COVERAGE',
+    'TOY',
+  ];
   const hostile = Object.fromEntries(names.map((name) => [name, foreign]));
   const environment = JSON.stringify(made(hostile));
   const { stdout } = spawnSync(process.execPath, [start, show, environment, foreign], {

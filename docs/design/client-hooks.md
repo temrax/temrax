@@ -80,8 +80,8 @@ role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as it
 **The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
 that blocks, and none after a refusal. The configuration of the base decides whether it does.
 
-It runs no program of the project, and no program it runs takes a configuration from there. Temrax itself
-reads the project's `temrax.config.json` from the main line. A shell of the project can set any variable, so
+It runs no program that the files of the project name. Temrax reads the project's `temrax.config.json` from the
+main line. The `.git` folder belongs to the user: Git reads `.git/config` as in every other call there. A shell of the project can set any variable, so
 the environment of the run is made and not inherited. Home, temporary folder, search path, keyring and the
 folder of the GitHub CLI come from the user's account and the operating system, on Windows from `C:\Windows`.
 Only two kinds of variables are taken over: the tokens of the GitHub CLI and the proxies. The Git and the
