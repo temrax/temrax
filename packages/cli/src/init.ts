@@ -35,6 +35,7 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
+import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
@@ -168,6 +169,23 @@ function stackOf(root: string) {
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
 
+const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
+  `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
+
+/** The commands of the presets, and the tests they see but do not start. */
+function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
+  const notRun: TestsNotRun[] = [];
+  try {
+    const projects = notingNotRun(findProjects(paths), notRun);
+    return { ...recognizedCommands(root, paths, adapter, projects), notRun };
+  } catch (error) {
+    // Without any other test the reason is what helps.
+    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown' || notRun.length === 0)
+      throw error;
+    throw new CliRefusal(error.code, [error.message, ...notRun.map(notRunText)].join(' '));
+  }
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -204,14 +222,14 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   if (named) return withCommands(named);
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
-  const { setup, notCovered } = recognizedCommands(root, paths, adapter);
+  const { setup, notCovered, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
   if (setup && !isSetUp)
-    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths) };
+    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths), notRun };
   if (committed && own === 'unknown') throw noProject();
   return { ...standard, notCovered };
 }
@@ -224,6 +242,7 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
+  const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw noProject();
@@ -290,6 +309,7 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
@@ -309,6 +329,7 @@ export async function init(argv: readonly string[], host: Host) {
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
           ]
         : []),
+    ...notRun.map(notRunText),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,

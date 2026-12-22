@@ -42,6 +42,24 @@ If a module has test sources but runs no tests on purpose, or only helpers for o
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
 `"!e2e"`, to each `modules` list whose report is missing.
 
+## Tests your build leaves out
+
+Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` names the tests it finds that
+this does not start, with the folder, the build file and the reason, under `notRun`:
+
+- Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
+  `maven.test.skip.exec` to `true`, or switches Surefire or Failsafe off, also through a property of
+  your own such as `skipE2E`.
+- Gradle: a build added with `includeBuild` has tests, a Cucumber task is not part of `check`, or a
+  folder such as `src/integrationTest` is not.
+
+To run them as well, let `verify` or `check` start them, or name a second command with
+`--test-command`. If no other test is left, `temrax init` stops and says why.
+
+Temrax reads the build files as text. It does not see a switch that a plugin, a profile or a
+variable sets. Tests that need a running server are part of `check` like all others and fail without
+it. Start the server first, or take the module out of `check`.
+
 ## Environment
 
 The tests receive `JAVA_HOME`. Maven also receives `MAVEN_USER_HOME` and `MVNW_REPOURL`, Gradle
