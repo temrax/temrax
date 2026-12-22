@@ -7,7 +7,14 @@ import type {
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import { CodexSubagents, RolloutActivity } from './codex-subagents.ts';
-import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
+import {
+  eventLine,
+  gapLine,
+  pseudonym,
+  usageEffort,
+  withRole,
+  type RecordFrame,
+} from './event-line.ts';
 import { readStructureEvents } from './read.ts';
 import {
   isCountToken,
@@ -28,7 +35,8 @@ import {
 } from './structure.ts';
 
 const adapter = 'codex-rollout';
-const adapterVersion = 2;
+// Version 3 reads a subagent's answers as a helper's and the plan that paid them.
+const adapterVersion = 3;
 // A rollout names the client version that wrote it in its first line; that version is an attribute
 // of every event read from the rollout and never decides what is read. The member names below are
 // the closed reading of the lines this adapter reads.
@@ -242,6 +250,8 @@ interface Reading {
   // chain, as a gap, so no response's tokens move to a later time or are counted twice.
   previous: Tokens | null;
   started: boolean;
+  /** Another thread started this one. */
+  helper: boolean;
 }
 
 function breakChain(reading: Reading, place: string) {
@@ -316,6 +326,10 @@ function emitUsage(
   json: JsonRecord,
   { contextWindow, contextTokens }: { contextWindow: number | null; contextTokens: number | null },
 ) {
+  // The client names a plan only for a signed-in subscription.
+  const { payload } = json.document;
+  const limits = isPlainObject(payload) ? payload.rate_limits : null;
+  const plan = isPlainObject(limits) ? textOf(limits, 'plan_type') : null;
   if (reading.model === null) {
     reading.out.push(
       gapLine(reading.frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 }),
@@ -324,14 +338,14 @@ function emitUsage(
   }
   reading.out.push(
     eventLine(
-      reading.frame,
+      reading.helper ? withRole(reading.frame, 'helper') : reading.frame,
       'usage',
       place,
       {
         provider: 'openai',
         model: reading.model,
         effort: reading.effort,
-        billing: null,
+        billing: plan === null ? null : 'subscription',
         tokens,
         contextWindow,
         contextTokens,
@@ -668,13 +682,17 @@ function decodeRollout(
     effort: null,
     previous: null,
     started: false,
+    helper: false,
   };
   const first = lines[0]!.json!;
   const parent = parentOf(meta, first);
   if (parent !== undefined) {
     if (parent === null || parent === thread || !identifier(thread))
       subagents.invalid.add(identity);
-    else subagents.link = { child: identity, parent: threadId(parent) };
+    else {
+      subagents.link = { child: identity, parent: threadId(parent) };
+      reading.helper = true;
+    }
   }
   const activity: ActivityReading = {
     subagents,

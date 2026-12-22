@@ -96,7 +96,7 @@ test('the recorded example gives one usage per model call in the neutral token f
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'claude-transcript',
-      adapterVersion: 2,
+      adapterVersion: 3,
       formatVersion: 'structure-1',
       clientVersion: '2.1.334',
     });
@@ -532,4 +532,80 @@ test('a turn runs from its prompt to the first answer that ends it, and only a t
   assert.deepEqual(spans(textOf(unknown)), expected.slice(0, 2));
   assert.deepEqual(clientGapsOf(readAll(textOf(unknown))), [gap('time', 'invalid_record')]);
   assert.deepEqual(outsideOf(textOf(unknown)), [['exampleMember']]);
+});
+
+test("the advisor's and a subagent's answers stand apart, each with how it was paid", () => {
+  const [, message] = rows();
+  const route = (credential: string) => ({
+    type: 'api-request-route',
+    provider: 'anthropic',
+    credential,
+    sessionId: 'example-session-1',
+  });
+  const answer = (id: string, more: object = {}) => ({
+    ...structuredClone(message),
+    ...more,
+    message: { ...structuredClone(message.message), id },
+  });
+  const advised = answer('advised');
+  const [own] = advised.message.usage.iterations;
+  const advice = {
+    ...own,
+    type: 'advisor_message',
+    model: 'example-advisor',
+    input_tokens: 500,
+    output_tokens: 70,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+  };
+  advised.message.usage.iterations = [own, advice];
+  const lines = [
+    answer('unknown'),
+    route('login'),
+    advised,
+    answer('helped', { isSidechain: true, agentId: 'example-agent' }),
+    route('key'),
+    answer('paid'),
+    route('something else'),
+    answer('again'),
+  ];
+  const usages = (text: string) =>
+    eventsOf(read(text)).flatMap((event) =>
+      event.kind === 'usage'
+        ? [[event.context.role, event.payload.model, event.payload.billing, event.payload.tokens]]
+        : [],
+    );
+  const tokens = { input: 3210, cachedInput: 3000, cacheWrite: 200, output: 40, reasoning: 15 };
+  const model = 'example-model-a';
+  assert.deepEqual(usages(textOf(lines)), [
+    [undefined, model, null, tokens],
+    [undefined, model, 'subscription', tokens],
+    [
+      'advisor',
+      'example-advisor',
+      'subscription',
+      { input: 500, cachedInput: 0, cacheWrite: 0, output: 70, reasoning: null },
+    ],
+    ['helper', model, 'subscription', tokens],
+    [undefined, model, 'api', tokens],
+    [undefined, model, null, tokens],
+  ]);
+  // An older reader left one gap for the message with advice. Only that gap can retire.
+  const readable = new Set<string>();
+  readTelemetryRecord(claudeTranscriptSource, recordOf(textOf(lines)), {
+    ...unattributed,
+    readable,
+  } as TelemetryContext);
+  assert.deepEqual([...readable], [sha256(`claude-transcript\n${session}\ngap\nmessage\nadvised`)]);
+  // An advisor without a model, another kind of iteration of another model and a wrong sum stay gaps.
+  for (const change of [
+    { ...advice, model: undefined },
+    { ...advice, type: 'message' },
+    { ...advice, output_tokens: '70' },
+  ]) {
+    advised.message.usage.iterations = [own, change];
+    const lines = read(textOf([advised]));
+    assert.deepEqual(clientGapsOf(lines), [gap('usage', 'invalid_record', 1, '2.1.334')]);
+  }
 });

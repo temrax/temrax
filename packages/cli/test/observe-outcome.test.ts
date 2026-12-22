@@ -507,3 +507,100 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'set-url', 'origin', origin);
   assert.equal(await collected(), 1);
 });
+
+test("an advisor's and a helper's cost belongs to the change, and a later reading adds facts once", async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const unit = 100_000;
+  sessionElsewhere(world, { '02:50': unit, '02:52': 2 * unit, '02:54': 4 * unit });
+  const file = join(world.home, '.claude', 'projects', 'elsewhere', `${SESSION_CANARY}.jsonl`);
+  const lines = readFileSync(file, 'utf8').trim().split('\n');
+  // The second answer is a helper's. The third asked the advisor, whose answer costs as much.
+  const helped = { ...JSON.parse(lines[3]!), isSidechain: true, agentId: 'example-agent' };
+  const advised = JSON.parse(lines[5]!);
+  const [own] = advised.message.usage.iterations;
+  advised.message.usage.iterations = [own, { ...own, type: 'advisor_message', model: MODEL }];
+  const text = [...lines.slice(0, 3), JSON.stringify(helped), lines[4], JSON.stringify(advised)];
+  writeFileSync(file, text.join('\n') + '\n');
+
+  const observe = async () => {
+    const { line } = await typed(t, world, repository);
+    const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const store = join(placesOf(world.home).state, 'observation', place!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(store, line.reportJson), 'utf8'),
+    );
+    const [delivery] = report.deliveries;
+    return { line, delivery: delivery!, report };
+  };
+  const first = await observe();
+  assert.equal(
+    Number(first.delivery.costByPart.worker?.maxUsd),
+    ((1 + 2 + 4 + 4) * unit * 0.5) / 1e6,
+  );
+  assert.deepEqual(
+    first.delivery.process.roles?.map(({ role }) => role),
+    ['advisor', 'helper', 'implementer'],
+  );
+  // The file now says how each answer was paid, as a newer client writes it.
+  const route = { type: 'api-request-route', provider: 'anthropic', credential: 'login' };
+  const paid = JSON.stringify({ ...route, sessionId: SESSION_CANARY });
+  writeFileSync(file, [paid, ...text].join('\n') + '\n');
+  const second = await observe();
+  assert.equal(second.line.appended, 4);
+  assert.deepEqual(second.delivery, first.delivery);
+  assert.deepEqual(second.report.gaps, first.report.gaps);
+  assert.equal((await observe()).line.appended, 0);
+});
+
+test('a Codex helper works for the change of the thread that started it', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const [caller, helper, foreign] = [1, 2, 3].map(
+    (digit) => `01a2c3d4-0000-7000-8000-00000000000${digit}`,
+  );
+  const environment = { ...world.host.environment, CODEX_THREAD_ID: caller };
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  // The threads worked an hour before the change landed.
+  const rollout = readFileSync(
+    new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const keep = (thread: string, parent: string | null) => {
+    const [meta, ...lines] = structuredClone(rollout);
+    Object.assign(meta.payload, { id: thread, session_id: thread, cwd: world.root });
+    if (parent !== null)
+      meta.payload.source = { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } };
+    const text = [meta, ...lines].map((line) => JSON.stringify(line)).join('\n');
+    put(
+      join(world.home, '.codex', 'sessions', `rollout-2030-01-02T04-00-00-${thread}.jsonl`),
+      text.replaceAll('example-model-b', MODEL).replaceAll('02T04:00', '02T02:00') + '\n',
+    );
+  };
+  keep(caller!, null);
+  keep(helper!, caller!);
+  // A helper of a thread that did not work here is not read at all.
+  keep(foreign!, foreign!.replace('3', '9'));
+  const { line } = await typed(t, world, repository);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  assert.deepEqual(
+    delivery?.process.roles?.map(({ role, client }) => [role, client]),
+    [
+      ['helper', 'codex'],
+      ['implementer', 'codex'],
+    ],
+  );
+  assert.equal(report.figures.unattributed.valued, 0);
+  const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
+  assert.equal(read?.read, 2);
+});

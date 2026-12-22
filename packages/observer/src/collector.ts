@@ -21,7 +21,7 @@ import {
   type JournalDestination,
 } from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { comparableContent, sameContent } from './event-content.ts';
+import { addsFacts, comparableContent, sameContent } from './event-content.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
 import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
@@ -214,6 +214,12 @@ async function readInbox(
     } else {
       if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
         return false;
+      // A fuller reading is appended once. The report then uses it in place of the earlier one.
+      if (prior.every((reading) => reading.every((earlier) => addsFacts(earlier, event)))) {
+        read.events.push(event);
+        prior.push([event]);
+        return true;
+      }
       // Remember each richer reading for this batch without backfilling the journal.
       if (!prior.some((reading) => reading[0]!.schemaVersion >= event.schemaVersion))
         prior.push([event]);

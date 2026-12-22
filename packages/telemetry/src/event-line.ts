@@ -62,6 +62,15 @@ function contextOf(frame: RecordFrame): EventContext {
   };
 }
 
+/** Whom a session can call inside its own work. Only the client's file tells them apart from it. */
+export const CALLED_ROLES: ReadonlySet<string> = new Set(['advisor', 'helper']);
+
+/** The frame for what such a role did. The session still says which change the work was for. */
+export const withRole = (frame: RecordFrame, role: 'advisor' | 'helper'): RecordFrame => ({
+  ...frame,
+  telemetry: { ...frame.telemetry, context: { ...frame.telemetry.context, role } },
+});
+
 /** One event as a JSON line, not yet checked; `occurredAt` is the source's own time or `null`. */
 export function buildEventLine<K extends Kind>(
   frame: RecordFrame,

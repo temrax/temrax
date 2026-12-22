@@ -818,6 +818,9 @@ function spansOf(
   };
 }
 
+/** The roles that a session calls inside its own work. */
+const CALLED: ReadonlySet<string> = new Set(['advisor', 'helper']);
+
 export interface UsageMeasurement {
   readonly delivery?: string;
   readonly role?: string;
@@ -888,7 +891,7 @@ export function analyze(
       !session ||
       delivery ||
       run ||
-      role ||
+      (role && !CALLED.has(role)) ||
       cut ||
       units.has(event.eventId) ||
       ambiguous.has(event.eventId) ||
@@ -959,7 +962,9 @@ export function analyze(
       }
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
-      const role = event.context.role ?? units.get(event.eventId)?.role;
+      // Whoever a session calls works for its part of the change.
+      const caller = units.get(event.eventId)?.role;
+      const role = CALLED.has(event.context.role ?? '') ? caller : (event.context.role ?? caller);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
       if (!part && (!known || (known.size === 1 && known.has('work')))) {
         if (role === 'architect') part = 'architect';

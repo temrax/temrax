@@ -95,7 +95,7 @@ test('the recorded example gives each response once and the turn as a span', () 
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'codex-rollout',
-      adapterVersion: 2,
+      adapterVersion: 3,
       formatVersion: 'structure-1',
       clientVersion: version,
     });
