@@ -1,3 +1,4 @@
+import { codexThreadPseudonym } from './session-mark.ts';
 import type {
   OutsideReading,
   StructureTelemetrySource,
@@ -399,7 +400,6 @@ function readTurnContext(
     );
 }
 
-export const codexThreadPseudonym = (id: string) => pseudonym('codex-thread', id);
 const threadId = codexThreadPseudonym;
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0;
