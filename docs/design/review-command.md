@@ -45,12 +45,15 @@ The command numbers the rounds of each role on a pull request, per record kind, 
 - The newest record of the role is effective for the pull request now ([content validity](verdict-record.md#validity)): no job
   runs. The command answers `current` with that record's outcome, so a rerun on the same pair never
   opens a round.
+- A verdict that asks for changes also reopens while it is effective, once the pull request's own
+  other files were [corrected](#a-correction-outside-the-judged-files).
 - A stale record opens round n + 1 with the same role. Each record gets its own number.
   The highest number decides and duplicate numbers still conflict.
 
 The budget counts the first assessment and every transition in the judged entries in store
 order. Compare path, mode and object on both sides, including withheld units. Changing either
 side costs one unit. Going back costs another. A new commit or dependency alone costs none.
+A round reopened by a correction outside the judged files costs one unit too.
 `review.rounds` limits these units. The record sequence above stays local to the pull request.
 
 Keep the history for the same repository, operation and role. Follow it across pull requests
@@ -71,6 +74,30 @@ order, role, operation, work and history. A claim spends it before starting the 
 failure. Status never claims it. No second grant for the same work. A job that does not
 finish writes no verdict, so the ordinary record number remains available. Two runs that
 take the same sequence number meet the writer's `round_taken`.
+
+### A correction outside the judged files
+
+The reviewer reads every file of the change, so a major can name a file that `review.required`
+does not list for the role. Its correction leaves the content key equal, and without a rule of its
+own the red verdict would answer for ever.
+
+- The rule applies to the newest verdict of the role when it is effective and its outcome is
+  `changes`. An approval never reopens this way.
+- The pull request's own files are those that differ between the merge base and the head, at the
+  reviewed head or now. A file counts as corrected when its entry (mode and object, or its absence)
+  differs between the two heads. An empty commit, a rebase or a merge of the base that leaves these
+  entries alone reopens nothing.
+- The verdict's stored `diff` digest is compared first. While it equals the digest of the pull
+  request's diff now, nothing was corrected and the reviewed head is not read.
+- The corrected files are the delta of round n + 1. The usual checks of a new job hold, such as
+  `base_moved_in_view`. If the reviewed head cannot be read, no round is planned and the
+  command names the cause.
+- The round costs one unit, now and in every later count. A later count recognizes it from the
+  stored records alone: it follows a red verdict of the same pull request with an equal content key,
+  apart from the reviewer profile, and another `diff` digest. A grant at the limit binds the entries
+  of the corrected files, so it does not cover a later edit of them.
+- The gate reads nothing of this. The red verdict stays effective there and blocks with
+  `changes_requested` until a newer round decides.
 
 ### A reviewer that read nothing
 
