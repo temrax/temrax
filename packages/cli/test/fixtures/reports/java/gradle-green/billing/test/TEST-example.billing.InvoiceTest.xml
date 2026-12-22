@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.billing.InvoiceTest" tests="4" skipped="1" failures="0" errors="0" timestamp="2026-12-22T02:40:55.907Z" hostname="b69dfee93080" time="0.073">
+  <properties/>
+  <testcase name="rounds()" classname="example.billing.InvoiceTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <testcase name="[1] 100, 1, 100" classname="example.billing.InvoiceTest" time="0.019"/>
+  <testcase name="[2] 100, 2, 200" classname="example.billing.InvoiceTest" time="0.001"/>
+  <testcase name="multiplies()" classname="example.billing.InvoiceTest" time="0.003"/>
+  <system-out><![CDATA[a line with <xml> & a control character: ?[31mred?[0m
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.tax.VatTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-22T02:41:01.100Z" hostname="b69dfee93080" time="0.021">
+  <properties/>
+  <testcase name="eight percent of one hundred()" classname="example.tax.VatTest" time="0.011"/>
+  <testcase name="zero()" classname="example.tax.VatTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

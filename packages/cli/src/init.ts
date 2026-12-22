@@ -8,13 +8,14 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { join, delimiter, isAbsolute } from 'node:path';
+import { join, delimiter, dirname, isAbsolute } from 'node:path';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
+import { skillFiles } from './skills.ts';
 import {
   checkCommands,
   checkCommitted,
@@ -55,10 +56,13 @@ const deny = [
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
 const block = [start, '', procedure, end].join('\n');
-const layouts = [procedure, ...previousProcedures].flatMap((text) => [
-  [start, text, end].join('\n'),
-  [start, '', text, end].join('\n'),
-]);
+const layouts = (texts: readonly string[]) =>
+  texts.flatMap((text) => [[start, text, end].join('\n'), [start, '', text, end].join('\n')]);
+const earlier = layouts(previousProcedures);
+const known = [...layouts([procedure]), ...earlier];
+const lines = (text: string) => text.replaceAll('\r\n', '\n');
+const holds = (text: string, blocks: readonly string[]) =>
+  blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 function conflict(name: string): never {
@@ -69,12 +73,11 @@ function conflict(name: string): never {
 }
 
 export function procedureState(previous: string) {
-  const text = previous.replaceAll('\r\n', '\n');
-  if (!text.includes(start) && !text.includes(end)) return 'missing';
+  if (!previous.includes(start) && !previous.includes(end)) return 'missing';
   if (
-    text.split(start).length !== 2 ||
-    text.split(end).length !== 2 ||
-    !layouts.some((layout) => ('\n' + text + '\n').includes('\n' + layout + '\n'))
+    previous.split(start).length !== 2 ||
+    previous.split(end).length !== 2 ||
+    !holds(previous, known)
   )
     return 'changed';
   return 'current';
@@ -92,11 +95,18 @@ function addition(name: string, previous: string | undefined, content: string) {
 }
 
 function prepare(root: string, name: string, content: string, append = false) {
+  // A link or a file in place of a folder would lead the new file somewhere else.
+  for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
+    const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
+    if (!folder) break;
+    if (!folder.isDirectory()) conflict(name.slice(0, at));
+  }
   const file = join(root, name);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
-  if (!append && previous !== undefined && previous !== content) conflict(name);
+  // Git can check the same file out with other line ends.
+  if (!append && previous !== undefined && lines(previous) !== lines(content)) conflict(name);
   const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
   return { name, file, previous, stat, write };
 }
@@ -177,20 +187,20 @@ export async function init(argv: readonly string[], host: Host) {
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
   }
-  const client = join(root, '.claude');
-  const directory = lstatSync(client, { throwIfNoEntry: false });
-  if (directory && !directory.isDirectory()) conflict('.claude');
 
-  // Check all four destinations before the first write. No existing file is ever truncated.
+  // Check all destinations before the first write. No existing file is ever truncated.
+  const agents = prepare(root, 'AGENTS.md', block, true);
   const changes = [
     prepare(root, 'temrax.config.json', settings),
-    prepare(root, 'AGENTS.md', block, true),
+    agents,
     prepare(root, 'CLAUDE.md', '@AGENTS.md', true),
     prepare(root, '.claude/settings.json', json({ permissions: { deny } })),
+    ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
-  if (!directory) mkdirSync(client);
+  const outdated = holds(agents.previous ?? '', earlier);
   for (const { file, name, write, previous, stat } of changes) {
     if (previous === undefined) {
+      mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, write, { flag: 'wx' });
       continue;
     }
@@ -222,6 +232,7 @@ export async function init(argv: readonly string[], host: Host) {
       clients,
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
+      ...(outdated ? { outdated: [agents.name] } : {}),
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
@@ -241,6 +252,11 @@ export async function init(argv: readonly string[], host: Host) {
       : []),
     ...(changes.length > 0 && reports.length > 0
       ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
+      : []),
+    ...(outdated
+      ? [
+          `The Temrax section in AGENTS.md is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
+        ]
       : []),
     changes.length
       ? 'Next, review the setup files with your client before committing them.'

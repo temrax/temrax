@@ -102,8 +102,20 @@ and a working process launcher before it writes. The explicit directory form
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.
-The `clients` list reports command-line tools found on PATH. Setup writes all four
-files even when only desktop apps are installed.
+It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
+`.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
+PATH. Setup writes all thirteen files even when only desktop apps are installed.
+
+| Command         | What it does                                                               |
+| --------------- | -------------------------------------------------------------------------- |
+| `temrax-spec`   | Turns raw requirements into a plan with milestones in `docs/plan/`         |
+| `temrax-define` | Lists the packages of a milestone, or writes the acceptance of one package |
+| `temrax-ship`   | Delivers one package with `temrax deliver`                                 |
+
+In Claude Code and Antigravity type `/temrax-spec`. In the Codex command line and IDE type
+`$temrax-spec`, in the Codex app use `@`. The commands are meant to run only when you call
+them. In Claude Code and Codex a setting in the installed files keeps them from starting by
+themselves. Antigravity has no such setting and reads it in the description of the command. A small, clear order needs no plan.
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
@@ -120,9 +132,13 @@ The result then lists the `commands`. `notCovered` names a technology in the rep
 no test of the setup covers. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
-Run it again to check the installation. Identical files stay unchanged. A different
+Run it again to check the installation or to add files that a newer version installs.
+Identical files stay unchanged. An instruction block from an earlier version stays as it is.
+The result then names `AGENTS.md` under `outdated`. To renew the block, delete it from
+`<!-- temrax:start -->` to `<!-- temrax:end -->` and run setup again. A different
 configuration, conflicting settings or an edited procedure block stops setup with
-`init_conflict` before any file changes.
+`init_conflict` before any file changes. The same holds for a foreign file in the place of a
+command.
 
 ## `temrax deliver`
 
