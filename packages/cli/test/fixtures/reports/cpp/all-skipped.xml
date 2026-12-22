@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="2"
+	failures="0"
+	disabled="1"
+	skipped="1"
+	hostname="example"
+	time="0"
+	timestamp="2026-12-22T12:42:50"
+	>
+	<testcase name="A.B" classname="A.B" time="0.00179909" status="notrun">
+		<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/>
+		<properties/>
+		<system-out>Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = A.B
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from A
+[ RUN      ] A.B
+/work/billing/invoice_test.cpp:2: Skipped
+
+
+[  SKIPPED ] A.B (0 ms)
+[----------] 1 test from A (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  SKIPPED ] 1 test, listed below:
+[  SKIPPED ] A.B
+</system-out>
+	</testcase>
+	<testcase name="A.C" classname="A.C" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+</testsuite>
