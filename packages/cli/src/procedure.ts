@@ -99,8 +99,6 @@ from a trusted external installation. With no local copy, use \`npx temrax deliv
 Temrax verifies and gates automatically.`,
 );
 
-export const previousProcedures = [previousProcedure, originalSetup, qaProcedure, npxProcedure];
-
 const singleUserProcedure =
   heading +
   `A single user's setup or delivery request authorizes the corresponding steps without another question.
@@ -122,4 +120,32 @@ List minors in the pull request. Obtain any required acceptance for this head.
 ` +
   rest.replace('Stop on any refusal.', 'Stop on any other refusal.');
 
-export const procedure = withQa(singleUserProcedure);
+const firstStable = withQa(singleUserProcedure);
+
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+];
+
+const planning = `## SPEC
+
+For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
+Method: \`.agents/skills/temrax-spec/SKILL.md\`.
+
+## DEFINE
+
+For a milestone, list its packages in \`docs/plan/<milestone>.md\` at the current code. Defining
+a package may still split it. For a public contract or a protective function, name the
+protective goal and write the falsifiable acceptance in the draft before building, with the
+refusal and its valid counterpart. Start here when the order is clear.
+A delivery ticks its own package in the plan.
+Method: \`.agents/skills/temrax-define/SKILL.md\`.
+If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
+
+export const procedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
