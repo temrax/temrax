@@ -441,6 +441,7 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:timers',
     'node:timers/promises',
     'node:util',
+    'node:zlib',
     '@temrax/core',
     '@temrax/pricing',
     '@temrax/schema',
