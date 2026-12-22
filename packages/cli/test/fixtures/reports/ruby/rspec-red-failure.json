@@ -1,0 +1,68 @@
+{
+  "version": "3.13.7",
+  "examples": [
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:1]",
+      "description": "returns zero for empty list",
+      "full_description": "Billing::Invoice returns zero for empty list",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 8,
+      "run_time": 0.00027053,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:2]",
+      "description": "totals a single item",
+      "full_description": "Billing::Invoice totals a single item",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 12,
+      "run_time": 4.0172e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:3]",
+      "description": "totals multiple items",
+      "full_description": "Billing::Invoice totals multiple items",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 16,
+      "run_time": 2.9965e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:1]",
+      "description": "returns zero for zero",
+      "full_description": "Tax::Calculator#add_tax returns zero for zero",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 9,
+      "run_time": 3.1025e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:2]",
+      "description": "adds ten percent",
+      "full_description": "Tax::Calculator#add_tax adds ten percent",
+      "status": "failed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 13,
+      "run_time": 0.002321954,
+      "pending_message": null,
+      "exception": {
+        "class": "RSpec::Expectations::ExpectationNotMetError",
+        "message": "\nexpected: 999\n     got: 110\n\n(compared using ==)\n",
+        "backtrace": ["./spec/tax/calculator_spec.rb:14:in 'block (3 levels) in <top (required)>'"]
+      }
+    }
+  ],
+  "summary": {
+    "duration": 0.003437979,
+    "example_count": 5,
+    "failure_count": 1,
+    "pending_count": 0,
+    "errors_outside_of_examples_count": 0
+  },
+  "summary_line": "5 examples, 1 failure"
+}

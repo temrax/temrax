@@ -1,0 +1,68 @@
+{
+  "version": "3.13.7",
+  "examples": [
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:1]",
+      "description": "returns zero for empty list",
+      "full_description": "Billing::Invoice returns zero for empty list",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 8,
+      "run_time": 0.000231771,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:2]",
+      "description": "totals a single item",
+      "full_description": "Billing::Invoice totals a single item",
+      "status": "failed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 12,
+      "run_time": 4.5059e-5,
+      "pending_message": null,
+      "exception": {
+        "class": "RuntimeError",
+        "message": "boom",
+        "backtrace": ["./spec/billing/invoice_spec.rb:13:in 'block (2 levels) in <top (required)>'"]
+      }
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:3]",
+      "description": "totals multiple items",
+      "full_description": "Billing::Invoice totals multiple items",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 16,
+      "run_time": 3.256e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:1]",
+      "description": "returns zero for zero",
+      "full_description": "Tax::Calculator#add_tax returns zero for zero",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 9,
+      "run_time": 2.9061e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:2]",
+      "description": "adds ten percent",
+      "full_description": "Tax::Calculator#add_tax adds ten percent",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 13,
+      "run_time": 2.195e-5,
+      "pending_message": null
+    }
+  ],
+  "summary": {
+    "duration": 0.000995242,
+    "example_count": 5,
+    "failure_count": 1,
+    "pending_count": 0,
+    "errors_outside_of_examples_count": 0
+  },
+  "summary_line": "5 examples, 1 failure"
+}
