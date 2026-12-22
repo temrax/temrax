@@ -62,12 +62,13 @@ the ruleset. Appointment of a Temrax deputy is **open**. Until then only the own
    of the queue. If that cannot be ensured, stop.
 2. **Prove the repair locally.** At the exact repair head, use trusted tools in isolated
    environments to run the commands from [ci.yml](../../.github/workflows/ci.yml). Start with
-   `pnpm install --frozen-lockfile`, `pnpm format:check` and `pnpm typecheck`. Determine the
-   [required jobs](../../scripts/ci/select.ts) from the base-to-head diff. Changes to
-   `ci.yml` or `scripts/ci/` require the full set, including both Node lines, Windows, Docker,
-   the synthetic suite and history scans. Include the commands, sanitized output and results
-   in the PR. Stop if any local proof is missing or red. Changes to required checks still need
-   a review and an independent counter-test.
+   `pnpm install --frozen-lockfile`, `pnpm format:check` and `pnpm typecheck`. Every repair needs
+   the full Linux suite on both Node lines, Docker, the synthetic suite and the history scans.
+   It also needs the full Windows suite and its proof where the base-to-head diff
+   [can alter their result](../../scripts/ci/select.ts). Changes to `ci.yml` or `scripts/ci/`
+   always can. Include the commands, sanitized output and results in the PR. Stop if any local
+   proof is missing or red. Changes to required checks still need a review and an independent
+   counter-test.
 3. **Name the exception before use.** In **Evidence** of the [PR template](../../.github/pull_request_template.md)
    identify the PR, base and head, failed run, cause, `main` check to be lifted, operator,
    authorizer and restoration plan. Put the decision and its reason under **Owner words**.
@@ -96,9 +97,10 @@ the ruleset. Appointment of a Temrax deputy is **open**. Until then only the own
    submissions.
 
 The push to `main` starts the audit of history and rules only. [CI](../../.github/workflows/ci.yml)
-has no push or manual trigger, and a PR run checks admission and selected Windows jobs. If no group run can be
-restarted at the landed commit, the method of obtaining that missing run is **open** for the
-owner. Keep merges stopped. Neither local output nor a run at a different SHA closes the gap.
+has no push trigger. A manual run tests the current main without the history scans, and a PR run
+covers only the tests near its change. If no group run can be restarted at the landed commit, the
+method of obtaining that missing run is **open** for the owner. Keep merges stopped. Neither
+local output nor a run at a different SHA closes the gap.
 
 ## Repairing the pin or wrapper
 

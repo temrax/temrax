@@ -1,8 +1,8 @@
 // The workflow ci.yml as GitHub would run it: an independent table of every job's `needs` and `if`
 // and of the step conditions of the short text path, and a small evaluator of the `if` expressions
-// that plays whole runs through the real plan and the real gate (admission, merge groups with their
-// selections, a failed plan, a plan that left an output out, a cancelled run, a draft, a failed
-// obligation). GitHub counts a skipped required check as passed, so a run that should
+// that plays whole runs through the real plan and the real gate (admission, merge groups with and
+// without the queue verifier, a failed plan, a plan that left an output out, a cancelled run, a
+// draft, a failed obligation). GitHub counts a skipped required check as passed, so a run that should
 // do work must show that work as run, a red case must reach a red `ci-gate`, and a failed plan must
 // start nothing but the gate.
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { versionDiff } from '../../packages/verify/src/version-diff.ts';
-import { NODE_LINES, OBLIGATIONS, judge } from '../ci/gate.ts';
+import { OBLIGATIONS, judge } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
 import { TEST_CONCURRENCY } from '../ci/test-parts.ts';
@@ -93,7 +93,6 @@ const EXPECTED_STEPS: Readonly<Record<string, Readonly<Record<string, string>>>>
 const PLAN_OUTPUTS = [
   'contract',
   ...OBLIGATIONS,
-  'test-files',
   'test-matrix',
   'test-gitleaks',
   'windows-parts',
@@ -331,11 +330,15 @@ test('the evaluator reads the expression forms of ci.yml as GitHub does', () => 
 // ---- Whole runs ------------------------------------------------------------------------------
 
 const WINDOWS = ['windows-test-part', 'windows-proof'];
-const GROUP = OBLIGATIONS.filter((name) => !WINDOWS.includes(name));
+/** A product change in a group whose Linux tests, format and types the queue verifier runs. */
+const BESIDE_VERIFIER = ['secrets', ...WINDOWS];
+const PRODUCT = ['packages/toy/src/toy.ts'];
+const WINDOWS_CODE = ['packages/toy/src/windows/job.ts'];
 
 interface Scenario {
   readonly eventName: 'pull_request' | 'merge_group' | 'schedule' | 'workflow_dispatch';
   readonly ref?: string;
+  /** The protected base requires the queue verifier. */
   readonly verified?: boolean;
   readonly versionOnly?: PlanSources['versionOnly'];
   readonly draft?: boolean;
@@ -348,7 +351,7 @@ interface Scenario {
   readonly cancelled?: boolean;
   /** Jobs that run but fail. */
   readonly failing?: readonly string[];
-  /** The change set of the run; unset means unreadable, so the full set. */
+  /** The change set of the run; unset means unreadable. */
   readonly changes?: readonly string[];
 }
 
@@ -360,19 +363,15 @@ const QUEUE_RULES = [
   },
 ];
 
-/** An invented tree: a glossary with its contract test, a Windows proof script, a package, a hook test. */
+/** An invented tree: a glossary with its contract test, a package, a hook test. */
 const TREE: RepositoryTree = {
   files: [
     'docs/glossary.md',
     'test/glossary.test.mjs',
-    'packages/router/test/own-view.test.ts',
-    'scripts/test/ci-select.test.ts',
-    'test/support-modules.test.mjs',
-    'test/workspace-inputs.test.mjs',
-    'scripts/windows-proof/run.ts',
     'scripts/checked-gh.ts',
     'scripts/test/checked-gh.test.ts',
     'packages/toy/src/toy.ts',
+    'packages/toy/src/windows/job.ts',
     'packages/toy/test/toy.test.ts',
   ],
   read: (file) =>
@@ -380,9 +379,11 @@ const TREE: RepositoryTree = {
       ? "new URL('../docs/glossary.md')"
       : file === 'scripts/test/checked-gh.test.ts'
         ? "import '../checked-gh.ts';"
-        : file === 'temrax.config.json'
-          ? '{"schemaVersion":1}'
-          : '',
+        : file === 'packages/toy/test/toy.test.ts'
+          ? "import '../src/toy.ts'; import '../src/windows/job.ts';"
+          : file === 'temrax.config.json'
+            ? '{"schemaVersion":1}'
+            : '',
 };
 
 function sourcesFor(scenario: Scenario): PlanSources {
@@ -401,6 +402,7 @@ function sourcesFor(scenario: Scenario): PlanSources {
         ? JSON.stringify({
             schemaVersion: 9,
             operation: { mode: 'single-user' },
+            evidence: { stack: { checks: ['typecheck', 'format'] } },
             delivery: {
               stages: ['verify', 'queue-gate'].map((component) => ({
                 component,
@@ -517,10 +519,12 @@ test('run: a failed plan starts nothing but the gate, and the gate is red, in ei
   for (const scenario of [
     { eventName: 'pull_request', planFails: true },
     { eventName: 'merge_group', planFails: true },
-    { eventName: 'merge_group', planFails: true, changes: ['packages/toy/src/toy.ts'] },
-    // A pull request run without a proven merge queue: the plan refuses, nothing is admitted.
-    { eventName: 'pull_request', rules: [] },
-    { eventName: 'pull_request', rules: QUEUE_RULES.slice(1) },
+    { eventName: 'merge_group', planFails: true, changes: PRODUCT },
+    // A pull request run without a proven merge queue or without a readable change set: the plan
+    // refuses, nothing is admitted.
+    { eventName: 'pull_request', changes: PRODUCT, rules: [] },
+    { eventName: 'pull_request', changes: PRODUCT, rules: QUEUE_RULES.slice(1) },
+    { eventName: 'pull_request' },
   ] as const) {
     const results = await run(scenario);
     assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan'], JSON.stringify(scenario));
@@ -531,66 +535,93 @@ test('run: a failed plan starts nothing but the gate, and the gate is red, in ei
 
 test('run: a plan output GitHub did not pass on skips its job, and the gate is red', async () => {
   for (const name of OBLIGATIONS) {
-    const results = await run({
-      eventName: name.startsWith('windows-') ? 'pull_request' : 'merge_group',
-      dropOutputs: [name],
-    });
+    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
     assert.equal(results[name], 'skipped', name);
     assert.equal(results['ci-gate'], 'failure', name);
   }
-  for (const name of ['typecheck', 'test-gitleaks', 'test-matrix', 'windows-matrix']) {
-    const results = await run({
-      eventName: name.startsWith('windows-') ? 'pull_request' : 'merge_group',
-      dropOutputs: [name],
-    });
+  for (const name of [
+    'typecheck',
+    'test-gitleaks',
+    'test-matrix',
+    'windows-parts',
+    'windows-matrix',
+  ]) {
+    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
     assert.equal(results['ci-gate'], 'failure', name);
   }
 });
 
-test('run: a valid unknown or unreadable change set runs the full selection, and the gate is green', async () => {
-  for (const changes of [undefined, [], ['mystery.bin'], ['docs/glossary.md', 'x/unknown.z']]) {
-    const results = await run({ eventName: 'merge_group', ...(changes ? { changes } : {}) });
-    for (const job of WINDOWS) assert.equal(results[job], 'skipped', job);
-    for (const name of [...GROUP, 'ci-gate'])
-      assert.equal(results[name], 'success', `${name} ${JSON.stringify(changes)}`);
+test('run: without the queue verifier a merge group runs its whole share; a failed job turns the gate red', async () => {
+  for (const [scenario, windows] of [
+    [{}, true],
+    [{ changes: PRODUCT }, true],
+    [{ changes: ['docs/glossary.md'] }, false],
+    // The verifier is required, but a repair of its wrapper or an unreadable change set skips it.
+    [{ verified: true, changes: ['scripts/queue-gate/v5/main.ts'] }, false],
+    [{ verified: true }, true],
+  ] as const) {
+    const results = await run({ eventName: 'merge_group', ...scenario });
+    assert.deepEqual(
+      jobsThatRan(results),
+      ['ci-gate', 'plan', ...OBLIGATIONS]
+        .filter((name) => windows || !WINDOWS.includes(name))
+        .sort(),
+      JSON.stringify(scenario),
+    );
+    assert.equal(results['ci-gate'], 'success');
     assert.equal(results[`static: ${TYPES}`], 'ran');
     assert.equal(results[`test-part: ${GITLEAKS}`], 'ran');
   }
-});
-
-test('run: a merge group; a failed obligation turns the gate red', async () => {
-  for (const failing of GROUP) {
+  for (const failing of OBLIGATIONS) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
+    // A failed job holds back no other one.
+    for (const name of OBLIGATIONS) assert.notEqual(results[name], 'skipped', name);
     assert.equal(results['ci-gate'], 'failure', failing);
   }
 });
 
-test('run: a failed static or secrets holds back no other job, and the gate is red', async () => {
-  for (const failing of ['static', 'secrets']) {
-    const results = await run({ eventName: 'merge_group', failing: [failing] });
-    for (const name of GROUP) assert.equal(results[name] === 'skipped', false, name);
-    assert.equal(results['ci-gate'], 'failure', failing);
+test('run: beside the queue verifier a merge group runs the secret scan, and Windows unless the change cannot matter there', async () => {
+  for (const [changes, jobs] of [
+    [PRODUCT, BESIDE_VERIFIER],
+    [['mystery.bin'], BESIDE_VERIFIER],
+    [[], BESIDE_VERIFIER],
+    [['docs/glossary.md'], ['secrets']],
+    [['scripts/checked-gh.ts'], ['secrets']],
+  ] as const) {
+    const group = { eventName: 'merge_group', verified: true, changes } as const;
+    const results = await run(group);
+    assert.deepEqual(
+      jobsThatRan(results),
+      ['ci-gate', 'plan', ...jobs].sort(),
+      JSON.stringify(changes),
+    );
+    assert.equal(results['ci-gate'], 'success');
+    for (const job of jobs)
+      assert.equal((await run({ ...group, failing: [job] }))['ci-gate'], 'failure', job);
   }
 });
 
-test('ready pull requests run only the Windows jobs selected by the dependency rule', async () => {
-  const product = { eventName: 'pull_request', changes: ['packages/toy/src/toy.ts'] } as const;
-  const results = await run(product);
-  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan', 'windows-proof', 'windows-test-part']);
-  assert.equal(results['ci-gate'], 'success');
-  for (const job of WINDOWS)
-    assert.equal((await run({ ...product, failing: [job] }))['ci-gate'], 'failure');
-  const docs = await run({ eventName: 'pull_request', changes: ['docs/glossary.md'] });
-  assert.deepEqual(jobsThatRan(docs), ['ci-gate', 'plan']);
-  assert.equal(docs['ci-gate'], 'success');
+test('run: a ready pull request runs static and the tests near its change, on Windows only for Windows code', async () => {
+  for (const [changes, jobs] of [
+    [PRODUCT, ['static', 'test-part']],
+    [['docs/glossary.md'], ['static', 'test-part']],
+    [WINDOWS_CODE, ['static', 'test-part', ...WINDOWS]],
+    [['mystery.bin'], ['static']],
+  ] as const) {
+    const scenario = { eventName: 'pull_request', changes } as const;
+    const results = await run(scenario);
+    assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan', ...jobs].sort(), changes.join());
+    assert.equal(results['ci-gate'], 'success');
+    for (const job of jobs)
+      assert.equal((await run({ ...scenario, failing: [job] }))['ci-gate'], 'failure', job);
+  }
 });
 
 test('run: a cancelled run reaches the gate, never a skipped one; a cancelled merge group is red', async () => {
   const group = await run({ eventName: 'merge_group', cancelled: true });
   assert.deepEqual(jobsThatRan(group), ['ci-gate', 'plan']);
   assert.equal(group['ci-gate'], 'failure');
-  // The unknown change set needs Windows, so cancellation cannot admit this PR.
-  const admission = await run({ eventName: 'pull_request', cancelled: true });
+  const admission = await run({ eventName: 'pull_request', changes: PRODUCT, cancelled: true });
   assert.deepEqual(jobsThatRan(admission), ['ci-gate', 'plan']);
   assert.equal(admission['ci-gate'], 'failure');
 });
@@ -726,13 +757,8 @@ test('only a pure version change removes product jobs, including in the merge gr
   assert.equal((await run({ ...group, dropOutputs: ['version-only'] }))['ci-gate'], 'failure');
   assert.equal((await run({ ...group, failing: ['static'] }))['ci-gate'], 'failure');
   fixture.changes.push('packages/toy/src/toy.ts');
-  assert.deepEqual(jobsThatRan(await run(pr)), [
-    'ci-gate',
-    'plan',
-    'windows-proof',
-    'windows-test-part',
-  ]);
-  assert.equal((await run(group))['static: Check release workflows'], 'skipped');
+  assert.deepEqual(jobsThatRan(await run(pr)), ['ci-gate', 'plan', 'static', 'test-part']);
+  assert.deepEqual(jobsThatRan(await run(group)), ['ci-gate', 'plan', ...BESIDE_VERIFIER].sort());
 });
 
 test('a lock resolution, extra file, script, stale pin, lost history or mode change keeps normal selection', async () => {
@@ -774,41 +800,17 @@ test('a lock resolution, extra file, script, stale pin, lost history or mode cha
 });
 
 test('run: Markdown alone runs the format check and its contract test, no type check and no gitleaks', async () => {
-  const results = await run({ eventName: 'merge_group', changes: ['docs/glossary.md'] });
-  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan', 'secrets', 'static', 'test-part']);
-  for (const name of ['static', 'secrets', 'test-part', 'ci-gate'])
-    assert.equal(results[name], 'success', name);
+  const scenario = { eventName: 'pull_request', changes: ['docs/glossary.md'] } as const;
+  const results = await run(scenario);
+  assert.equal(results['static: Check formatting'], 'ran');
   assert.equal(results[`static: ${TYPES}`], 'skipped');
   assert.equal(results[`test-part: ${GITLEAKS}`], 'skipped');
-  const failing = await run({
-    eventName: 'merge_group',
-    changes: ['docs/glossary.md'],
-    failing: ['test-part'],
-  });
-  assert.equal(failing['ci-gate'], 'failure');
-});
-
-test('run: settings keep the type check; a hook-side test installs gitleaks; a Windows input runs its job', async () => {
-  const settings = await run({ eventName: 'merge_group', changes: ['.github/settings.json'] });
-  assert.deepEqual(jobsThatRan(settings), ['ci-gate', 'plan', 'secrets', 'static', 'test-part']);
+  // Everything else keeps the type check, and a hook-side test installs gitleaks.
+  const settings = await run({ ...scenario, changes: ['.github/settings.json'] });
   assert.equal(settings[`static: ${TYPES}`], 'ran');
-  assert.equal(settings[`test-part: ${GITLEAKS}`], 'skipped');
-  assert.equal(settings['ci-gate'], 'success');
-  const hookSide = await run({ eventName: 'merge_group', changes: ['scripts/checked-gh.ts'] });
+  const hookSide = await run({ ...scenario, changes: ['scripts/checked-gh.ts'] });
   assert.equal(hookSide[`test-part: ${GITLEAKS}`], 'ran');
   assert.equal(hookSide['ci-gate'], 'success');
-  const proof = await run({ eventName: 'pull_request', changes: ['scripts/windows-proof/run.ts'] });
-  assert.equal(proof['windows-proof'], 'success');
-  assert.equal(proof['windows-test-part'], 'skipped');
-  assert.equal(proof['ci-gate'], 'success');
-});
-
-test('run: a package merge group keeps Linux and Python and skips Windows', async () => {
-  const results = await run({ eventName: 'merge_group', changes: ['packages/toy/src/toy.ts'] });
-  for (const name of WINDOWS) assert.equal(results[name], 'skipped', name);
-  for (const name of ['test-part', 'synthetic-suite']) assert.equal(results[name], 'success', name);
-  assert.equal(results['resources-docker'], 'skipped');
-  assert.equal(results['ci-gate'], 'success');
 });
 
 // ---- The run lines -----------------------------------------------------------------------------
@@ -816,7 +818,7 @@ test('run: a package merge group keeps Linux and Python and skips Windows', asyn
 const REPORTERS =
   '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout';
 
-test('ci.yml: the plan reads the whole history, and test-part runs the matrix and files of the plan', () => {
+test('ci.yml: the plan reads the whole history, and test-part runs the matrix of the plan', () => {
   assert.match(JOBS.get('plan')!.block, /\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
   const part = JOBS.get('test-part')!.block;
   // The fallback only keeps a skipped job readable: part 0 of 0 would fail if it ever ran.
@@ -837,19 +839,18 @@ test('ci.yml: the plan reads the whole history, and test-part runs the matrix an
   assert.ok(
     part.includes(
       [
-        '          node scripts/ci/linux-part.ts ${{ matrix.part }} ${{ matrix.parts }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"',
+        '          node scripts/ci/linux-part.ts ${{ matrix.part }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"',
         '          mapfile -t args < "$RUNNER_TEMP/test-args"',
         '          test "${#args[@]}" -gt 0',
         `          node --test --test-concurrency=${TEST_CONCURRENCY} ${REPORTERS} "\${args[@]}"`,
       ].join('\n'),
     ),
   );
-  assert.ok(
-    part.includes(
-      "        if: matrix.line == '26' && matrix.part == 1 && needs.plan.outputs.test-files == ''\n",
-    ),
+  // The lowest line runs only with the whole suite, so the trace runs once there and in no pull request.
+  assert.equal(
+    stepsOf(JOBS.get('test-part')!).get('Trace the offline mechanics suite'),
+    "matrix.line == '24.12' && matrix.part == 1",
   );
-  assert.deepEqual(NODE_LINES, ['24.12', '26']);
 });
 
 test('ci.yml: windows-test-part runs the parts of the plan at the concurrency the balance models', () => {
@@ -976,24 +977,6 @@ test('main-audit.yml is the tripwire of the queue: it proves the rules on every 
   assert.match(AUDIT, /\n {4}permissions:\n {6}contents: read\n {4}steps:/);
 });
 
-test('an ordinary protected group leaves Linux to V and a repair keeps its CI run', async () => {
-  const current = await run({
-    eventName: 'merge_group',
-    verified: true,
-    changes: ['packages/toy/src/toy.ts'],
-  });
-  assert.equal(current['test-part'], 'skipped');
-  for (const name of WINDOWS) assert.equal(current[name], 'skipped', name);
-  for (const job of ['static', 'secrets', 'ci-gate']) assert.equal(current[job], 'success', job);
-  const repair = await run({
-    eventName: 'merge_group',
-    verified: true,
-    changes: ['scripts/queue-gate/v5/main.ts'],
-    failing: ['test-part'],
-  });
-  assert.equal(repair['test-part'], 'failure');
-  assert.equal(repair['ci-gate'], 'failure');
-});
 test('a dispatch to a PR branch fails the gate before any tests run', async () => {
   const result = await run({ eventName: 'workflow_dispatch', ref: 'refs/heads/topic' });
   assert.deepEqual(jobsThatRan(result), ['ci-gate', 'plan']);
@@ -1001,18 +984,13 @@ test('a dispatch to a PR branch fails the gate before any tests run', async () =
 });
 
 for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
-  test(`${eventName} requires full Linux and Windows coverage and the Windows proof`, async () => {
+  test(`${eventName} runs both full suites and the Windows proof`, async () => {
+    const jobs = ['test-part', ...WINDOWS];
     const full = await run({ eventName });
-    assert.deepEqual(jobsThatRan(full), [
-      'ci-gate',
-      'plan',
-      'test-part',
-      'windows-proof',
-      'windows-test-part',
-    ]);
+    assert.deepEqual(jobsThatRan(full), ['ci-gate', 'plan', ...jobs].sort());
     assert.equal(full['ci-gate'], 'success');
     assert.equal(full[`test-part: ${GITLEAKS}`], 'ran');
-    for (const job of ['test-part', ...WINDOWS])
+    for (const job of jobs)
       assert.equal((await run({ eventName, failing: [job] }))['ci-gate'], 'failure');
   });
 }

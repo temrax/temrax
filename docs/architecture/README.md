@@ -17,6 +17,8 @@ After handover, this English register is authoritative for delivery package cont
 
 Apply the [coding standards](../clean-code.md) to new and changed code. Apply them to code adopted unchanged at its next substantive change.
 
+Every Temrax HTML surface follows the [HTML style guide](../brand/TEMRAX-HTML-Styleguide.md).
+
 ## Decision records
 
 The references in the last column connect related decisions. Their order does not define a build sequence.

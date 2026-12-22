@@ -3,6 +3,17 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
+## Supported projects
+
+- **Jest, Yarn and Bun.** None of them is supported today. See the
+  [supported stacks and test tools](../../README.md#support-matrix). A `test`
+  script that runs Jest or `bun test` stops the delivery. A project with only a
+  Yarn or Bun lockfile is refused when it has a TypeScript configuration or
+  requires a build, format check or lint. A plain JavaScript project that uses
+  `node --test` passes these checks, but no Yarn or Bun project is qualified.
+  `temrax init` reads neither the test script nor the lockfile, so setup can
+  succeed first.
+
 ## Qualification
 
 - **Fresh installation.** The [installation

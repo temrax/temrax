@@ -1,0 +1,79 @@
+/* Layout for the reference document only. */
+.tx .brand { margin-left: -9px }
+.tx .brand span { font-size: .875rem; padding-left: 1.25rem; border-left: 1px solid var(--tx-line); color: var(--temrax-muted) }
+.tx nav { margin-inline: auto 1.5rem; gap: 1.75rem }
+.tx nav a { color: var(--temrax-fg); font-weight: 500; text-decoration: none; font-size: .875rem; padding-block: .625rem }
+.tx nav a:hover { color: var(--temrax-accent-text); text-decoration: underline }
+.tx .hero { align-items: end; gap: 1.25rem }
+.tx .hero .tx-intro { max-width: 78ch }
+.tx .hero .tx-kicker span { color: var(--tx-line) }
+.tx .hero p { text-wrap: pretty }
+.tx .tx-stack { gap: 1.75rem; padding-block: clamp(2.25rem, 4.2vw, 3.75rem) }
+.tx .tx-stack + .tx-stack, .tx footer { border-top: 1px solid var(--temrax-border) }
+.tx .tx-stack > .tx-intro h2 { font-size: 1.875rem; font-weight: 700 }
+.tx .toolbar h2 { font-size: 1.1875rem }
+.tx .toolbar, .tx .foot { padding: 1rem 1.25rem }
+.tx .search { position: relative }
+.tx .search svg { color: var(--temrax-muted); position: absolute; left: .75rem; top: calc(50% - 9px) }
+.tx .search input { padding-left: 2.25rem; width: 14rem }
+.tx select { width: 9rem; cursor: pointer }
+.tx .tx-scroll { border-radius: 0; border-top: 1px solid var(--temrax-border) }
+.tx .tx-table { min-width: 54rem }
+.tx .tx-table td, .tx .tx-table th { padding-inline: 1rem }
+.tx .tx-table thead th { width: 16% }
+.tx .tx-table thead th:first-child { width: 19% }
+.tx .tx-table thead th:nth-child(3) { width: 33% }
+.tx .tx-state { vertical-align: middle }
+.tx .tx-long { color: var(--temrax-muted) }
+.tx .tx-long code { font-size: .8125rem; border-radius: 4px; background: var(--tx-soft); padding: .2rem .4rem }
+.tx .tx-sort svg { width: 14px; height: 14px }
+.tx th[aria-sort="descending"] svg { transform: rotate(180deg) }
+.tx .foot { border-top: 1px solid var(--temrax-border); color: var(--temrax-muted); font-size: .8125rem; padding-block: .625rem }
+.tx .foot label { gap: .5rem; padding-block: .25rem; cursor: pointer }
+.tx #density { margin: 0; width: 1rem; height: 1rem; accent-color: var(--temrax-accent-text) }
+.tx #empty { justify-content: center; padding-block: 2rem }
+.tx .pair, .tx .swatches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem }
+.tx .art { margin: 0; padding: 1.75rem 1rem 1rem; display: grid; justify-items: center; gap: 1rem }
+.tx .art img { width: min(100%, 320px); height: auto }
+.tx .art figcaption { font-size: .8125rem; font-weight: 500 }
+.tx .dark { background: var(--temrax-carbon); color: var(--temrax-titanium); border-color: var(--temrax-border-dark) }
+.tx .light { background: var(--temrax-white); color: var(--temrax-text-secondary-light); border-color: var(--temrax-border-light) }
+.tx .type h3, .tx .type h3 span { font-size: .875rem; letter-spacing: normal }
+.tx .type h3 span { font-weight: 400 }
+.tx .type p { margin-top: .5rem; font-size: clamp(1.125rem, 2.2vw, 1.625rem); font-weight: 600; letter-spacing: -.025em }
+.tx .type code { font-size: .79em; letter-spacing: normal }
+.tx .swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem }
+.tx .swatches button { display: grid; min-width: 0; gap: .125rem; padding: 1rem; font: 600 .875rem/1.4 var(--temrax-font-sans); text-align: left; cursor: pointer; border-radius: 6px; border: 1px solid var(--temrax-border); background: var(--temrax-bg); color: var(--temrax-fg) }
+.tx .swatches button::before { content: ""; height: 3rem; background: var(--swatch); border: 1px solid var(--temrax-border); border-radius: 3px; margin-bottom: .625rem }
+.tx .swatches button:hover { border-color: var(--tx-line) }
+.tx .swatches code { font-size: .8125rem; color: var(--temrax-muted) }
+.tx footer { padding-block: 1.5rem; font-size: .875rem }
+@media (max-width: 52rem) {
+  .tx .brand span { display: none }
+  .tx .swatches { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (max-width: 40rem) {
+  .tx .tx-bar > .tx-row { gap: .25rem; padding-bottom: .25rem }
+  .tx nav { order: 3; width: 100%; margin: 0 }
+  .tx #theme { padding-inline: .625rem }
+  .tx .tx-stack { gap: 1.25rem; padding-block: 1.75rem }
+  .tx .toolbar, .tx .foot { padding-inline: .875rem }
+  .tx .filters { width: 100%; gap: .625rem }
+  .tx .filters label { flex: 1 1 9rem; min-width: 0 }
+  .tx .filters .search { flex-grow: 2 }
+  .tx .filters .tx-input { width: 100% }
+  .tx .tx-table :is(td,th) { padding-inline: .875rem }
+  .tx .pair { grid-template-columns: minmax(0, 1fr) }
+  .tx .swatches { gap: .5rem }
+  .tx .swatches button { padding: .75rem }
+}
+@media print {
+  .tx .tx-table { min-width: 0 }
+  .tx .tx-table :is(td,th) { padding-inline: .375rem }
+  .tx .tx-sort svg { display: none }
+  .tx .tx-stack { gap: 1rem; padding-block: 1rem }
+  .tx .swatches button::before, .tx .art { print-color-adjust: exact }
+  .tx .tx-stack + .tx-stack { break-inside: avoid }
+  .tx #identity { break-before: page }
+  .tx .brand { margin-left: 0 }
+}

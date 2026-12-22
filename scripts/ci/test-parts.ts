@@ -102,11 +102,15 @@ export function testParts(
   return candidates[ends.findIndex((end) => end <= best * SLACK)]!;
 }
 
-/** Why a list of parts is not a partition of the suite's files, or undefined when it is. */
+/**
+ * Why a list of parts is not a partition of the suite's files, or undefined when it is. The parts of
+ * a pull request hold the selected files only: each once and in the suite, but not all of it.
+ */
 export function partitionProblem(
   platform: Platform,
   parts: unknown,
   suite: readonly string[],
+  event?: string,
 ): string | undefined {
   if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS[platform])
     return `the parts are not a list of 1 to ${MAX_PARTS[platform]}`;
@@ -124,6 +128,7 @@ export function partitionProblem(
   const expected = new Set(suite);
   for (const file of partOf.keys())
     if (!expected.has(file)) return `${file} is not a test file of the suite`;
-  for (const file of expected) if (!partOf.has(file)) return `${file} is in no part`;
+  if (event !== 'pull_request')
+    for (const file of expected) if (!partOf.has(file)) return `${file} is in no part`;
   return undefined;
 }
