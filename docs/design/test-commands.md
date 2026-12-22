@@ -236,11 +236,14 @@ Repeat both options in pairs for several commands. Three more are optional:
 A command is one program with its arguments. Quotes keep words together. Temrax starts it without a
 shell, so it refuses a pipe, a variable or a second command.
 
-Setup looks up a `./name` and a `--test-folder` among the committed files and writes them as Git
-spells them. It takes a name that differs only in case when there is exactly one. With several it
-names them and refuses, and it refuses a name that Git does not track or a project without a commit.
+Setup takes a `--test-folder` and a `./name` only as Git spells them, the same on every platform. It
+looks for the folder first and then for the script in exactly that folder. It refuses any other
+spelling, such as `./mvnw.CMD` for a tracked `mvnw.cmd`, and names what Git holds. That is intended:
+the configuration also runs where only the exact name opens, and setup never picks a file or a folder
+that the caller did not name. It refuses both in a project without a commit as well.
 
-Setup fills `wrapper` from the committed files as well, whatever the case of their names. For
+Setup fills `wrapper` from the committed files. This list names the Windows twin of the script
+whatever its case, because Windows opens it in any case and a change to it must come alone. For
 `./mvnw` and `./gradlew` that is the script, its Windows twin and the folder `.mvn/wrapper/` or
 `gradle/wrapper/`. For any other `./name` it is the script and its Windows twin alone. The result
 names such a script as `scriptOnly`, because setup cannot know which further files it loads. Add

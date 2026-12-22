@@ -90,7 +90,7 @@ const WRAPPER_FOLDERS = new Map([
   ['gradlew', 'gradle/wrapper/'],
 ]);
 
-/** The name of a script without the ending of its Windows twin. Windows compares names without case. */
+/** The name of a script without the ending of its Windows twin, to compare without case. */
 const scriptName = (path: string) => path.toLowerCase().replace(/\.(?:cmd|bat)$/u, '');
 
 const uncommitted = (name: string) =>
@@ -100,18 +100,17 @@ const uncommitted = (name: string) =>
   );
 
 /**
- * What the caller typed, in the spelling of Git. Windows opens a name in any case, other systems
- * only the exact one, so setup never writes the typed spelling.
+ * Refuses a name that Git does not hold in exactly this spelling. A name that differs only in case
+ * words the refusal and decides nothing.
  */
-function spelled(typed: string, tracked: readonly string[], option: string): string {
-  if (tracked.includes(typed)) return typed;
-  const alike = tracked.filter((path) => path.toLowerCase() === typed.toLowerCase());
-  if (alike.length === 1) return alike[0]!;
+function checkTracked(typed: string, tracked: readonly string[], option: string): void {
+  if (tracked.includes(typed)) return;
+  const alike = tracked.filter((path) => path.toLowerCase() === typed.toLowerCase()).sort();
   throw new CliRefusal(
     'invalid_option',
     alike.length === 0
       ? `Git tracks no "${typed}" for ${option}`
-      : `Git tracks "${alike.sort().join('" and "')}". Name one of them exactly in ${option}.`,
+      : `Git tracks "${alike.join('" and "')}". Write ${alike.length === 1 ? 'it' : 'one of them'} exactly like that.`,
   );
 }
 
@@ -125,22 +124,18 @@ const foldersAt = (paths: readonly string[], depth: number): readonly string[] =
   ),
 ];
 
-/** The folder and the program of a command as Git spells them. A program on PATH stays as it is. */
-function placed(tool: string, folder: string, paths: readonly string[]) {
-  const depth = folder === '.' ? 0 : folder.split('/').length;
-  if (tool.startsWith('./')) {
-    const typed = depth === 0 ? tool.slice(2) : `${folder}/${tool.slice(2)}`;
-    const parts = spelled(typed, paths, '--test-command').split('/');
-    return {
-      folder: parts.slice(0, depth).join('/') || '.',
-      tool: `./${parts.slice(depth).join('/')}`,
-    };
-  }
-  if (depth === 0) return { folder, tool };
-  return { folder: spelled(folder, foldersAt(paths, depth), '--test-folder'), tool };
+/** The folder comes first and alone, then the script in exactly that folder. */
+function checkPlace(tool: string, folder: string, paths: readonly string[]): void {
+  const root = folder === '.';
+  if (!root) checkTracked(folder, foldersAt(paths, folder.split('/').length), '--test-folder');
+  if (tool.startsWith('./'))
+    checkTracked((root ? '' : `${folder}/`) + tool.slice(2), paths, '--test-command');
 }
 
-/** The files of a wrapper script, from the repository root: what a change delivers alone. */
+/**
+ * The files of a wrapper script, from the repository root: what a change delivers alone. Windows
+ * opens the twin of the script in any case, so the list names it whatever its case.
+ */
 function wrapperOf(tool: string, folder: string, paths: readonly string[]): readonly string[] {
   const prefix = folder === '.' ? '' : `${folder}/`;
   const script = scriptName(prefix + tool.slice(2));
@@ -181,16 +176,16 @@ export function namedCommands(
   const formatOf = each('--test-format', 'junit-xml');
   const commands: TestCommandConfig[] = [];
   for (const [index, line] of lines.entries()) {
-    const [typed, ...args] = commandWords(line) ?? [];
-    if (typed === undefined)
+    const [tool, ...args] = commandWords(line) ?? [];
+    if (tool === undefined)
       throw new CliRefusal(
         'invalid_option',
         '--test-command takes one program with its arguments. Temrax starts it without a shell, so it takes no pipe, variable or second command.',
       );
-    const place = folderOf(index).replace(/^\.\/(?=.)|\/$/gu, '');
-    if (!committed && (typed.startsWith('./') || place !== '.'))
-      throw uncommitted(place === '.' ? typed : place);
-    const { folder, tool } = placed(typed, place, paths);
+    const folder = folderOf(index).replace(/^\.\/(?=.)|\/$/gu, '');
+    if (!committed && (tool.startsWith('./') || folder !== '.'))
+      throw uncommitted(folder === '.' ? tool : folder);
+    checkPlace(tool, folder, paths);
     const files = options.values('--test-reports')[index]!;
     commands.push({
       name: unused(identifier(tool), commands),

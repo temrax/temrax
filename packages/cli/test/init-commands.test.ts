@@ -224,50 +224,55 @@ test('setup lists the wrapper files of the commit, whatever the case of their na
   ]);
 });
 
-test('setup writes the script and the folder as Git spells them', async (t) => {
+test('setup takes the script and the folder only as Git spells them', async (t) => {
   type Place = { cwd?: string; tool: string; wrapper?: string[] };
   const at = (tool: string, cwd?: string, wrapper?: string[]): Place => ({
     ...(cwd === undefined ? {} : { cwd }),
     tool,
     ...(wrapper === undefined ? {} : { wrapper }),
   });
+  const held = (...names: string[]) =>
+    `Git tracks "${names.join('" and "')}". Write ${names.length === 1 ? 'it' : 'one of them'} exactly like that.`;
+  const none = (name: string, option: string) => `Git tracks no "${name}" for ${option}`;
   const one = ['Api/Web/mvnw', 'Api/Web/mvnw.cmd', 'Api/Web/src/a.txt', 'run.sh'];
   const wrapper = ['Api/Web/mvnw', 'Api/Web/mvnw.cmd'];
-  const two = ['api/a.txt', 'API/a.txt', 'Mvnw', 'mvnw'];
-  const rows: [string, readonly string[], string, string, Place | RegExp][] = [
+  const both = ['API/mvnw', 'api/mvnw'];
+  const other = ['API/readme.txt', 'api/mvnw'];
+  const twins = ['Mvnw', 'mvnw'];
+  // Each refusal stands beside its valid counterpart. A text is the whole refusal.
+  const rows: [string, readonly string[], string, string, Place | string][] = [
     ['exact script', one, './mvnw.cmd', 'Api/Web', at('./mvnw.cmd', 'Api/Web', wrapper)],
-    ['ending of another case', one, './mvnw.CMD', 'Api/Web', at('./mvnw.cmd', 'Api/Web', wrapper)],
-    ['name of another case', one, './MVNW', 'Api/Web', at('./mvnw', 'Api/Web', wrapper)],
-    ['script in the root', one, './Run.sh', '.', at('./run.sh', undefined, ['run.sh'])],
-    ['exact folder', one, 'mvn', 'Api/Web', at('mvn', 'Api/Web')],
-    ['folder of another case', one, 'mvn', './api/WEB/', at('mvn', 'Api/Web')],
-    ['script and folder', one, './Mvnw.Cmd', 'API/web', at('./mvnw.cmd', 'Api/Web', wrapper)],
-    ['a program on PATH as typed', one, 'Mvn', '.', at('Mvn')],
-    ['one of two scripts', two, './mvnw', '.', at('./mvnw', undefined, ['Mvnw', 'mvnw'])],
-    ['a third script', two, './MVNW', '.', /^Git tracks "Mvnw" and "mvnw"\. .*--test-command\.$/u],
-    ['one of two folders', two, 'mvn', 'API', at('mvn', 'API')],
-    ['a third folder', two, 'mvn', 'Api', /^Git tracks "API" and "api"\. .*--test-folder\.$/u],
+    ['its ending in capitals', one, './mvnw.CMD', 'Api/Web', held('Api/Web/mvnw.cmd')],
+    ['its name in capitals', one, './MVNW', 'Api/Web', held('Api/Web/mvnw')],
+    ['script in the root', one, './run.sh', '.', at('./run.sh', undefined, ['run.sh'])],
+    ['the same in another case', one, './Run.sh', '.', held('run.sh')],
+    ['exact folder', one, 'mvn', './Api/Web/', at('mvn', 'Api/Web')],
+    ['folder in another case', one, 'mvn', 'api/WEB', held('Api/Web')],
+    ['script and folder in another case', one, './Mvnw', 'API/web', held('Api/Web')],
+    ['exact folder with a sibling', both, './mvnw', 'api', at('./mvnw', 'api', both)],
+    ['the sibling itself', both, './mvnw', 'API', at('./mvnw', 'API', both)],
+    ['script in another case beside a sibling', both, './MVNW', 'api', held(...both)],
+    ['a third spelling of the folder', both, './mvnw', 'Api', held('API', 'api')],
+    ['the script lies here', other, './mvnw', 'api', at('./mvnw', 'api', ['api/mvnw'])],
+    ['the script lies only in the sibling', other, './mvnw', 'API', held('api/mvnw')],
+    ['one of two scripts', twins, './mvnw', '.', at('./mvnw', undefined, twins)],
+    ['a third spelling of the script', twins, './MVNW', '.', held(...twins)],
+    ['a program on PATH stays as typed', one, 'Mvn', '.', at('Mvn')],
+    ['no such script', one, './mvn', 'Api/Web', none('Api/Web/mvn', '--test-command')],
+    ['no such folder', one, './mvnw', 'Api/We', none('Api/We', '--test-folder')],
+    ['a file for a folder', one, 'mvn', 'run.sh', none('run.sh', '--test-folder')],
     [
-      'no such script',
-      one,
-      './mvn',
-      'Api/Web',
-      /^Git tracks no "Api\/Web\/mvn" for --test-command$/u,
-    ],
-    ['no such folder', one, 'mvn', 'Api/We', /^Git tracks no "Api\/We" for --test-folder$/u],
-    [
-      'a script whose files lie under two spellings',
-      ['api/gradlew', 'API/gradlew.bat', 'API/Gradle/wrapper/a.jar'],
+      'the files of a wrapper under two spellings',
+      ['API/Gradle/wrapper/a.jar', 'API/gradlew.BAT', 'api/gradlew'],
       ...(['./gradlew', 'api'] as const),
-      at('./gradlew', 'api', ['API/gradlew.bat', 'api/gradlew', 'API/Gradle/wrapper/']),
+      at('./gradlew', 'api', ['API/gradlew.BAT', 'api/gradlew', 'API/Gradle/wrapper/']),
     ],
-    ['a file for a folder', one, 'mvn', 'run.sh', /^Git tracks no "run\.sh" for --test-folder$/u],
   ];
   for (const [label, paths, tool, folder, expected] of rows) {
     const argv = ['--test-command', tool, '--test-reports', '{reports}/*.xml'];
     const options = parseOptions([...argv, '--test-folder', folder], COMMAND_OPTIONS);
     const setup = () => namedCommands(options, { committed: true, paths })!.commands[0]!;
-    if (expected instanceof RegExp) {
+    if (typeof expected === 'string') {
       assert.throws(setup, { message: expected }, label);
       continue;
     }
@@ -277,18 +282,22 @@ test('setup writes the script and the folder as Git spells them', async (t) => {
 
   // The same through the command, with the names of a real commit.
   const world = project(t, { 'Api/mvnw': '', 'Api/mvnw.cmd': '', 'Api/.mvn/wrapper/a.jar': '' });
-  const typed = ['--test-command', './MVNW.CMD verify', '--test-reports', 'out/*.xml'];
-  const { exit, answer } = await world.init(...typed, '--test-folder', 'api');
+  const init = (tool: string, folder: string) =>
+    world.init('--test-command', tool, '--test-reports', 'out/*.xml', '--test-folder', folder);
+  for (const [tool, folder, message] of [
+    ['./mvnw.CMD', 'Api', held('Api/mvnw.cmd')],
+    ['./mvnw.cmd', 'api', held('Api')],
+  ] as const) {
+    const { exit, answer } = await init(tool, folder);
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.message, message);
+    assert.ok(world.untouched() && !existsSync(join(world.folder, 'temrax.config.json')));
+  }
+  const { exit, answer } = await init('./mvnw.cmd', 'Api');
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
   const { cwd, tool, wrapper: files } = world.stack().commands![0]!;
-  assert.deepEqual(
-    { cwd, tool, files },
-    {
-      cwd: 'Api',
-      tool: './mvnw.cmd',
-      files: ['Api/mvnw', 'Api/mvnw.cmd', 'Api/.mvn/wrapper/'],
-    },
-  );
+  const expected = ['Api/mvnw', 'Api/mvnw.cmd', 'Api/.mvn/wrapper/'];
+  assert.deepEqual({ cwd, tool, files }, { cwd: 'Api', tool: './mvnw.cmd', files: expected });
 });
 
 test('a script or a folder is refused before the first commit, a program on PATH is not', async (t) => {
