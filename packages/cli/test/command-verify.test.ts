@@ -16,6 +16,7 @@ import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { watchCommands } from '../src/commands/answer.ts';
 import { copyPath, outputPath } from '../src/commands/judge.ts';
+import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -23,8 +24,10 @@ import { git } from './support/gate-world.ts';
 import {
   command,
   commandWorld,
+  commitAll,
   configuration,
   FAILED,
+  makeRepository,
   PASSED,
   suite,
   type Files,
@@ -221,7 +224,7 @@ test('a module without a report is named with the way to take it out, unless the
   assert.equal(broken!.line.reason, 'red_evidence', JSON.stringify(broken!.line));
   const [failed] = broken!.line.commands;
   assert.deepEqual(failed.problems, [
-    'The command ended with exit code 1 before the module "services/legacy" had a report with a test at "{module}/target/TEST-*.xml".',
+    'The command ended with exit code 1 before the module "services/legacy" had a report with a test at "target/TEST-*.xml".',
   ]);
   assert.match(readFileSync(failed.output, 'utf8'), /cannot find symbol/u);
 });
@@ -308,6 +311,28 @@ test(
     assert.equal(line.detail.hint, 'git update-index --chmod=+x mvnw');
   },
 );
+
+test('a base without a usable setup says what is missing and where to change it', async (t) => {
+  const { exit, line } = await commandWorld(
+    t,
+    GREEN,
+    configuration([command()], ['NPM_TOKEN']),
+  ).verify();
+  assert.deepEqual([exit, line.refusal], [EXIT.refused, 'configuration_refused']);
+  assert.match(line.message, /base commit \([a-z_]+\)\. Correct it on the default branch/u);
+  // The change brings the setup itself, so the base has none.
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, GREEN);
+  const base = git(repository, ['rev-parse', 'HEAD']);
+  commitAll(repository, { 'temrax.config.json': JSON.stringify(configuration([command()])) });
+  const verify = ['verify', 'run', '--repository', repository, '--base'];
+  assert.equal(await run([...verify, base], host), EXIT.refused);
+  const missing = JSON.parse(lines.at(-1)!);
+  assert.equal(missing.refusal, 'configuration_refused');
+  assert.match(missing.message, /has no temrax\.config\.json\. Run temrax init, /u);
+  assert.equal(await run([...verify, 'a'.repeat(40)], host), EXIT.refused);
+  assert.match(JSON.parse(lines.at(-1)!).message, /no commit with the ID given to --base/u);
+});
 
 test('a plan that cannot run says why before anything starts', async (t) => {
   const none = { schemaVersion: 10, evidence: { stack: { adapter: 'command' } } };

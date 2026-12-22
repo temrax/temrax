@@ -94,6 +94,19 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
 });
 
+test('a base without a setup is sent to init and not to another fetch', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
+  git(world.work, ['rm', '--quiet', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
+  const base = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  await assert.rejects(deliverProject(hostFor([{ ...row, base }]), target), {
+    code: 'base_changed',
+    message: /has no temrax\.config\.json\. Run temrax init, /u,
+  });
+});
+
 for (const mode of ['red', 'observing', 'moved'] as const) {
   test('delivery refuses ' + mode + ' without a platform update', async (t) => {
     const { service, target, row, hostFor } = await setup(t, mode);

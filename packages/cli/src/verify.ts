@@ -78,7 +78,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { cures, runCure, untrackedCure } from './cures.ts';
+import { baseCure, cures, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -762,7 +762,10 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
-        throw new CliRefusal(error.stop, 'the verification base was refused');
+        throw new CliRefusal(
+          error.stop,
+          baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+        );
       if (error instanceof VerifyRefusal)
         throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
       throw error;
