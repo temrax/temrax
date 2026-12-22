@@ -161,6 +161,33 @@ test('a short time limit is raised openly, and a model without a price keeps the
   assert.deepEqual(file.credentials.names, [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }]);
 });
 
+test('a review over an API key gets a budget, since without one it would never start', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const setup = ['--setup', 'review', '--writers', 'claude'];
+  const byKey = await apply(project, ...setup, '--pay', 'api');
+  assert.equal(fileOf(project).router.maxBudgetUsd, 10);
+  assert.match(byKey, /Check: Each job over an API key may cost up to 10 USD\./u);
+  assert.match(byKey, /at most 30 minutes, and over an API key 10 USD, then it stops\./u);
+
+  // On the subscription no budget counts. One the project set itself is never changed.
+  project.write(verifyOnly);
+  assert.doesNotMatch(await apply(project, ...setup), /USD/u);
+  assert.equal(fileOf(project).router.maxBudgetUsd, undefined);
+  project.write({ ...verifyOnly, router: { maxBudgetUsd: 3 } });
+  await apply(project, ...setup, '--pay', 'api');
+  assert.equal(fileOf(project).router.maxBudgetUsd, 3);
+
+  const none = { ...verifyOnly, router: { maxBudgetUsd: 0 } };
+  project.write(none);
+  const refused = await project.run(
+    ...['roles', 'apply', '--repository', project.folder],
+    ...[...setup, '--pay', 'api'],
+  );
+  assert.equal(refused.exit, EXIT.refused);
+  assert.match(refused.text, /budget_exceeded/u);
+  assert.deepEqual(fileOf(project), none);
+});
+
 test('text the command has no part in stays byte for byte', async (t) => {
   const project = makeProject(t, verifyOnly);
   const foreign = [

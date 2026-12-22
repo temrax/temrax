@@ -32,6 +32,8 @@ export interface Choice {
 }
 
 export const OWN_FILE = 'temrax.config.json';
+/** What one job may cost over an API key, in USD, when the project has not said. */
+export const BUDGET_USD = 10;
 const SOL = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' };
 const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-5', effort: 'high' };
 const FABLE = { ...OPUS, model: 'claude-fable-5-2' };
@@ -266,6 +268,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   const route = choice.pay
     ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[choice.pay]
     : (file.router?.route ?? (isOn ? undefined : 'subscription-only'));
+  const byKey = route !== 'subscription-only';
   const limit = file.router?.timeoutMs;
   const tooShort =
     limit !== undefined &&
@@ -283,8 +286,10 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
       ...next.router,
       ...(route ? { route } : {}),
       ...(tooShort ? { timeoutMs: LONG_REVIEW_MS } : {}),
+      // Without a budget the router starts nothing over an API key.
+      ...(byKey && file.router?.maxBudgetUsd === undefined ? { maxBudgetUsd: BUDGET_USD } : {}),
     },
-    ...(route === 'subscription-only' ? {} : { credentials: credentialsOf(file, jobs) }),
+    ...(byKey ? { credentials: credentialsOf(file, jobs) } : {}),
     security: { ...file.security, providerData: releasesOf(file, next, roles) },
     review: {
       ...file.review,

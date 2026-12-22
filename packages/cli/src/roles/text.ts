@@ -136,13 +136,13 @@ const hintLines = ({ level, code, cause, next }: Hint) => [
   `    Next: ${next}`,
 ];
 
-function limitsLine({ limits }: RoleMatrix): string {
+/** The budget counts only what an API key pays, so a file without such a role does not show it. */
+function limitsLine({ limits, roles }: RoleMatrix): string {
   const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
-  const budget =
-    maxBudgetUsd === 0
-      ? 'no budget'
-      : `${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`;
-  return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes, ${budget}.`;
+  const budget = roles.some(({ access }) => access.payments[0] === 'api')
+    ? `, and over an API key ${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`
+    : '';
+  return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes${budget}.`;
 }
 
 function matrixLines(matrix: RoleMatrix, all = false): string[] {

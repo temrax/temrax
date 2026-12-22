@@ -142,6 +142,21 @@ test('what this computer lacks is a warning, and a key it did not look up is unk
   );
 });
 
+test('without a budget nothing starts over an API key, and the reader sees it before', () => {
+  const file = example();
+  file.schemaVersion = 9;
+  file.router.route = 'api-first';
+  file.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }] };
+  assert.deepEqual(blocking(file), [['blocking', 'budget_exceeded']]);
+  file.router.maxBudgetUsd = 10;
+  assert.deepEqual(blocking(file), []);
+  // A budget that only warns stops nothing, and on the subscription it does not count.
+  Object.assign(file.router, { maxBudgetUsd: 0, budgetPolicy: 'warn' });
+  assert.deepEqual(blocking(file), []);
+  Object.assign(file.router, { route: 'subscription-only', budgetPolicy: 'stop' });
+  assert.deepEqual(blocking(file), []);
+});
+
 test('what pays stands in the order the router tries it', () => {
   const payments = (file: object, computer: Computer) =>
     describe(file, computer).roles[0]!.access.payments;
@@ -184,9 +199,10 @@ test('a model without a price, a wrong effort, a short limit and a gap in the pa
     ['warning', 'time_limit_exceeded'],
     ['warning', null],
   ]);
-  file.router.route = 'api-first';
-  file.router.maxBudgetUsd = 5;
-  assert.ok(codes(file).some(([, code]) => code === 'budget'));
+  // Over a key the router needs a price, also where the budget only warns.
+  file.schemaVersion = 9;
+  Object.assign(file.router, { route: 'api-first', maxBudgetUsd: 5, budgetPolicy: 'warn' });
+  assert.ok(codes(file).some(([, code]) => code === 'budget_exceeded'));
 
   const wrongEffort = example();
   wrongEffort.models[0].effort = 'extreme';

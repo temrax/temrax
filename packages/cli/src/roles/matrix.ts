@@ -108,7 +108,7 @@ export interface RoleMatrix {
   readonly pairings: readonly Pairing[];
   readonly shares: readonly Share[];
   readonly limits: {
-    /** 0 is no budget. */
+    /** What one job may cost over an API key. With `stop`, 0 starts no such job. */
     readonly maxBudgetUsd: number;
     readonly budgetPolicy: 'stop' | 'warn';
     readonly timeoutMs: number;

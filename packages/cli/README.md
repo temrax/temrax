@@ -214,7 +214,7 @@ In effect on origin/main (6691591c68ae, as last fetched):
 
   Role    Model:effort       What it does          Provider  Paid by       On this computer
   review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
-  Each job: at most 30 minutes, no budget.
+  Each job: at most 30 minutes.
 
   Provider  May receive for  Files               Attachments
   OpenAI    review           base and candidate  no
@@ -264,11 +264,13 @@ experimental.
   commas. Each gets a profile in `models`, without which a review of its work is refused
   (`author_unknown`). Temrax never calls that profile.
 - `--reviewers` lists models in the order Temrax tries them. A model without a known price is
-  accepted. Its cost is shown as unknown, and a budget still stops it.
+  accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
 - `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
   of these roles is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
+  Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
+  the file has none. That is the most one job may cost.
 - `--expect` takes the fingerprint `temrax roles` shows. The command stops when the file has changed
   since then (`config_changed`).
 
