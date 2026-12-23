@@ -14,6 +14,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { Server, Socket } from 'node:net';
@@ -504,7 +505,7 @@ test('the page is private, replaced in one step and never shared by two projects
     assert.equal(await typed(t, world.host, first), EXIT.refused);
     assert.equal(lastLine(world).refusal, 'source_refused');
     assert.deepEqual(readdirSync(target), []);
-    rmSync(place);
+    unlinkSync(place);
     renameSync(`${place}-aside`, place);
   }
   assert.equal(await show(first, 5), page);

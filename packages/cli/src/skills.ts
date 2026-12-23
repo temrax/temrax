@@ -49,9 +49,11 @@ a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
 6. **Write \`docs/plan/PLAN.md\`** in the form below. List no packages. DEFINE lists them for one
    milestone at a time, at the code as it stands then.
 7. **Hand over.** Open a draft pull request titled \`PLAN <topic>\` that holds only the plan
-   files. Show the owner the milestones and the owner decisions with your recommendation, then
-   stop. After the owner's yes, write the answers into the plan and land it like any change.
-   Next is DEFINE for the first open milestone.
+   files. Then run \`temrax observe session --role architect --pull-request <number>\` with its
+   number, so that this work counts for it, and go on whatever it answers. Show the owner the
+   milestones and the owner decisions with your recommendation, then stop. After the owner's yes,
+   write the answers into the plan and land it like any change. Next is DEFINE for the first open
+   milestone.
 
 When a plan exists, compare the new input with the agreed milestones and with the code. Add
 milestones for what is new. Where the input changes an agreed promise, get the owner's yes, then
@@ -125,8 +127,10 @@ title, complete it first. Then write \`docs/plan/M2.md\`.
 6. Publish the list before you stop; a list that is only in your worktree is lost. If several
    packages start at the same time, or an owner decision is open, land the file first in its own
    pull request, titled \`M2 packages\`. Otherwise open the draft pull request of the first package
-   with it; DEFINE and SHIP of that package continue there. Show the list. Ask the owner only
-   about owner decisions.
+   with it; DEFINE and SHIP of that package continue there. Each time this pull request is open or
+   changed, run \`temrax observe session --role architect --pull-request <number>\` with its number,
+   so that this work counts for it, and go on whatever it answers. Show the list. Ask the owner
+   only about owner decisions.
 
 The list binds the scope, the decisions and the real prerequisites. It does not bind the cut,
 the order beyond prerequisites or the wording. A package nobody needs any more keeps its ID and
@@ -141,7 +145,9 @@ and "Order", and go on with the first. A split needs no new order. Open the draf
 with a plan, the package ID stands first in the title. Write the user, the result and the check
 into the draft. For a public contract or a protective function, write the observable acceptance
 before building: the refusal with its reason and the nearest valid case. If the change touches a
-\`qa.required\` path, run \`temrax qa\`. Show the draft and stop.
+\`qa.required\` path, run \`temrax qa\`. Each time the draft is open or changed, run
+\`temrax observe session --role architect --pull-request <number>\` with its number, so that this
+work counts for it, and go on whatever it answers. Show the draft and stop.
 
 A request without a plan needs none. For one user the pull request is the order. A team starts
 with its authorized contract.
