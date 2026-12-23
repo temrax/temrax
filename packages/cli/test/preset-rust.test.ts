@@ -523,6 +523,13 @@ test('a package whose tests are all ignored gets no command that finds nothing',
     beside.commands.map(({ args }) => args!.slice(-4)),
     [['--exclude', 'orders', '-E', 'package(=tax-rate)']],
   );
+  // A file that cannot be read may hold a test that runs.
+  const unread = { ...files, 'src/lib.rs': ignored };
+  const unsure = commands({
+    paths: [...Object.keys(unread), 'src/unread.rs'].sort(),
+    read: (name) => (unread as Files)[name] ?? null,
+  });
+  assert.ok(typeof unsure !== 'string' && unsure.commands.length === 1);
   // The project says itself what it ignores, so a package with other tests needs no word.
   for (const other of [
     '#[test] fn a() {}',

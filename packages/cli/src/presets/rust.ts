@@ -380,10 +380,7 @@ function featuresAskedFor(project: PresetProject): ReadonlyMap<string, readonly 
 }
 
 /** `default` and the `asked` features with all that they name in `[features]`. */
-function featuresOn(
-  lines: readonly string[] | null,
-  asked: readonly string[],
-): ReadonlySet<string> {
+function featuresOn(lines: string[] | null, asked: readonly string[]): ReadonlySet<string> {
   const declared = table(lines, '[features]') ?? [];
   const on = new Set(['default', ...asked]);
   // A set also visits what is added on the way.
@@ -393,7 +390,7 @@ function featuresOn(
 
 /** The features that `[[test]]` tables ask for, by the test file. */
 function requiredFeatures(
-  lines: readonly string[] | null,
+  lines: string[] | null,
   folder: string,
 ): ReadonlyMap<string, readonly string[]> {
   const targets = new Map<string, readonly string[]>();
