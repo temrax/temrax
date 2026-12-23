@@ -8,7 +8,7 @@ import { readDeliveryMerges, readLandedHeads } from '../src/index.ts';
 import { git, world } from './support/world.ts';
 
 const MAIN = 'refs/heads/toy-main';
-const lines = (...changed: readonly [number, string][]) => {
+const lines = (...changed: readonly (readonly [number, string])[]) => {
   const text = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`);
   for (const [at, value] of changed) text[at - 1] = value;
   return `${text.join('\n')}\n`;
