@@ -34,7 +34,6 @@ import {
   COMMAND_OPTIONS,
   lonelyScripts,
   namedCommands,
-  noProject,
   ownCommands,
   projectFiles,
   recognizedCommands,
@@ -79,11 +78,18 @@ const lines = (text: string) => text.replaceAll('\r\n', '\n');
 const holds = (text: string, blocks: readonly string[]) =>
   blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+const nodeDefaultSettings = json(configuration);
+const pythonDefaultSettings = json({
+  ...configuration,
+  evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
+});
 
-function conflict(name: string): never {
+function conflict(name: string, detail?: string): never {
   throw new CliRefusal(
     'init_conflict',
-    `cannot install without changing existing content in ${name}`,
+    detail
+      ? `cannot install without changing existing content in ${name}: ${detail}`
+      : `cannot install without changing existing content in ${name}`,
   );
 }
 
@@ -98,18 +104,45 @@ export function procedureState(previous: string) {
   return 'current';
 }
 
+function replaceEarlierProcedure(previous: string): string | null {
+  const from = previous.indexOf(start);
+  const endAt = previous.indexOf(end);
+  if (from < 0 || endAt < from) return null;
+  const to = endAt + end.length;
+  const startsLine = from === 0 || previous[from - 1] === '\n';
+  const endsLine =
+    to === previous.length ||
+    previous[to] === '\n' ||
+    (previous[to] === '\r' && previous[to + 1] === '\n');
+  if (!startsLine || !endsLine) return null;
+  const current = previous.slice(from, to);
+  if (!earlier.includes(lines(current))) return null;
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const next = eol === '\r\n' ? block.replaceAll('\n', '\r\n') : block;
+  return previous.slice(0, from) + next + previous.slice(to);
+}
+
 // Only append to project instructions. A partial or edited block needs a human decision.
 function addition(name: string, previous: string | undefined, content: string) {
   if (previous === undefined) return content + '\n';
   if (content === block) {
     const state = procedureState(previous);
-    if (state === 'changed') conflict(name);
+    if (state === 'changed') conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
     if (state === 'current') return '';
   } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(previous)) return '';
   return (previous.length === 0 ? '' : previous.endsWith('\n') ? '\n' : '\n\n') + content + '\n';
 }
 
-function prepare(root: string, name: string, content: string, append = false) {
+interface PreparedChange {
+  readonly name: string;
+  readonly file: string;
+  readonly previous: string | undefined;
+  readonly stat: Stats | undefined;
+  readonly write: string;
+  readonly whole: boolean;
+}
+
+function checkDestination(root: string, name: string) {
   // A link or a file in place of a folder would lead the new file somewhere else.
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
@@ -120,10 +153,46 @@ function prepare(root: string, name: string, content: string, append = false) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
+  return { file, stat, previous };
+}
+
+function prepare(root: string, name: string, content: string, append = false): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, name);
   // Git can check the same file out with other line ends.
   if (!append && previous !== undefined && lines(previous) !== lines(content)) conflict(name);
   const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
   return { name, file, previous, stat, write, whole: false };
+}
+
+function prepareProcedure(root: string, name: string): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, name);
+  if (
+    previous !== undefined &&
+    procedureState(previous) === 'current' &&
+    holds(previous, earlier)
+  ) {
+    const renewed = replaceEarlierProcedure(previous);
+    if (renewed === null) conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
+    return { name, file, previous, stat, write: renewed, whole: true };
+  }
+  const write = addition(name, previous, block);
+  return { name, file, previous, stat, write, whole: false };
+}
+
+function prepareConfiguration(root: string, settings: string, stack: string): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
+  if (previous !== undefined && lines(previous) !== lines(settings)) {
+    const untouchedDefault =
+      lines(previous) === lines(nodeDefaultSettings) ||
+      lines(previous) === lines(pythonDefaultSettings);
+    if (stack === COMMAND_STACK && untouchedDefault) {
+      const write = previous.includes('\r\n') ? settings.replaceAll('\n', '\r\n') : settings;
+      return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+    }
+    conflict('temrax.config.json');
+  }
+  const write = previous === undefined ? settings : '';
+  return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
 const CLAUDE_SETTINGS = '.claude/settings.json';
@@ -145,6 +214,7 @@ function isTrackedSymlink(host: Host, root: string, path: string): boolean {
     const output = execFileSync(git, ['ls-tree', 'HEAD', '--', path], {
       cwd: root,
       encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     return output.startsWith('120000 ');
@@ -204,7 +274,7 @@ function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResoluti
       kind: 'skip',
       reason: `${CLAUDE_SKILLS} is a link that points into .git`,
     };
-  if (folder === AGENTS_SKILLS)
+  if (host.platform === 'win32' ? lowered === AGENTS_SKILLS : folder === AGENTS_SKILLS)
     return {
       kind: 'skip',
       reason: `${CLAUDE_SKILLS} links directly to ${AGENTS_SKILLS}, which already receives the shared skill files`,
@@ -284,7 +354,22 @@ const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
     'Name the test command, for example: temrax init --test-command "ctest --output-junit {reports}/ctest.xml" --test-reports "{reports}/ctest.xml".',
   Scala:
     'Name the test command, for example: temrax init --test-command "sbt test" --test-reports "**/target/test-reports/TEST-*.xml".',
+  Swift:
+    'Name the test command, for example: temrax init --test-command "swift test --parallel --xunit-output {reports}/swift.xml" --test-reports "{reports}/swift*.xml".',
+  Elixir:
+    'Name the test command, for example: temrax init --test-command "mix test" --test-reports "_build/test/**/test-junit-report.xml" --test-environment MIX_HOME --test-environment HEX_HOME.',
+  'Dart or Flutter':
+    'Name the test command, for example: temrax init --test-command "dart run tool/test_junit.dart {reports}/junit.xml" --test-reports "{reports}/junit.xml" --test-environment PUB_CACHE --test-environment DART_SDK.',
 };
+
+const GENERAL_COMMAND_HINT =
+  'Name the test command with --test-command and --test-reports, for example: temrax init --test-command "<command>" --test-reports "<path/to/junit.xml>".';
+
+const unknownProject = () =>
+  new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${GENERAL_COMMAND_HINT}`);
+
+const lowercaseFirst = (text: string) =>
+  text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
 function hintForTechnology(title: string, sample?: PresetCommand): string {
   const knownHint = TECHNOLOGY_HINTS[title];
@@ -296,7 +381,74 @@ function hintForTechnology(title: string, sample?: PresetCommand): string {
     const format = sample.format === 'junit-xml' ? '' : ` --test-format ${sample.format}`;
     return `Name the test command, for example: temrax init --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
   }
-  return 'Name the test command with --test-command and --test-reports.';
+  return GENERAL_COMMAND_HINT;
+}
+
+function runGit(host: Host, root: string, args: readonly string[]): string | null {
+  try {
+    const git = gitExecutable(host, parseOptions([], {}));
+    return execFileSync(git, ['-C', root, ...args], {
+      env: { ...host.environment, GIT_TERMINAL_PROMPT: '0' },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
+  const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
+  if (top === null)
+    return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+  try {
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
+      return 'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+  } catch {
+    /* Fall through to remote check. */
+  }
+  const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
+  if (remote === null || remote.trim() === '')
+    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
+  // Never echo the remote URL itself in case it contains credentials.
+  if (
+    !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
+  )
+    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com.';
+  if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
+    return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
+  return fallback;
+}
+
+interface UncommittedState {
+  readonly files: ReadonlySet<string>;
+  readonly dirs: ReadonlySet<string>;
+}
+
+function uncommittedPaths(host: Host, root: string): UncommittedState | null {
+  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return null;
+  const output = runGit(host, root, ['status', '--porcelain=v1', '-z']);
+  if (output === null) return null;
+  const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
+  const files = new Set<string>();
+  const dirs = new Set<string>();
+  const parts = output.split('\0');
+  for (let index = 0; index < parts.length; index += 1) {
+    const entry = parts[index]!;
+    if (entry.length < 4) continue;
+    const status = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (path.endsWith('/')) dirs.add(norm(path));
+    else files.add(norm(path));
+    if (status.includes('R') || status.includes('C')) {
+      const origin = parts[index + 1];
+      if (origin) files.add(norm(origin));
+      index += 1;
+    }
+  }
+  return { files, dirs };
 }
 
 /** The commands of the presets, and the tests they see but do not start. */
@@ -355,9 +507,24 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
         }
       }
     }
-    // Without any other test the reason is what helps.
-    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown' || notRun.length === 0)
-      throw error;
+    // Without any other test, tailor the guidance to the recognized technology rather than another language.
+    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown') throw error;
+    if (observed.length > 0) {
+      const places = observed.map(({ project }) => placeOf(project)).join(', ');
+      const withoutTests = observed.flatMap(({ project, answer }) =>
+        typeof answer === 'string'
+          ? []
+          : (answer.withoutTests ?? []).map((folder) => posix.join(project.folder, folder)),
+      );
+      const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
+      const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
+      const commandHint =
+        titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
+      const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
+      throw new CliRefusal(error.code, parts.join(' '));
+    }
+    if (notRun.length === 0) throw error;
     throw new CliRefusal(error.code, [error.message, ...notRun.map(notRunText)].join(' '));
   }
 }
@@ -403,7 +570,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
-    readFileSync(file, 'utf8') === standard.settings;
+    lines(readFileSync(file, 'utf8')) === lines(standard.settings);
   if (setup && !isSetUp) {
     const readFile = (relative: string) => {
       const full = join(root, relative);
@@ -418,7 +585,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       notRun,
     };
   }
-  if (committed && own === 'unknown') throw noProject();
+  if (committed && own === 'unknown') throw unknownProject();
   return { ...standard, notCovered, notRun };
 }
 
@@ -434,21 +601,42 @@ export async function init(argv: readonly string[], host: Host) {
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
-    if (stack === 'unknown') throw noProject();
-    const checkout = await project(host, root);
-    await checkDefaultBranch(host, checkout);
+    if (stack === 'unknown') throw unknownProject();
+    let checkout;
+    try {
+      checkout = await project(host, root);
+    } catch (error) {
+      if (error instanceof CliRefusal && error.code === 'checkout_refused')
+        throw new CliRefusal(
+          'checkout_refused',
+          diagnoseCheckoutRefusal(host, root, error.message),
+        );
+      throw error;
+    }
+    try {
+      await checkDefaultBranch(host, checkout);
+    } catch (error) {
+      if (error instanceof CliRefusal && error.code === 'base_changed')
+        throw new CliRefusal(
+          'base_changed',
+          checkout.branch !== 'main'
+            ? `You are on branch "${checkout.branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
+            : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.',
+        );
+      throw error;
+    }
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepare(root, instructionFile(host.platform, root, 'AGENTS.md'), block, true);
+  const agents = prepareProcedure(root, instructionFile(host.platform, root, 'AGENTS.md'));
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
   const restrictions = prepareSettings(root);
   const claudeSkills = resolveClaudeSkillsFolder(host, root);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
   const notInstalled: string[] = [];
-  const preparedSkills = [];
+  const preparedSkills: PreparedChange[] = [];
   for (const { name, text } of skillFiles) {
     if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
       if (claudeSkills.kind === 'skip') {
@@ -463,8 +651,8 @@ export async function init(argv: readonly string[], host: Host) {
     }
     preparedSkills.push(prepare(root, name, text));
   }
-  const changes = [
-    prepare(root, 'temrax.config.json', settings),
+  const planned = [
+    prepareConfiguration(root, settings, stack),
     agents,
     // One text for all clients needs no import.
     ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
@@ -472,7 +660,37 @@ export async function init(argv: readonly string[], host: Host) {
     ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
-  const outdated = holds(agents.previous ?? '', earlier);
+  const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
+  const seen = new Set<string>();
+  const changes: PreparedChange[] = [];
+  for (const change of planned) {
+    const key = norm(change.name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    changes.push(change);
+  }
+
+  const dirty = uncommittedPaths(host, root);
+  if (dirty !== null && changes.length > 0) {
+    const dirtyTargets = changes
+      .filter(({ name, previous }) => {
+        const key = norm(name);
+        if (dirty.files.has(key)) return true;
+        if (previous !== undefined) {
+          for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
+        }
+        return false;
+      })
+      .map((change) => change.name);
+    if (dirtyTargets.length > 0)
+      throw new CliRefusal(
+        'init_conflict',
+        `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running temrax init.`,
+      );
+  }
+  const hasOtherUncommitted =
+    dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
+
   for (const { file, name, write, previous, stat, whole } of changes) {
     if (previous === undefined) {
       mkdirSync(dirname(file), { recursive: true });
@@ -507,8 +725,12 @@ export async function init(argv: readonly string[], host: Host) {
       closeSync(fd);
     }
   }
+  const changed = changes.map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  const otherChangesNote = hasOtherUncommitted
+    ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
+    : null;
   host.write(
     JSON.stringify({
       command: 'init',
@@ -520,11 +742,12 @@ export async function init(argv: readonly string[], host: Host) {
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
-      changed: changes.map((c) => c.name),
+      changed,
+      ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
-      ...(outdated ? { outdated: [agents.name] } : {}),
+      ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
@@ -558,14 +781,10 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(outdated
-      ? [
-          `The Temrax section in ${agents.name} is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
-        ]
-      : []),
+    ...(otherChangesNote ? [otherChangesNote] : []),
     changes.length
       ? 'Next, review the setup files with your client before committing them.'
-      : 'Next, open the project in your client and ask it to deliver a change.',
+      : 'Already set up. Next, open the project in your client and ask it to deliver a change.',
   ];
   host.terminal?.()?.show(notes.join('\n'));
   return EXIT.passed;
