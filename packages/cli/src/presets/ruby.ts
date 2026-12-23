@@ -1,18 +1,21 @@
 // Ruby (`docs/technologies/ruby.md`): Bundler projects tested with RSpec using RSpec's built-in
-// JSON formatter (`rspec-json`). Minitest is recognised strictly from tracked test files (never
-// from Gemfile/Gemfile.lock, because Rails/ActiveSupport depends on minitest even in RSpec-only
-// projects) and cut openly because Minitest writes no structured report without an extra gem.
-// Any discovered Cucumber feature, Minitest file, or spec outside root `spec/` is refused with its
-// path rather than passed over in silence.
+// JSON formatter (`rspec-json`). Helper files inside `spec/` are never Minitest; Minitest counts
+// only from a `test/` folder with tests or from declaring the minitest gem in the Gemfile beside a
+// file outside `spec/` that requires it, and is cut openly because Minitest writes no structured
+// report without an extra gem. Any discovered Cucumber feature, Minitest suite, or spec outside
+// root `spec/` is refused with its path rather than passed over in silence.
 import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Ruby';
 export const markers = ['Gemfile', 'gems.rb', '.rspec', '*.gemspec'];
 
 const ignoredPath = /(?:^|\/)(?:vendor|third_party|fixtures|examples?|samples?|docs|testdata)\//u;
+const insideSpec = /^spec\//u;
 const rootRspecFile = /^spec\/.*_spec\.rb$/u;
 const anySpecFile = /(?:^|\/)[^/]+_spec\.rb$/u;
-const minitestFile = /(?:^|\/)(?:[^/]+_test|test_[^/]+)\.rb$/u;
+const minitestTestDirFile = /(?:^|\/)test\/(?:.*\/)?(?:[^/]+_test|test_(?!helper\.rb$)[^/]+)\.rb$/u;
+const minitestRequire = /\brequire\s*(?:\(\s*)?['"]minitest(?:\/[^'"]*)?['"]/u;
+const minitestGemMention = /\bminitest\b/iu;
 const cucumberFile = /(?:^|\/)features\/.*\.feature$/u;
 
 const rspecExample =
@@ -42,6 +45,26 @@ function declaresRspec(paths: readonly string[], read: PresetProject['read']): b
   return !readAny;
 }
 
+function declaresMinitestInGemfile(paths: readonly string[], read: PresetProject['read']): boolean {
+  for (const path of paths) {
+    if (path !== 'Gemfile' && path !== 'gems.rb' && !rootGemspec.test(path)) continue;
+    const text = read(path);
+    if (text !== null && minitestGemMention.test(text)) return true;
+  }
+  return false;
+}
+
+function hasMinitestSuite(paths: readonly string[], read: PresetProject['read']): boolean {
+  const outsideSpec = paths.filter((path) => !insideSpec.test(path));
+  if (outsideSpec.some((path) => minitestTestDirFile.test(path))) return true;
+  if (!declaresMinitestInGemfile(paths, read)) return false;
+  return outsideSpec.some((path) => {
+    if (!path.endsWith('.rb')) return false;
+    const text = read(path);
+    return text !== null && minitestRequire.test(text);
+  });
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
@@ -50,10 +73,10 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     return `Found Cucumber features (${cucumber}), which RSpec does not run. Configure its test command explicitly with --test-command and --test-reports.`;
 
   const hasRspec = ownPaths.some((path) => rootRspecFile.test(path));
-  const hasMinitest = ownPaths.some((path) => minitestFile.test(path));
+  const hasMinitest = hasMinitestSuite(ownPaths, read);
 
   if (hasRspec && hasMinitest)
-    return `Found both RSpec (spec/**/*_spec.rb) and Minitest (*_test.rb / test_*.rb) test files. ${minitestHint} To run both suites, configure each explicitly with --test-command and --test-reports.`;
+    return `Found both RSpec (spec/**/*_spec.rb) and Minitest test files. ${minitestHint} To run both suites, configure each explicitly with --test-command and --test-reports.`;
 
   if (hasMinitest) return minitestHint;
 

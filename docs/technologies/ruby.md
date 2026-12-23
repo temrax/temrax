@@ -8,7 +8,7 @@ reporter gem and `--test-command` / `--test-reports`.
 ## Setup
 
 Run `temrax init` in the repository root. When Git tracks a `Gemfile` (or `gems.rb`) and RSpec
-specs under `spec/**/*_spec.rb` without Minitest test files (`*_test.rb` or `test_*.rb`) or
+specs under `spec/**/*_spec.rb` without a Minitest suite or
 Cucumber features (`features/**/*.feature`), `temrax init` writes:
 
 - `bundle exec rspec --format json --out {reports}/rspec.json` (format `rspec-json`)
@@ -18,9 +18,12 @@ Cucumber features (`features/**/*.feature`), `temrax init` writes:
 
 Notes on detection:
 
-- **Rails and ActiveSupport:** Minitest is detected strictly from tracked test files, never from
-  `Gemfile` or `Gemfile.lock`, because ActiveSupport pulls `minitest` into most Rails lockfiles
-  even when the project tests exclusively with RSpec.
+- **Rails, ActiveSupport, and helpers under `spec/`:** Helper files inside `spec/` (such as
+  `spec/spec_support/test_keys.rb`) are never treated as Minitest, and `Gemfile.lock` never
+  triggers Minitest detection because ActiveSupport pulls `minitest` into most Rails lockfiles even
+  when the project tests exclusively with RSpec. Minitest counts only from a `test/` folder with
+  test files, or when `minitest` is declared in the Gemfile alongside a `.rb` file outside `spec/`
+  that requires it.
 - **Minitest-only or mixed RSpec + Minitest repositories:** `temrax init` stops early and explains
   that Minitest writes no report on its own. Add a JUnit reporter gem such as `minitest-junit` or
   `minitest-reporters` and pass `--test-command` and `--test-reports` explicitly (or switch to

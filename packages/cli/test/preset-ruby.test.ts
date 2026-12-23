@@ -111,11 +111,34 @@ test('Minitest, Cucumber, nested specs, and RSpec without Gemfile are refused', 
   const minitestOutsideTest = commands(
     project({
       Gemfile: 'gem "minitest"\n',
-      'lib/tax_test.rb': '',
+      'lib/tax_test.rb': 'require "minitest/autorun"\n',
     }),
   );
   assert.equal(typeof minitestOutsideTest, 'string');
   assert.match(minitestOutsideTest as string, /Minitest/u);
+
+  // Real-world jwt/ruby-jwt v3.5.0 shape: helper files like spec/spec_support/test_keys.rb inside
+  // spec/ (and non-minitest files outside test/) are not Minitest.
+  const rubyJwt = commandOf({
+    Gemfile: 'source "https://rubygems.org"\ngemspec\n',
+    'ruby-jwt.gemspec': 'spec.add_development_dependency "rspec"\n',
+    '.rspec': '--require spec_helper\n',
+    'spec/spec_support/test_keys.rb': 'module TestKeys; end\n',
+    'spec/jwt/jwk_spec.rb': 'RSpec.describe "JWK" do end\n',
+    'lib/test_helper.rb': 'module Helper; end\n',
+  });
+  assert.equal(rubyJwt.tool, 'bundle');
+  assert.equal(rubyJwt.format, 'rspec-json');
+
+  // Even when Gemfile mentions minitest, a file inside spec/ that requires nothing or a file
+  // outside spec/ that does not require minitest does not trigger Minitest detection.
+  const nonMinitestOutsideSpec = commandOf({
+    Gemfile: 'gem "rspec"\ngem "minitest"\n',
+    'spec/spec_support/test_keys.rb': 'require "minitest"\n',
+    'spec/order_spec.rb': '',
+    'lib/test_utils.rb': 'module TestUtils; end\n',
+  });
+  assert.equal(nonMinitestOutsideSpec.format, 'rspec-json');
 
   const mixed = commands(
     project({
