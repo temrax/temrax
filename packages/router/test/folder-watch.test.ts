@@ -17,7 +17,7 @@ import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildView, CheckoutRefusal, openCheckout } from '../src/index.ts';
-import type { WatchSystem } from '../src/view/folder-watch.ts';
+import { watchFolder, type WatchSystem } from '../src/view/folder-watch.ts';
 import { memoryObjects } from './support/objects.ts';
 import { checkoutRoot, security } from './support/view.ts';
 
@@ -37,6 +37,8 @@ function system(played: {
   /** Follows the first report of the sign at once. */
   readonly afterSign?: (root: string, inside: Listener, ancestor: Listener) => void;
   readonly onSignWatch?: (parent: string) => void;
+  /** This watcher fails while it is being closed. */
+  readonly failsAtClose?: number;
   /** The checkout itself is reported right after its watch has started. */
   readonly reportAtStart?: boolean;
 }) {
@@ -96,8 +98,10 @@ function system(played: {
       listeners.push({ folder, recursive, listener });
       if (played.reportAtStart && listeners.length === 2) listener('rename', basename(root!));
     }
+    const own = errors.length;
     return {
       close: () => {
+        if (played.failsAtClose === own) errors[own]!();
         open -= 1;
         closed += 1;
         clearInterval(look);
@@ -131,8 +135,8 @@ function system(played: {
       listeners.find(({ folder }) => folder === dirname(root))!.listener(event, name),
     ancestor: (root: string) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener('rename', basename(root)),
-    /** The watchers over the checkout and its path, without the one for the sign. */
-    folders: () => listeners.length,
+    /** All watchers, the one for the sign last. */
+    watchers: () => errors.length,
     fail: (watcher = 0) => errors[watcher]!(),
     closed: () => closed,
     whileWaiting: (name: string) => forSignOnly?.('rename', name),
@@ -254,25 +258,13 @@ test('after the sign a move in the checkout, of the checkout or a failed watch c
   }
 });
 
-test('a watch that failed before the sign is not forgotten, whichever it is', async (t) => {
-  let folders = 1;
-  for (let watcher = 0; watcher < folders; watcher += 1) {
-    const failing: ReturnType<typeof system> = system({ beforeSign: () => failing.fail(watcher) });
-    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
-    t.after(() => checkout.remove());
-    assert.equal(await checkout.intact(), false, `watcher ${watcher}`);
-    folders = failing.folders();
-  }
-  assert.ok(folders > 2, 'the checkout, its parent and the folders above');
-});
-
 test('without a report of the sign the checkout is refused and nothing stays open', async (t) => {
   for (const sign of ['silent', 'fails'] as const) {
     const parent = ownFolder(t);
     const mute = system({ sign });
     await assert.rejects(
       openCheckout(await smallView(), parent, mute.watch),
-      /did not report a change made for this check/u,
+      /does not watch the checkout/u,
     );
     assert.equal(mute.open(), 0);
     // A watcher that failed is answered at once and not at the limit.
@@ -362,24 +354,52 @@ test('the sign may take almost ten seconds, and not longer', async (t) => {
   const late = system({ reportedFrom: 10_000 });
   await assert.rejects(
     openCheckout(await smallView(), checkoutRoot(), late.watch),
-    /did not report/u,
+    /does not watch the checkout/u,
   );
   assert.ok(late.clock() >= 10_000 && late.clock() < 10_100, `refused at ${late.clock()}`);
 });
 
-test('a watcher that fails after the opening counts on every system', async (t) => {
-  for (const platform of ['linux', 'win32', 'darwin'] as const) {
-    let folders = 1;
-    for (let watcher = 0; watcher < folders; watcher += 1) {
-      const failing = system({ platform });
-      const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
-      t.after(() => checkout.remove());
-      assert.equal(await checkout.intact(), true);
-      failing.fail(watcher);
-      assert.equal(await checkout.intact(), false, `${platform}, watcher ${watcher}`);
-      folders = failing.folders();
-    }
-    assert.ok(folders > 2, 'the checkout, its parent and the folders above');
+// Whatever watcher fails and whenever it does, nothing it guarded is accepted any more.
+for (const platform of ['linux', 'win32', 'darwin'] as const)
+  for (const moment of ['before the sign', 'with the sign', 'in use', 'at the close'] as const) {
+    if (moment.endsWith('the sign') && platform !== 'darwin') continue;
+    test(`the failure of any watcher ${moment} is kept (${platform})`, async (t) => {
+      const root = join(ownFolder(t), 'checkout');
+      mkdirSync(root);
+      let watchers = 1;
+      for (let at = 0; at < watchers; at += 1) {
+        const failing: ReturnType<typeof system> = system({
+          platform,
+          ...(moment === 'before the sign' ? { beforeSign: () => failing.fail(at) } : {}),
+          ...(moment === 'with the sign' ? { afterSign: () => failing.fail(at) } : {}),
+          ...(moment === 'at the close' ? { failsAtClose: at } : {}),
+        });
+        const watched = await watchFolder(root, failing.watch);
+        const early = moment.endsWith('the sign');
+        assert.equal(watched.touched(), early, `watcher ${at} right after the start`);
+        assert.equal(watched.start === 'no_sign', early);
+        if (moment === 'in use') failing.fail(at);
+        if (moment === 'in use') assert.equal(watched.touched(), true, `watcher ${at}`);
+        watched.close();
+        assert.equal(watched.touched(), true, `watcher ${at} after the close`);
+        assert.equal(failing.open(), 0);
+        watchers = failing.watchers();
+      }
+      // The folder, its parent and the folders above, and on macOS the one for the sign.
+      assert.ok(watchers > (platform === 'darwin' ? 3 : 2), `${watchers} watchers`);
+    });
+  }
+
+test('a checkout whose watcher fails in use is not intact, whichever watcher it is', async () => {
+  let watchers = 1;
+  for (let at = 0; at < watchers; at += 1) {
+    const failing = system({});
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
+    assert.equal(await checkout.intact(), true);
+    failing.fail(at);
+    assert.equal(await checkout.intact(), false, `watcher ${at}`);
+    await checkout.remove();
+    watchers = failing.watchers();
   }
 });
 

@@ -140,7 +140,7 @@ export async function openCheckout(
     const watched = await watchFolder(root, system);
     watching = watched;
     if (watched.start === 'no_sign')
-      throw new CheckoutRefusal('the system did not report a change made for this check');
+      throw new CheckoutRefusal('the system does not watch the checkout');
     // What the watch forgot could hide a change by somebody else, so the folder is compared again.
     if (watched.start === 'forgot_earlier' && !(await unchanged()))
       throw new CheckoutRefusal('the checkout changed before its use');
