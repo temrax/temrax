@@ -1018,9 +1018,12 @@ test('a fetch asks no other remote for a missing object', async (t) => {
   const main = 'refs/remotes/origin/main';
   const origin = join(world.root, 'origin');
   git(repository, null, 'clone', '--quiet', repository, origin);
+  // Git sends only what changed in a long file and needs its earlier text to build the new one.
+  const text = 'A line.\n'.repeat(400);
+  commit(origin, '2030-01-02T03:59:00Z', 'long.txt', text);
   const local = join(world.root, 'local');
   git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
-  commit(origin, '2030-01-02T04:00:00Z', 'next.txt', 'Next');
+  commit(origin, '2030-01-02T04:00:00Z', 'long.txt', `${text}Next.`);
   // A partial clone whose other remote names a program of its own.
   const ran = join(world.root, 'ran');
   const program = put(join(world.root, 'program'), `#!/bin/sh\necho ran > "${ran}"\n`);
@@ -1033,8 +1036,8 @@ test('a fetch asks no other remote for a missing object', async (t) => {
     ['remote.other.uploadpack', program.replaceAll('\\', '/')],
   ])
     git(local, null, 'config', key!, value!);
-  const blob = git(local, null, 'rev-parse', 'HEAD:temrax.config.json');
-  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
+  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
   await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
   assert.ok(!existsSync(ran));
 });
