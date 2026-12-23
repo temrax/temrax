@@ -475,6 +475,17 @@ test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/
   assert.equal(howtoAnswer.notRun, undefined);
   assert.deepEqual(requiredBy(howto), [['engine/javarca-engine', 'renderer/renderer-lwjgl'], []]);
 
+  // Unknown top-level DSL block alone (without an unknown plugin) also forces dynamic.
+  const unknownBlock: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': 'micronautBuild { importMicronautCatalog() }\ninclude(":core")',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extra/src/test/java/ExtraTest.java': '@Test void ok() {}',
+  };
+  const unknownBlockAnswer = commands(project(unknownBlock));
+  assert.ok(typeof unknownBlockAnswer !== 'string');
+  assert.equal(unknownBlockAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(unknownBlock), [['core', 'extra'], []]);
+
   // Safe settings plugin (foojay / develocity) still allows static exclusions.
   const safePlugin: Readonly<Record<string, string>> = {
     'settings.gradle.kts': [

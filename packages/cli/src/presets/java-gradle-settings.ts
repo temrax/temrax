@@ -733,7 +733,7 @@ export function gradleModuleCoverage(
     const protectsRunningChild = runningFolders.some((child) =>
       child.startsWith(`${candidate.folder}/`),
     );
-    if (protectsRunningChild) {
+    if (protectsRunningChild || !VALID_EXCLUSION_FOLDER.test(candidate.folder)) {
       unclearModules.push(candidate.folder);
       runs = true;
       continue;
