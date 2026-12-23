@@ -38,6 +38,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-additions',
   'known-commits',
   'commit-times',
+  'changed-files',
   'blobs-at',
   'origin',
   'checked-out',
@@ -244,7 +245,9 @@ export async function offMainGraph(
       if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
       if (nodes.has(commit)) continue;
       const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
-      nodes.set(commit, { commit, tree, committedAt, parents });
+      // Git writes the time with the offset of the committer's clock.
+      const utc = new Date(committedAt).toISOString();
+      nodes.set(commit, { commit, tree, committedAt: utc, parents });
     }
   }
   return nodes;
@@ -434,6 +437,26 @@ export async function commitTimes(
     }
   }
   return times;
+}
+
+/** The files that each commit changed, by the names Git writes. A merge commit has none of its own. */
+export async function changedFiles(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
+  if (commits.length === 0) return files;
+  // A renamed file counts with both names.
+  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const out = await run(repository, 'changed-files', args, 0, 'git', commits.join('\n') + '\n');
+  let own: Set<string> | undefined;
+  for (const line of out.split('\n')) {
+    // A commit's own line comes before its files. A file of such a name would only add doubt.
+    if (files.has(line)) own = files.get(line);
+    else if (line) own?.add(line);
+  }
+  return files;
 }
 
 /**

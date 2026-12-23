@@ -37,6 +37,7 @@ import {
   collect,
   openDestination,
   predicateById,
+  decidedHeads,
   DECISION_STORE,
   measurementLine,
   readCollectionState,
@@ -1920,6 +1921,7 @@ async function collectProject(
       merges: merges.merges,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
+      heads: [...witnesses.landedHeads, ...decidedHeads(merges.merges, decisions)],
       landed,
       sessions: collected.sessions,
       marks: [

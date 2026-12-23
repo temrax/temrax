@@ -42,6 +42,7 @@ import {
   markWindows,
   readMarkedSessions,
   untilFirstMark,
+  type MarkInput,
   type PlacedMark,
 } from './mark-windows.ts';
 import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
@@ -99,6 +100,8 @@ export interface CollectOptions {
     readonly landed?: readonly LandedLine[];
     /** What the commands noted about their calling sessions, for every project of this host. */
     readonly marks?: readonly PlacedMark[];
+    /** Heads that a record names for a landed delivery, for the marks below them. */
+    readonly heads?: MarkInput['heads'];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;

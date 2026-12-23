@@ -1001,6 +1001,52 @@ test('work before the branch of the first mark can have begun belongs to no chan
   });
 });
 
+for (const recorded of [[], [42], [41, 42]])
+  test(`a branch does not get the work of the one below it, whose landing is ${recorded.includes(41) ? 'recorded' : 'unknown'}, ${recorded.length} decisions`, async (t) => {
+    const { world, repository } = project(t, 'tests', false);
+    const { main, mark, change, squash } = changes(world, repository);
+    const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+    const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000020${digit}`;
+    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+
+    // The upper branch starts on the lower one. Each has a commit that its session marked, and one above.
+    const lower = change('lower', at('10:00'));
+    await mark(lower, '10:01', session(1));
+    const head = commit(lower, at('10:02'), 'second.txt', 'More of the lower change');
+    const upper = change('upper', at('10:05'), 'lower');
+    await mark(upper, '10:06', session(2));
+    commit(upper, at('10:10'), 'more.txt', 'More of the upper change');
+    await mark(upper, '10:11', session(2));
+
+    // Two landings by hand. The second one is the lower branch, edited on the way.
+    squash(change('others', at('10:06')), at('10:07'), 40);
+    const edited = change('edited', at('10:07'), main());
+    commit(edited, at('10:07'), 'lower.txt', 'Change lower, with a suggestion');
+    commit(edited, at('10:07'), 'second.txt', 'More of the lower change');
+    squash(edited, at('10:08'), 41);
+    squash(upper, at('10:15'), 42);
+    if (recorded.length > 0) {
+      // Both heads hold the lower commits, and only the upper one was marked itself.
+      const decided = (pullRequest: number, head: string) =>
+        decisionText('tests', {
+          ...{ repository: 'toy-org/toy-repo', pullRequest, base: main(), head },
+          tree: git(repository, null, 'rev-parse', `${head}^{tree}`),
+        });
+      const above = git(upper, null, 'rev-parse', 'HEAD');
+      const texts = recorded.map((pull) => decided(pull, pull === 41 ? head : above));
+      store(repository, 'decisions', texts, at('10:15'));
+    }
+
+    sessionElsewhere(world, { '09:58': OUTPUT }, session(1));
+    sessionElsewhere(world, { '10:04': 2 * OUTPUT, '10:09': 4 * OUTPUT }, session(2));
+    const { report } = await reported(t, world, repository);
+    assert.deepEqual(costsOf(report), {
+      ...(recorded.includes(41) ? { 41: [priceOf(1), 0] } : {}),
+      42: [priceOf(2 + 4), 0],
+      none: recorded.includes(41) ? 0 : priceOf(1),
+    });
+  });
+
 test('a session counts however large its file is', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
   const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
