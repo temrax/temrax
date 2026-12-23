@@ -21,11 +21,57 @@ import { gitPath } from './support/world.ts';
 const readPageJs = (name: string) =>
   readFileSync(new URL(`../src/ui/page/${name}`, import.meta.url), 'utf8');
 
-const PAGE_SCRIPTS = ['overview.js', 'agents.js', 'router.js'].map(readPageJs).join('\n');
+const PAGE_SCRIPTS = ['figures.js', 'overview.js', 'agents.js', 'router.js']
+  .map(readPageJs)
+  .join('\n');
+
+interface AgentStats {
+  readonly kind: string;
+  readonly agent: string;
+  readonly available: boolean;
+  readonly jobs: number | null;
+  readonly jobsReason: string | null;
+  readonly jobsNote: string | null;
+  readonly cost: string | null;
+  readonly costReason: string | null;
+  readonly costNotes: readonly string[];
+  readonly medianSeconds: number | null;
+  readonly medianReason: string | null;
+  readonly medianNote: string | null;
+  readonly outcomes: {
+    readonly total: number;
+    readonly approved: number;
+    readonly changesRequested: number;
+    readonly blocked: number;
+  } | null;
+  readonly outcomeReason: string | null;
+}
 
 interface UiHelpers {
   agGroupOf(agent: string, duty: string | null): string;
   agIsReviewAgent(agent: string, duty: string | null): boolean;
+  ovInEffectCounts(matrix: {
+    readonly agents: readonly { readonly agent: string; readonly duty: string }[];
+    readonly matrix: readonly {
+      readonly agent: string;
+      readonly set: Readonly<Record<string, unknown>>;
+    }[];
+  }): {
+    readonly agentCount: number;
+    readonly placeCount: number;
+    readonly reviewCount: number;
+  };
+  agStatsFor(
+    costModel: unknown,
+    generatedAt: string,
+    agent: string,
+    options?: {
+      readonly kind?: 'router' | 'client';
+      readonly duty?: string | null;
+      readonly soloQa?: boolean;
+      readonly soloReview?: boolean;
+    },
+  ): AgentStats;
   agGroupHints(
     hints: readonly {
       readonly level: string;
@@ -75,7 +121,7 @@ interface UiHelpers {
 }
 
 const helpers: UiHelpers = runInNewContext(
-  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); ${PAGE_SCRIPTS}; ({ agGroupOf, agIsReviewAgent, agGroupHints, agBuildSetCommand, agSetNotices, rtChanges, rtBuildCommand })`,
+  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); const UNPRICED={model_not_in_catalog:'no list price for the model',missing_usage:'tokens not recorded'}; const unpriced=(names)=>names.map((name)=>UNPRICED[name]??name).join(', '); ${PAGE_SCRIPTS}; ({ agGroupOf, agIsReviewAgent, ovInEffectCounts, agStatsFor, agGroupHints, agBuildSetCommand, agSetNotices, rtChanges, rtBuildCommand })`,
 );
 
 const BASE_PAGE = {
@@ -151,6 +197,217 @@ test('agent grouping puts Plan, Build, Check and Other cleanly and excludes revi
   assert.equal(helpers.agIsReviewAgent('image-checker', 'review'), false);
   assert.equal(helpers.agIsReviewAgent('qa-engineer', 'qa'), false);
   assert.equal(helpers.agIsReviewAgent('harness-architect', 'work'), false);
+
+  const counts = helpers.ovInEffectCounts({
+    agents: [
+      { agent: 'qa-engineer', duty: 'qa' },
+      { agent: 'review', duty: 'review' },
+      { agent: 'review-second', duty: 'review' },
+      { agent: 'image-checker', duty: 'review' },
+    ],
+    matrix: [
+      { agent: 'architect', set: { 'claude-code': {}, codex: {} } },
+      { agent: 'implementer', set: { 'claude-code': {}, antigravity: {} } },
+      { agent: 'qa-engineer', set: { temrax: {} } },
+      { agent: 'image-checker', set: { temrax: {} } },
+      { agent: 'review', set: { temrax: {} } },
+      { agent: 'review-second', set: { temrax: {} } },
+    ],
+  });
+  assert.deepEqual({ ...counts }, { agentCount: 4, placeCount: 4, reviewCount: 2 });
+});
+
+test('RM-5 agent 30-day numbers aggregate router jobs, cost, median time and review outcomes without fake zeros', () => {
+  const now = '2026-12-23T01:00:00Z';
+  const amount = (nano: string, gaps: Record<string, number> = {}) => ({
+    valued: nano === '0' && Object.keys(gaps).length > 0 ? 0 : 1,
+    min: nano,
+    max: nano,
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps,
+  });
+  const costModel = {
+    outcomes: [
+      // Inside 30-day window
+      {
+        id: 'd1',
+        landedAt: '2026-12-20T10:00:00Z',
+        lastUsageAt: '2026-12-20T10:00:00Z',
+        work: [
+          {
+            role: 'review',
+            name: 'review',
+            client: 'router',
+            runs: 2,
+            priced: 2,
+            paidBy: ['subscription'],
+            cost: amount('2500000000'),
+            from: '2026-12-20T09:00:00Z',
+            to: '2026-12-20T09:10:00Z',
+            seconds: 400,
+            timed: 2,
+          },
+          {
+            role: 'qa',
+            name: 'qa-engineer',
+            client: 'router',
+            runs: 1,
+            priced: 1,
+            paidBy: ['api'],
+            cost: amount('1000000000'),
+            from: '2026-12-20T08:00:00Z',
+            to: '2026-12-20T08:04:00Z',
+            seconds: 240,
+            timed: 1,
+          },
+          {
+            role: 'implementer',
+            name: 'implementer-protective',
+            client: 'claude-code',
+            runs: 2,
+            priced: 2,
+            paidBy: ['subscription'],
+            cost: amount('3000000000'),
+            from: '2026-12-20T07:00:00Z',
+            to: '2026-12-20T08:00:00Z',
+            seconds: null,
+            timed: 0,
+          },
+          {
+            role: 'implementer',
+            name: null,
+            client: 'codex',
+            runs: 1,
+            priced: 1,
+            paidBy: ['subscription'],
+            cost: amount('1500000000'),
+            from: '2026-12-20T06:00:00Z',
+            to: '2026-12-20T06:30:00Z',
+            seconds: null,
+            timed: 0,
+          },
+        ],
+        evidence: {
+          reviews: [
+            {
+              role: 'review',
+              status: 'finished',
+              verdict: 'request_changes',
+              at: '2026-12-20T09:04:00Z',
+            },
+            { role: 'review', status: 'finished', verdict: 'approve', at: '2026-12-20T09:10:00Z' },
+          ],
+        },
+      },
+      {
+        id: 'd2',
+        landedAt: '2026-12-22T12:00:00Z',
+        lastUsageAt: '2026-12-22T12:00:00Z',
+        work: [
+          {
+            role: 'review',
+            name: 'review',
+            client: 'router',
+            runs: 1,
+            priced: 1,
+            paidBy: ['api'],
+            cost: amount('1500000000'),
+            from: '2026-12-22T11:50:00Z',
+            to: '2026-12-22T11:55:00Z',
+            seconds: 300,
+            timed: 1,
+          },
+        ],
+        evidence: {
+          reviews: [
+            { role: 'review', status: 'blocked', verdict: null, at: '2026-12-22T11:55:00Z' },
+          ],
+        },
+      },
+      // Older than 30 days: must be excluded
+      {
+        id: 'old',
+        landedAt: '2026-11-01T10:00:00Z',
+        lastUsageAt: '2026-11-01T10:00:00Z',
+        work: [
+          {
+            role: 'review',
+            name: 'review',
+            client: 'router',
+            runs: 9,
+            priced: 9,
+            paidBy: ['api'],
+            cost: amount('99000000000'),
+            from: '2026-11-01T09:00:00Z',
+            to: '2026-11-01T09:30:00Z',
+            seconds: 900,
+            timed: 9,
+          },
+        ],
+        evidence: {
+          reviews: [
+            { role: 'review', status: 'finished', verdict: 'approve', at: '2026-11-01T09:30:00Z' },
+          ],
+        },
+      },
+    ],
+  };
+
+  // Router review agent: 3 jobs, $4.00, median of [200, 200, 300] = 200s, subscription note, 1/1/1 outcomes
+  const rev = helpers.agStatsFor(costModel, now, 'review', { kind: 'router', duty: 'review' });
+  assert.equal(rev.jobs, 3);
+  assert.equal(rev.cost, '4.00');
+  assert.ok(rev.costNotes.some((n) => n.includes('API equivalent; amount paid is unknown')));
+  assert.equal(rev.medianSeconds, 200);
+  assert.deepEqual({ ...rev.outcomes }, { total: 3, approved: 1, changesRequested: 1, blocked: 1 });
+
+  // Router QA agent: 1 job, $1.00 paid via API, median 240s, no verdict in cost data
+  const qa = helpers.agStatsFor(costModel, now, 'qa-engineer', { kind: 'router', duty: 'qa' });
+  assert.equal(qa.jobs, 1);
+  assert.equal(qa.cost, '1.00');
+  assert.deepEqual([...qa.costNotes], ['paid via API']);
+  assert.equal(qa.medianSeconds, 240);
+  assert.equal(qa.medianNote, 'from 1 timed job');
+  assert.equal(qa.outcomes, null);
+  assert.match(qa.outcomeReason ?? '', /No verdict recorded/u);
+
+  // Router agent with zero runs in 30 days: dashes with reasons, never zeros
+  const idle = helpers.agStatsFor(costModel, now, 'image-checker', {
+    kind: 'router',
+    duty: 'other',
+  });
+  assert.equal(idle.jobs, null);
+  assert.equal(idle.cost, null);
+  assert.equal(idle.medianSeconds, null);
+  assert.equal(idle.outcomes, null);
+  assert.match(idle.jobsReason ?? '', /No jobs recorded in the last 30 days/u);
+  assert.match(idle.outcomeReason ?? '', /No jobs recorded in the last 30 days/u);
+
+  // Client agent with explicit observe session --role name: must not bleed into plain implementer
+  const prot = helpers.agStatsFor(costModel, now, 'implementer-protective', { kind: 'client' });
+  assert.equal(prot.jobs, 2);
+  assert.equal(prot.cost, '3.00');
+  assert.equal(prot.medianSeconds, null);
+  assert.match(prot.medianReason ?? '', /Not recorded for client sessions/u);
+  assert.equal(prot.outcomes, null);
+  assert.match(prot.outcomeReason ?? '', /do not record a verdict/u);
+
+  const plain = helpers.agStatsFor(costModel, now, 'implementer', { kind: 'client' });
+  assert.equal(plain.jobs, 1);
+  assert.equal(plain.cost, '1.50');
+
+  // Unrecorded client agent tells how to record sessions
+  const unrec = helpers.agStatsFor(costModel, now, 'define-author', { kind: 'client' });
+  assert.equal(unrec.jobs, null);
+  assert.match(unrec.jobsReason ?? '', /temrax observe session --role define-author/u);
+
+  // Missing cost model gives honest unavailable state
+  const noCost = helpers.agStatsFor(null, now, 'review', { kind: 'router', duty: 'review' });
+  assert.equal(noCost.available, false);
+  assert.equal(noCost.jobs, null);
+  assert.match(noCost.jobsReason ?? '', /No cost records/u);
 });
 
 test('Overview hint grouping puts blocking hints first and collapses repeated codes into one box', () => {

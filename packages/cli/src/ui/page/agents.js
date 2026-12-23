@@ -32,21 +32,319 @@ const AG_STATE = {
   staged: new Map(),
   editor: null,
   setup: null,
+  openStats: new Set(),
 };
 
-/** Review agents leave the Agents table and are displayed in Cross-model review below it. Pure. */
-function agIsReviewAgent(agent, duty) {
-  const words = agent.toLowerCase().split(/[-_]/u);
-  if (
-    duty === 'qa' ||
-    duty === 'work' ||
-    words.includes('qa') ||
-    words.includes('image') ||
-    words.includes('img') ||
-    words.includes('harness')
-  )
-    return false;
-  return words.includes('review') || duty === 'review';
+const AG_PLAIN_CLIENT_ROLES = new Set(['architect', 'implementer', 'advisor', 'helper']);
+const AG_WINDOW_DAYS = 30;
+const AG_DAY_MS = 86_400_000;
+
+/**
+ * Pure 30-day activity summary for one agent from `DATA.cost` (RM-5).
+ * Router agents read jobs, cost, median duration and (for review agents) verdict outcomes.
+ * Client agents read only what sessions reported (`observe session --role`).
+ * Missing records produce a dash with an explicit reason, never a zero.
+ */
+function agStatsFor(
+  costModel,
+  generatedAt,
+  agent,
+  { kind = 'client', duty = null, soloQa = false, soloReview = false } = {},
+) {
+  const isRouter = kind === 'router';
+  if (!costModel || !Array.isArray(costModel.outcomes)) {
+    const reason = 'No cost records included on this page yet';
+    return {
+      kind,
+      agent,
+      available: false,
+      jobs: null,
+      jobsReason: reason,
+      jobsNote: null,
+      cost: null,
+      costReason: reason,
+      costNotes: [],
+      medianSeconds: null,
+      medianReason: reason,
+      medianNote: null,
+      outcomes: null,
+      outcomeReason: reason,
+    };
+  }
+
+  const now = Date.parse(generatedAt);
+  const since = Number.isFinite(now) ? now - AG_WINDOW_DAYS * AG_DAY_MS : -Infinity;
+  const recent = (at) =>
+    since === -Infinity || (at !== null && at !== undefined && Date.parse(at) >= since);
+
+  const matchedWork = [];
+  const matchedReviews = [];
+  for (const outcome of costModel.outcomes) {
+    const fallbackAt = outcome.landedAt ?? outcome.lastUsageAt ?? null;
+    for (const entry of outcome.work ?? []) {
+      const at = entry.to ?? entry.from ?? fallbackAt;
+      if (!recent(at)) continue;
+      if (isRouter) {
+        if (entry.client !== null && entry.client !== 'router') continue;
+        const match =
+          entry.name === agent ||
+          (soloQa && duty === 'qa' && entry.role === 'qa' && entry.name === null) ||
+          (soloReview && duty === 'review' && entry.role === 'review' && entry.name === null);
+        if (match) matchedWork.push(entry);
+      } else {
+        if (entry.client === 'router') continue;
+        const match =
+          entry.name === agent ||
+          (AG_PLAIN_CLIENT_ROLES.has(agent) && entry.name === null && entry.role === agent);
+        if (match) matchedWork.push(entry);
+      }
+    }
+    if (isRouter && duty === 'review') {
+      for (const rev of outcome.evidence?.reviews ?? []) {
+        const at = rev.at ?? fallbackAt;
+        if (!recent(at)) continue;
+        if (rev.role === agent || (soloReview && rev.role === null)) matchedReviews.push(rev);
+      }
+    }
+  }
+
+  let runSum = 0;
+  let uncountedRuns = 0;
+  let pricedRuns = 0;
+  let missingCostEntries = 0;
+  const clientCounts = new Map();
+  const amounts = [];
+  const paidBy = new Set();
+  const samples = [];
+
+  for (const entry of matchedWork) {
+    if (typeof entry.runs === 'number') {
+      runSum += entry.runs;
+      if (!isRouter && entry.client) {
+        clientCounts.set(entry.client, (clientCounts.get(entry.client) ?? 0) + entry.runs);
+      }
+    } else {
+      uncountedRuns += 1;
+    }
+    pricedRuns += entry.priced ?? 0;
+    if (entry.cost !== null && entry.cost !== undefined) amounts.push(entry.cost);
+    else missingCostEntries += 1;
+    for (const p of entry.paidBy ?? []) paidBy.add(p);
+    if (typeof entry.seconds === 'number' && entry.timed > 0) {
+      const perJob = entry.seconds / entry.timed;
+      for (let i = 0; i < entry.timed; i += 1) samples.push(perJob);
+    }
+  }
+
+  const noDataReason = isRouter
+    ? 'No jobs recorded in the last 30 days'
+    : `No sessions recorded in the last 30 days — run temrax observe session --role ${agent}`;
+
+  // 1. Jobs / Sessions
+  let jobs = null;
+  let jobsReason = null;
+  let jobsNote = null;
+  if (matchedWork.length === 0 && matchedReviews.length === 0) {
+    jobsReason = noDataReason;
+  } else if (runSum > 0) {
+    jobs = runSum;
+    const notes = [];
+    if (uncountedRuns > 0) notes.push(`plus ${plural(uncountedRuns, 'uncounted run')}`);
+    if (!isRouter && clientCounts.size > 0) {
+      notes.push(
+        [...clientCounts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([c, n]) => `${AG_STARTER_LABEL[c] ?? c}: ${n}`)
+          .join(', '),
+      );
+    }
+    jobsNote = notes.length > 0 ? notes.join(' · ') : null;
+  } else if (isRouter && duty === 'review' && matchedReviews.length > 0) {
+    jobs = matchedReviews.length;
+    jobsNote = 'from stored review verdicts';
+  } else {
+    jobsReason = 'Run count not recorded';
+  }
+
+  // 2. Cost (USD)
+  let cost = null;
+  let costReason = null;
+  const costNotes = [];
+  if (matchedWork.length === 0) {
+    costReason =
+      matchedReviews.length > 0
+        ? 'No usage recorded for these review verdicts'
+        : isRouter
+          ? 'No jobs recorded in the last 30 days'
+          : 'No sessions recorded in the last 30 days';
+  } else {
+    const total = totalOf(amounts);
+    const missingGaps = Object.keys(total.gaps);
+    if (total.valued === 0) {
+      costReason =
+        missingGaps.length > 0 ? unpriced(missingGaps) : 'Cost not recorded for these runs';
+    } else {
+      const sure =
+        missingCostEntries === 0 &&
+        uncountedRuns === 0 &&
+        pricedRuns >= runSum &&
+        missingGaps.length === 0;
+      cost = money({ ...total, sure });
+      if (paidBy.has('subscription')) {
+        costNotes.push('API equivalent; amount paid is unknown');
+      } else if (paidBy.size === 0) {
+        costNotes.push('API equivalent; payment method not recorded');
+      } else {
+        costNotes.push('paid via API');
+      }
+      if (!sure) {
+        costNotes.push(
+          missingGaps.length > 0
+            ? `partial: ${unpriced(missingGaps)}`
+            : pricedRuns < runSum
+              ? `known for ${pricedRuns} of ${runSum} ${isRouter ? 'jobs' : 'sessions'}`
+              : 'partial cost recorded',
+        );
+      }
+    }
+  }
+
+  // 3. Median time
+  let medianSeconds = null;
+  let medianReason = null;
+  let medianNote = null;
+  if (samples.length === 0) {
+    if (matchedWork.length === 0 && matchedReviews.length === 0) {
+      medianReason = isRouter
+        ? 'No jobs recorded in the last 30 days'
+        : 'Not recorded for client sessions';
+    } else {
+      medianReason = isRouter ? 'No job duration recorded' : 'Not recorded for client sessions';
+    }
+  } else {
+    samples.sort((a, b) => a - b);
+    const mid = samples.length >> 1;
+    medianSeconds = samples.length % 2 === 1 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
+    if (jobs !== null && samples.length < jobs) {
+      medianNote = `from ${samples.length} of ${plural(jobs, isRouter ? 'timed job' : 'timed session')}`;
+    } else if (samples.length < 3) {
+      medianNote = `from ${plural(samples.length, isRouter ? 'timed job' : 'timed session')}`;
+    }
+  }
+
+  // 4. Outcome (approve / request_changes / blocked are the only verdicts CostModel carries;
+  // timeouts are not separated from blocked in the cost data.)
+  let outcomes = null;
+  let outcomeReason = null;
+  if (isRouter && duty === 'review') {
+    if (matchedReviews.length === 0) {
+      outcomeReason =
+        jobs !== null
+          ? 'No review verdict recorded for these jobs'
+          : 'No reviews recorded in the last 30 days';
+    } else {
+      let approved = 0;
+      let changesRequested = 0;
+      let blocked = 0;
+      for (const rev of matchedReviews) {
+        if (rev.status === 'finished' && rev.verdict === 'approve') approved += 1;
+        else if (rev.status === 'finished' && rev.verdict === 'request_changes')
+          changesRequested += 1;
+        else blocked += 1;
+      }
+      outcomes = { total: matchedReviews.length, approved, changesRequested, blocked };
+    }
+  } else if (isRouter) {
+    outcomeReason =
+      jobs !== null
+        ? 'No verdict recorded in cost data for this agent'
+        : 'No jobs recorded in the last 30 days';
+  } else {
+    outcomeReason = 'Client sessions do not record a verdict of their own';
+  }
+
+  return {
+    kind,
+    agent,
+    available: true,
+    jobs,
+    jobsReason,
+    jobsNote,
+    cost,
+    costReason,
+    costNotes,
+    medianSeconds,
+    medianReason,
+    medianNote,
+    outcomes,
+    outcomeReason,
+  };
+}
+
+function agStatCell(label, valueNode, notes) {
+  const cleanNotes = (notes ?? []).filter(Boolean);
+  return h(
+    'div',
+    { class: 'ui-ag-stat' },
+    h('dt', null, label),
+    h('dd', { class: 'ui-ag-stat-val' }, valueNode),
+    cleanNotes.map((line) => h('dd', { class: 'ui-ag-stat-note' }, line)),
+  );
+}
+
+function agRenderStatsBox(stats) {
+  const isRouter = stats.kind === 'router';
+  const dash = () => h('span', { class: 'tx-muted' }, '–');
+
+  const jobsVal = stats.jobs !== null ? String(stats.jobs) : dash();
+  const jobsNotes = stats.jobs !== null ? [stats.jobsNote] : [stats.jobsReason];
+
+  const costVal =
+    stats.cost !== null ? [stats.cost, h('span', { class: 'ui-ag-stat-unit' }, ' USD')] : dash();
+  const costNotes = stats.cost !== null ? stats.costNotes : [stats.costReason];
+
+  const timeVal = stats.medianSeconds !== null ? lasted(stats.medianSeconds) : dash();
+  const timeNotes = stats.medianSeconds !== null ? [stats.medianNote] : [stats.medianReason];
+
+  let outcomeVal = dash();
+  let outcomeNotes = [stats.outcomeReason];
+  if (stats.outcomes) {
+    const parts = [];
+    if (stats.outcomes.approved > 0) parts.push(`${stats.outcomes.approved} approved`);
+    if (stats.outcomes.changesRequested > 0)
+      parts.push(`${stats.outcomes.changesRequested} changes requested`);
+    if (stats.outcomes.blocked > 0) parts.push(`${stats.outcomes.blocked} blocked`);
+    outcomeVal = parts.length > 0 ? parts.join(' · ') : dash();
+    outcomeNotes = [
+      `${plural(stats.outcomes.total, 'review')} recorded (timeouts are counted under blocked)`,
+    ];
+  }
+
+  return h(
+    'div',
+    { class: 'ui-ag-stats-wrap' },
+    h(
+      'div',
+      { class: 'ui-ag-stats-head' },
+      h(
+        'span',
+        { class: 'ui-ag-stats-title' },
+        `Last ${AG_WINDOW_DAYS} days · `,
+        isRouter
+          ? 'Smart API Router'
+          : ['Client sessions via ', code(`temrax observe session --role ${stats.agent}`)],
+      ),
+      h('a', { href: '#/cost', class: 'ui-ag-stats-link' }, 'Open Cost area'),
+    ),
+    h(
+      'dl',
+      { class: 'ui-ag-stats-grid' },
+      agStatCell(isRouter ? 'Jobs' : 'Sessions', jobsVal, jobsNotes),
+      agStatCell('Cost', costVal, costNotes),
+      agStatCell('Median time', timeVal, timeNotes),
+      agStatCell('Outcome', outcomeVal, outcomeNotes),
+    ),
+  );
 }
 
 /** Assigns an agent row to Plan, Build, Check or Other following `temrax agents` word priority. Pure. */
@@ -816,7 +1114,13 @@ function agMatrixPanel(agentsData) {
     byGroup.get(group).push(agent);
   }
 
+  const soloQa =
+    new Set(
+      (active?.agents ?? []).filter((entry) => entry.duty === 'qa').map((entry) => entry.agent),
+    ).size === 1;
+
   const bodyRows = [];
+  let rowIndex = 0;
   for (const groupName of AG_GROUP_ORDER) {
     const list = byGroup.get(groupName);
     if (!list || list.length === 0) continue;
@@ -824,6 +1128,7 @@ function agMatrixPanel(agentsData) {
       h('tr', { class: 'ui-ag-group' }, h('th', { colspan: '5', scope: 'rowgroup' }, groupName)),
     );
     for (const agent of list) {
+      rowIndex += 1;
       const mainRow = mainMatrix?.matrix.find((row) => row.agent === agent);
       const workingRow = workingMatrix?.matrix.find((row) => row.agent === agent);
       const cells = AG_STARTERS.map(([starter, starterLabel]) => {
@@ -892,7 +1197,58 @@ function agMatrixPanel(agentsData) {
           .join(' ');
         return h('td', { class: cls || null, 'data-label': starterLabel }, content, editButton);
       });
-      bodyRows.push(h('tr', null, h('th', { scope: 'row' }, code(agent)), cells));
+      const statsKey = `agent:${agent}`;
+      const isOpen = AG_STATE.openStats.has(statsKey);
+      const statsId = `ag-stats-${rowIndex}`;
+      const toggleStats = () => {
+        if (AG_STATE.openStats.has(statsKey)) AG_STATE.openStats.delete(statsKey);
+        else AG_STATE.openStats.add(statsKey);
+        show();
+      };
+      const rowClicked = (event) => {
+        if (event.target.closest('button, a, input, select')) return;
+        const sel = typeof getSelection === 'function' ? getSelection() : null;
+        if (event.detail > 2 || (event.detail === 1 && sel && !sel.isCollapsed)) return;
+        toggleStats();
+      };
+      const toggleBtn = h(
+        'button',
+        {
+          class: 'tx-sort ui-fold ui-ag-row-toggle',
+          type: 'button',
+          'aria-expanded': String(isOpen),
+          'aria-controls': statsId,
+          'data-keep': `ag-stats-${agent}`,
+          onclick: toggleStats,
+        },
+        arrow('closed'),
+        code(agent),
+      );
+      bodyRows.push(
+        h(
+          'tr',
+          { class: 'ui-row ui-ag-agent-row', onclick: rowClicked },
+          h('th', { scope: 'row' }, toggleBtn),
+          cells,
+        ),
+      );
+      if (isOpen) {
+        const isRouter = Boolean(workingRow?.set.temrax ?? mainRow?.set.temrax);
+        const rawDuty = dutyByAgent.get(agent) ?? null;
+        const duty = rawDuty === 'review' && !agIsReviewAgent(agent, rawDuty) ? 'other' : rawDuty;
+        const stats = agStatsFor(DATA.cost ?? null, DATA.generatedAt, agent, {
+          kind: isRouter ? 'router' : 'client',
+          duty,
+          soloQa,
+        });
+        bodyRows.push(
+          h(
+            'tr',
+            { class: 'ui-below ui-ag-stats-row', id: statsId },
+            h('td', { class: 'ui-inside', colspan: '5' }, agRenderStatsBox(stats)),
+          ),
+        );
+      }
     }
   }
 
@@ -966,7 +1322,7 @@ function agMatrixPanel(agentsData) {
       'div',
       { class: 'tx-pad ui-end' },
       muted(
-        'What stands under a client is what this project wants there. What stands under the router is started by Temrax itself.',
+        'What stands under a client is what this project wants there. What stands under the router is started by Temrax itself. Click any row for its last 30 days.',
       ),
     ),
   );
@@ -1254,6 +1610,69 @@ function agCrossModelPanel(agentsData) {
     ];
   }
 
+  const configuredReviewAgents = [];
+  const addReviewAgent = (name) => {
+    if (name && !configuredReviewAgents.includes(name)) configuredReviewAgents.push(name);
+  };
+  for (const name of reviewAgents) addReviewAgent(name);
+  for (const row of active?.matrix ?? []) {
+    const duty = active?.agents?.find((entry) => entry.agent === row.agent)?.duty ?? null;
+    if (agIsReviewAgent(row.agent, duty)) addReviewAgent(row.agent);
+  }
+  const soloReview = configuredReviewAgents.length === 1;
+  const reviewActivity =
+    configuredReviewAgents.length > 0
+      ? h(
+          'div',
+          { class: 'tx-pad ui-ag-review-activity' },
+          h('h3', { class: 'ui-ag-subhead' }, `Review agents · last ${AG_WINDOW_DAYS} days`),
+          h(
+            'div',
+            { class: 'ui-ag-review-list' },
+            configuredReviewAgents.map((agentName, idx) => {
+              const key = `review:${agentName}`;
+              const isOpen = AG_STATE.openStats.has(key);
+              const boxId = `ag-review-stats-${idx + 1}`;
+              const toggle = () => {
+                if (AG_STATE.openStats.has(key)) AG_STATE.openStats.delete(key);
+                else AG_STATE.openStats.add(key);
+                show();
+              };
+              return h(
+                'div',
+                { class: 'ui-ag-review-item' },
+                h(
+                  'button',
+                  {
+                    class: 'tx-sort ui-fold ui-ag-row-toggle',
+                    type: 'button',
+                    'aria-expanded': String(isOpen),
+                    'aria-controls': boxId,
+                    'data-keep': `ag-review-stats-${agentName}`,
+                    onclick: toggle,
+                  },
+                  arrow('closed'),
+                  code(agentName),
+                ),
+                isOpen
+                  ? h(
+                      'div',
+                      { class: 'ui-ag-review-panel', id: boxId },
+                      agRenderStatsBox(
+                        agStatsFor(DATA.cost ?? null, DATA.generatedAt, agentName, {
+                          kind: 'router',
+                          duty: 'review',
+                          soloReview,
+                        }),
+                      ),
+                    )
+                  : null,
+              );
+            }),
+          ),
+        )
+      : null;
+
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'ag-cross-title' },
@@ -1271,6 +1690,7 @@ function agCrossModelPanel(agentsData) {
       ),
     ),
     body,
+    reviewActivity,
   );
 }
 

@@ -57,6 +57,42 @@ const AG_FIRST_SETUP_LINES = [
   'git push',
 ];
 
+/** Review agents leave the Agents table and are displayed in Cross-model review below it. Pure. */
+function agIsReviewAgent(agent, duty) {
+  const words = agent.toLowerCase().split(/[-_]/u);
+  if (
+    duty === 'qa' ||
+    duty === 'work' ||
+    words.includes('qa') ||
+    words.includes('image') ||
+    words.includes('img') ||
+    words.includes('harness')
+  )
+    return false;
+  return words.includes('review') || duty === 'review';
+}
+
+/** Counts the visible non-review agents and places shown in the Agents table. Pure. */
+function ovInEffectCounts(matrix) {
+  const dutyByAgent = new Map();
+  for (const entry of matrix?.agents ?? []) {
+    if (!dutyByAgent.has(entry.agent)) dutyByAgent.set(entry.agent, entry.duty);
+  }
+  const rows = matrix?.matrix ?? [];
+  const visible = rows.filter(
+    (row) => !agIsReviewAgent(row.agent, dutyByAgent.get(row.agent) ?? null),
+  );
+  const places = new Set();
+  for (const row of visible) {
+    for (const starter of Object.keys(row.set)) places.add(starter);
+  }
+  return {
+    agentCount: visible.length,
+    placeCount: places.size,
+    reviewCount: rows.length - visible.length,
+  };
+}
+
 function agState(kind, sign, label) {
   return h('span', { class: `tx-state ${kind}` }, h('span', { 'aria-hidden': true }, sign), label);
 }
@@ -429,20 +465,17 @@ function ovInEffectCard(agentsData) {
           : `${plural(scope.length, 'path')}`;
     items.push(['Reviews', reviewText]);
 
-    const places = new Set();
-    for (const row of matrix.matrix) {
-      for (const starter of Object.keys(row.set)) places.add(starter);
-    }
-    const agentCount = matrix.matrix.length;
-    const placeCount = places.size;
+    const { agentCount, placeCount, reviewCount } = ovInEffectCounts(matrix);
     items.push([
       'Agents',
       h(
         'a',
         { href: '#/agents' },
-        agentCount === 0
-          ? 'None configured yet'
-          : `${plural(agentCount, 'agent')} in ${plural(placeCount, 'place')}`,
+        agentCount > 0
+          ? `${plural(agentCount, 'agent')} in ${plural(placeCount, 'place')}`
+          : reviewCount > 0
+            ? plural(reviewCount, 'review agent')
+            : 'None configured yet',
       ),
     ]);
 
