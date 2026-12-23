@@ -260,7 +260,7 @@ test('RSpec beside test-unit (test/unit/*.rb) or a custom Rakefile pattern sets 
   assert.equal(plainRakeRes.answer.notRun, undefined);
 });
 
-test('mixed repository refuses unstartable Ruby tests instead of skipping them silently', async (t) => {
+test('mixed repository refuses larger unstartable Ruby suites and names smaller ones under notRun', async (t) => {
   const nodeWeb = {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/sum.test.js': '',
@@ -269,12 +269,20 @@ test('mixed repository refuses unstartable Ruby tests instead of skipping them s
   for (const [label, rubyFiles, pattern] of [
     [
       'Minitest',
-      { 'api/Gemfile': 'gem "minitest"\n', 'api/test/invoice_test.rb': '' },
+      {
+        'api/Gemfile': 'gem "minitest"\n',
+        'api/test/invoice_test.rb': '',
+        'api/test/payment_test.rb': '',
+      },
       /Minitest/u,
     ],
     [
       'specs outside spec/',
-      { 'api/Gemfile': 'gem "rspec"\n', 'api/specs/invoice_spec.rb': '' },
+      {
+        'api/Gemfile': 'gem "rspec"\n',
+        'api/specs/invoice_spec.rb': '',
+        'api/specs/payment_spec.rb': '',
+      },
       /specs\/invoice_spec\.rb/u,
     ],
     [
@@ -288,12 +296,20 @@ test('mixed repository refuses unstartable Ruby tests instead of skipping them s
     ],
     [
       'Cucumber features',
-      { 'api/Gemfile': 'gem "cucumber"\n', 'api/features/order.feature': '' },
+      {
+        'api/Gemfile': 'gem "cucumber"\n',
+        'api/features/order.feature': '',
+        'api/features/payment.feature': '',
+      },
       /features\/order\.feature/u,
     ],
     [
       'RSpec without Gemfile',
-      { 'api/.rspec': '--require spec_helper\n', 'api/spec/invoice_spec.rb': '' },
+      {
+        'api/.rspec': '--require spec_helper\n',
+        'api/spec/invoice_spec.rb': '',
+        'api/spec/payment_spec.rb': '',
+      },
       /without a Gemfile/u,
     ],
   ] as const) {
@@ -304,6 +320,20 @@ test('mixed repository refuses unstartable Ruby tests instead of skipping them s
     assert.match(String(res.answer.message), /Ruby in "api"/u);
     assert.match(String(res.answer.message), pattern);
   }
+
+  // Smaller unstartable Ruby side suite beside a larger JS main suite runs JS and names Ruby in notRun.
+  const smallerRuby = initProject(t, {
+    ...nodeWeb,
+    'web/test/tax.test.js': '',
+    'api/Gemfile': 'gem "minitest"\n',
+    'api/test/invoice_test.rb': '',
+  });
+  const sideRes = await smallerRuby.init();
+  assert.equal(sideRes.exit, EXIT.passed, JSON.stringify(sideRes.answer));
+  assert.equal(sideRes.answer.notRun?.length, 1);
+  assert.equal(sideRes.answer.notRun[0].technology, 'Ruby');
+  assert.equal(sideRes.answer.notRun[0].folder, 'api');
+  assert.match(sideRes.answer.notRun[0].reason, /Minitest/u);
 });
 
 test('tracked vendor/ and fixture files are ignored and a Ruby folder without specs stops nobody else', async (t) => {
