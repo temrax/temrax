@@ -156,6 +156,7 @@ import {
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
+import { unreadableProject } from './observe-git.ts';
 
 const TARGET_OPTIONS = {
   '--vcs': 'value',
@@ -331,7 +332,7 @@ async function projectName(host: Host, repository: string) {
     main = (await readWorktrees(repository))[0] ?? repository;
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+    throw unreadableProject(repository);
   }
   return nameOf(host, main);
 }
@@ -1398,9 +1399,9 @@ async function readProject(
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
     if (error instanceof GitReadFailure)
-      throw new CliRefusal(
-        'repository_unreadable',
-        'Git could not read the repository or its main line',
+      throw unreadableProject(
+        request.repository,
+        'Git could not read the repository or its main line.',
       );
     throw error;
   }
@@ -1665,13 +1666,10 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     check: () => checkOptions(host, options, base),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      const unreadable = new CliRefusal(
-        'repository_unreadable',
-        'Git could not read the project folder.',
-      );
-      if (!read || !(await workingGit(host, options, base.repository))) throw unreadable;
+      if (!read || !(await workingGit(host, options, base.repository)))
+        throw unreadableProject(base.repository);
       const found = await readProject(host, options, base).catch((error: unknown) => {
-        throw error instanceof GitReadFailure ? unreadable : error;
+        throw error instanceof GitReadFailure ? unreadableProject(base.repository) : error;
       });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...found.request, github: null };
