@@ -42,7 +42,7 @@ function project(t: TestContext, files: Files) {
     /** Commits what setup wrote and verifies a change on top of it. */
     async verify(operation: 'run' | 'plan') {
       const base = commitAll(folder, {});
-      commitAll(folder, { 'src/change.txt': 'changed\n' });
+      commitAll(folder, { 'src/change.txt': operation });
       const argv = ['--repository', folder, '--base', base, '--git', gitPath()];
       const exit = await run(['verify', operation, ...argv], host);
       return { exit, line: JSON.parse(lines.at(-1)!) };

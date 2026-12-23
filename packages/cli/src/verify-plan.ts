@@ -57,7 +57,7 @@ export interface VerifyPlaces {
 export interface OwnedPlaces extends VerifyPlaces {
   /** The folder of its own job directories. */
   readonly jobs: string;
-  /** Where its reports go until it ends; nobody else uses the folder. */
+  /** Where its report folders lie until it ends: each has this name with an ending of its own. */
   readonly reports: string;
 }
 

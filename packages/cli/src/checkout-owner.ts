@@ -60,7 +60,7 @@ const ownFolder = /^([0-9a-f]{16})-([0-9a-f]{16})-([0-9a-f]{16})$/u;
 const REMOVED = 'removed-';
 /** The private report folder of a verification, by the start of its run: Windows limits paths. */
 const REPORTS = 'reports-';
-const ownReports = /^reports-([0-9a-f]{8})$/u;
+const ownReports = /^reports-([0-9a-f]{8})(?:-|$)/u;
 const nameOf = ({ path, folder, run }: Checkout & { readonly run: string }) =>
   `${path}-${folder}-${run}`;
 

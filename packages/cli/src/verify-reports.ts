@@ -1,11 +1,11 @@
 import type { Obligation } from '@temrax/verify';
-import { lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { insideCheckout } from './observe-root.ts';
 import { CliRefusal } from './outcome.ts';
 
-// The caller owns its checkout and with it this folder (`checkout-owner.ts`). A single invocation
-// owns the reports from listing through evidence, including retries. What one that was ended hard
+// The caller owns its checkout and with it every folder of this name (`checkout-owner.ts`). A single
+// invocation owns the reports from listing through evidence, including retries. What one that was ended hard
 // leaves here goes with the next verification.
 export function verificationReports() {
   let folder: string | undefined;
@@ -18,9 +18,7 @@ export function verificationReports() {
           'verify_refused',
           'Verification reports need private state outside the checkout.',
         );
-      const place = join(parent, basename(own));
-      mkdirSync(place, { mode: 0o700 });
-      return (folder = place);
+      return (folder = mkdtempSync(join(parent, `${basename(own)}-`)));
     },
     [Symbol.dispose]() {
       if (
