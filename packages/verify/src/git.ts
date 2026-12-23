@@ -8,7 +8,16 @@ import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
@@ -624,18 +633,24 @@ const isIgnoreFile = (path: string) => path === '.gitignore' || path.endsWith('/
 /**
  * Those of the paths that a rule of the commit ignores: one in a `.gitignore` file of `committed`, never
  * in the repository's or the user's own exclude files, nor a negated one (`!`). None on an error of Git.
+ * `empty` becomes an empty repository to ask from: Git always reads the exclude file of the repository it
+ * runs in, and a rule for a folder there would hide the one of the commit for its files.
  */
 async function ignoredByCommit(
   target: GitRepository,
+  empty: string,
   committed: ReadonlySet<string>,
   paths: readonly string[],
 ): Promise<ReadonlySet<string>> {
+  for (const name of ['objects', 'refs']) await mkdir(join(empty, name), { recursive: true });
+  await writeFile(join(empty, 'HEAD'), 'ref: refs/heads/none\n');
+  const place = ['--git-dir', empty, '--work-tree', target.repository];
   // `git check-ignore` treats paths literally and refuses `GIT_LITERAL_PATHSPECS=1`.
   const env = gitEnvironment();
   delete env.GIT_LITERAL_PATHSPECS;
   const answer = await executeGit(
     target,
-    ['check-ignore', '--no-index', '-v', '-z', '--stdin'],
+    [...place, 'check-ignore', '--no-index', '-v', '-z', '--stdin'],
     env,
     Buffer.from(paths.map((path) => './' + path).join('\0') + '\0', 'utf8'),
   );
@@ -772,9 +787,11 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
         if (own !== null) contents.set(entry, own);
       }
       if (contents.size === 0) return raw;
-      const tracked = await gitText(target, ['ls-files', '-z'], undefined, await indexFile());
+      const index = await indexFile();
+      const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
       const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
-      const ignored = await ignoredByCommit(target, committed, [...contents.values()].flat());
+      const paths = [...contents.values()].flat();
+      const ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
       return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),

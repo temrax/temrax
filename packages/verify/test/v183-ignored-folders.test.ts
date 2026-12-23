@@ -241,7 +241,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('dangling/a.pyc');
   link(gone, 'dangling/escape');
   rmSync(gone, { recursive: true });
-  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  // Rules of the user alone. The second one matches a clean folder, whose file the commit ignores.
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n__pycache__/\n');
   write('exclude-file/only.excl');
   write('user-file/only.user');
   write('negated/keep.pyc');
