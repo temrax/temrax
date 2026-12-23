@@ -1403,9 +1403,15 @@ async function readProject(
       );
     throw error;
   }
-  const deliveries = [...new Set(merges.merges.map((merge) => merge.delivery))].map((delivery) => ({
+  const mergesByDelivery = new Map<string, DeliveryMerge[]>();
+  for (const merge of merges.merges) {
+    let own = mergesByDelivery.get(merge.delivery);
+    if (own === undefined) mergesByDelivery.set(merge.delivery, (own = []));
+    own.push(merge);
+  }
+  const deliveries = [...mergesByDelivery].map(([delivery, list]) => ({
     delivery,
-    merges: merges.merges.filter((merge) => merge.delivery === delivery),
+    merges: list,
   }));
   return {
     ci,

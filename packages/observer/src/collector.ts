@@ -262,6 +262,48 @@ async function readInbox(
     );
     if (gap.status === 'kept' && !known.has(gap.event.eventId)) add(gap.event);
   };
+  const admit = (name: string, bytes: Uint8Array, text: string, consumePath: string | null) => {
+    const event = readInboxEvent(text);
+    if (typeof event === 'string') {
+      disclose(fileGap(name, bytes), event);
+      if (event === 'unknown_format_version') read.pending++;
+      else if (consumePath !== null) read.consumed.push(consumePath);
+      return;
+    }
+    const filtered = filterStored(event, settings);
+    if (consumePath !== null) read.consumed.push(consumePath);
+    if (
+      filtered.status !== 'kept' ||
+      filtered.event.stream !== stream ||
+      !validProcessEvent(filtered.event) ||
+      (event.source.adapter === OPERATION_SOURCE &&
+        event.kind === 'time_span' &&
+        !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
+    ) {
+      disclose(fileGap(name, bytes), 'invalid_record', event);
+      return;
+    }
+    // Test only new identities against the journal tip. Replaying an older accepted
+    // marker is a duplicate. A new backdated position must never reach either the
+    // file window's end or the next visit's start.
+    const marker = markerPosition(filtered.event);
+    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
+      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
+      return;
+    }
+    // The same event identity with other content: the first record stands.
+    const links =
+      event.kind === 'gap' && event.source.adapter === 'router-work-result'
+        ? workIds?.get(event.eventId)
+        : undefined;
+    const accepted = links
+      ? [...links].every((eventId) => add({ ...filtered.event, eventId }))
+      : add(filtered.event);
+    if (!accepted) {
+      read.olderReadingKept++;
+      disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
+    }
+  };
   const names = readdirSync(folder)
     .filter((name) => inboxFilePattern.test(name))
     .sort();
@@ -277,46 +319,7 @@ async function readInbox(
       read.consumed.push(path);
       continue;
     }
-    const event = readInboxEvent(text);
-    if (typeof event === 'string') {
-      disclose(fileGap(name, bytes), event);
-      if (event === 'unknown_format_version') read.pending++;
-      else read.consumed.push(path);
-      continue;
-    }
-    const filtered = filterStored(event, settings);
-    read.consumed.push(path);
-    if (
-      filtered.status !== 'kept' ||
-      filtered.event.stream !== stream ||
-      !validProcessEvent(filtered.event) ||
-      (event.source.adapter === OPERATION_SOURCE &&
-        event.kind === 'time_span' &&
-        !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
-    ) {
-      disclose(fileGap(name, bytes), 'invalid_record', event);
-      continue;
-    }
-    // Test only new identities against the journal tip. Replaying an older accepted
-    // marker is a duplicate. A new backdated position must never reach either the
-    // file window's end or the next visit's start.
-    const marker = markerPosition(filtered.event);
-    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
-      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
-      continue;
-    }
-    // The same event identity with other content: the first record stands.
-    const links =
-      event.kind === 'gap' && event.source.adapter === 'router-work-result'
-        ? workIds?.get(event.eventId)
-        : undefined;
-    const accepted = links
-      ? [...links].every((eventId) => add({ ...filtered.event, eventId }))
-      : add(filtered.event);
-    if (!accepted) {
-      read.olderReadingKept++;
-      disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
-    }
+    admit(name, bytes, text, path);
   }
   if (options.readable?.size) {
     const own = journal.entries
