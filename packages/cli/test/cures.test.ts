@@ -39,6 +39,13 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
     ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
+    // What a green neighbour printed says nothing about the red one.
+    [
+      'red_evidence',
+      [],
+      [command([]), { ...command([], '/state/output'), exit: 0 }],
+      /before .* printed nothing/u,
+    ],
     ['end_unconfirmed', [], undefined, null],
     [null, [], undefined, null],
   ];
@@ -55,6 +62,7 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     ['configuration_refused', { code: 'source_unavailable' }, /has no temrax\.config\.json/u],
     ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)/u],
     ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
+    ['format_unknown', {}, /does not know \(format_unknown\)/u],
     ['base_unresolved', {}, /no commit with the ID/u],
     ['unsafe_git_configuration', { keys: ['core.pager'] }, /Remove these settings: core\.pager/u],
   ] as const)

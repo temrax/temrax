@@ -38,7 +38,9 @@ import {
 import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
+import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
+import { CliRefusal } from './outcome.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 
@@ -56,6 +58,8 @@ export interface VerifyPlaces {
 export interface OwnedPlaces extends VerifyPlaces {
   /** The folder of its own job directories. */
   readonly jobs: string;
+  /** Where its report folders lie until it ends: each has this name with an ending of its own. */
+  readonly reports: string;
 }
 
 export function verifyPlaces(state: string): VerifyPlaces {
@@ -67,6 +71,16 @@ export function verifyPlaces(state: string): VerifyPlaces {
     results: join(root, 'results'),
     jobRoot: join(root, 'jobs'),
   };
+}
+
+/** The step environment, or the refusal of an ambiguous one. Ask before any state exists. */
+export function knownEnvironment(host: Pick<Host, 'platform' | 'environment'>) {
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment !== null) return environment;
+  throw new CliRefusal(
+    'environment_ambiguous',
+    'a variable of the step environment is given twice',
+  );
 }
 
 /** The environment profile: the explicit environment of every step and the tools by name. */
@@ -265,7 +279,8 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
   try {
     return await baseConfiguration(candidate, base);
   } catch (error) {
-    if (!isRefusal(error)) throw error;
+    // A failed call of Git says nothing about the configuration.
+    if (!isRefusal(error) || isGitFailure(error)) throw error;
     throw new PlanStopped('configuration_refused', {
       code: (error as ConfigRefusal | VerifyRefusal).code,
     });

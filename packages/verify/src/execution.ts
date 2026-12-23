@@ -468,9 +468,14 @@ function untrackedState(
     if (skipped(path)) return;
     try {
       look(path);
-    } catch {
-      unread.push(path);
-      items.push([path, 'unread']);
+    } catch (error) {
+      // Another program can remove what Git just listed. It holds nothing any more, but a step may
+      // have read it before.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') unbound = true;
+      else {
+        unread.push(path);
+        items.push([path, 'unread']);
+      }
     }
   };
   const look = (path: string) => {

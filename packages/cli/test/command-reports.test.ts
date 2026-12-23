@@ -195,7 +195,12 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
 
 test(
   'an unreadable folder stops the command before the run and blocks a green one after it',
-  { skip: process.platform === 'win32' ? 'Windows has no such folder mode' : false },
+  {
+    skip:
+      process.platform === 'win32' || process.getuid?.() === 0
+        ? 'this user can read every folder of the test'
+        : false,
+  },
   async (t) => {
     const own = command({ reports: [{ files: 'target/**/*.xml' }] });
     const answer = async (tool: ToolPlan, before?: (repository: string) => void) => {

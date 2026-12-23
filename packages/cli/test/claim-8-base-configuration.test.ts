@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { baseCure } from '../src/cures.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath, makeWorld } from './support/world.ts';
@@ -74,7 +75,10 @@ test('claim 8 at `temrax verify`: a base configuration of an unknown version sto
     const stopped = line(world);
     assert.deepEqual(
       [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
-      ['blocked', 'plan', 'configuration_refused', { code }],
+      [
+        ...['blocked', 'plan', 'configuration_refused'],
+        { hint: baseCure('configuration_refused', { code }), code },
+      ],
       name,
     );
     assert.equal(stopped.plan, undefined, `${name}: nothing is planned`);

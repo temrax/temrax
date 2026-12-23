@@ -1,6 +1,12 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { githubDefaultBranch, isBranchName, mergeTree } from '@temrax/vcs-github';
+import {
+  githubDefaultBranch,
+  isBranchName,
+  LocalGitFailure,
+  mergeTree,
+  readPersonalTarget,
+} from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
   fromVersion8,
@@ -10,6 +16,7 @@ import {
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { otherOrigin } from '@temrax/observer';
+import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   checkProvenance,
   githubCheckout,
@@ -21,14 +28,14 @@ import {
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { imageStop } from './commands/image-delivery.ts';
-import { cures, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { baseBranchMessage } from './init-advice.ts';
 import { parseOptions } from './options.ts';
-import { baseCure } from './cures.ts';
+import { baseCure, cures, gateCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -197,6 +204,23 @@ export async function deliverProject(host: Host, target: Project) {
   return exit;
 }
 
+/**
+ * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
+ * again. Whatever else this first look finds, or does not find, is left to that one.
+ */
+async function checkLanding(host: Host, { name, gh, repo }: Project, base: string) {
+  try {
+    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+    await readPersonalTarget({ repository: name, runner });
+  } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
+      throw new CliRefusal(
+        error.reason,
+        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}`,
+      );
+  }
+}
+
 async function decide(
   host: Host,
   target: Project,
@@ -206,6 +230,7 @@ async function decide(
   const pull = await checkoutPull(host, target, 'deliver');
   let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -242,8 +267,12 @@ async function decide(
         'base_changed',
         `Include the current configuration of ${pull.main} before delivery.`,
       );
-    const merged = await mergeTree(repo, pull.base, head).catch(() => null);
-    if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
+  }
+  // The gate needs this merge in any case. What keeps Git from it is said before the tests.
+  const merged = await mergeTree(repo, pull.base, head).catch((error: unknown) => {
+    throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
+  });
+  if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
         JSON.stringify({
@@ -265,6 +294,7 @@ async function decide(
         `Include overlapping changes from ${pull.main} before delivery.`,
       );
   }
+  await checkLanding(host, target, base);
   configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
@@ -305,7 +335,7 @@ async function decide(
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
-            : (verification?.result.reason ?? reason ?? 'verification_failed'),
+            : (reason ?? verification?.result.reason ?? 'verification_failed'),
         // JSON leaves out what verification did not say.
         detail,
         hint,

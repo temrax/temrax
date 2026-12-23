@@ -90,6 +90,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
+import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -115,6 +116,7 @@ import {
   planCandidate,
   PlanStopped,
   readBase,
+  knownEnvironment,
   stepEnvironment,
   type PlannedChange,
   type Profile,
@@ -562,7 +564,7 @@ function runView(verification: Verification, planned: PlannedChange) {
     ...(run?.outcome === 'executed' && run.observations ? { observations: run.observations } : {}),
     ...(run?.outcome === 'refused' ? { executionRefusal: run.reason } : {}),
     verdict: verification.result.verdict,
-    reason: verification.result.reason,
+    reason: verification.gitFailed ? 'git_failed' : verification.result.reason,
     mode: verification.result.mode,
     blocks: verification.blocks,
     stopped: verification.stopped,
@@ -618,9 +620,10 @@ async function causeView(
   });
   const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
-  const cure =
-    // A command that leaves files behind makes its own plan stale.
-    reason === 'dirty_tree' || reason === 'stale_plan'
+  const cure = verification.gitFailed
+    ? gitCure(planned.candidate.git)
+    : // A command that leaves files behind makes its own plan stale.
+      reason === 'dirty_tree' || reason === 'stale_plan'
       ? await untrackedCure(planned.candidate, candidate)
       : runCure(
           reason,
@@ -790,7 +793,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           baseCure(error.stop, error.detail) ?? 'the verification base was refused',
         );
       if (error instanceof VerifyRefusal)
-        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+        throw refusedBy(error, request.git, 'verification refused');
       throw error;
     }
   }
@@ -810,6 +813,7 @@ async function aggregateCi(
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
   };
+  knownEnvironment(host);
   return ownCheckout(host, candidate.repository, (places) =>
     aggregateIn(places, candidate, host, options, enforcing),
   );
@@ -858,7 +862,7 @@ async function aggregateIn(
       );
       const planned = await planCandidate({
         configuration,
-        reportRoot: reports.open(places.root),
+        reportRoot: reports.open(places.reports),
         host,
         candidate,
         base: start,
@@ -1005,7 +1009,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw new CliRefusal('verify_refused', `the confirmation was not read: ${error.code}`);
+      throw refusedBy(error, git, 'the confirmation was not read');
     throw error;
   }
 }
@@ -1095,12 +1099,7 @@ async function verifyOperation(
     const refusal = base && localAggregateRefusal(base.config);
     if (refusal) return blockedAggregate(host, request, refusal.reason);
   }
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   const operate = (places: OwnedPlaces) =>
     operateIn(places, environment, host, request, merge, onVerification, onOriginal);
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
@@ -1166,7 +1165,7 @@ async function operateIn(
     planned = await planCandidate({
       configuration: own.configuration,
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
-      reportRoot: reports.open(places.root),
+      reportRoot: reports.open(places.reports),
       host,
       candidate,
       base: request.base,
@@ -1219,13 +1218,13 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
-          detail: error.detail,
+          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );
       return EXIT.domainBlocked;
     }
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+      throw refusedBy(error, candidate.git, 'verification refused');
     throw error;
   }
   // Keep the report directory alive through the last adapter read.
@@ -1273,7 +1272,7 @@ async function operateIn(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+        throw refusedBy(error, candidate.git, 'verification refused');
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1376,7 +1375,7 @@ async function operateIn(
         journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw new CliRefusal('verify_refused', `the plan was not stored: ${error.code}`);
+          throw refusedBy(error, candidate.git, 'the plan was not stored');
         throw error;
       }
     }

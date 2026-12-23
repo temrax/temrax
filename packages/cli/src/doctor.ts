@@ -89,6 +89,7 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
+import { newerGit, tooOld } from './git-version.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
@@ -619,7 +620,6 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
   const installed = await installationConfig(host, options);
@@ -674,14 +674,17 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     }
     const nativePassed = nativeCheck.status === 'passed';
 
-    if (git !== undefined) {
-      const path = hostPath(host, git, '--git');
+    const gitPath = gitToCheck(host, options);
+    if (gitPath !== null)
       checks.push(
         nativePassed
-          ? await versionCheck('git', native('git'), path, work.folder, env)
+          ? gitVersionCheck(
+              await versionCheck('git', native('git'), gitPath, work.folder, env),
+              gitPath,
+              steps,
+            )
           : check('git', 'not_run', 'launcher_unqualified'),
       );
-    }
 
     // Clients on their launchers.
     if (settings.claude !== undefined)
@@ -994,6 +997,24 @@ async function versionCheck(
     : check(id, 'passed', null, { executable, version });
 }
 
+/** The Git the other commands would take: the given one, or the one at its usual place if any. */
+function gitToCheck(host: Host, options: ParsedOptions): string | null {
+  try {
+    return gitExecutable(host, options);
+  } catch (error) {
+    if (options.value('--git') === undefined) return null;
+    throw error;
+  }
+}
+
+/** The same check, blocked when the version it observed is not enough for every project. */
+function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
+  const old = tooOld(String(observed.detail['version'] ?? ''));
+  if (old === null) return observed;
+  steps.push(newerGit(old, git));
+  return { ...observed, status: 'blocked', reason: 'git_too_old' };
+}
+
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {
   try {
     return inspectJobDirectory(jobDirectory, host.platform, snapshot);
@@ -1070,7 +1091,9 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
     .filter(({ jobDirectory }) => existsSync(jobDirectory));
   const left = reports.filter((report) => {
     const { status, reason } = jobDirectoryVerdict(report);
-    return status === 'blocked' && reason !== 'job_active';
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
   });
   const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
   if (first !== undefined)

@@ -17,7 +17,7 @@ import { passedOverProjects } from '../src/passed-over.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
-import { makeHost } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
   const shown: string[] = [];
@@ -40,6 +40,14 @@ function project(t: TestContext, files: Files) {
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
       return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+    /** Commits what setup wrote and verifies a change on top of it. */
+    async verify(operation: 'run' | 'plan') {
+      const base = commitAll(folder, {});
+      commitAll(folder, { 'src/change.txt': operation });
+      const argv = ['--repository', folder, '--base', base, '--git', gitPath()];
+      const exit = await run(['verify', operation, ...argv], host);
+      return { exit, line: JSON.parse(lines.at(-1)!) };
     },
     untouched: () =>
       ['AGENTS.md', 'CLAUDE.md', '.claude'].every((name) => !existsSync(join(folder, name))),
@@ -171,6 +179,15 @@ test('setup names what keeps the project from being verified and still sets it u
     assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
     // Run again it finds its own files and says the same.
     assert.equal((await world.init()).answer.hint, hint, label);
+    if (hint === undefined || options.length > 0) continue;
+    // So does a first verification.
+    const first = await world.verify('run');
+    assert.equal(first.exit, EXIT.domainBlocked, label);
+    assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
+    if (label !== 'a test tool that is not installed') continue;
+    // Planning alone cannot list the tests of such a tool, either.
+    const { line } = await world.verify('plan');
+    assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
   }
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.

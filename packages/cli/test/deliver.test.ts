@@ -254,7 +254,7 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [
-    [other, /shows another commit .* wait a few seconds/u],
+    [other, /shows another commit .* Push your commit\. .* wait a few seconds/u],
     [{ ...other, draft: true }, /make exactly one .* ready/u],
   ] as const)
     await assert.rejects(deliverProject(hostFor([changed]), target), {
@@ -448,8 +448,9 @@ test('a second clone cannot use the first journal even with the same approvals a
   const foreign = join(work, 'foreign-file');
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
-  assert.equal(world.last().reason, 'dirty_tree');
-  assert.equal(world.last().hint, cures.untracked(['foreign-file']));
+  const { stage, reason, hint } = world.last();
+  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
+  assert.equal(hint, cures.untracked(['foreign-file']));
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);

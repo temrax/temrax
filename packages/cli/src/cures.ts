@@ -18,7 +18,7 @@ function someOf(paths: readonly string[]): string {
 
 export const cures = {
   noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there, or give an earlier commit to --base.',
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" without options, "vitest run" or "playwright test", ' +
     OWN_COMMAND,
@@ -47,9 +47,11 @@ export const cures = {
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   untracked: (paths: readonly string[]) =>
-    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change. What a command left behind belongs into .gitignore, or remove it. Git status does not show an empty folder.`,
+    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change, and add what a command left behind to .gitignore. Git status does not show an empty folder.`,
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
+  queueRequired:
+    'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
@@ -103,6 +105,8 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
       return `The Git configuration of this repository can start other programs. Remove these settings: ${String(detail['keys'])}.`;
     case 'adapter_unknown':
     case 'checks_unsupported':
+    case 'commands_unsupported':
+    case 'format_unknown':
     case 'store_unsupported':
       return `The temrax.config.json of the base commit asks for something this version of Temrax does not know (${stop}). Correct it on the default branch first, or install the version it was written for.`;
     default:
@@ -132,7 +136,7 @@ export function runCure(
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
-      return commands.some(({ output }) => output !== undefined)
+      return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;
     default:

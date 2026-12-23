@@ -94,7 +94,8 @@ run and the queue run, and the gate for the checkout it judges in.
   rules: a step without a confirmed end keeps its load slot, for every checkout.
 - **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
   removes the folders of ended verifications, whatever became of their checkouts. So only a folder
-  that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`. On Windows it only
+  that still blocks its checkout stays. The private report folder `verify/reports-<run>` of a
+  verification that was ended hard goes in the same way. `temrax doctor` names it as `jobs.verify`. On Windows it only
   counts the folders, since looking into one there would end its job. The refusal names the folder on
   every system.
 - **Before the folders were divided** all checkouts shared `verify/jobs/adapter` and
@@ -123,7 +124,11 @@ passes the same fields on, with the `stage` at which verification stopped:
   them, although `git status` does not show it.
   A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
   and a red one stays red.
-  All sentences are in `src/cures.ts`.
+  A call of Git that failed is `git_failed`, and the kept result says `interrupted`, since its format has
+  no such reason. With a Git before 2.41 the hint names its version. Such a Git verifies every project
+  whose checkout has the bytes of its commit. One with other line ends in the checkout needs `git
+--attr-source`, which came with 2.41.
+  All sentences are in `src/cures.ts` and `src/git-version.ts`.
 
 `temrax init` gives the same sentence for what it can see without starting anything. A hint decides
 nothing. No verdict, reason or exit code depends on it. The paths lead into the private state of this

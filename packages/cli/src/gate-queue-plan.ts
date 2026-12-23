@@ -47,7 +47,7 @@ import {
   PlanStopped,
   planCandidate,
   readBase,
-  stepEnvironment,
+  knownEnvironment,
   verifyPlaces,
   type Profile,
 } from './verify-plan.ts';
@@ -337,12 +337,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
     return exit;
   };
 
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   const profile: Profile = { environment, tools };
   const plannedAt = (host.now ?? (() => new Date()))().toISOString();
   const profileDigest = environmentProfileDigest(environment, tools);

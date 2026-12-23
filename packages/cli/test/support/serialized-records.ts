@@ -38,7 +38,7 @@ export {
   commonFolder,
   pullVcsChoice,
 } from '../../src/pull-vcs.ts';
-export { PlanStopped, readBase, stepEnvironment, verifyPlaces } from '../../src/verify-plan.ts';
+export { PlanStopped, readBase, knownEnvironment, verifyPlaces } from '../../src/verify-plan.ts';
 
 export const ancestor = '1'.repeat(40);
 export const base = '2'.repeat(40);

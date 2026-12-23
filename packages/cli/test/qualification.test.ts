@@ -12,7 +12,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -35,6 +34,7 @@ import {
   writeQualification,
 } from '../src/qualification.ts';
 import type { JobProbeEntry, QualificationParts } from '../src/qualification.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -52,7 +52,7 @@ const PARTS: QualificationParts = {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 function folder(t: test.TestContext): string {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-qualification-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-qualification-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

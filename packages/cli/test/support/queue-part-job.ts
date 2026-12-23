@@ -23,7 +23,7 @@ import type { VerifyPlaces } from '../../src/verify-plan.ts';
 export * from '@temrax/verify';
 export {
   PlanStopped,
-  stepEnvironment,
+  knownEnvironment,
   verifyPlaces,
   countInventory,
 } from '../../src/verify-plan.ts';

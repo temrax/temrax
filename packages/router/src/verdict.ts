@@ -210,11 +210,22 @@ const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
 const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
 /** Below the first line only a statement counts: the state ends its line or a sentence there. */
 const LABELLED = new RegExp(
-  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!?(\u2013\u2014-]|$))(.*)$`,
+  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
   'u',
 );
+/**
+ * Another state is stated by every line that begins with a labelled one, however it goes on, also in a
+ * heading, a list or a quotation. A question too many costs one call, a wrong `finished` more.
+ */
+const MARKS = /(?:(?:#{1,6}|[-*+>]|[0-9]{1,3}[.)])[ \t]+)*/u;
+const BEGINS = new RegExp(`^ {0,3}${MARKS.source}[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'iu');
+/** Only after `Status:` a word can follow that makes it a property, such as in "blocked jobs". */
+const PROPERTY = new RegExp(
+  `^ {0,3}${MARKS.source}[*_\`]*status[*_\`]*[ \\t]*:[*_\` \\t]*${STATE.source}[*_\`"']*\\s+[\\p{L}\\p{N}]`,
+  'iu',
+);
 /** The rest of a line that lists the possible states and names none: two more, or one at its end. */
-const NEXT = `(?:[^\\p{L}\\p{N}]*(?:or[^\\p{L}\\p{N}]+)?${STATE.source})`;
+const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
 const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
 /** A further statement in the rest of a line. */
 const FURTHER = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'gu');
@@ -224,7 +235,9 @@ const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
 function statesIn(form: RegExp, line: string | undefined): readonly ReportState[] {
   const [, state, rest = ''] = form.exec(line ?? '') ?? [];
   if (state === undefined || LISTED.test(rest)) return [];
-  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further)] as ReportState[];
+  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further!)].map(
+    (stated) => stated.toLowerCase() as ReportState,
+  );
 }
 
 // The report state of a QA or role answer is its first line. An answer that opens with a heading
@@ -239,6 +252,8 @@ export function parseReportState(text: string | null): ReportState | null {
       )
     : statesIn(FIRST_LINE, first);
   const [state = null] = opening;
-  const stated = proseLines(text ?? '').flatMap((line) => statesIn(LABELLED, line));
+  const stated = proseLines(text ?? '').flatMap((line) =>
+    PROPERTY.test(line) ? [] : statesIn(BEGINS, line),
+  );
   return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

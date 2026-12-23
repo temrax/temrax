@@ -70,6 +70,24 @@ test('a project cloned anew at the same place delivers, and runs of an earlier v
   assert.equal(starts(), 4);
   assert.notEqual(await journalOf(work), journal);
   assert.equal(service.advances().length, 7);
+
+  // Without the beginning of its store a clone cannot tell its own runs from others.
+  const [last, ...earlier] = git(work, ['rev-list', 'refs/temrax/approvals']).trim().split('\n');
+  assert.deepEqual(earlier, []);
+  const later = git(work, [
+    'commit-tree',
+    `${last}^{tree}`,
+    '-p',
+    last!,
+    '-m',
+    'temrax plan approval',
+  ]);
+  git(work, ['update-ref', 'refs/temrax/approvals', later.trim()]);
+  rmSync(join(work, '.git', 'objects', last!.slice(0, 2), last!.slice(2)), { force: true });
+  await assert.rejects(journalOf(work), {
+    code: 'verify_refused',
+    message: /git fetch --unshallow origin refs\/temrax\/approvals/u,
+  });
 });
 
 test('a green run of one worktree is taken over in another one of the same clone', async (t) => {

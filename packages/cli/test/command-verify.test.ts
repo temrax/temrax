@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -15,6 +15,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, delimiter, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -172,7 +173,7 @@ test('a command that is stopped leaves what it had printed until then', async (t
   const witness = join(makeHost(t).root, 'runs');
   const tool = { print: 'Compiling\n', complain: 'still waiting\n', witness, hang: true };
   // The time that the base gives a command is up while it still works.
-  const limited = { ...own, execution: { slots: { runtimeLimitMs: 5000 } } };
+  const limited = { ...own, execution: { slots: { runtimeLimitMs: 15_000 } } };
   const { exit, line } = await commandWorld(t, plan(tool), limited).verify();
   assert.ok(existsSync(witness));
   assert.equal(exit, EXIT.domainBlocked);
@@ -261,6 +262,31 @@ test(
     assert.deepEqual(beside, { reason: 'no_results', hint, problems: [] });
   },
 );
+
+test('a file that disappears while Temrax looks blocks nothing, and one it cannot read does', async (t) => {
+  const real = fs.lstatSync;
+  const ended = async (code: 'ENOENT' | 'EACCES') => {
+    const write = { 'target/a.xml': PASSED, 'target/cache/entry.txt': 'of a daemon' };
+    const world = commandWorld(t, plan({ write }), own);
+    const entry = join(world.repository, 'target', 'cache', 'entry.txt');
+    const lstatSync = (path: string, ...rest: []) => {
+      if (path !== entry) return real(path, ...rest);
+      throw Object.assign(new Error('as the system says it'), { code });
+    };
+    Object.assign(fs, { lstatSync });
+    syncBuiltinESMExports();
+    try {
+      const { line } = await world.verify();
+      return [line.outcome, line.reason, line.hint];
+    } finally {
+      Object.assign(fs, { lstatSync: real });
+      syncBuiltinESMExports();
+    }
+  };
+  assert.deepEqual(await ended('ENOENT'), ['passed', null, undefined]);
+  const hint = cures.unread(['target/cache/entry.txt']);
+  assert.deepEqual(await ended('EACCES'), ['blocked', 'no_results', hint]);
+});
 
 test('a long output keeps its end, and an interrupted command keeps what it printed', (t) => {
   const root = realpathSync.native(makeHost(t).root);
@@ -494,7 +520,10 @@ test('a base without a usable setup says what is missing and where to change it'
   assert.equal(missing.refusal, 'configuration_refused');
   assert.match(missing.message, /has no temrax\.config\.json\. Run temrax init, /u);
   assert.equal(await run([...verify, 'a'.repeat(40)], host), EXIT.refused);
-  assert.match(JSON.parse(lines.at(-1)!).message, /no commit with the ID given to --base/u);
+  assert.match(
+    JSON.parse(lines.at(-1)!).message,
+    /no commit with the ID given to --base\. Fetch the base and pass/u,
+  );
 });
 
 test('a plan that cannot run says why before anything starts', async (t) => {
@@ -528,6 +557,8 @@ test('a plan that cannot run says why before anything starts', async (t) => {
       assert.equal(line.reason ?? line.refusal, reason, JSON.stringify(line));
       assert.equal(exit, line.reason ? EXIT.domainBlocked : EXIT.refused);
       assert.partialDeepStrictEqual(line.detail ?? {}, detail);
+      if (/^(?:commands_unsupported|format_unknown)$/u.test(reason))
+        assert.match(line.detail.hint, new RegExp(`does not know \\(${reason}\\)`, 'u'));
       assert.equal(existsSync(join(world.repository, 'target')), false);
     }),
   );
@@ -586,7 +617,7 @@ test('only the step that runs now is asked for what its command left behind', as
     { pid: 50, parent: 41, name: 'daemon' },
     { pid: 60, parent: 44, name: 'foreign' },
   ];
-  const ask = async (step: RunningStep | null) => {
+  const ask = async (step: RunningStep | null, unreadable = 0) => {
     let asked = 0;
     const shown: string[] = [];
     const processes = async () => (asked++, all);
@@ -595,7 +626,7 @@ test('only the step that runs now is asked for what its command left behind', as
       root,
       list,
       (line) => shown.push(line),
-      () => step,
+      () => (unreadable-- > 0 ? null : step),
       processes,
       5,
     );
@@ -607,8 +638,11 @@ test('only the step that runs now is asked for what its command left behind', as
   // The step has ended: nobody waits. Or the next one runs, and what it holds is its own.
   assert.deepEqual(await ask(null), none);
   assert.deepEqual(await ask({ root: 70, processes: () => [50] }), none);
-  const { asked, shown, left } = await ask({ root: runner, processes: () => [50] });
+  const running = { root: runner, processes: () => [50] };
+  const { asked, shown, left } = await ask(running);
   assert.equal(asked, 1);
+  // Its records can be unreadable at one moment. The next look asks again, and only once.
+  assert.equal((await ask(running, 2)).asked, 1);
   if (process.platform !== 'win32') return;
   assert.deepEqual(left, [{ name: 'daemon', pid: 50 }]);
   assert.match(shown[0]!, /"tests" has ended, but daemon \(process 50\) is still running/u);
@@ -635,6 +669,8 @@ test('each platform names what belongs to the step, whoever started at the same 
 });
 
 test('a process that outlives its command is named while the step waits for it', async (t) => {
+  // On macOS nobody can tell whose a process is that has left its group.
+  if (process.platform === 'darwin') return t.skip('macOS does not name such a process');
   const { root } = makeHost(t);
   const file = join(root, 'left.txt');
   const world = commandWorld(

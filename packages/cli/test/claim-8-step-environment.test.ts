@@ -69,6 +69,10 @@ test(
     const lines: string[][] = [
       ['verify', 'plan', ...shared, '--contract', contract],
       ['verify', 'recheck', ...shared, '--green', 'a'.repeat(64)],
+      [
+        ...['verify', 'queue-run', '--repository', world.repository, '--git', gitPath()],
+        ...['--plan', world.home, '--out', world.home, '--attempt', '1'],
+      ],
     ];
     const doctor = ['doctor', '--git', gitPath(), '--verify-repository', world.repository];
     const own = world.host.environment.PATH!;

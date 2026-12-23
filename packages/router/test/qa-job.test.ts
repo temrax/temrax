@@ -16,7 +16,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkQaTargets, runJob, ProviderRegistry, buildView, bindRequest } from '../src/index.ts';
@@ -35,11 +34,12 @@ import {
 import { memoryObjects } from './support/objects.ts';
 import { security } from './support/view.ts';
 import type { Script, Step } from './support/jobs.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const ORIGINAL = '# Test plan\n\nInvented original.\n';
 
 function workspace(t: { after: (fn: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-qa-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-qa-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const plans = join(root, 'plans');
   const outside = join(root, 'outside');
@@ -145,7 +145,7 @@ test('unguarded QA releases only reads and invalidates a write to the disposable
       .filter((name) => statSync(join(space.root, name)).isFile())
       .map((name) => [name, readFileSync(join(space.root, name))]);
   const before = snapshot();
-  const root = mkdtempSync(join(tmpdir(), 'temrax-read-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-read-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   let wrote = false;
   const { registry: clients } = scripted({
