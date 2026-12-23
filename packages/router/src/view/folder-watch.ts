@@ -3,7 +3,7 @@ import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { appendFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { setImmediate, setTimeout as delay } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /** What the watch needs from the system; a test brings its own. */
 export interface WatchSystem {
@@ -13,13 +13,20 @@ export interface WatchSystem {
     options: { readonly recursive: boolean },
     listener: (event: string, name: string | null) => void,
   ) => Pick<FSWatcher, 'close' | 'on'>;
-  readonly signLimitMs: number;
+  /** A clock that only runs forward, in milliseconds. */
+  readonly now: () => number;
+  readonly pause: (ms: number) => Promise<unknown>;
 }
 
 /** On a hosted Mac the sign arrived within 200 ms; a busy computer may take far longer. */
 const SIGN_LIMIT_MS = 10_000;
 const SIGN_AGAIN_MS = 20;
-const thisSystem: WatchSystem = { platform: process.platform, watch, signLimitMs: SIGN_LIMIT_MS };
+const thisSystem: WatchSystem = {
+  platform: process.platform,
+  watch,
+  now: () => performance.now(),
+  pause: (ms) => delay(ms),
+};
 
 export interface FolderWatch {
   /**
@@ -38,27 +45,33 @@ export interface FolderWatch {
  * changes. So a file of our own beside the folder is a sign: when its event arrives, the events of
  * everything written before have arrived as well. A watch that has just started can miss a change,
  * so the file is written again until one of its events arrives.
+ *
+ * `arrived` is called with that event and not later, so everything after it counts. The watchers
+ * that started earlier are told first.
  */
-async function signArrived(folder: string, system: WatchSystem): Promise<boolean> {
+async function signArrived(
+  folder: string,
+  system: WatchSystem,
+  arrived: () => void,
+): Promise<boolean> {
   const name = `sign-${randomUUID()}`;
   const file = join(folder, name);
   let answer: boolean | undefined;
   const watcher = system.watch(folder, { recursive: false }, (_event, changed) => {
-    if (changed === name) answer ??= true;
+    if (changed !== name || answer !== undefined) return;
+    answer = true;
+    arrived();
   });
   watcher.on('error', () => {
     answer = false;
   });
-  const end = performance.now() + system.signLimitMs;
+  const end = system.now() + SIGN_LIMIT_MS;
   try {
-    while (answer === undefined && performance.now() < end) {
+    while (answer === undefined && system.now() < end) {
       await appendFile(file, '.');
-      await delay(SIGN_AGAIN_MS);
+      await system.pause(SIGN_AGAIN_MS);
     }
-    if (!answer) return false;
-    // The same delivery may still hold calls for the watchers that started earlier.
-    await setImmediate();
-    return true;
+    return answer === true;
   } finally {
     watcher.close();
     await rm(file, { force: true });
@@ -100,8 +113,10 @@ export async function watchFolder(
       });
     let start: FolderWatch['start'] = 'at_once';
     if (system.platform === 'darwin') {
-      start = (await signArrived(dirname(root), system)) ? 'forgot_earlier' : 'no_sign';
-      touched = false;
+      const forget = () => {
+        touched = false;
+      };
+      start = (await signArrived(dirname(root), system, forget)) ? 'forgot_earlier' : 'no_sign';
     }
     return { start, touched: () => touched || failed, close };
   } catch (error) {

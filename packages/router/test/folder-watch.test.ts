@@ -32,6 +32,10 @@ function system(played: {
   readonly missed?: number;
   /** The sign is reported when this settles. */
   readonly hold?: Promise<void>;
+  /** The sign is reported from this moment of the clock on. */
+  readonly reportedFrom?: number;
+  /** Follows the first report of the sign at once. */
+  readonly afterSign?: (root: string, inside: Listener, ancestor: Listener) => void;
   readonly onSignWatch?: (parent: string) => void;
   /** The checkout itself is reported right after its watch has started. */
   readonly reportAtStart?: boolean;
@@ -41,6 +45,10 @@ function system(played: {
   let open = 0;
   let signs = 0;
   let forSignOnly: Listener | undefined;
+  // A clock of its own: no test waits for the ten seconds. It stands while the sign is held back.
+  let clock = 0;
+  let held = played.hold !== undefined;
+  void played.hold?.then(() => (held = false));
   const watch: WatchSystem['watch'] = (folder, { recursive }, listener) => {
     open += 1;
     const root = listeners[0]?.folder;
@@ -54,13 +62,11 @@ function system(played: {
       signs += 1;
       forSignOnly = listener;
       played.onSignWatch?.(folder);
-      let held = played.hold !== undefined;
-      void played.hold?.then(() => (held = false));
       const of = (wanted: string, deep: boolean) =>
         listeners.find((entry) => entry.folder === wanted && entry.recursive === deep)!.listener;
       let first = true;
       look = setInterval(() => {
-        if (held || !existsSync(folder)) return;
+        if (held || clock < (played.reportedFrom ?? 0) || !existsSync(folder)) return;
         const signsThere = readdirSync(folder).filter((entry) => entry.startsWith('sign-'));
         if (signsThere.length === 0) return;
         const written = Math.max(...signsThere.map((name) => statSync(join(folder, name)).size));
@@ -73,10 +79,12 @@ function system(played: {
             if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
             throw error;
           }
+        const following = first;
         first = false;
         if (played.sign === 'fails') errors.at(-1)!();
         // Like the system, it reports every sign in the folder, a neighbour's as well.
         else if (played.sign !== 'silent') for (const name of signsThere) listener('rename', name);
+        if (following) played.afterSign?.(root, of(root, true), of(folder, false));
       }, 1);
     } else {
       listeners.push({ folder, recursive, listener });
@@ -93,9 +101,22 @@ function system(played: {
       },
     } as ReturnType<WatchSystem['watch']>;
   };
-  const signLimitMs = played.sign === 'silent' ? 50 : 10_000;
   return {
-    watch: { platform: played.platform ?? 'darwin', watch, signLimitMs } satisfies WatchSystem,
+    watch: {
+      platform: played.platform ?? 'darwin',
+      watch,
+      now: () => clock,
+      pause: async (ms) => {
+        // The report of the sign gets its turn first.
+        await delay(2);
+        if (held) return;
+        clock += ms;
+        // A test of the limit goes straight to its last moments.
+        const waitsLong = played.sign === 'silent' || played.reportedFrom !== undefined;
+        if (waitsLong) clock = Math.max(clock, 9_800);
+      },
+    } satisfies WatchSystem,
+    clock: () => clock,
     inside: (name: string, event = 'rename') => listeners[0]!.listener(event, name),
     beside: (root: string, event: string, name: string | null) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener(event, name),
@@ -280,22 +301,43 @@ test('a sign that cannot be written refuses the checkout at once', async (t) => 
 });
 
 for (const what of ['inside', 'ancestor'] as const)
-  test(`a report (${what}) that arrives while the folder is compared again counts`, async (t) => {
-    let reports: NodeJS.Timeout | undefined;
-    t.after(() => clearInterval(reports));
-    let report: () => void = () => undefined;
-    const during: ReturnType<typeof system> = system({
-      beforeSign(root) {
-        report = () =>
-          what === 'inside' ? during.inside('candidate/a.txt') : during.ancestor(root);
-        reports ??= setInterval(report, 0);
-      },
+  test(`one report (${what}) that follows the sign at once counts`, async (t) => {
+    const following = system({
+      afterSign: (root, inside, ancestor) =>
+        what === 'inside'
+          ? inside('rename', 'candidate/a.txt')
+          : ancestor('rename', basename(root)),
     });
-    const checkout = await openCheckout(await smallView(), checkoutRoot(), during.watch);
-    clearInterval(reports);
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), following.watch);
     t.after(() => checkout.remove());
     assert.equal(await checkout.intact(), false);
   });
+
+test('the sign may take almost ten seconds, and not longer', async (t) => {
+  const slow = system({ reportedFrom: 9_900 });
+  const checkout = await openCheckout(await smallView(), checkoutRoot(), slow.watch);
+  t.after(() => checkout.remove());
+  assert.equal(await checkout.intact(), true);
+  assert.ok(slow.clock() >= 9_900, `opened at ${slow.clock()}`);
+
+  const late = system({ reportedFrom: 10_100 });
+  await assert.rejects(
+    openCheckout(await smallView(), checkoutRoot(), late.watch),
+    /did not report/u,
+  );
+  assert.ok(late.clock() >= 10_000 && late.clock() < 10_100, `refused at ${late.clock()}`);
+});
+
+test('a watcher that fails after the opening counts on every system', async (t) => {
+  for (const platform of ['linux', 'win32', 'darwin'] as const) {
+    const failing = system({ platform });
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
+    t.after(() => checkout.remove());
+    assert.equal(await checkout.intact(), true);
+    failing.fail();
+    assert.equal(await checkout.intact(), false, platform);
+  }
+});
 
 for (const silent of [false, true])
   test(`a checkout replaced by an equal one after the wait is noticed${silent ? ' without a report' : ''}`, async (t) => {
