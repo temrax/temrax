@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
+import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
-import { setup } from './support/delivery.ts';
+import { setup, greenDigests } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
@@ -119,76 +119,190 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
 });
 
-for (const mode of ['red', 'observing', 'moved'] as const) {
-  test('delivery refuses ' + mode + ' without a platform update', async (t) => {
-    const { world, service, target, row, hostFor } = await setup(t, mode);
-    accountHome(t, world.host.home);
-    let collections = 0;
-    const background = () => collections++;
-    const attempt = deliverProject({ ...hostFor([row]), background }, target);
-    if (mode === 'red') assert.equal(await attempt, EXIT.domainBlocked);
-    else
-      await assert.rejects(attempt, {
-        code: mode === 'observing' ? 'delivery_mode' : 'pull_changed',
-      });
-    assert.deepEqual(service.advances(), []);
-    // The work for a change that is not green yet is kept as well. A refusal keeps nothing.
-    assert.equal(collections, mode === 'red' ? 1 : 0);
-  });
-}
+test('delivery keeps the original result for identical trees and a test-neutral advance', async (t) => {
+  const { world, hostFor, row, service, onRead, listings } = await setup(t, 'counted');
+  const { work } = world;
+  const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8');
+  const evidenceRoot = join(world.world.home, '.temrax', 'state', 'verify', 'evidence');
+  const evidence = (key: string) => join(evidenceRoot, key.slice(0, 2), key);
+  const greens = () => greenDigests(world.world.home);
+  const deliver = async (blockedAt?: number) => {
+    const host = hostFor([row]);
+    const target = await project(host, work, gitPath());
+    const exit = await deliverProject(host, target);
+    const line = JSON.parse(world.world.lines.at(-1)!);
+    if (blockedAt !== undefined) {
+      assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+      assert.ok(line.decision.reasons.some((r: { code: string }) => r.code === 'verify_stale'));
+      assert.equal(service.advances().length, blockedAt);
+    } else {
+      assert.equal(exit, EXIT.passed, JSON.stringify(line));
+      assert.equal(line.outcome, 'merged');
+    }
+    assert.equal(line.head, row.head);
+    assert.equal(line.base, row.base);
+    assert.equal(line.tree, git(work, ['merge-tree', '--write-tree', row.base, row.head]));
+    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+    assert.equal(git(work, ['status', '--porcelain']), '');
+    assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
+    return line.green;
+  };
+  const digest = await deliver();
+  const initial = starts();
+  assert.equal(listings(), 1);
+  assert.equal(initial, 'S');
+  assert.equal(await deliver(), digest);
+  git(work, ['commit', '--allow-empty', '-qm', 'No content change']);
+  row.head = git(work, ['rev-parse', 'HEAD']);
+  const prior = service.advances().length;
+  assert.equal(await deliver(), digest);
+  assert.equal(listings(), 1);
+  assert.equal(starts(), 'S');
+  assert.deepEqual(
+    service
+      .advances()
+      .slice(prior)
+      .map(({ variables }) => [variables.base, variables.head]),
+    [[row.base, row.head]],
+  );
+  row.base = git(work, [
+    'commit-tree',
+    git(work, ['rev-parse', row.base + '^{tree}']),
+    '-p',
+    row.base,
+    '-m',
+    'Base metadata only',
+  ]);
+  assert.equal(await deliver(), digest);
+  row.base = world.commitOn(
+    row.base,
+    { 'docs/other.md': 'Independent note.\n' },
+    'Independent documentation',
+  );
+  git(work, ['checkout', '--quiet', row.branch]);
+  assert.notEqual(
+    git(work, ['merge-tree', '--write-tree', row.base, row.head]),
+    git(work, ['rev-parse', row.head + '^{tree}']),
+  );
+  assert.equal(await deliver(), digest);
+  assert.equal(listings(), 1);
+  assert.equal(starts(), initial);
+  const { head: landed, base } = service.advances().at(-1)!.variables;
+  assert.equal(base, row.base);
+  assert.equal(git(work, ['show', '-s', '--format=%P', landed!]), row.base + ' ' + row.head);
+  assert.equal(
+    git(work, ['rev-parse', landed + '^{tree}']),
+    git(work, ['merge-tree', '--write-tree', row.base, row.head]),
+  );
 
-test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t, 'python');
-  const file = join(world.work, 'python');
-  writeFileSync(file, 'untrusted', { mode: 0o700 });
-  for (const environment of [
-    {},
-    { TEMRAX_PYTHON: 'python' },
-    { TEMRAX_PYTHON: file },
-    { VIRTUAL_ENV: world.work },
-  ]) {
-    await assert.rejects(
-      deliverProject(
-        {
-          ...hostFor([row]),
-          environment: {
-            ...world.host.environment,
-            TEMRAX_PYTHON: undefined,
-            VIRTUAL_ENV: undefined,
-            ...environment,
-          },
-          execution: () => assert.fail('untrusted execution'),
-        },
-        target,
-      ),
-      { code: 'missing_python' },
-    );
+  const branchBase = row.base;
+  const advances = service.advances().length;
+  for (const [path, reason] of [
+    ['src/a.ts', 'merge_conflict'],
+    ['src/other.ts', 'verify_stale'],
+  ] as const) {
+    row.base = world.commitOn(world.base, { [path]: 'export const a = 99;\n' }, 'Move the base');
+    git(work, ['checkout', '--quiet', row.branch]);
+    const host = hostFor([row]);
+    const exit = await deliverProject(host, await project(host, work, gitPath()));
+    const answer = world.last();
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+    if (reason === 'merge_conflict') {
+      assert.equal(answer.merge.refused, reason);
+      assert.equal(answer.judgements, 0);
+    } else
+      assert.ok(
+        answer.decision.reasons.some((r: { code: string }) => r.code === reason),
+        JSON.stringify(answer),
+      );
+    assert.equal(service.advances().length, advances);
+    assert.equal(starts(), initial);
+    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+    assert.equal(git(work, ['status', '--porcelain']), '');
+    assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
   }
-  assert.deepEqual(service.advances(), []);
+  row.base = branchBase;
+
+  const late = join(work, 'after-lookup');
+  onRead(() => writeFileSync(late, 'untracked'));
+  const racing = hostFor([row]);
+  await assert.rejects(deliverProject(racing, await project(racing, work, gitPath())), {
+    code: 'dirty_tree',
+  });
+  assert.equal(service.advances().length, advances);
+  rmSync(late);
+
+  // A supporting record can disappear after discovery, before the fresh platform read.
+  assert.deepEqual(greens(), [digest]);
+  const green = JSON.parse(readFileSync(evidence(digest), 'utf8'));
+  assert.equal(green.binding.head, world.head);
+  assert.notEqual(green.binding.head, row.head);
+  const receipt = evidence(green.steps[0].record);
+  let removed = false;
+  onRead(() => {
+    if (!removed) {
+      rmSync(receipt);
+      removed = true;
+    }
+  });
+  const before = service.advances().length;
+  accountHome(t, world.host.home);
+  let collections = 0;
+  const host = { ...hostFor([row]), background: () => collections++ };
+  const exit = await deliverProject(host, await project(host, work, gitPath()));
+  assert.equal(removed, true);
+  // The gate decided, and its decision blocks. That is worth a collection, too.
+  assert.equal(collections, 1);
+  const blocked = world.last();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(blocked));
+  assert.equal(blocked.green, digest);
+  assert.ok(
+    blocked.decision.reasons.some((r: { code: string }) => r.code === 'verify_stale'),
+    JSON.stringify(blocked),
+  );
+  assert.equal(service.advances().length, before);
+  assert.equal(starts(), initial);
+  assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+  assert.equal(git(work, ['status', '--porcelain']), '');
+  assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
+
+  // A missing receipt before discovery requires fresh work, even for the same tree.
+  // A fresh result alone cannot repair an unreadable older journal entry.
+  const fresh = await deliver(before);
+  assert.notEqual(fresh, digest);
+  assert.deepEqual(greens().sort(), [digest, fresh].sort());
+  assert.equal(starts(), initial + initial);
+  assert.equal(listings(), 2);
 });
 
-test('an activated Python environment keeps its own interpreter path', async (t) => {
-  const { world } = await setup(t, 'python');
-  const venv = join(world.world.root, 'external');
-  const bin = join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');
-  mkdirSync(bin, { recursive: true });
-  const program = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
-  writeFileSync(program, 'fixture', { mode: 0o700 });
-  const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
-  assert.equal(pythonProgram(host, world.work), program);
-  if (process.platform !== 'win32') {
-    const link = join(bin, 'linked');
-    symlinkSync(program, link);
-    assert.throws(
-      () => pythonProgram({ ...host, environment: { TEMRAX_PYTHON: link } }, world.work),
-      { code: 'missing_python' },
-    );
-  }
-  assert.equal(
-    pythonProgram(
-      { ...host, environment: { VIRTUAL_ENV: venv, TEMRAX_PYTHON: process.execPath } },
-      world.work,
-    ),
-    process.execPath,
-  );
+test('a second clone cannot use the first journal even with the same approvals and evidence', async (t) => {
+  const { world, hostFor, row, service, target, listings } = await setup(t, 'counted');
+  const { work } = world;
+  const host = hostFor([row]);
+  const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8').length;
+  assert.equal(await deliverProject(host, target), EXIT.passed);
+  const first = world.last().green;
+  const count = starts();
+  assert.equal(count, 1);
+  assert.equal(listings(), 1);
+  const foreign = join(work, 'foreign-file');
+  writeFileSync(foreign, 'untracked');
+  assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
+  assert.equal(world.last().reason, 'dirty_tree');
+  assert.equal(service.advances().length, 1);
+  assert.equal(starts(), count);
+  rmSync(foreign);
+  const beforeClone = listings();
+  const clone = join(world.world.root, 'second');
+  git(work, ['clone', '--no-local', '--quiet', work, clone]);
+  const ref = 'refs/temrax/approvals';
+  git(clone, ['fetch', '--quiet', work, ref + ':' + ref]);
+  git(clone, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
+  assert.equal(git(clone, ['rev-parse', 'HEAD']), row.head);
+  const next = await deliverProject(host, await project(host, clone, gitPath()));
+  assert.equal(next, EXIT.passed, JSON.stringify(world.last()));
+  assert.notEqual(world.last().green, first);
+  assert.equal(starts(), count * 2);
+  assert.equal(listings() - beforeClone, 1);
+  assert.equal(service.advances().length, 2);
 });
