@@ -107,9 +107,12 @@ export async function nameSession(argv: readonly string[], host: Host): Promise<
     role,
     pullRequest,
   });
-  host.write(
-    JSON.stringify({ command: 'observe', operation: 'session', exit: EXIT.passed, role, session }),
-  );
+  // A client that runs commands in a sandbox often lets them write to the project only.
+  const named = pullRequest === null ? '' : ` --pull-request ${pullRequest}`;
+  const again = `temrax observe session --role ${role}${named}`;
+  const hint = `Nothing was noted. In the checkout of the project, run this one command outside the sandbox: ${again}`;
+  const answer = { command: 'observe', operation: 'session', exit: EXIT.passed, role, session };
+  host.write(JSON.stringify(session === 'not_marked' ? { ...answer, hint } : answer));
   return EXIT.passed;
 }
 
