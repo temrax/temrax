@@ -381,7 +381,7 @@ test('default members that hold most tests leave the others out by name, a small
 
 const waits = (features: string, options = features.replaceAll(' ', '')) =>
   `has tests that wait for features which are off by default: ${features} (--features ${options} turns them on)`;
-const onlyIgnored = 'has no other tests than those marked #[ignore] (--run-ignored all runs them)';
+const onlyIgnored = 'has only tests marked #[ignore] (--run-ignored all runs them)';
 
 test('tests that wait for a feature are named and get no command of their own', () => {
   const manifest =
@@ -515,7 +515,7 @@ test('a package whose tests are all ignored gets no command that finds nothing',
     commands: [],
     environment: [],
     withoutTests: [],
-    notRun: [{ folder: '.', file: 'Cargo.toml', reason: onlyIgnored }],
+    notRun: [{ folder: '.', file: 'src/lib.rs', reason: onlyIgnored }],
   });
   const beside = setup({ ...workspace, 'orders/src/lib.rs': ignored });
   if (typeof beside === 'string') assert.fail(beside);
@@ -530,7 +530,20 @@ test('a package whose tests are all ignored gets no command that finds nothing',
     read: (name) => (unread as Files)[name] ?? null,
   });
   assert.ok(typeof unsure !== 'string' && unsure.commands.length === 1);
-  // The project says itself what it ignores, so a package with other tests needs no word.
+  // Beside files with other tests the file is named, and the command stays.
+  const server = { ...files, 'src/server.rs': ignored };
+  const more =
+    'has only tests marked #[ignore], as in 1 more of its files (--run-ignored all runs them)';
+  for (const [sources, reason] of [
+    [server, onlyIgnored],
+    [{ ...server, 'tests/server.rs': ignored }, more],
+  ] as const) {
+    const answer = setup(sources);
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.equal(answer.commands.length, 1);
+    assert.deepEqual(answer.notRun, [{ folder: '.', file: 'src/server.rs', reason }]);
+  }
+  // One ignored test beside others in its file is the decision of the project.
   for (const other of [
     '#[test] fn a() {}',
     '#[test]\n#[cfg_attr(miri, ignore)]\nfn a() {}',

@@ -62,8 +62,9 @@ under `notRun`. A smaller set only says what `cargo run` starts, so all members 
 
 The commands use default features. Setup names under `notRun` the features that tests
 wait for. To run these tests, add `"--features", "<names>"` to the `args` of the command
-in `temrax.config.json`. Ignored tests stay ignored. A package that has no other tests
-gets no command, and setup names it under `notRun`.
+in `temrax.config.json`. Ignored tests stay ignored. Setup names a file under `notRun`
+when all its tests are ignored. A package without any other test gets no command.
+`"--run-ignored", "all"` in the `args` runs them.
 See the [nextest test selection options](https://nexte.st/docs/running/).
 
 ## Setup limits

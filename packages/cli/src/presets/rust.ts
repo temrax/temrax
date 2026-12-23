@@ -403,18 +403,33 @@ function requiredFeatures(
   return targets;
 }
 
-/** What an ordinary run of the package leaves out, each as the rest of a sentence about its manifest. */
-function leftOutReasons({ runs, ignored, features }: PackageTests, prefix: string) {
+/** What an ordinary run of the package leaves out. `prefix` stands before a feature in a workspace. */
+function leftOutOf(
+  { ignoredFiles, features }: PackageTests,
+  { folder, manifest, prefix }: Readonly<Record<'folder' | 'manifest' | 'prefix', string>>,
+): readonly NotRun[] {
   const options = features.map((feature) => prefix + feature).join(',');
+  const [first, ...others] = ignoredFiles;
+  const more = others.length === 0 ? '' : `, as in ${others.length} more of its files`;
   return [
     ...(features.length === 0
       ? []
       : [
-          `has tests that wait for features which are off by default: ${features.join(', ')} (--features ${options} turns them on)`,
+          {
+            folder,
+            file: manifest,
+            reason: `has tests that wait for features which are off by default: ${features.join(', ')} (--features ${options} turns them on)`,
+          },
         ]),
-    ...(ignored && !runs
-      ? ['has no other tests than those marked #[ignore] (--run-ignored all runs them)']
-      : []),
+    ...(first === undefined
+      ? []
+      : [
+          {
+            folder,
+            file: first,
+            reason: `has only tests marked #[ignore]${more} (--run-ignored all runs them)`,
+          },
+        ]),
   ];
 }
 
@@ -545,8 +560,8 @@ export function commands(project: PresetProject): PresetAnswer {
     const texts = new Map(sources.get(folder)!.map((path) => [path, project.read(path)]));
     const on = featuresOn(lines, asked.get(name) ?? []);
     const tests = packageTests(texts, (it) => on.has(it), requiredFeatures(lines, folder));
-    const reasons = leftOutReasons(tests, workspace === null ? '' : `${name}/`);
-    notRun.push(...reasons.map((reason) => ({ folder, file, reason })));
+    const prefix = workspace === null ? '' : `${name}/`;
+    notRun.push(...leftOutOf(tests, { folder, manifest: file, prefix }));
     if (tests.runs) selected.set(folder, name);
     else excludedNames.push(name);
   }

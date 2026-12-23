@@ -6,8 +6,8 @@ import { posix } from 'node:path';
 export interface PackageTests {
   /** Whether some test runs without a further option. */
   readonly runs: boolean;
-  /** Whether tests wait only for an option because they are marked `#[ignore]`. */
-  readonly ignored: boolean;
+  /** The files in which each test that waits for no feature is marked `#[ignore]`. */
+  readonly ignoredFiles: readonly string[];
   /** The features that are off and that tests wait for, sorted. */
   readonly features: readonly string[];
 }
@@ -151,12 +151,13 @@ export function packageTests(
   });
   const features = new Set<string>();
   let runs = false;
-  let ignored = false;
+  const ignoredFiles: string[] = [];
   for (const { path, items, waiting, isRead } of files) {
     const ofModule = [...modules].flatMap(([module, needed]) =>
       path === `${module}.rs` || path.startsWith(`${module}/`) ? needed : [],
     );
-    if (!isRead && ofModule.length === 0) runs = true;
+    let ignored = 0;
+    let started = !isRead && ofModule.length === 0 ? 1 : 0;
     for (const { at, attributes } of items) {
       const needed = [
         ...ofModule,
@@ -165,11 +166,13 @@ export function packageTests(
       ];
       for (const feature of needed) features.add(feature);
       if (needed.length > 0) continue;
-      if (/#\s*\[\s*ignore\b/u.test(attributes)) ignored = true;
-      else runs = true;
+      if (/#\s*\[\s*ignore\b/u.test(attributes)) ignored += 1;
+      else started += 1;
     }
+    if (started > 0) runs = true;
+    else if (ignored > 0) ignoredFiles.push(path);
   }
-  return { runs, ignored, features: [...features].sort() };
+  return { runs, ignoredFiles, features: [...features].sort() };
 }
 
 const countTests = (items: readonly Item[]) =>
