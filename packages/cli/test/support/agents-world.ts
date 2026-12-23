@@ -31,8 +31,8 @@ export function chosenBy(
   role: string,
   { family, model }: Pairing['author'],
 ) {
-  const known = config.models.find((profile) => profile.family === family)?.model;
-  const author = { kind: 'author', family, model: model ?? known ?? 'example-model' } as const;
+  // Without a name it is any other model of the family.
+  const author = { kind: 'author', family, model: model ?? 'example-model' } as const;
   const answer = assignReview(inputOf({ role, authors: { candidate, entries: [author] } }), config);
   const chosen = answer.status === 'assigned' ? jobProfiles(answer.eligible, null) : [];
   return [chosen[0]?.id, chosen[1]?.id, answer.status === 'blocked' ? answer.reason.code : null];

@@ -210,9 +210,12 @@ function profileFor(
   const writing = new Set(
     writingIn(file).flatMap(({ id, family }) => (writers.includes(family) ? [id] : [])),
   );
-  const known = models.find(
+  const same = models.filter(
     ({ id, ...profile }) => !AUTHOR_IDS.has(id) && !writing.has(id) && sameUnit(unit, profile),
   );
+  // The one that a list has already, so that a second call finds what the first one wrote.
+  const used = usedProfiles(file);
+  const known = same.find(({ id }) => used.has(id)) ?? same[0];
   if (known) return known.id;
   const { provider, family, model, effort } = unit;
   // Another effort of a model keeps the way in which the project reaches it.

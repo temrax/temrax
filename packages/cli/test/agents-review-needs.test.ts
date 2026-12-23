@@ -220,7 +220,7 @@ test('a project that reviews within one family takes a list of another family an
   assert.equal(refusal, 'no_eligible_profile');
   assert.match(message, /^No reviewer of another family for work written by Anthropic\./u);
   const text = await written(project, 'review', ...ANTHROPIC, '--by', 'google');
-  assert.match(text, /\n {2}Work of claude-opus-5-5 is reviewed by gemini-4-neon:high\.\n/u);
+  assert.match(text, /\n {2}Work of Anthropic is reviewed by gemini-4-neon:high\.\n/u);
   assert.equal(fileOf(project).review.familyMode, 'single-family');
 });
 

@@ -42,7 +42,7 @@ const fable = {
   effort: 'high',
 };
 
-/** The manual's file with more reviewers, tried in this order, and a release for each provider. */
+/** The manual's file with more reviewers in this order, and a release for each provider. */
 function reviewedBy(profiles: readonly string[], familyMode = 'cross-family') {
   const file = example();
   file.models.push(gemini, fable);
@@ -130,7 +130,7 @@ test('a reviewer that the router never starts is shown as nobody, with what is w
     const own = describe(file).pairings.find(({ author }) => author.family === 'claude')!;
     assert.deepEqual([own.reviewer?.id, own.code], ['openai-review', code]);
     assert.deepEqual(blocking(file), [['blocking', code]]);
-    // Beside a reviewer that starts it is a warning, also where it is only the fallback.
+    // Beside a reviewer that starts it is a warning.
     file.models.push(gemini);
     file.router.assignments[0].profiles = ['google-review', 'openai-review'];
     file.router.route = 'subscription-only';
@@ -247,7 +247,7 @@ test('an agent shows the model tried first and names the others, or each with --
   const { text } = await project.show();
   assert.match(
     text,
-    /\n {2}review {2}gpt-6\.1-sol:xhigh .*\n {4}2 more, tried in this order: gemini-4-neon:high, claude-fable-5-2:high\n/u,
+    /\n {2}review {2}gpt-6\.1-sol:xhigh .*\n {4}2 more in this order: gemini-4-neon:high, claude-fable-5-2:high\n/u,
   );
   const all = (await project.show({}, '--all')).text;
   assert.match(
@@ -389,6 +389,7 @@ test('a model without a price, a wrong effort, a short limit and a gap in the pa
   // Over a key the router needs a price, also where the budget only warns.
   file.schemaVersion = 9;
   Object.assign(file.router, { route: 'api-first', maxBudgetUsd: 5, budgetPolicy: 'warn' });
+  file.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }] };
   assert.deepEqual(blocking(file), [['blocking', 'budget_exceeded']]);
 });
 

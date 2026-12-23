@@ -26,7 +26,7 @@ import type { ModelProfile } from '@temrax/router';
 import { jobProfiles } from '../review.ts';
 import { providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
-import { hintsOf } from './hints.ts';
+import { hintsOf, MODEL_FORM } from './hints.ts';
 
 /** What an agent works with. Model and effort are one choice and are shown together. */
 export interface Setup {
@@ -72,6 +72,8 @@ export interface AgentEntry extends Profile {
   readonly priced: boolean;
   /** Whether the client accepts the effort; `null` when Temrax cannot tell. */
   readonly effortAccepted: boolean | null;
+  /** The risks for which the file asks for this agent as the second review. */
+  readonly risks: readonly string[];
   /** Why no job starts with this profile on any computer, or `null` when the file allows it. */
   readonly refusal: FileRefusal | null;
 }
@@ -81,6 +83,7 @@ export type FileRefusal =
   | 'provider_mismatch'
   | 'route_unsupported'
   | 'endpoint_mismatch'
+  | 'key_missing'
   | 'unsupported_profile'
   | 'budget_exceeded';
 
@@ -88,7 +91,7 @@ export interface Author {
   readonly family: string;
   /** The vendor whose models have this family. */
   readonly provider: string | null;
-  /** Named only where the reviewer depends on it: with a list of its own or in the single-family mode. */
+  /** Named only where the reviewer depends on it. `null` stands for every other model of the family. */
   readonly model: string | null;
   /** Whether the file says that this family writes: with a profile that no agent of Temrax reads. */
   readonly named: boolean;
@@ -212,6 +215,8 @@ function refusalOf(config: EffectiveConfig, profile: ModelProfile, duty: Duty): 
   if (providerOf(provider) === null) return 'route_unsupported';
   const byKey = duty !== 'work' && config.router.route === 'api-first';
   if (byKey && hasOtherAddress(profile)) return 'endpoint_mismatch';
+  if (byKey && credentialName(config, profile) === null) return 'key_missing';
+  if (!MODEL_FORM.test(model)) return 'unsupported_profile';
   if (!effortsOf(provider, model, byKey ? 'api' : 'subscription')?.includes(effort))
     return 'unsupported_profile';
   // Without a price the router cannot bound the cost, whatever the budget is.
@@ -225,6 +230,7 @@ const CHECKED_AHEAD: ReadonlySet<string | null> = new Set([
   'provider_mismatch',
   'route_unsupported',
   'endpoint_mismatch',
+  'key_missing',
 ]);
 
 // In the order the router checks: the subscription, the client, the key.
@@ -258,7 +264,7 @@ function accessOf(
 function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[] {
   const workers = new Set(workSettings(config).roles);
   const plans = qaRequired(config);
-  const reviews = reviewSettings(config).required;
+  const { required: reviews, second } = reviewSettings(config);
   const lists = [
     ...config.router.assignments.map((assignment) => ({ ...assignment, writtenBy: null })),
     ...writtenByEntries(config).map(({ role, family, model = null, profiles }) => {
@@ -283,6 +289,7 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         writtenBy,
         place: index + 1,
         required: required?.paths ?? null,
+        risks: role === second.role ? second.tags : [],
         access,
         priced: priceEntry(bundledCatalog, profile.model) !== null,
         effortAccepted: efforts === null ? null : efforts.includes(profile.effort),
@@ -363,8 +370,8 @@ function authorsOf(config: EffectiveConfig): Author[] {
       ...author,
       model,
     }));
-    if (reviewSettings(config).familyMode === 'single-family' && models.length > 0) return models;
-    return [author, ...models.filter(({ model }) => singled.has(model))];
+    const isWithin = reviewSettings(config).familyMode === 'single-family';
+    return [author, ...models.filter(({ model }) => isWithin || singled.has(model))];
   });
   return [...authors.filter(({ named }) => named), ...authors.filter(({ named }) => !named)];
 }
@@ -397,6 +404,11 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
   const [reviewer, fallback] = jobProfiles(eligible, null);
   if (!reviewer) return { ...refused('no_eligible_profile'), chosenBy };
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
+  const withheld = !release.released
+    ? release.refusal
+    : release.release.sides.includes('candidate')
+      ? null
+      : 'view_incomplete';
   const ahead = fallback ? refusalOf(config, fallback, 'review') : null;
   const refusal =
     refusalOf(config, reviewer, 'review') ?? (CHECKED_AHEAD.has(ahead) ? ahead : null);
@@ -406,21 +418,22 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
     reviewer: profileOf(reviewer),
     fallback: fallback ? profileOf(fallback) : null,
     chosenBy,
-    code: release.released ? refusal : release.refusal,
+    code: withheld ?? refusal,
   };
 }
 
-/** The first review a second one must differ from, when the file leaves no choice. */
+/** The first review a second one must differ from, when the file leaves no choice and it can run. */
 function firstReviewer(config: EffectiveConfig, author: Author): Profile | null {
   const { familyPolicy, required } = reviewSettings(config);
   const roles = required.filter(({ role }) =>
     familyPolicy.some((entry) => entry.role === role && entry.policy === 'other-family'),
   );
-  return roles.length === 1 ? pairingOf(config, roles[0]!.role, author).reviewer : null;
+  const first = roles.length === 1 ? pairingOf(config, roles[0]!.role, author) : null;
+  return first?.code === null ? first.reviewer : null;
 }
 
 function pairingsOf(config: EffectiveConfig): Pairing[] {
-  const { required, second, familyPolicy, familyMode } = reviewSettings(config);
+  const { required, second, familyPolicy } = reviewSettings(config);
   const plans = new Set(qaRequired(config).map(({ role }) => role));
   const needed = [
     ...required.map(({ role }) => role),
@@ -437,9 +450,8 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
   const pairings = [...roles].flatMap((role) =>
     authors.map((author) => pairingOf(config, role, author)),
   );
-  if (familyMode === 'single-family') return pairings;
-  // A model stands beside its family where it has a list, or where its other first review leads to
-  // another second one.
+  // A model stands beside its family where it has a list, or where the answer for it is another one:
+  // by its other first review, or because a project reviews within one family.
   const answerOf = ({ reviewer, fallback, code }: Pairing) =>
     JSON.stringify([reviewer?.id, fallback?.id, code]);
   return pairings.filter((pairing) => {
@@ -491,5 +503,11 @@ export function describeAgents(config: EffectiveConfig, computer: Computer): Age
     })),
     limits: { maxBudgetUsd, budgetPolicy, timeoutMs },
   } as const;
-  return { ...described, hints: hintsOf(described, plans, computer) };
+  const { required, second, familyMode } = reviewSettings(config);
+  const hasSetup =
+    required.length <= 1 &&
+    plans.length <= 1 &&
+    second.tags.length === 0 &&
+    familyMode !== 'single-family';
+  return { ...described, hints: hintsOf(described, plans, computer, hasSetup) };
 }

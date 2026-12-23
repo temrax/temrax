@@ -11,10 +11,14 @@ export const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra
 // What the default of `router.timeoutMs` allows. Reviews at these efforts often need most of it.
 export const LONG_REVIEW_MS = 1_800_000;
 
+/** The names of models that every adapter of the router takes. */
+export const MODEL_FORM = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
+
 const unitOf = ({ model, effort }: { readonly model: string; readonly effort: string }) =>
   `${model}:${effort}`;
 const listOf = (items: readonly string[]) => [...new Set(items)].join(', ');
-const minutesOf = (milliseconds: number) => `${Math.round(milliseconds / 6000) / 10} minutes`;
+export const minutesOf = (milliseconds: number) =>
+  `${Math.round(milliseconds / 6000) / 10} minutes`;
 const writerOf = ({ author }: Pairing) =>
   [authorLabel(author), ...(author.model === null ? [] : [author.model])].join(' ');
 
@@ -28,6 +32,11 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
 /** `command` makes the author of this pairing known and finds a reviewer. */
 function refusalOf(pairing: Pairing, command: string | null): Pick<Hint, 'cause' | 'next'> {
   const { agent, author, code, reviewer } = pairing;
+  if (reviewer && code === 'view_incomplete')
+    return {
+      cause: `${labelOf(reviewer.provider)} may receive the base alone, so a review sees no change and is refused.`,
+      next: `Add "candidate" to the sides of ${reviewer.provider} in security.providerData in ${FILE}.`,
+    };
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
     case 'role_without_policy':
@@ -39,6 +48,11 @@ function refusalOf(pairing: Pairing, command: string | null): Pick<Hint, 'cause'
       return {
         cause: `No model is assigned to the agent ${agent}.`,
         next: `Add ${agent} with a profile to router.assignments.`,
+      };
+    case 'first_review_missing':
+      return {
+        cause: `The agent ${agent} reviews only after a first review, and none can run.`,
+        next: `Let another agent of review.required with the policy "other-family" review first, or give ${agent} that policy.`,
       };
     case 'author_unknown':
       return {
@@ -59,6 +73,8 @@ const LEADING = [
   'role_unassigned',
   'provider_data_missing',
   'provider_data_unreleased',
+  'view_incomplete',
+  'first_review_missing',
 ];
 
 // The model itself cannot start. `modelHints` and `budgetHints` say why.
@@ -66,25 +82,29 @@ const OF_THE_MODEL: ReadonlySet<string | null> = new Set([
   'provider_mismatch',
   'route_unsupported',
   'endpoint_mismatch',
+  'key_missing',
   'unsupported_profile',
   'budget_exceeded',
 ]);
 
-/** Reviews that wait for nothing. A second review waits for the first one, whose file is not at fault. */
-const judgedOf = ({ pairings }: Pick<AgentMatrix, 'pairings'>) =>
-  pairings.filter(({ code }) => code !== 'first_review_missing');
-const noReviewRuns = (matrix: Pick<AgentMatrix, 'pairings'>) =>
+const isRequired = ({ agents }: Pick<AgentMatrix, 'agents'>, agent: string) =>
+  agents.some((entry) => entry.agent === agent && entry.required !== null);
+/** Without a second review that waits for the first one: what is wrong stands there. */
+const judgedOf = (matrix: Pick<AgentMatrix, 'agents' | 'pairings'>) =>
+  matrix.pairings.filter(
+    ({ agent, code }) => code !== 'first_review_missing' || isRequired(matrix, agent),
+  );
+const noReviewRuns = (matrix: Pick<AgentMatrix, 'agents' | 'pairings'>) =>
   judgedOf(matrix).length > 0 && judgedOf(matrix).every(({ code }) => code !== null);
 
 const writerNameOf = ({ author }: Pairing) =>
   author.provider === null ? undefined : providerOf(author.provider)?.writer;
 
-function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
+/** `hasSetup`: whether `temrax agents apply` takes this file. */
+function reviewHints(matrix: Omit<AgentMatrix, 'hints'>, hasSetup: boolean): Hint[] {
   // While one agent still reviews, another one that cannot is no reason to stop.
   const level = noReviewRuns(matrix) ? 'blocking' : 'warning';
   const setup = matrix.setup.includes('qa') ? 'review-and-qa' : 'review';
-  const isRequired = (agent: string) =>
-    matrix.agents.some((entry) => entry.agent === agent && entry.required !== null);
   return [...Map.groupBy(judgedOf(matrix), ({ agent }) => agent)].flatMap(
     ([agent, rows]): Hint[] => {
       const stopped = rows.filter(({ code }) => code !== null);
@@ -94,10 +114,11 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
         // The list of an author wins over what a setup writes.
         if (row.chosenBy !== null) {
           const author = `temrax agents review --written-by ${row.author.model ?? row.author.provider}`;
-          return isRequired(agent)
+          return isRequired(matrix, agent)
             ? `${author} --by <another vendor>`
             : `${author} --by <vendor> --second <another vendor>`;
         }
+        if (!hasSetup) return null;
         const known = rows
           .filter(({ author }) => author.named)
           .flatMap((r) => writerNameOf(r) ?? []);
@@ -106,7 +127,7 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
       };
       if (stopped.length < rows.length)
         return stopped
-          .filter(({ code }) => !OF_THE_MODEL.has(code))
+          .filter(({ code }) => !OF_THE_MODEL.has(code) && code !== 'first_review_missing')
           .map((row) => ({
             level: row.author.named || row.reviewer ? 'warning' : 'info',
             code: row.code,
@@ -124,31 +145,44 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
           level,
           code: 'author_unknown',
           cause: `Only the reviewers of the agent ${agent} have a profile, so every author is unknown or of their family.`,
-          next: `Name who writes here, for example with temrax agents apply --setup ${setup} --writers claude.`,
+          next: hasSetup
+            ? `Name who writes here, for example with temrax agents apply --setup ${setup} --writers claude.`
+            : 'Add a profile of the family that writes here to models.',
         },
       ];
     },
   );
 }
 
+const plannerOf = (matrix: Omit<AgentMatrix, 'hints'>, agent: string) =>
+  matrix.agents.find((entry) => entry.agent === agent);
+
+/** Why an agent writes no QA plan, or `null`. `modelHints` says what is wrong with its model. */
+function planFault(matrix: Omit<AgentMatrix, 'hints'>, agent: string): Omit<Hint, 'level'> | null {
+  const planner = plannerOf(matrix, agent);
+  if (planner?.provider !== 'anthropic')
+    return {
+      code: 'role_unassigned',
+      cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
+      next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
+    };
+  const share = matrix.shares.find(({ provider }) => provider === planner.provider);
+  if (share?.operations.includes('qa')) return null;
+  const code = matrix.shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing';
+  return { code, ...releaseHint(planner.provider, 'qa') };
+}
+/** While one agent still plans, another one that cannot is no reason to stop. */
+const noPlanRuns = (matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]) =>
+  required.every(
+    (agent) => planFault(matrix, agent) !== null || plannerOf(matrix, agent)?.refusal !== null,
+  );
+
 function qaHints(matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]): Hint[] {
-  const stopped = required.flatMap((agent): Omit<Hint, 'level'>[] => {
-    const planner = matrix.agents.find((entry) => entry.agent === agent);
-    if (planner?.provider !== 'anthropic')
-      return [
-        {
-          code: 'role_unassigned',
-          cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
-          next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
-        },
-      ];
-    const share = matrix.shares.find(({ provider }) => provider === planner.provider);
-    if (share?.operations.includes('qa')) return [];
-    const code = matrix.shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing';
-    return [{ code, ...releaseHint(planner.provider, 'qa') }];
+  const level = noPlanRuns(matrix, required) ? 'blocking' : 'warning';
+  return required.flatMap((agent) => {
+    const fault = planFault(matrix, agent);
+    return fault === null ? [] : [{ level, ...fault }];
   });
-  const level = stopped.length === required.length ? 'blocking' : 'warning';
-  return stopped.map((hint) => ({ level, ...hint }));
 }
 
 function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly string[]) {
@@ -157,10 +191,8 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
   switch (entry.access.code) {
     case 'key_missing':
       return {
-        cause: `The key ${entry.access.keyName ?? `of ${label}`} is not set on this computer.`,
-        next: entry.access.keyName
-          ? `Set ${entry.access.keyName} in your shell or in ~/.temrax/keys.env.`
-          : `Name the key of ${entry.provider} in credentials.names.`,
+        cause: `The key ${entry.access.keyName} is not set on this computer.`,
+        next: `Set ${entry.access.keyName} in your shell or in ~/.temrax/keys.env.`,
       };
     case 'subscription_not_personal':
       return {
@@ -181,7 +213,9 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
 
 function accessHints(agents: readonly AgentEntry[], computer: Computer): Hint[] {
   const refused = agents.filter(
-    ({ access, refusal }) => access.code !== null && refusal !== 'route_unsupported',
+    // For these `modelHints` names what is wrong in the file.
+    ({ access, refusal }) =>
+      access.code !== null && refusal !== 'route_unsupported' && refusal !== 'key_missing',
   );
   // The mark names every provider at once; a second call replaces the first.
   const wanted = new Set([
@@ -237,7 +271,17 @@ function modelFault(entry: AgentEntry): Pick<Hint, 'cause' | 'next'> | null {
         cause: `The profile ${id} names another address than the one Temrax sends to. Over an API key nothing starts with it.`,
         next: `Take the endpoint out of the profile ${id}, or set router.route to subscription-only.`,
       };
+    case 'key_missing':
+      return {
+        cause: `The file names no key of ${labelOf(provider)}. Over an API key nothing starts with ${model}.`,
+        next: `Name the key of ${provider} in credentials.names, or set router.route to subscription-only.`,
+      };
     case 'unsupported_profile':
+      if (!MODEL_FORM.test(model))
+        return {
+          cause: `Temrax starts no model with the name ${JSON.stringify(model)}: it takes small letters, digits, dots and dashes.`,
+          next: `Correct the model of the profile ${id}.`,
+        };
       return entry.effortAccepted === null
         ? {
             cause: `Temrax does not know the model ${model}, and refuses an unknown one of Google.`,
@@ -264,12 +308,12 @@ function modelFault(entry: AgentEntry): Pick<Hint, 'cause' | 'next'> | null {
   }
 }
 
-function modelHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
+function modelHints(matrix: Omit<AgentMatrix, 'hints'>, plans: readonly string[]): Hint[] {
   const waiting = noReviewRuns(matrix) ? judgedOf(matrix) : [];
   // A model stops the work when no plan or no review can start because of it.
   const stops = ({ id, duty, required }: AgentEntry) =>
     duty === 'qa'
-      ? required !== null
+      ? required !== null && noPlanRuns(matrix, plans)
       : duty === 'review' &&
         waiting.some(({ reviewer, fallback }) => reviewer?.id === id || fallback?.id === id);
   const groups = Map.groupBy(matrix.agents, ({ id, refusal }) => `${id} ${refusal}`);
@@ -335,14 +379,15 @@ export function hintsOf(
   matrix: Omit<AgentMatrix, 'hints'>,
   plans: readonly string[],
   computer: Computer,
+  hasSetup: boolean,
 ): Hint[] {
   const hints = [
     ...gateHints(matrix),
-    ...reviewHints(matrix),
+    ...reviewHints(matrix, hasSetup),
     ...qaHints(matrix, plans),
     ...accessHints(matrix.agents, computer),
     ...budgetHints(matrix),
-    ...modelHints(matrix),
+    ...modelHints(matrix, plans),
     ...limitHints(matrix),
     ...scopeHints(matrix.agents),
   ];

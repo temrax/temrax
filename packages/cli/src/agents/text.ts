@@ -3,6 +3,7 @@
 import type { ExitCode } from '../outcome.ts';
 import { authorLabel, labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
+import { minutesOf } from './hints.ts';
 import type {
   Access,
   Choice,
@@ -38,6 +39,15 @@ export interface AgentsReport {
   };
   readonly computer: Computer;
 }
+
+/**
+ * The same with every control character in a name replaced. The file of a foreign branch could draw
+ * lines of its own with them.
+ */
+const plain = <T>(value: T): T =>
+  JSON.parse(JSON.stringify(value), (_, item: unknown) =>
+    typeof item === 'string' ? item.replace(/\p{Cc}/gu, '?') : item,
+  ) as T;
 
 const unitOf = ({ model, effort }: Setup) => `${model}:${effort}`;
 
@@ -105,8 +115,9 @@ const SETUPS = {
   'review-and-qa': 'Review before merge, and a QA plan before work starts.',
 } as const;
 
-const scopeOf = ({ required, duty }: AgentEntry) => {
+const scopeOf = ({ required, risks, duty }: AgentEntry) => {
   if (duty === 'work') return ', when you start it';
+  if (required === null && risks.length > 0) return ` changes tagged ${risks.join(', ')}`;
   if (required === null) return ', not required';
   if (required === 'repository') return ' every change';
   return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
@@ -147,10 +158,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
       const others = all ? [] : (later.get(listName(shown[index]!)) ?? []);
       return others.length === 0
         ? [line]
-        : [
-            line,
-            `    ${others.length} more, tried in this order: ${others.map(unitOf).join(', ')}`,
-          ];
+        : [line, `    ${others.length} more in this order: ${others.map(unitOf).join(', ')}`];
     }),
     ...(agents.some(({ access }) => access.payments.length > 1)
       ? [
@@ -207,7 +215,7 @@ function limitsLine({ limits, agents }: AgentMatrix): string {
   const budget = agents.some(({ access }) => access.payments[0] === 'api')
     ? `, and over an API key ${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`
     : '';
-  return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes${budget}.`;
+  return `  Each job: at most ${minutesOf(timeoutMs)}${budget}.`;
 }
 
 function matrixLines(matrix: AgentMatrix, all = false): string[] {
@@ -305,7 +313,8 @@ function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Appli
 
 const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
 
-export function appliedText(applied: Applied): string {
+export function appliedText(raw: Applied): string {
+  const applied = plain(raw);
   const { changes, notices, matrix, fingerprint } = applied;
   if (changes.length === 0)
     return [
@@ -330,10 +339,8 @@ export function appliedText(applied: Applied): string {
   ].join('\n');
 }
 
-export function agentsText(
-  { inEffect, workingFolder, computer }: AgentsReport,
-  all: boolean,
-): string {
+export function agentsText(report: AgentsReport, all: boolean): string {
+  const { inEffect, workingFolder, computer } = plain(report);
   const { branch, commit } = inEffect;
   const place =
     branch === null
