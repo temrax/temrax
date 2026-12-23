@@ -858,13 +858,18 @@ test('a helper whose process creation is refused is named by its class; nothing 
     failure: { cause: { code: string; call: string } };
   }[];
   assert.doesNotMatch(result.operatorSteps.join(' '), /write access by other accounts/u);
-  assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
-  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'verify');
+  // On macOS the refused call is a check of the system, before a version is chosen.
+  const [call, code] =
+    process.platform === 'darwin'
+      ? ['provision', null]
+      : [process.platform === 'win32' ? 'birth' : 'verify', 'UNKNOWN'];
+  assert.equal(disposable?.failure.cause.code, code);
+  assert.equal(disposable?.failure.cause.call, call);
   // The launcher's job was proven never started: its class, not an unconfirmed end, and the
   // disposable folder goes.
   const launcher = find(result, 'native.launcher');
   assert.equal(launcher?.reason, 'helper_start_failed');
-  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, 'UNKNOWN');
+  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, code);
   assert.deepEqual(result.supportMatrix.launchers, []);
   assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
   assert.deepEqual(
