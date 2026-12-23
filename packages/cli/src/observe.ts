@@ -1214,15 +1214,18 @@ function readJobRecords(
       }
       if (place.delivery !== null) {
         context = { delivery: place.delivery };
+        // Only a review of the landed head has a verdict here. An earlier round or a blocked review
+        // has its time by the binding of its result, as it has its cost. `null`: verdicts disagree.
         const witness = reviews.get(job.result);
         const result = place.review;
-        if (result && witness && witness.delivery === place.delivery) {
+        if (result && witness !== null && (!witness || witness.delivery === place.delivery)) {
           const input = { ...telemetry, delivery: place.delivery };
           if (
             result.job !== job.job ||
-            witness.job !== job.job ||
-            witness.base !== result.base ||
-            witness.head !== result.head ||
+            (witness &&
+              (witness.job !== job.job ||
+                witness.base !== result.base ||
+                witness.head !== result.head)) ||
             (timing && result.attempts !== job.attempts?.length)
           )
             collected.lines.push(timingGap(input, 'review-timing', job.result, 'invalid_record'));

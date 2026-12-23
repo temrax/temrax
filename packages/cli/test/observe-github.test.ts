@@ -670,3 +670,47 @@ test('a session is no architect of an open pull request once its marks name anot
   assert.deepEqual([marked, unattributed], [0, open! + 2]);
   assert.deepEqual(await costs(), [0, unattributed, 0]);
 });
+
+test('a review without a verdict on the landed head keeps its time, a contradicted one has none', async (t) => {
+  const { world, root, store, merged, answers, vcs, observe } = project(t);
+  const base = vcs.data.repository.pullRequest.mergeCommit.parents.nodes[0]!.oid;
+  answers.timeline.data.repository.pullRequest.headRefOid = merged;
+  vcs.data.repository.pullRequest.headRefOid = merged;
+  answers.ci.workflow_runs[0].head_sha = merged;
+  const folder = join(world.root, 'rounds');
+  const source = [...options, '--record-repository', repository, '--router-results', folder];
+  const [first, second] = rounds(folder, base, merged, false);
+  const journal = join(store, '.temrax', 'observation', 'operational', 'journal');
+  // The end of the work and the result of every timed review, read without the observer.
+  const timed = () =>
+    world
+      .listing(journal)
+      .flatMap((name) => readFileSync(join(journal, name), 'utf8').split('\n').filter(Boolean))
+      .map((line) => JSON.parse(line).event)
+      .filter(({ kind, payload }) => kind === 'time_span' && payload.phase === 'review')
+      .map(({ occurredAt, payload, context }) => [context.run, payload.edge, occurredAt])
+      .sort();
+  const [one, two] = [first!, second!].map((text) => JSON.parse(text).job.result);
+  // Two rounds that claim one result contradict each other. The other result has no verdict at all,
+  // as after a review that was blocked or that read an earlier commit.
+  const other = JSON.parse(first!);
+  other.binding.assignment.round = 3;
+  storeRounds(root, 'verdicts', [first!, JSON.stringify(other)]);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(timed(), [
+    [two, 'end', at(85)],
+    [two, 'start', at(60)],
+  ]);
+  // Without the contradiction the first review has its time as well.
+  storeRounds(root, 'verdicts', []);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(
+    timed(),
+    [
+      [one, 'end', at(43)],
+      [one, 'start', at(3)],
+      [two, 'end', at(85)],
+      [two, 'start', at(60)],
+    ].sort(),
+  );
+});
