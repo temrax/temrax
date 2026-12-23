@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { init } from '../src/init.ts';
 import {
   checkCommands,
   COMMAND_OPTIONS,
@@ -676,6 +677,30 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
     ['Install pytest.', 'Second note.', 'Third note.'],
   );
 
+  // A kept adapter's notes are preserved even when another project runs alongside it (whether the kept adapter emits commands or stays empty).
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [],
+          environment: [],
+          keepAdapter: true,
+          notes: ['Kept Python note.'],
+        }),
+      },
+      {
+        folder: 'service',
+        preset: presetOf('Go', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Sibling Go note.'],
+        }),
+      },
+    ]).notes,
+    ['Kept Python note.', 'Sibling Go note.'],
+  );
+
   // Notes never mask empty-command refusals or over-limit refusals.
   assert.throws(
     () =>
@@ -922,4 +947,39 @@ test('init gives language-specific no-test hints and a general unknown-project h
     /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
   );
   assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+});
+
+test('init prints preset notes to the terminal for both kept-adapter and command-stack setups', async (t) => {
+  for (const [label, setupResult] of [
+    ['kept adapter', null],
+    ['command stack', { commands: [pythonCommand], environment: [] }],
+  ] as const) {
+    const { root, host: plain } = makeHost(t);
+    const dir = join(root, 'init-notes-' + label.replace(' ', '-'));
+    mkdirSync(dir);
+    git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+    commitAll(dir, {
+      'pyproject.toml': '[project]\nname = "demo"\n',
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const shown: string[] = [];
+    const terminalHost = {
+      ...plain,
+      terminal: () => ({
+        show: (text: string) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const exit = await init(['--repository', dir], terminalHost, () => ({
+      setup: setupResult,
+      notCovered: [],
+      notes: [`Preset note for ${label}.`],
+      notRun: [],
+    }));
+    assert.equal(exit, EXIT.passed, label);
+    assert.ok(
+      shown.some((text) => text.includes(`Preset note for ${label}.`)),
+      `expected init to print preset note for ${label}, got: ${shown.join('\n')}`,
+    );
+  }
 });

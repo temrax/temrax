@@ -291,10 +291,10 @@ function fileDigest(path: string): string {
   return sha256(readFileSync(path));
 }
 
-function executableDigest(path: string): string {
+function executableDigest(path: string, allowSymlink: boolean): string {
   const status = lstatSync(path);
   if (status.isFile()) return sha256(readFileSync(path));
-  if (status.isSymbolicLink()) {
+  if (allowSymlink && status.isSymbolicLink()) {
     const link = readlinkSync(path);
     let real: string;
     try {
@@ -313,10 +313,14 @@ function executableDigest(path: string): string {
       }),
     );
   }
-  throw new TypeError('A tool executable must be a regular file or a symlink to one');
+  throw new TypeError(
+    allowSymlink
+      ? 'A tool executable must be a regular file or a symlink to one'
+      : 'A tool file must be a regular file',
+  );
 }
 
-function toolDigest(tool: ToolCommand): string {
+function toolDigest(tool: ToolCommand, allowSymlink = false): string {
   if (!isAbsolute(tool.executable)) throw new TypeError('A tool executable must be absolute');
   const seen = new Set<string>();
   const argFiles = tool.args
@@ -332,22 +336,29 @@ function toolDigest(tool: ToolCommand): string {
   });
   const files = [...argFiles, ...extraFiles];
   return sha256(
-    canonicalJson({ executable: executableDigest(tool.executable), args: [...tool.args], files }),
+    canonicalJson({
+      executable: executableDigest(tool.executable, allowSymlink),
+      args: [...tool.args],
+      files,
+    }),
   );
 }
 
 /**
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
- * every tool with the digest of its executable (regular file or symlink with its link and resolved
- * target bytes), of each absolute file among its arguments and of any bound auxiliary files, read
- * now. The binding's `profile` must be this digest before every dispatch: a plan approved for one
- * profile never runs with another, and a tool file or link changed during the run stops it.
+ * every tool with the digest of its executable (regular file, or for Python a verified symlink
+ * with its link and resolved target bytes), of each absolute file among its arguments and of any
+ * bound auxiliary files, read now. The binding's `profile` must be this digest before every
+ * dispatch: a plan approved for one profile never runs with another, and a tool file or link
+ * changed during the run stops it.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
   tools: ReadonlyMap<string, ToolCommand>,
 ): string {
-  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
+  const toolDigests = [...tools.keys()]
+    .sort()
+    .map((name) => [name, toolDigest(tools.get(name)!, name === 'python')]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
 
@@ -1112,7 +1123,7 @@ async function dispatchOnce(
     effective: {
       inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest, series),
       environment: sha256(canonicalJson(sortedEntries(environment))),
-      tool: toolDigest(tool),
+      tool: toolDigest(tool, step.command.tool === 'python'),
     },
     acquisition: hold.acquisition,
     startedAt: context.now().toISOString(),
@@ -1415,7 +1426,7 @@ async function reuseOriginal(
           commandSeries(input),
         ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
-        tool: toolDigest(tool),
+        tool: toolDigest(tool, step.command.tool === 'python'),
       },
       host: input.host.host,
       platform: input.host.platform,
@@ -1621,7 +1632,11 @@ export async function currentReceipts(
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
     const { effective } = original.dispatch;
-    if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
+    if (
+      effective.tool !== toolDigest(tool, step.command.tool === 'python') ||
+      effective.environment !== environment
+    )
+      return false;
     if (series) commands.push(original);
     else {
       const state = untrackedState(checkout, paths, entries);

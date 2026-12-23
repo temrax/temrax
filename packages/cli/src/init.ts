@@ -469,7 +469,12 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
  */
-async function stackSettings(host: Host, root: string, options: ParsedOptions) {
+async function stackSettings(
+  host: Host,
+  root: string,
+  options: ParsedOptions,
+  recognize: typeof recognized = recognized,
+) {
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -510,7 +515,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   if (named) return { ...withCommands(named), files };
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
-  const { setup, notCovered, notes: presetNotes, notRun } = recognized(root, paths, adapter);
+  const { setup, notCovered, notes: presetNotes, notRun } = recognize(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
@@ -536,12 +541,16 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   return { ...standard, notCovered, presetNotes, notRun, files };
 }
 
-export async function init(argv: readonly string[], host: Host) {
+export async function init(
+  argv: readonly string[],
+  host: Host,
+  recognize: typeof recognized = recognized,
+) {
   const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  const selected = await stackSettings(host, root, options);
+  const selected = await stackSettings(host, root, options, recognize);
   const { stack, settings, commands, notCovered, presetNotes, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;

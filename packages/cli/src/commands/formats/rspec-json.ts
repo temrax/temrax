@@ -10,9 +10,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function count(record: Record<string, unknown>, field: string, optional = false): number {
+function count(record: Record<string, unknown>, field: string): number {
   const value = record[field];
-  if (value === undefined && optional) return 0;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
     throw new UnreadableReport(`invalid "${field}" count`);
   return value;
@@ -70,7 +69,7 @@ export function rspecJson(bytes: Uint8Array): readonly ReportCase[] {
   const exampleCount = count(summary, 'example_count');
   const failureCount = count(summary, 'failure_count');
   const pendingCount = count(summary, 'pending_count');
-  const outsideErrors = count(summary, 'errors_outside_of_examples_count', true);
+  const outsideErrors = count(summary, 'errors_outside_of_examples_count');
 
   const cases: ReportCase[] = [];
   let failed = 0;
