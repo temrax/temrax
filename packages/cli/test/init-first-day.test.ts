@@ -10,7 +10,7 @@ import { withDenied } from '../src/claude-settings.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { previousProcedures } from '../src/procedure.ts';
-import { git, NAME } from './support/gate-world.ts';
+import { git } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
 
 const START = '<!-- temrax:start -->';
@@ -233,37 +233,6 @@ test('setup in a subfolder says so before it looks for a project there', async (
       p.answer().message,
       /from the root folder of your Git repository, not a subfolder/u,
     );
-  });
-});
-
-test('setup names the settings of the clone that stop it and the way to keep them', async (t) => {
-  const p = repository(t);
-  git(p.dir, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
-  const password = ['user', 'hidden'].join(':');
-  for (const [key, value] of [
-    ['pull.rebase', 'true'],
-    ['commit.gpgsign', 'true'],
-    [`url.https://${password}@github.com/.insteadOf`, 'gh:'],
-  ] as const)
-    git(p.dir, ['config', '--local', key, value]);
-  const github: Host = {
-    ...p.client,
-    github: () => ({
-      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
-    }),
-  };
-  await inFolder(p.dir, async () => {
-    assert.equal(await run(['init'], github), EXIT.refused);
-    const { refusal, message } = p.answer();
-    assert.equal(refusal, 'checkout_refused');
-    assert.match(
-      message,
-      /does not accept there: commit\.gpgsign, pull\.rebase, url\.\*\.insteadof\./u,
-    );
-    assert.match(message, /git config --global <name> <value>/u);
-    assert.match(message, /git config --local --unset-all <name>/u);
-    assert.doesNotMatch(message, /hidden/u);
-    assert.equal(existsSync(p.path('temrax.config.json')), false);
   });
 });
 

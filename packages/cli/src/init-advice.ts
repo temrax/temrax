@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { untrustedConfigurationKeys } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -78,24 +77,6 @@ export const SUBFOLDER_ADVICE =
 export function isBelowRepositoryRoot(host: Host, root: string): boolean {
   const prefix = runGit(host, root, ['rev-parse', '--show-prefix']);
   return prefix !== null && prefix.trim() !== '';
-}
-
-// The part between section and name can be an address, and an address can hold a password.
-const withoutSubsection = (key: string) => {
-  const parts = key.split('.');
-  return parts.length > 2 ? `${parts[0]}.*.${parts.at(-1)}` : key;
-};
-
-/**
- * What to do about settings of the clone that Temrax refuses, or `null` when it holds none. Temrax
- * never reads the user's own configuration, so a setting can move there.
- */
-export async function cloneSettingsAdvice(host: Host, root: string): Promise<string | null> {
-  const git = gitExecutable(host, parseOptions([], {}));
-  const keys = await untrustedConfigurationKeys({ repository: root, git }).catch(() => []);
-  if (keys.length === 0) return null;
-  const names = [...new Set(keys.map(withoutSubsection))].join(', ');
-  return `The Git configuration of this clone holds settings that Temrax does not accept there: ${names}. Move each one to your own configuration with "git config --global <name> <value>" and take it out of the clone with "git config --local --unset-all <name>", then run "temrax init" again.`;
 }
 
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {

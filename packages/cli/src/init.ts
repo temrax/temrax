@@ -36,7 +36,6 @@ import {
 } from './init-style.ts';
 import {
   baseBranchMessage,
-  cloneSettingsAdvice,
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
@@ -608,14 +607,12 @@ export async function init(argv: readonly string[], host: Host) {
     try {
       checkout = await project(host, root);
     } catch (error) {
-      if (!(error instanceof CliRefusal) || error.code !== 'checkout_refused') throw error;
-      const diagnosed = diagnoseCheckoutRefusal(host, root, error.message);
-      throw new CliRefusal(
-        'checkout_refused',
-        diagnosed === error.message
-          ? ((await cloneSettingsAdvice(host, root)) ?? diagnosed)
-          : diagnosed,
-      );
+      if (error instanceof CliRefusal && error.code === 'checkout_refused')
+        throw new CliRefusal(
+          'checkout_refused',
+          diagnoseCheckoutRefusal(host, root, error.message),
+        );
+      throw error;
     }
     try {
       await checkDefaultBranch(host, checkout);

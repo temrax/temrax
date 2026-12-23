@@ -159,8 +159,7 @@ and run setup again with `--test-command` and `--test-reports`. A deleted file n
 Setup writes what the usual formatters accept: a blank line on both sides of the two marks, and a
 `deny` list that would pass 80 characters with one entry per line. A file that cannot be written
 stops setup with `init_unwritten`, the file and the code of the file system; what was written before
-stays, and the next run completes it. A setting in the clone's own Git configuration that Temrax
-does not accept is named with the way to keep it: `git config --global`, which Temrax never reads.
+stays, and the next run completes it.
 
 The section in `AGENTS.md` holds for every agent that works in the repository, also for a
 colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
