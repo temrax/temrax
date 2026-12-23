@@ -250,6 +250,11 @@ test('the report state stands first or with its label directly below an opening 
       '# P\n\nState: finished. State: finished. State: finished.',
       'finished',
     ],
+    [
+      'another state in a code block',
+      'State: finished\n\n```text\nState: blocked\n```',
+      'finished',
+    ],
     ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
     ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
     // Words of a plan that are no second state.

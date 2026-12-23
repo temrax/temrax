@@ -123,23 +123,24 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
     'test/red.test.mjs':
       "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
   });
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  // The first job of the left one ran and nobody has its answer yet.
+  // A job of the left one works where its adapter does, until the right one is through.
+  const [held, release] = [join(p.root, 'held'), join(p.root, 'release')];
+  const hold = `
+    const { existsSync, writeFileSync } = require('node:fs');
+    writeFileSync(${JSON.stringify(held)}, '');
+    const look = setInterval(() => existsSync(${JSON.stringify(release)}) && clearInterval(look), 50);`;
   const execution = (slot: string): Execution => {
     const real = p.host.execution(slot);
     if (basename(slot) !== 'adapter') return real;
     return async (request) => {
-      const answer = await real(request);
-      held.resolve();
-      await release.promise;
-      return answer;
+      if (!existsSync(held)) await real({ ...request, args: ['--eval', hold], input: '' });
+      return real(request);
     };
   };
   const waiting = p.verifyOn({ execution }, left.folder);
-  await held.promise;
+  await p.until(() => existsSync(held), 'the job of the left one works');
   const red = await p.verify(right.folder);
-  release.resolve();
+  writeFileSync(release, '');
   const green = await waiting;
   const told = ({ exit, answer }: typeof red) => {
     const { outcome, reason, stopped, counts, failures = [] } = answer;
