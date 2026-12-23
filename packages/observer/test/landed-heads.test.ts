@@ -176,7 +176,7 @@ test('a branch that took the main line in is compared from its last merge on', a
   run('merge', '--quiet', '--no-gpg-sign', '--no-edit', 'toy-main');
   const merged = run('rev-parse', 'HEAD');
   main();
-  commit('Another change', { 'other.txt': 'two\n' });
+  commit('Another change', { 'other.txt': 'two\n', 'third.txt': 'y\n' });
   squash('work', 'Change the end (#12)');
   const found = await heads({ [mine]: 'a' });
   assert.deepEqual([found[mine], found[merged]], ['12', '12']);
