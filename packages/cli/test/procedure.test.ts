@@ -33,6 +33,8 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     ship,
     /inspect the generated files\. Commit and push only those to the unprotected default branch\. Otherwise use normal review\. Never change protections\./u,
   );
+  // An edit of its text would end the QA plan of the pull request.
+  assert.match(ship, /List minors in a pull request comment\./u);
   assert.doesNotMatch(
     ship,
     /with permission|review status|Read `review\.required`|For each required review/iu,
