@@ -386,7 +386,7 @@ async function observeRequest(
 async function besideOwnRoot(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
   named: ReturnType<typeof folderOption>,
 ): Promise<Omit<ObserveRequest, 'root' | 'rootNamed'>> {
@@ -1559,7 +1559,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 async function checkOptions(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const { gh } = vcsChoice(host, options);
   if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
