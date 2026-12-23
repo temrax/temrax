@@ -42,6 +42,7 @@ import {
   markWindows,
   readMarkedSessions,
   untilFirstMark,
+  type MarkInput,
   type PlacedMark,
 } from './mark-windows.ts';
 import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
@@ -99,6 +100,8 @@ export interface CollectOptions {
     readonly landed?: readonly LandedLine[];
     /** What the commands noted about their calling sessions, for every project of this host. */
     readonly marks?: readonly PlacedMark[];
+    /** Heads that a record names for a landed delivery, for the marks below them. */
+    readonly heads?: MarkInput['heads'];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
@@ -406,11 +409,16 @@ async function readInbox(
     place([...windows.lines, ...landed]);
     const byMarks = markWindows(marked, {
       merges: placement.merges,
+      visits: found.visits,
       events: [...stored, ...read.events],
       stream,
       observedAt,
     });
     place(byMarks.lines);
+    // A change without some of its work says so, until the head of the other landing is known.
+    for (const gap of byMarks.doubts) if (!known.has(gap.eventId)) add(gap);
+    for (const note of readLaterNotes(stored, byMarks.settled, observedAt))
+      if (!known.has(note.eventId)) add(note);
     read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
     const all = [...stored, ...read.events];
     for (const edge of [
