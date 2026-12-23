@@ -55,6 +55,14 @@ async function readJournalOf(
   } catch (error) {
     if (error instanceof CliRefusal) code = error.code;
   }
+  if (opened.account === null) {
+    const message =
+      'It belongs to a team, and nothing says whose records these are. Set git config temrax.account to your account, or name the GitHub CLI with --vcs github --gh';
+    return {
+      view: null,
+      journal: { ...none, state: 'unreadable', code: 'account_unknown', message },
+    };
+  }
   // The collection stopped. The journal still holds what earlier ones stored.
   view ??= await opened.stored().catch(() => null);
   const state = view === null ? 'unreadable' : 'stored';

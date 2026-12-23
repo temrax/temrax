@@ -103,8 +103,15 @@ export function takeBack(
   platform: NodeJS.Platform,
   environment: Environment,
 ): void {
-  if (platform !== 'win32') return chmodSync(folder, 0o700);
+  if (platform !== 'win32') {
+    chmodSync(folder, 0o700);
+    // On macOS a list of further rights stands beside the mode, and new files inherit it.
+    if (platform === 'darwin') execFileSync('/bin/chmod', ['-N', folder], { stdio: 'ignore' });
+    return;
+  }
   const { name, sid } = windowsUser(environment);
+  // An owner can grant rights again at any time.
+  windowsTool(environment, 'icacls.exe', folder, '/setowner', `*${sid}`);
   // One line for each right. Rights that are right stay untouched: while they change, another call of
   // the CLI has none.
   const rights = windowsTool(environment, 'icacls.exe', folder)
@@ -112,7 +119,6 @@ export function takeBack(
     .map((line) => line.trim().toLowerCase())
     .filter((line) => line.includes(':('));
   if (rights.length === 1 && rights[0]!.endsWith(` ${name.toLowerCase()}:(oi)(ci)(f)`)) return;
-  windowsTool(environment, 'icacls.exe', folder, '/setowner', `*${sid}`);
   // Only a reset removes what was granted to others by name.
   windowsTool(environment, 'icacls.exe', folder, '/reset');
   grantAlone(environment, folder, sid);
