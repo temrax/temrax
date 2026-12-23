@@ -1,11 +1,42 @@
-import { statSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, parse, relative, sep } from 'node:path';
 
-// Same order as the CLI. A bare name would let the working directory influence which Git runs.
-const locations =
-  process.platform === 'win32'
-    ? ['C:\\Program Files\\Git\\mingw64\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe']
-    : ['/usr/bin/git'];
+const windows = process.platform === 'win32';
+const usual = {
+  git: windows
+    ? ['C:\\Program Files\\Git\\mingw64\\bin', 'C:\\Program Files\\Git\\cmd']
+    : ['/usr/bin'],
+  gh: windows
+    ? ['C:\\Program Files\\GitHub CLI']
+    : ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin'],
+};
 
-export function installedGit(): string | undefined {
-  return locations.find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
+function inside(root: string, path: string): boolean {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+}
+
+/** Search explicitly so Windows never tries the repository before the chosen program. */
+export function observerProgram(repository: string, name: 'git' | 'gh'): string | undefined {
+  let root: string;
+  try {
+    root = realpathSync.native(repository);
+  } catch {
+    return undefined;
+  }
+  const file = windows ? name + '.exe' : name;
+  for (const folder of [...usual[name], ...(process.env.PATH ?? '').split(delimiter)]) {
+    if (!isAbsolute(folder) || (windows && parse(folder).root.length < 2)) continue;
+    const candidate = join(folder, file);
+    if (inside(repository, candidate)) continue;
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (inside(root, realpathSync.native(candidate))) continue;
+      if (!windows) accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Missing, inaccessible or a broken link. Try the next folder.
+    }
+  }
+  return undefined;
 }

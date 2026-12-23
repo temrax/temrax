@@ -4,7 +4,7 @@
 // talks to a remote.
 import { isAbsolute, parse } from 'node:path';
 import { execFile } from 'node:child_process';
-import { installedGit } from './git-program.ts';
+import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -80,7 +80,7 @@ function run(
 ) {
   if (git !== undefined) checked(isGitPath(git));
   return new Promise<string>((resolve, reject) => {
-    const program = git ?? installedGit();
+    const program = git ?? observerProgram(folder, 'git');
     if (!program) throw new GitReadFailure(form, null);
     const child = execFile(
       program,

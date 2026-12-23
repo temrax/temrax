@@ -8,7 +8,7 @@ import { readTeamEntry, teamAccount } from '@temrax/schema/observer-event';
 import { sha256 } from './digest.ts';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
-import { installedGit } from './git-program.ts';
+import { observerProgram } from './git-program.ts';
 import {
   checkLines,
   DestinationBroken,
@@ -85,7 +85,7 @@ export function runGit(
   if (subcommand === undefined || !gitSubcommands.has(subcommand))
     return Promise.reject(new TypeError('Git subcommand not allowed'));
   return new Promise((resolve, reject) => {
-    const git = installedGit();
+    const git = observerProgram(repository, 'git');
     if (!git) throw new GitFailure(subcommand);
     const child = execFile(
       git,
