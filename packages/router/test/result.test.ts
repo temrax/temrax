@@ -335,14 +335,16 @@ test('QA and role: a blocked report state is a finished job, distinguishable fro
   assert.ok('reportState' in role.result && role.result.reportState === 'blocked');
   assert.equal(last(role.result), 'completed');
 
-  const missing = await runJob(
-    job({ operation: 'role' }),
-    context(scripted({ openaiApi: [answer('I would say it is blocked.')] }).registry),
-  );
-  assert.equal(missing.result.status, 'blocked');
-  assert.equal(blocked(missing.result), 'state_missing');
-  assert.equal(last(missing.result), 'invalid_response');
-  assert.ok(!('reportState' in missing.result));
+  for (const text of ['I would say it is blocked.', 'State: finished, owner_needed or blocked']) {
+    const missing = await runJob(
+      job({ operation: 'role' }),
+      context(scripted({ openaiApi: [answer(text)] }).registry),
+    );
+    assert.equal(missing.result.status, 'blocked');
+    assert.equal(blocked(missing.result), 'state_missing');
+    assert.equal(last(missing.result), 'invalid_response');
+    assert.ok(!('reportState' in missing.result));
+  }
 });
 
 test('outcomes the schema lacks keep their name as the cause and map to a stop class', async () => {

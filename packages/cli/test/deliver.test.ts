@@ -116,6 +116,12 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.equal(readFileSync(output, 'utf8'), 'PRINTED-MARK');
   const sent = JSON.stringify(red.service.calls);
   assert.ok(!sent.includes('PRINTED-MARK') && !sent.includes('output-'), sent);
+  const refs = git(red.world.work, ['for-each-ref', '--format=%(refname)', 'refs/temrax']);
+  assert.match(refs, /^refs\/temrax\/approvals$/mu);
+  // Git answers 1 when no record of any of these refs holds the text.
+  assert.throws(() => git(red.world.work, ['grep', 'PRINTED-MARK', ...refs.trim().split('\n')]), {
+    status: 1,
+  });
   assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
   assert.equal(stopped.hint, cures.redTestOfCommand);
 });
