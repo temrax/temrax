@@ -1,9 +1,10 @@
 // Setup reads project declarations only. Invoking MSBuild, even to query a
 // property, can execute code from the checkout.
+import { posix } from 'node:path';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
-import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = '.NET';
 export const markers = [
@@ -33,7 +34,240 @@ const environment = [
   'ProgramFiles',
 ];
 
-class Unclear extends Error {}
+class Unclear extends Error {
+  readonly fullMessage?: string;
+  constructor(message: string, fullMessage?: string) {
+    super(message);
+    this.fullMessage = fullMessage;
+  }
+}
+
+interface PropertyAssignment {
+  readonly name: string;
+  readonly raw: string;
+  readonly conditional: boolean;
+}
+
+const xmlEntities: Readonly<Record<string, string>> = {
+  lt: '<',
+  gt: '>',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+};
+
+function decodeXmlText(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw.replace(/&([^;&]+);/gu, (match, name: string) => {
+    if (Object.hasOwn(xmlEntities, name)) return xmlEntities[name]!;
+    const numeric = /^#(?:x([0-9A-Fa-f]+)|([0-9]+))$/u.exec(name);
+    if (!numeric) return match;
+    const code = parseInt(numeric[1] ?? numeric[2]!, numeric[1] ? 16 : 10);
+    return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+      ? String.fromCodePoint(code)
+      : match;
+  });
+}
+
+function propertyAssignmentsOf(source: string): readonly PropertyAssignment[] {
+  const assignments: PropertyAssignment[] = [];
+  const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*)?)(\/?)>/gu;
+  const stack: {
+    readonly name: string;
+    readonly conditional: boolean;
+    readonly contentStart: number;
+    hasChildren: boolean;
+  }[] = [];
+  for (const match of source.matchAll(tagPattern)) {
+    const closing = match[1] === '/';
+    const rawName = match[2]!;
+    const attrs = match[3] ?? '';
+    const selfClosing = match[4] === '/';
+    const local = rawName.slice(rawName.indexOf(':') + 1).toLowerCase();
+    const start = match.index!;
+    const end = start + match[0]!.length;
+    if (closing) {
+      const frame = stack.pop();
+      const parent = stack.at(-1);
+      if (frame && parent?.name === 'propertygroup' && !frame.hasChildren) {
+        assignments.push({
+          name: frame.name,
+          raw: decodeXmlText(source.slice(frame.contentStart, start)).trim(),
+          conditional: frame.conditional,
+        });
+      }
+      continue;
+    }
+    const parent = stack.at(-1);
+    if (parent) parent.hasChildren = true;
+    const conditional =
+      (parent?.conditional ?? false) || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
+    if (selfClosing) {
+      if (parent?.name === 'propertygroup') {
+        assignments.push({ name: local, raw: '', conditional });
+      }
+      continue;
+    }
+    stack.push({ name: local, conditional, contentStart: end, hasChildren: false });
+  }
+  return assignments;
+}
+
+function expandProperty(
+  raw: string,
+  env: ReadonlyMap<string, string | '?'>,
+  deps: ReadonlyMap<string, ReadonlySet<string>>,
+): { readonly value: string | '?'; readonly refs: ReadonlySet<string> } {
+  const refs = new Set<string>();
+  if (!raw.includes('$')) return { value: raw.toLowerCase(), refs };
+  let failed = false;
+  const expanded = raw.replace(/\$\(([A-Za-z_][A-Za-z0-9_.-]*)\)/gu, (_, prop: string) => {
+    const key = prop.toLowerCase();
+    refs.add(key);
+    for (const nested of deps.get(key) ?? []) refs.add(nested);
+    const resolved = env.get(key);
+    if (resolved === undefined || resolved === '?') {
+      failed = true;
+      return '';
+    }
+    return resolved;
+  });
+  if (failed || expanded.includes('$')) return { value: '?', refs };
+  return { value: expanded.trim().toLowerCase(), refs };
+}
+
+function resolveTargetProperties(
+  own: ParsedDeclarations,
+  sources: readonly ParsedDeclarations[],
+  late: ParsedDeclarations | undefined,
+): { readonly single: string | undefined; readonly multiple: string | undefined } {
+  // MSBuild evaluates outermost Directory.Build.props -> nearest props -> project file.
+  const propsChain = sources.filter((item) => item !== own && item !== late).reverse();
+  const ordered = [...propsChain, own];
+  const env = new Map<string, string | '?'>();
+  const deps = new Map<string, ReadonlySet<string>>();
+  const apply = (item: ParsedDeclarations) => {
+    for (const assignment of item.assignments) {
+      if (assignment.conditional) {
+        env.set(assignment.name, '?');
+        deps.delete(assignment.name);
+        continue;
+      }
+      const { value, refs } = expandProperty(assignment.raw, env, deps);
+      env.set(assignment.name, value);
+      deps.set(assignment.name, refs);
+    }
+  };
+  for (const item of ordered) apply(item);
+
+  const lateNames = new Set(late?.assignments.map((entry) => entry.name) ?? []);
+  const relevant = new Set<string>(['targetframework', 'targetframeworks']);
+  for (const key of ['targetframework', 'targetframeworks']) {
+    for (const ref of deps.get(key) ?? []) relevant.add(ref);
+  }
+  const hasEarlier = env.has('targetframework') || env.has('targetframeworks');
+  if (late) {
+    if (hasEarlier) {
+      for (const key of relevant) {
+        if (lateNames.has(key)) throw new Unclear(`${late.file} TargetFrameworks`);
+      }
+    } else if (lateNames.has('targetframework') || lateNames.has('targetframeworks')) {
+      apply(late);
+    }
+  }
+
+  const singleRaw = env.get('targetframework');
+  const multipleRaw = env.get('targetframeworks');
+  if (singleRaw === '?' || multipleRaw === '?') {
+    throw new Unclear('TargetFramework or TargetFrameworks');
+  }
+  return {
+    single: singleRaw === undefined || singleRaw === '' ? undefined : singleRaw,
+    multiple: multipleRaw === undefined || multipleRaw === '' ? undefined : multipleRaw,
+  };
+}
+
+const solutionFolderGuid = '2150e333-8fdc-42a3-9474-1a3956d46de8';
+
+function solutionProjects(file: string, text: string): readonly string[] | null {
+  const dir = posix.dirname(file);
+  const normalize = (raw: string) => {
+    const clean = raw.trim().replaceAll('\\', '/');
+    if (!clean) return null;
+    const joined = dir === '.' ? posix.normalize(clean) : posix.normalize(posix.join(dir, clean));
+    return joined.startsWith('../') ? null : joined.toLowerCase();
+  };
+  const found: string[] = [];
+  if (file.toLowerCase().endsWith('.slnx')) {
+    try {
+      const root = readXml(Buffer.from(text));
+      const walk = (element: XmlElement) => {
+        if (element.name.toLowerCase() === 'project') {
+          const path = element.attributes.get('Path') ?? element.attributes.get('path');
+          const resolved = path ? normalize(path) : null;
+          if (resolved) found.push(resolved);
+        }
+        for (const child of element.children) walk(child);
+      };
+      walk(root);
+    } catch {
+      return null;
+    }
+    return found.length > 0 ? found : null;
+  }
+  const projectLine = /^[ \t]*Project\s*\(\s*"\{([^}"]+)\}"\s*\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"/gmu;
+  for (const match of text.matchAll(projectLine)) {
+    if (match[1]!.toLowerCase() === solutionFolderGuid) continue;
+    const resolved = normalize(match[2]!);
+    if (resolved) found.push(resolved);
+  }
+  return found.length > 0 ? found : null;
+}
+
+function solutionMembership(
+  project: PresetProject,
+): { readonly file: string; readonly members: ReadonlySet<string> } | null {
+  const solutions = project.paths.filter((file) => /\.slnx?$/iu.test(file) && projectPath(file));
+  if (solutions.length !== 1) return null;
+  const file = solutions[0]!;
+  const text = project.read(file);
+  if (!text) return null;
+  const members = solutionProjects(file, text);
+  return members ? { file, members: new Set(members) } : null;
+}
+
+function isTestProjectOutsideSolution(
+  project: PresetProject,
+  path: string,
+  index: ProjectIndex,
+): boolean {
+  try {
+    const { own, sources, late } = projectDeclarations(project, path, index);
+    const has = (name: string) => sources.some((item) => item.packages.has(name));
+    const mstest = own.sdk === 'mstest.sdk';
+    const packages = [...testPackages].filter(has);
+    const classic =
+      !own.sdk &&
+      (sources.some((item) => item.testReference) || classicPackages(project, path, index.pathSet));
+    const detected = mstest || classic || packages.length > 0;
+    const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
+    const readBool = (key: string) => {
+      const source = sourceOf(key);
+      if (!source || (late && source !== late && late.values.has(key))) return undefined;
+      const literal = source.values.get(key);
+      return literal === 'true' ? true : literal === 'false' ? false : undefined;
+    };
+    const explicit = readBool('istestproject');
+    if (explicit === false) return false;
+    if (mstest && readBool('istestapplication') === false) return false;
+    if (!explicit && !mstest && packages.length === 1 && has('nunit') && readBool('ispackable'))
+      return false;
+    return Boolean(explicit ?? detected);
+  } catch (error) {
+    // A project referencing TUnit or conditional test packages is still a test project.
+    return error instanceof Unclear && /TUnit|conditional PackageReference/u.test(error.message);
+  }
+}
 
 interface ProjectIndex {
   readonly pathSet: ReadonlySet<string>;
@@ -178,7 +412,14 @@ function declarations(text: string) {
     for (const child of element.children) collect(child, conditional);
   }
   collect(root, false);
-  return { sdk, packages, values, testReference, parent: parentLevels(root) };
+  return {
+    sdk,
+    packages,
+    values,
+    assignments: propertyAssignmentsOf(source),
+    testReference,
+    parent: parentLevels(root),
+  };
 }
 
 function projectDeclarations(project: PresetProject, path: string, index: ProjectIndex) {
@@ -265,14 +506,22 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     const enabled = flag('EnableMicrosoftTestingExtensionsTrxReport');
     const profile = value('TestingExtensionsProfile') ?? 'default';
     const included = mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile));
-    if (!included && !has('microsoft.testing.extensions.trxreport'))
-      throw new Unclear('Microsoft.Testing.Extensions.TrxReport');
+    if (!included && !has('microsoft.testing.extensions.trxreport')) {
+      const target = /\s/u.test(path) ? `"${path}"` : path;
+      throw new Unclear(
+        'Microsoft.Testing.Extensions.TrxReport',
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). Add it with \`dotnet add ${target} package Microsoft.Testing.Extensions.TrxReport\`, or name the command with --test-command, --test-format trx and --test-reports.`,
+      );
+    }
   }
-  const single = value('TargetFramework');
-  const multiple = value('TargetFrameworks');
-  const targets = (single ?? multiple ?? '').split(';').map((target) => target.trim());
+  const { single, multiple } = resolveTargetProperties(own, sources, late);
+  const targets = (single ?? multiple ?? '')
+    .split(';')
+    .map((target) => target.trim())
+    .filter(Boolean);
   if (
     (single && multiple) ||
+    targets.length === 0 ||
     (single && targets.length !== 1) ||
     new Set(targets).size !== targets.length ||
     targets.some(
@@ -317,9 +566,21 @@ export function commands(project: PresetProject): PresetAnswer {
     pathSet: new Set(project.paths),
     declarationsCache: new Map(),
   };
+  const solution = solutionMembership(project);
   const commands: PresetCommand[] = [];
+  const notRun: NotRun[] = [];
   for (const file of project.paths) {
     if (!/\.(?:cs|fs|vb)proj$/iu.test(file) || !projectPath(file)) continue;
+    if (solution !== null && !solution.members.has(file.toLowerCase())) {
+      if (isTestProjectOutsideSolution(project, file, index)) {
+        notRun.push({
+          folder: posix.dirname(file),
+          file: solution.file,
+          reason: `does not include "${file}"`,
+        });
+      }
+      continue;
+    }
     try {
       const test = settings(project, file, index);
       if (!test) continue;
@@ -336,8 +597,13 @@ export function commands(project: PresetProject): PresetAnswer {
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;
+      if (error instanceof Unclear && error.fullMessage) return error.fullMessage;
       return `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;
     }
   }
-  return { commands, environment: commands.length ? environment : [] };
+  return {
+    commands,
+    environment: commands.length ? environment : [],
+    ...(notRun.length > 0 ? { notRun } : {}),
+  };
 }

@@ -246,7 +246,30 @@ endfunction()
     );
 });
 
-test('an option that only adds tests, or whose part cannot be read, is for a person', () => {
+test('an option that only adds tests beside an active suite is named with notRun, and addition options never block the main switch', () => {
+  // Real-world fmtlib/fmt 12.2.1 shape: FMT_TEST is on while FMT_CUDA_TEST is off.
+  const fmtFiles: Files = {
+    'CMakeLists.txt': `${TOP}option(FMT_TEST "Generate the test target." \${FMT_MASTER_PROJECT})
+option(FMT_CUDA_TEST "Generate the cuda-test target." OFF)
+if (FMT_TEST)
+  enable_testing()
+  add_subdirectory(test)
+endif()
+if (FMT_CUDA_TEST)
+  add_subdirectory(test/cuda-test)
+endif()
+`,
+    'test/CMakeLists.txt': 'add_test(NAME base-test COMMAND base-test)\n',
+    'test/cuda-test/CMakeLists.txt': 'add_test(NAME cuda-test COMMAND cuda-test)\n',
+  };
+  const fmtAnswer = commands(project(fmtFiles));
+  assert.ok(typeof fmtAnswer !== 'string', String(fmtAnswer));
+  assert.deepEqual(fmtAnswer.commands[0]!.args, common);
+  assert.deepEqual(fmtAnswer.notRun, [
+    { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option FMT_CUDA_TEST off' },
+  ]);
+
+  // When tests already run, other off options (additions or unclear) do not block setup.
   const top = shop['CMakeLists.txt'] + off('GPU_TESTS');
   for (const use of [
     'if(GPU_TESTS)\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
@@ -254,13 +277,59 @@ test('an option that only adds tests, or whose part cannot be read, is for a per
     'if(GPU_TESTS STREQUAL "all")\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
     'if(GPU_TESTS)\nset(FILTER "fast")\nendif()\n',
   ]) {
-    const refusal = refusalOf({ ...shop, 'CMakeLists.txt': top + use });
-    assert.match(refusal, /options are off, and tests may depend on them: GPU_TESTS\./u, use);
-    assert.deepEqual(linesOf(refusal), [
-      ['ctest', ...buildWith('Ninja'), ...END],
-      ['ctest', ...buildWith('Ninja', '-DGPU_TESTS=ON'), ...END],
-    ]);
+    const answer = commands(project({ ...shop, 'CMakeLists.txt': top + use }));
+    assert.ok(typeof answer !== 'string', use);
+    assert.deepEqual(answer.commands[0]!.args, common, use);
+    assert.deepEqual(
+      answer.notRun,
+      [{ folder: '.', file: 'CMakeLists.txt', reason: 'leaves option GPU_TESTS off' }],
+      use,
+    );
   }
+
+  // Addition options (CUDA, HIP, SYCL, GPU, FUZZ, BENCH) never compete with the main test switch.
+  for (const addition of [
+    'FMT_CUDA_TEST',
+    'BUILD_HIP_TESTS',
+    'ENABLE_SYCL_TESTS',
+    'GPU_TESTS',
+    'BUILD_FUZZ_TESTS',
+    'BENCH_TESTS',
+  ]) {
+    const withSwitch = commands(
+      project({
+        ...shop,
+        'CMakeLists.txt':
+          TOP +
+          off('SHOP_BUILD_TESTS') +
+          off(addition) +
+          'if(SHOP_BUILD_TESTS)\nenable_testing()\nadd_subdirectory(billing)\nendif()\n' +
+          `if(${addition})\nadd_test(NAME extra COMMAND extra)\nendif()\n`,
+      }),
+    );
+    assert.ok(typeof withSwitch !== 'string', addition);
+    assert.deepEqual(
+      withSwitch.commands[0]!.args,
+      [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      addition,
+    );
+    assert.deepEqual(
+      withSwitch.notRun,
+      [{ folder: '.', file: 'CMakeLists.txt', reason: `leaves option ${addition} off` }],
+      addition,
+    );
+  }
+
+  // Without any tests running when all off options stay off, an unclear option still refuses.
+  const blocked = refusalOf({
+    'CMakeLists.txt': `${TOP}${off('SHOP_TESTS')}if(SHOP_TESTS STREQUAL "all")\nadd_test(NAME a COMMAND a)\nendif()\n`,
+  });
+  assert.match(blocked, /options are off, and tests may depend on them: SHOP_TESTS\./u);
+  assert.deepEqual(linesOf(blocked), [
+    ['ctest', ...buildWith('Ninja'), ...END],
+    ['ctest', ...buildWith('Ninja', '-DSHOP_TESTS=ON'), ...END],
+  ]);
+
   // Nothing uses it, or it is about the place of a test framework.
   assert.deepEqual(commandOf({ ...shop, 'CMakeLists.txt': top }).args, common);
   const copy = {

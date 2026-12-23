@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
-import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Rust';
 export const markers = ['Cargo.toml'];
@@ -58,8 +58,16 @@ function table(lines: string[] | null, header: string): string[] | null {
 
 function literal(lines: readonly string[], key: string): string | null {
   for (const line of lines) {
-    const match = /^([\w-]+)\s*=\s*(["'])([a-zA-Z0-9_.-]+)\2\s*(?:#.*)?$/u.exec(line);
+    const match = /^([\w-]+)\s*=\s*(["'])([a-zA-Z0-9_./-]+)\2\s*(?:#.*)?$/u.exec(line);
     if (match?.[1] === key) return match[3]!;
+  }
+  return null;
+}
+
+function booleanValue(lines: readonly string[], key: string): boolean | null {
+  for (const line of lines) {
+    const match = /^([\w-]+)\s*=\s*(true|false)\s*(?:#.*)?$/u.exec(line);
+    if (match?.[1] === key) return match[2] === 'true';
   }
   return null;
 }
@@ -73,6 +81,17 @@ export function nextestProfiles(commands: readonly TestCommandConfig[], paths: r
     if (!paths.includes(name)) names.add(name);
   }
   return [...names].map((name) => ({ name, text: '[profile.ci.junit]\npath = "junit.xml"\n' }));
+}
+
+export function nextestNote(commands: readonly TestCommandConfig[]): string | null {
+  if (!commands.some((command) => command.tool === 'cargo' && command.args?.[0] === 'nextest'))
+    return null;
+  return (
+    'Rust tests run with cargo nextest (one process per test); if a project is green with cargo test and red here, ' +
+    'pass --test-threads 1, for example --test-command "cargo nextest run --profile ci --test-threads 1 --package example" --test-reports "' +
+    report +
+    '".'
+  );
 }
 
 function packageCommand(name: string, index: number, locked: boolean): PresetCommand {
@@ -98,6 +117,39 @@ function packageCommand(name: string, index: number, locked: boolean): PresetCom
 }
 
 const outside = /(?:^|\/)(?:target|vendor|node_modules|\.[^/]*)\//u;
+const docTestToken =
+  /^(?:rust|no_run|should_panic|compile_fail|allow_fail|standalone_crate|edition\d{4})$/iu;
+
+function hasDocTests(source: string): boolean {
+  let inDocFence = false;
+  for (const line of source.split(/\r?\n/u)) {
+    const doc = /^[ \t]*(?:\/\/[!/](.*)|\/\*[*!](.*)|\*[ \t]?(.*))$/u.exec(line);
+    if (!doc) {
+      inDocFence = false;
+      continue;
+    }
+    const body = (doc[1] ?? doc[2] ?? doc[3] ?? '').replace(/\*\/$/u, '').trim();
+    const fence = /^`{3,}(.*)$/u.exec(body);
+    if (!fence) continue;
+    if (inDocFence) {
+      inDocFence = false;
+      continue;
+    }
+    inDocFence = true;
+    const attrs = fence[1]!
+      .trim()
+      .split(/[,\s]+/u)
+      .filter(Boolean);
+    if (attrs.every((token) => docTestToken.test(token))) return true;
+  }
+  return false;
+}
+
+function ownerFolder(path: string, tracked: ReadonlySet<string>): string {
+  let folder = posix.dirname(path);
+  while (folder !== '.' && !tracked.has(folder + '/Cargo.toml')) folder = posix.dirname(folder);
+  return folder;
+}
 
 // A nested package owns its own sources. Treat unreadable sources as
 // potentially tested rather than silently losing their checks.
@@ -106,8 +158,7 @@ function packagesWithTests(project: PresetProject, tracked: ReadonlySet<string>)
   for (const path of project.paths) {
     if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
       continue;
-    let folder = posix.dirname(path);
-    while (folder !== '.' && !tracked.has(folder + '/Cargo.toml')) folder = posix.dirname(folder);
+    const folder = ownerFolder(path, tracked);
     if (folders.has(folder)) continue;
     const source = project.read(path);
     if (
@@ -119,6 +170,28 @@ function packagesWithTests(project: PresetProject, tracked: ReadonlySet<string>)
       folders.add(folder);
   }
   return folders;
+}
+
+function libraryHasDocTests(
+  project: PresetProject,
+  tracked: ReadonlySet<string>,
+  folder: string,
+  libPath: string,
+): boolean {
+  const prefix = folder === '.' ? '' : `${folder}/`;
+  const libDir = posix.dirname(libPath);
+  const libDirPrefix = libDir === '.' ? '' : `${libDir}/`;
+  for (const path of project.paths) {
+    if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
+      continue;
+    if (path !== libPath && (!path.startsWith(libDirPrefix) || !path.startsWith(prefix))) continue;
+    if (ownerFolder(path, tracked) !== folder) continue;
+    const relative = path.slice(prefix.length);
+    if (path !== libPath && /^(?:tests|benches|examples)\//u.test(relative)) continue;
+    const source = project.read(path);
+    if (source !== null && hasDocTests(source)) return true;
+  }
+  return false;
 }
 
 export function commands(project: PresetProject): PresetAnswer {
@@ -136,6 +209,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const commands: PresetCommand[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
+  const notRun: NotRun[] = [];
   const tested = packagesWithTests(project, tracked);
   for (const file of project.paths) {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
@@ -171,6 +245,19 @@ export function commands(project: PresetProject): PresetAnswer {
     )
       return `Cannot select the package in "${file}" from Cargo.toml. ${usage}`;
     names.add(name);
+    const lib = table(lines, '[lib]');
+    const libPath = posix.join(folder, (lib && literal(lib, 'path')) ?? 'src/lib.rs');
+    if (
+      (!lib || booleanValue(lib, 'doctest') !== false) &&
+      tracked.has(libPath) &&
+      libraryHasDocTests(project, tracked, folder, libPath)
+    ) {
+      notRun.push({
+        folder,
+        file,
+        reason: 'has doc tests, which cargo nextest does not run because they write no report',
+      });
+    }
     if (!tested.has(folder)) {
       withoutTests.push(folder);
       continue;
@@ -183,5 +270,10 @@ export function commands(project: PresetProject): PresetAnswer {
     if (!junit || literal(junit, 'path') !== 'junit.xml')
       return `Install cargo-nextest and commit ${profile} with [profile.ci.junit] and path = "junit.xml". ${usage}`;
   }
-  return { commands, environment: commands.length ? environment : [], withoutTests };
+  return {
+    commands,
+    environment: commands.length ? environment : [],
+    withoutTests,
+    ...(notRun.length > 0 ? { notRun } : {}),
+  };
 }

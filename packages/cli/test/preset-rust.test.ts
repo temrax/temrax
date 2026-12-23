@@ -217,3 +217,75 @@ test('a lockfile and a vendored crate leave a Node project alone', async (t) => 
   assert.equal(config.schemaVersion, 7);
   assert.equal(config.evidence.stack, undefined);
 });
+
+test('library doc tests are named with notRun and init prints the cargo nextest --test-threads 1 note', async (t) => {
+  // Real-world BurntSushi/ripgrep shape: library crates with doc tests alongside a binary and
+  // non-Rust/ignored doc fences or doctest = false crates.
+  const ripgrepLike: Files = {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/globset", "crates/cli", "crates/nodoc"]\n',
+    'Cargo.lock': '',
+    'crates/globset/Cargo.toml': pkg('globset'),
+    'crates/globset/src/lib.rs': [
+      '//! ```no_run',
+      '//! let x = 1;',
+      '//! ```',
+      '#[test] fn set_works() {}',
+    ].join('\n'),
+    'crates/cli/Cargo.toml': pkg('rg-cli'),
+    'crates/cli/src/main.rs': '/// ```\n/// let bin_only = true;\n/// ```\n#[test] fn runs() {}\n',
+    'crates/nodoc/Cargo.toml': pkg('nodoc') + '[lib]\ndoctest = false\n',
+    'crates/nodoc/src/lib.rs': '/// ```rust\n/// assert!(true);\n/// ```\n#[test] fn ok() {}\n',
+  };
+  const answer = setup(ripgrepLike);
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: 'crates/globset',
+      file: 'crates/globset/Cargo.toml',
+      reason: 'has doc tests, which cargo nextest does not run because they write no report',
+    },
+  ]);
+
+  // Non-Rust and ignored code fences in a library do not produce a false doc-test warning.
+  const nonDocAnswer = setup({
+    'Cargo.toml': pkg('plain'),
+    'src/lib.rs': [
+      '/// ```text',
+      '/// not rust',
+      '/// ```',
+      '/// ```ignore',
+      '/// skipped()',
+      '/// ```',
+      '#[test] fn ok() {}',
+    ].join('\n'),
+  });
+  if (typeof nonDocAnswer === 'string') assert.fail(nonDocAnswer);
+  assert.equal(nonDocAnswer.notRun, undefined);
+
+  // `temrax init` reports notRun in JSON and prints both notRun and the --test-threads 1 note.
+  const shown: string[] = [];
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, ripgrepLike);
+  const exit = await run(['init', '--repository', repository], {
+    ...host,
+    terminal: () => ({
+      show: (text: string) => {
+        shown.push(text);
+      },
+      ask: async () => '',
+    }),
+  });
+  assert.equal(exit, EXIT.passed, lines.at(-1));
+  const json = JSON.parse(lines.at(-1)!);
+  assert.deepEqual(json.notRun, [
+    {
+      technology: 'Rust',
+      folder: 'crates/globset',
+      file: 'crates/globset/Cargo.toml',
+      reason: 'has doc tests, which cargo nextest does not run because they write no report',
+    },
+  ]);
+  const output = shown.join('\n');
+  assert.match(output, /cargo nextest.*--test-threads 1/u);
+  assert.match(output, /doc tests.*write no report/u);
+});

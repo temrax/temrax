@@ -4,12 +4,16 @@
 // `include(CTest)` and the folders and files that hold them.
 import { posix } from 'node:path';
 import type { CMakeFile } from './cmake-folders.ts';
+import type { NotRun } from './types.ts';
 
 /** An option named after the tests that is off unless somebody asks for it. */
 const testsSwitchedOff =
   /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
 const aboutFramework = /(?:G|GOOGLE|DOC|C)TEST$/iu;
+/** An option for an optional addition (GPU, fuzzing, benchmarks), never the switch for all tests. */
+const additionOption =
+  /(?:^|_|(?<=[a-z]))(?:CUDA|HIP|SYCL|GPU|OPENCL|VULKAN|METAL|ROCM|FUZZ|BENCH|PERF|STRESS|VALGRIND|SANITIZER|[ATUM]SAN)(?:$|_|(?=[A-Z0-9])|S\b|ER|ING|MARK)/iu;
 /** A copy of a test framework inside the project. Its options are about its own tests. */
 const frameworkCopy = /\/(?:googletest|gtest|googlemock|gmock|doctest|catch2)[^/]*\//iu;
 
@@ -159,18 +163,27 @@ function read(calls: readonly Call[], option: string, isTest: (call: Call) => bo
 
 /**
  * The options that are off and named after the tests. No test is registered without the `deciding`
- * ones. The `other` ones add tests to those that run without them, or their part cannot be read.
+ * ones. `other` holds options that block setup because no tests would be built without them.
+ * `notRun` names off options that only add tests beside a suite that already runs.
  */
 export function testOptions(
   files: readonly CMakeFile[],
   registered: readonly CMakeFile[],
-): { readonly deciding: readonly string[]; readonly other: readonly string[] } {
-  const names = new Set(
-    files
-      .filter(({ path }) => !frameworkCopy.test(path))
-      .flatMap(({ text }) => [...text.matchAll(testsSwitchedOff)].map(([, name]) => name!)),
-  );
-  if (names.size === 0) return { deciding: [], other: [] };
+): {
+  readonly deciding: readonly string[];
+  readonly other: readonly string[];
+  readonly notRun: readonly NotRun[];
+} {
+  const optionFiles = new Map<string, string>();
+  for (const { path, text } of files) {
+    if (frameworkCopy.test(path)) continue;
+    for (const match of text.matchAll(testsSwitchedOff)) {
+      const name = match[1]!;
+      if (!optionFiles.has(name)) optionFiles.set(name, path);
+    }
+  }
+  const names = new Set(optionFiles.keys());
+  if (names.size === 0) return { deciding: [], other: [], notRun: [] };
   const below = (folder: string) => registered.some(({ path }) => path.startsWith(`${folder}/`));
   /** The file or folder with tests that a call adds. */
   const addedBy = ({ name, words }: Call, path: string): string | null => {
@@ -212,22 +225,47 @@ export function testOptions(
       if (defines) return false;
       const added = addedBy(call, path);
       if (!registers(call) && added === null) return false;
-      if ([...file.readings.values()].some(({ needs }) => needs[at]!.includes('on'))) return false;
+      if (
+        [...file.readings.values()].some(({ needs }) =>
+          needs[at]!.some((need) => need === 'on' || need === 'unclear'),
+        )
+      )
+        return false;
       return added === null || runsWithout(added, new Set([...seen, path]));
     });
   };
   const some = runsWithout('CMakeLists.txt', new Set());
-  const roleOf = (name: string) => {
+  const toNotRun = (name: string): NotRun => {
+    const file = optionFiles.get(name)!;
+    return { folder: posix.dirname(file), file, reason: `leaves option ${name} off` };
+  };
+  const deciding: string[] = [];
+  const other: string[] = [];
+  const additions: string[] = [];
+  for (const name of names) {
     const readings = [...sources.values()].map(({ readings }) => readings.get(name)!);
     const blocks = readings.flatMap((reading) => reading.blocks);
     const adds = blocks.some(({ tested }) => tested.has('on') && tested.size === 1);
-    if (adds) return some ? 'other' : 'deciding';
-    if (aboutFramework.test(name)) return null;
-    return readings.some(({ used }) => used) ||
-      blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))
-      ? 'other'
-      : null;
-  };
-  const roles = Map.groupBy(names, roleOf);
-  return { deciding: roles.get('deciding') ?? [], other: roles.get('other') ?? [] };
+    const active =
+      adds ||
+      (!aboutFramework.test(name) &&
+        (readings.some(({ used }) => used) ||
+          blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
+    if (!active) continue;
+    if (some) {
+      additions.push(name);
+    } else if (additionOption.test(name)) {
+      additions.push(name);
+    } else if (adds) {
+      deciding.push(name);
+    } else {
+      other.push(name);
+    }
+  }
+  if (some) return { deciding: [], other: [], notRun: additions.map(toNotRun) };
+  if (deciding.length === 1) {
+    return { deciding, other: [], notRun: [...other, ...additions].map(toNotRun) };
+  }
+  if (deciding.length > 1) return { deciding, other: [], notRun: [] };
+  return { deciding: [], other: other.length > 0 ? other : additions, notRun: [] };
 }
