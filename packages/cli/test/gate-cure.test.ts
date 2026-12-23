@@ -3,12 +3,13 @@ import test from 'node:test';
 import { gateCure } from '../src/cures.ts';
 
 test('a delivery that waits for a plan or a review names the role and the line to type', () => {
-  const assignments = [{ role: 'code-review' }, { role: 'planner', qa: 'only' as const }];
+  // As a decision names them: without a mark at the one that plans.
+  const assignments = [{ role: 'code-review' }, { role: 'planner' }];
   const cure = (...reasons: [string, string | null][]) =>
-    gateCure({
-      reasons: reasons.map(([code, role]) => ({ code, role })),
-      required: { assignments },
-    });
+    gateCure(
+      { reasons: reasons.map(([code, role]) => ({ code, role })), required: { assignments } },
+      ['planner'],
+    );
   for (const code of ['assignment_missing', 'record_stale']) {
     assert.match(cure([code, 'code-review'])!, /"code-review"\. Run temrax review run, then/u);
     assert.match(cure([code, 'planner'])!, /"planner"\. Run temrax qa, then/u);

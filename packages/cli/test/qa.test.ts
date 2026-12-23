@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { orderHash, templateBody, updatedEvidence } from './support/qa-order.ts';
 import { qaEngineerRole, defaultTestConcept } from '../src/qa-engineer.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { NAME } from './support/gate-world.ts';
+import { NAME, PULL } from './support/gate-world.ts';
 import { title, answer, setup } from './support/qa-world.ts';
 import { STATE_FORMAT } from '@temrax/router';
 
@@ -179,6 +179,37 @@ test(
     assert.equal(line.results[0].cause, 'budget_exceeded');
     assert.match(line.results[0].message, /"maxBudgetUsd" under "router" .* for example 10 /u);
     assert.deepEqual(paid.calls(), []);
+  },
+);
+
+test(
+  'nobody is led to edit the order of a plan: neither by the engineer nor by the answer',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const { exit, line } = await w.invoke('qa');
+    assert.equal(exit, 0, JSON.stringify(line));
+    assert.match(
+      line.hint,
+      /put evidence into a comment: a change of the title or the text needs/u,
+    );
+    const { input } = w.calls()[0]!;
+    for (const said of [
+      /One-time evidence goes into a comment on the pull request\./u,
+      /use the number of the pull request as the ID/u,
+      /name it as a finding and return "blocked"/u,
+      new RegExp(`pull request #${PULL} as the order`, 'u'),
+    ])
+      assert.match(input, said);
+    // The task stands before the order, which cannot take it back.
+    assert.ok(input.indexOf('One-time evidence goes') < input.indexOf(title));
+    // What the hint says is so: the comment leaves the plan alone, the edit does not.
+    await w.judge();
+    w.order.body += '\n\nEvidence of E-1.';
+    await w.judge('record_stale');
+    w.respond('**State:** blocked\n\nThe text ends in the middle.');
+    const open = await w.invoke('qa');
+    assert.deepEqual([open.exit, open.line.hint], [1, undefined]);
   },
 );
 

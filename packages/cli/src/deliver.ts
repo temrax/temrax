@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { githubDefaultBranch, isBranchName, mergeTree } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
+  fromVersion8,
   mergeGovernanceSettings,
   operationSettings,
   type EffectiveConfig,
@@ -334,11 +335,13 @@ async function decide(
     );
     return EXIT.domainBlocked;
   }
+  const { config } = configuration;
+  const planners = fromVersion8(config) ? (config.qa?.required ?? []).map(({ role }) => role) : [];
   const answering: Host = {
     ...host,
     write: (line) => {
       const answer = JSON.parse(line);
-      const cure = answer.decision ? gateCure(answer.decision) : null;
+      const cure = answer.decision ? gateCure(answer.decision, planners) : null;
       host.write(JSON.stringify({ ...answer, ...found, ...(cure === null ? {} : { hint: cure }) }));
     },
   };
