@@ -94,7 +94,12 @@ export function nextestNote(commands: readonly TestCommandConfig[]): string | nu
   );
 }
 
-function packageCommand(name: string, index: number, locked: boolean): PresetCommand {
+function packageCommand(
+  name: string,
+  index: number,
+  locked: boolean,
+  workspace: boolean,
+): PresetCommand {
   return {
     name: 'rust-' + index,
     tool: 'cargo',
@@ -108,8 +113,7 @@ function packageCommand(name: string, index: number, locked: boolean): PresetCom
       '--no-tests',
       'fail',
       '--ignore-default-filter',
-      '--package',
-      name,
+      ...(workspace ? ['--workspace', '-E', `package(=${name})`] : []),
     ],
     format: 'junit-xml',
     reports: [{ files: report }],
@@ -372,7 +376,9 @@ export function commands(project: PresetProject): PresetAnswer {
       withoutTests.push(folder);
       continue;
     }
-    commands.push(packageCommand(name, commands.length + 1, tracked.has('Cargo.lock')));
+    commands.push(
+      packageCommand(name, commands.length + 1, tracked.has('Cargo.lock'), workspace !== null),
+    );
   }
   if (names.size === 0)
     return `Cannot select the package in "Cargo.toml" from Cargo.toml. ${usage}`;

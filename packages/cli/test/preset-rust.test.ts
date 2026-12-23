@@ -36,8 +36,6 @@ test('a tracked lockfile selects frozen mode and an existing profile must supply
         '--no-tests',
         'fail',
         '--ignore-default-filter',
-        '--package',
-        'shop',
       ],
       format: 'junit-xml',
       reports: [{ files: 'target/nextest/ci/junit.xml' }],
@@ -78,7 +76,8 @@ test('multiline strings can neither invent tables nor hide the next declaration'
       'Cargo.toml': '[package]\n# ' + quote + '\n' + description + '\nname = "shop"\n',
     });
     if (typeof answer === 'string') assert.fail(answer);
-    assert.equal(answer.commands[0]!.args?.at(-1), 'shop');
+    assert.equal(answer.commands.length, 1);
+    assert.ok(!answer.commands[0]!.args!.includes('--package'));
     for (const text of [description, pkg('shop') + 'description = ' + quote + 'unfinished'])
       assert.match(String(setup({ ...files, 'Cargo.toml': text })), /Cargo\.toml/u);
     const fake = 'description = ' + quote + '\n' + profile + quote;
@@ -97,10 +96,9 @@ test('manifests outside the root crate or workspace are named in notCovered with
   };
   const serdeAnswer = setup(serdeJson);
   if (typeof serdeAnswer === 'string') assert.fail(serdeAnswer);
-  assert.deepEqual(
-    serdeAnswer.commands.map((c) => c.args?.at(-1)),
-    ['serde_json'],
-  );
+  assert.equal(serdeAnswer.commands.length, 1);
+  assert.ok(!serdeAnswer.commands[0]!.args!.includes('--package'));
+  assert.ok(!serdeAnswer.commands[0]!.args!.includes('--workspace'));
   assert.deepEqual(serdeAnswer.withoutTests, ['fuzz']);
   assert.equal(serdeAnswer.notRun?.length, 1);
 
@@ -115,10 +113,8 @@ test('manifests outside the root crate or workspace are named in notCovered with
     'tools/sub/Cargo.toml': pkg('nested-helper'),
   });
   if (typeof besideRoot === 'string') assert.fail(besideRoot);
-  assert.deepEqual(
-    besideRoot.commands.map((c) => c.args?.at(-1)),
-    ['shop'],
-  );
+  assert.equal(besideRoot.commands.length, 1);
+  assert.ok(!besideRoot.commands[0]!.args!.includes('--package'));
   assert.deepEqual(besideRoot.withoutTests, ['tools']);
 
   const outsideWorkspace = setup({
@@ -129,8 +125,11 @@ test('manifests outside the root crate or workspace are named in notCovered with
   });
   if (typeof outsideWorkspace === 'string') assert.fail(outsideWorkspace);
   assert.deepEqual(
-    outsideWorkspace.commands.map((c) => c.args?.at(-1)),
-    ['orders', 'tax-rate'],
+    outsideWorkspace.commands.map((c) => c.args?.slice(-3)),
+    [
+      ['--workspace', '-E', 'package(=orders)'],
+      ['--workspace', '-E', 'package(=tax-rate)'],
+    ],
   );
   assert.deepEqual(outsideWorkspace.withoutTests, ['tax/fuzz', 'xtask']);
 
@@ -158,8 +157,8 @@ test('each package needs its own result even if the workspace selects a smaller 
     const answer = setup({ ...workspace, 'Cargo.toml': root + workspace['Cargo.toml'] });
     if (typeof answer === 'string') assert.fail(answer);
     assert.deepEqual(
-      answer.commands.map((command) => command.args?.at(-1)),
-      expected,
+      answer.commands.map((command) => command.args?.slice(-3)),
+      expected.map((name) => ['--workspace', '-E', `package(=${name})`]),
     );
     assert.equal(new Set(answer.commands.map((command) => command.name)).size, expected.length);
   }
@@ -236,7 +235,11 @@ test('a crate without a test is named while other packages keep their commands',
   });
   assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
   assert.equal(config.evidence.stack.commands.length, 1);
-  assert.equal(config.evidence.stack.commands[0].args.at(-1), 'tax-rate');
+  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-3), [
+    '--workspace',
+    '-E',
+    'package(=tax-rate)',
+  ]);
   assert.deepEqual(setup({ 'Cargo.toml': pkg('model'), 'src/lib.rs': 'pub struct Model;' }), {
     commands: [],
     environment: [],
@@ -367,4 +370,48 @@ test('library doc tests are named with notRun and init prints the cargo nextest 
   const output = shown.join('\n');
   assert.match(output, /cargo nextest.*--test-threads 1/u);
   assert.match(output, /doc tests.*write no report/u);
+});
+
+test('a second init preserves existing Rust --package commands unchanged', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const legacyConfig = `${JSON.stringify(
+    {
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'rust-1',
+              tool: 'cargo',
+              args: [
+                'nextest',
+                'run',
+                '--frozen',
+                '--profile',
+                'ci',
+                '--no-fail-fast',
+                '--no-tests',
+                'fail',
+                '--ignore-default-filter',
+                '--package',
+                'orders',
+              ],
+              format: 'junit-xml',
+              reports: [{ files: 'target/nextest/ci/junit.xml' }],
+            },
+          ],
+          environment: ['CARGO_HOME', 'RUSTUP_HOME'],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    },
+    null,
+    2,
+  )}\n`;
+  const repository = makeRepository(root, { ...workspace, 'temrax.config.json': legacyConfig });
+  assert.equal(await run(['init', '--repository', repository], host), EXIT.passed, lines.at(-1));
+  assert.equal(readFileSync(join(repository, 'temrax.config.json'), 'utf8'), legacyConfig);
 });

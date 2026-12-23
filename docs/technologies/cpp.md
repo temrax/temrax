@@ -10,22 +10,27 @@ tests, and its reports.
 
 ## Setup
 
-Run `temrax init` in the project folder. It writes this command into `temrax.config.json`:
+Run `temrax init` in the project folder. It writes `.cmake/temrax-ctest.cmake` and this command
+into `temrax.config.json`:
 
 ```sh
-ctest --build-and-test . {reports}/build --build-generator "Unix Makefiles" \
-  --test-command ctest --output-on-failure --output-junit {reports}/ctest.xml
+cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix Makefiles" \
+  --test --output-on-failure --output-junit {reports}/ctest.xml
 ```
 
-One command configures, builds and tests. Keep `{reports}/build`: it is a new folder for each run,
-outside your checkout, and Temrax deletes it afterwards. If a build fails in a folder you use again,
-the old programs are still there, and CTest runs them and reports success.
+One command configures into `{reports}/build`, builds in parallel with `cmake --build --parallel`,
+and runs CTest. Keep `{reports}/build`: it is a new folder for each run, outside your checkout,
+and Temrax deletes it afterwards. If a build fails in a folder you use again, the old programs are
+still there, and CTest runs them and reports success. If an existing project still uses the earlier
+`ctest --build-and-test` command, remove `temrax.config.json` and run `temrax init` again to switch
+to the parallel build command.
 
 `temrax init` also reads the project:
 
 - **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
-  variables and test filter. The test preset must have the same name as its configure preset, or CTest
-  does not find it. If you only have configure presets, add a test preset:
+  variables, `buildPresets` / `testPresets.execution` job limits (`jobs`), and test filter. The test
+  preset must have the same name as its configure preset, or CTest does not find it. If you only
+  have configure presets, add a test preset:
 
   ```json
   "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
@@ -71,8 +76,10 @@ If you change the test preset later, change the filter in `temrax.config.json` t
 
 Every run builds from the start.
 
-- GNU Make builds one file after the other. Set `GNUMAKEFLAGS=-j8`, or install Ninja and change the
-  generator to `Ninja`. CTest ignores `MAKEFLAGS`.
+- `.cmake/temrax-ctest.cmake` builds with `cmake --build --parallel` across Makefiles, Ninja,
+  Visual Studio and Xcode. Set `CMAKE_BUILD_PARALLEL_LEVEL` to cap build concurrency, or set
+  `jobs` in `CMakePresets.json` (`buildPresets` / `testPresets.execution`) when a project must build
+  or test with a fixed job count.
 - To keep compiler output between runs, install ccache and set `CMAKE_C_COMPILER_LAUNCHER=ccache` and
   `CMAKE_CXX_COMPILER_LAUNCHER=ccache`. For builds with debug information also set
   `hash_dir = false` in the ccache configuration.
@@ -82,8 +89,9 @@ Every run builds from the start.
 ## Environment
 
 The build and the tests receive the variables above except `MAKEFLAGS`, and `CC`, `CXX`,
-`CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`, `VCPKG_ROOT`, `INCLUDE` and `LIB`. If your
-presets read others, add their names under `environment` in `temrax.config.json`.
+`CMAKE_BUILD_PARALLEL_LEVEL`, `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`,
+`VCPKG_ROOT`, `INCLUDE` and `LIB`. If your presets read others, add their names under `environment`
+in `temrax.config.json`.
 
 ## Limits
 
