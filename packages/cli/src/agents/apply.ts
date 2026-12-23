@@ -15,16 +15,30 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
-import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
+import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { IMAGE_ROLE } from './hints.ts';
 import { authorsOf, describeAgents, effortsOf } from './matrix.ts';
-import type { AgentMatrix } from './matrix.ts';
+import type { AgentMatrix, Author } from './matrix.ts';
 import { checkout, fingerprintOf, isCommitted, readMain } from './read.ts';
-import { applyTemplate, exceedsSetups, IMAGE_CHECKER, OWN_FILE, SETUPS } from './template.ts';
+import {
+  applyTemplate,
+  exceedsSetups,
+  IMAGE_CHECKER,
+  OWN_FILE,
+  reviewRoleOf,
+  SETUPS,
+} from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
 import type { Notice } from './text.ts';
+
+/** The options of a command that writes the file. */
+export const WRITE_OPTIONS = {
+  '--expect': 'value',
+  '--repository': 'value',
+  '--git': 'value',
+} as const;
 
 const APPLY_OPTIONS = {
   '--setup': 'value',
@@ -34,9 +48,7 @@ const APPLY_OPTIONS = {
   '--image': 'value',
   '--scope': 'value',
   '--pay': 'value',
-  '--expect': 'value',
-  '--repository': 'value',
-  '--git': 'value',
+  ...WRITE_OPTIONS,
 } as const;
 
 /** What `temrax init` writes. Git reads the `*` itself, and skills of the project stay out. */
@@ -49,17 +61,19 @@ const INIT_FILES = [
   '.agents/skills/temrax-*',
 ];
 
-const invalid = (name: string, takes: string) =>
+export const invalid = (name: string, takes: string) =>
   new CliRefusal('invalid_option', `option ${name} takes ${takes}`);
 
-function listOf(options: ParsedOptions, name: string, takes: string): string[] | undefined {
-  const items = options
-    .value(name)
-    ?.split(',')
-    .map((item) => item.trim());
-  if (items && (items.includes('') || new Set(items).size < items.length))
-    throw invalid(name, takes);
+/** The items between the commas, each named once. */
+export function itemsOf(value: string, name: string, takes: string): string[] {
+  const items = value.split(',').map((item) => item.trim());
+  if (items.includes('') || new Set(items).size < items.length) throw invalid(name, takes);
   return items;
+}
+
+function listOf(options: ParsedOptions, name: string, takes: string): string[] | undefined {
+  const value = options.value(name);
+  return value === undefined ? undefined : itemsOf(value, name, takes);
 }
 
 function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
@@ -81,7 +95,7 @@ function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
 }
 
 /** A model and its effort. The provider follows from the file, the price catalog or the name. */
-function unitOf(
+export function unitOf(
   name: string,
   text: string,
   config: EffectiveConfig,
@@ -198,16 +212,31 @@ function accepted(text: string, otherwise: string): EffectiveConfig {
   }
 }
 
-/** Every named writer has a reviewer of another family, and nothing else stops the setup. */
-function checkSetup({ pairings, hints }: AgentMatrix, writers: readonly string[]) {
+/** What a command makes of the file, before it is checked. */
+export interface Plan {
+  readonly next: ConfigFile;
+  /** Who needs a reviewer of another family. */
+  readonly isAuthor: (author: Author) => boolean;
+  /** The option that names a reviewer. */
+  readonly option: string;
+  /** The chosen paths of the review. */
+  readonly scope?: RequiredReview['paths'] | undefined;
+  /** What to say about it beside the notices of every change. */
+  readonly notices?: (after: AgentMatrix) => readonly Notice[];
+}
+
+/** Every author has a reviewer of another family, and nothing else stops the setup. */
+function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }: Plan) {
+  const role = reviewRoleOf(next);
   const unserved = pairings.find(
-    ({ author, reviewer }) =>
-      writers.includes(author.family) && (!reviewer || reviewer.family === author.family),
+    ({ agent, author, reviewer }) =>
+      // Only a second review may use the family of the work.
+      agent === role && isAuthor(author) && (!reviewer || reviewer.family === author.family),
   );
   if (unserved)
     throw new CliRefusal(
       unserved.code ?? 'no_eligible_profile',
-      `No reviewer of another family for work written by ${unserved.author.client ?? unserved.author.family}. Add one with --reviewers. Nothing was written.`,
+      `No reviewer of another family for work written by ${authorLabel(unserved.author)}. Add one with ${option}. Nothing was written.`,
     );
   const stop = hints.find(({ level }) => level === 'blocking');
   if (stop)
@@ -376,8 +405,15 @@ const changedMeanwhile = () =>
     `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
 
-export async function applyAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
-  const options = parseOptions(argv, APPLY_OPTIONS);
+/**
+ * Changes the file in the working folder as planned. It is written once and only when the reader of
+ * Temrax accepts it, every author has a reviewer and nobody else changed it.
+ */
+export async function changeAgents(
+  options: ParsedOptions,
+  host: Host,
+  planFor: (file: ConfigFile, config: EffectiveConfig, root: string) => Plan,
+): Promise<ExitCode> {
   const expected = options.value('--expect');
   if (expected !== undefined && !/^[0-9a-f]{12}$/u.test(expected))
     throw invalid('--expect', 'the fingerprint that temrax agents shows');
@@ -394,24 +430,18 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
   const file = JSON.parse(text) as ConfigFile;
   if (file.schemaVersion < 7)
     throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
-  if (exceedsSetups(file))
-    throw new CliRefusal(
-      'agents_unsupported',
-      'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
-    );
-  const choice = choiceOf(options, config, root);
-  const next = applyTemplate(file, choice);
-  const changes = changesOf(file, next);
-  const edited = changes.length === 0 ? text : editJson(text, { ...next });
+  const plan = planFor(file, config, root);
+  const changes = changesOf(file, plan.next);
+  const edited = changes.length === 0 ? text : editJson(text, { ...plan.next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer) };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
-  checkSetup(after.matrix, choice.writers);
+  checkSetup(after.matrix, plan);
 
   for (const line of endingAttachments(before, after)) host.write(line);
   if (changes.length > 0) replaceFile(root, text, edited);
-  const { scope } = choice;
+  const { scope } = plan;
   const unknown =
     scope === undefined || scope === 'repository'
       ? []
@@ -421,7 +451,7 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
   host.write(
     appliedText({
       changes,
-      notices: noticesOf(before, after, unknown),
+      notices: [...(plan.notices?.(after.matrix) ?? []), ...noticesOf(before, after, unknown)],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,
@@ -433,4 +463,22 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
     }),
   );
   return EXIT.passed;
+}
+
+export async function applyAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, APPLY_OPTIONS);
+  return changeAgents(options, host, (file, config, root) => {
+    if (exceedsSetups(file))
+      throw new CliRefusal(
+        'agents_unsupported',
+        'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
+      );
+    const choice = choiceOf(options, config, root);
+    return {
+      next: applyTemplate(file, choice),
+      isAuthor: ({ family }) => choice.writers.includes(family),
+      option: '--reviewers',
+      scope: choice.scope,
+    };
+  });
 }

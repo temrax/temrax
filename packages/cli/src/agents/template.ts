@@ -1,7 +1,8 @@
 // The three setups `temrax agents apply` can write, as a change of one configuration file. Pure. It
 // touches the review and QA agents and what those need, and nothing else.
-import type { ConfigLayer, FamilyPolicyEntry } from '@temrax/core/config';
-import { PROVIDERS } from './computer.ts';
+import { reviewDefaults } from '@temrax/core/config';
+import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/config';
+import { providerOf, PROVIDERS } from './computer.ts';
 import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 
@@ -51,12 +52,14 @@ const AUTHORS: Readonly<Record<string, Unit>> = {
   gpt: { ...SOL, model: 'gpt-6.3-astra', effort: 'high' },
   gemini: { provider: 'google', family: 'gemini', model: 'gemini-4-neon', effort: 'high' },
 };
+/** Who reviews for a vendor when the file names nobody. */
+const SUGGESTED: Readonly<Record<string, Unit>> = { ...AUTHORS, gpt: SOL };
 const authorId = (family: string) => `${family}-author`;
 const AUTHOR_IDS: ReadonlySet<string> = new Set(
   Object.values(PROVIDERS).map(({ family }) => authorId(family)),
 );
 
-const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
+export const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
 const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
 
 /** Whether the file asks for more than one review role and one QA role, which no setup covers. */
@@ -70,6 +73,17 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
     .filter((entry) => entry.role === role)
     .flatMap(({ profiles }) => profiles)
     .map((id) => file.models!.find((profile) => profile.id === id)!);
+
+const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
+
+/** The profiles of all lists of a role: the general one and those for single authors. */
+const allProfilesOf = (file: ConfigFile, role: string): ModelProfile[] => [
+  ...profilesOf(file, role),
+  ...writtenByOf(file)
+    .filter((entry) => entry.role === role)
+    .flatMap(({ profiles }) => profiles)
+    .map((id) => file.models!.find((profile) => profile.id === id)!),
+];
 
 const sameUnit = (a: Unit, b: Unit) =>
   a.provider === b.provider &&
@@ -100,6 +114,25 @@ function withRole<T extends { readonly role: string }>(
   return changed.length === 0 ? undefined : changed;
 }
 
+const isAuthorOf = ({ family, model }: WrittenBy, profile: ModelProfile) =>
+  profile.family === family || profile.model === model;
+
+function newId(models: readonly ModelProfile[], base: string): string {
+  let id = base;
+  for (let next = 2; models.some((profile) => profile.id === id); next += 1) id = `${base}-${next}`;
+  return id;
+}
+
+/** The id of the profile that runs this unit. A new one joins `models`. */
+function profileFor(models: ModelProfile[], unit: Unit, job: string): string {
+  const known = models.find(({ id, ...profile }) => !AUTHOR_IDS.has(id) && sameUnit(unit, profile));
+  if (known) return known.id;
+  const { provider, family, model, effort } = unit;
+  const id = newId(models, `${provider}-${job}`);
+  models.push({ id, provider, family, model, effort });
+  return id;
+}
+
 /** The file with other profiles for some roles; `null` takes the role out. */
 function withProfiles(
   file: ConfigFile,
@@ -112,9 +145,10 @@ function withProfiles(
       .filter(({ role }) => roles.has(role) === inside)
       .flatMap(({ profiles }) => profiles);
   const own = new Set(usedBy(true));
+  const written = writtenByOf(file).filter(({ role }) => roles.get(role) !== null);
   const others = new Set([
     ...usedBy(false),
-    ...(file.agents ?? []).flatMap(({ profiles = [] }) => profiles),
+    ...[...(file.agents ?? []), ...written].flatMap(({ profiles = [] }) => profiles),
   ]);
   const wanted = [...roles.values()].flatMap((entry) => entry?.units ?? []);
   // Profiles that only these roles used leave with them, and the profile of a dropped writer.
@@ -123,23 +157,17 @@ function withProfiles(
     if (AUTHOR_IDS.has(profile.id)) return writers.includes(profile.family);
     return !own.has(profile.id) || wanted.some((unit) => sameUnit(unit, profile));
   });
-  const idOf = (unit: Unit, job: string): string => {
-    const known = models.find(
-      ({ id, ...profile }) => !AUTHOR_IDS.has(id) && sameUnit(unit, profile),
-    );
-    if (known) return known.id;
-    const { provider, family, model, effort } = unit;
-    const base = `${provider}-${job}`;
-    let id = base;
-    for (let next = 2; models.some((profile) => profile.id === id); next += 1)
-      id = `${base}-${next}`;
-    models.push({ id, provider, family, model, effort });
-    return id;
-  };
+  // A list for an author holds only while a profile makes this author known.
+  for (const entry of written) {
+    const isKnown = (profile: ModelProfile) => isAuthorOf(entry, profile);
+    if (!models.some(isKnown)) models.push(file.models!.find(isKnown)!);
+  }
   let changed = file.router?.assignments;
   const reading = new Set<string>();
   for (const [role, entry] of roles) {
-    const profiles = [...new Set((entry?.units ?? []).map((unit) => idOf(unit, entry!.job)))];
+    const profiles = [
+      ...new Set((entry?.units ?? []).map((unit) => profileFor(models, unit, entry!.job))),
+    ];
     for (const id of profiles) reading.add(id);
     changed = withRole(changed, role, entry && { role, profiles });
   }
@@ -152,6 +180,7 @@ function withProfiles(
     ...file,
     router: { ...file.router, assignments: changed },
     models: models.length > 0 ? models : undefined,
+    review: { ...file.review, writtenBy: written.length > 0 ? written : undefined },
   };
 }
 
@@ -161,16 +190,18 @@ type Operation = 'review' | 'qa';
 function releasesOf(
   before: ConfigFile,
   after: ConfigFile,
-  roles: Readonly<Record<Operation, string>>,
+  roles: Readonly<Record<Operation, readonly string[]>>,
 ) {
   const providers = (file: ConfigFile, operation: Operation) =>
-    new Set(profilesOf(file, roles[operation]).map(({ provider }) => provider));
+    new Set(
+      roles[operation].flatMap((role) => allProfilesOf(file, role)).map(({ provider }) => provider),
+    );
   // Roles for a review by hand. A worker needs another release.
-  const others = [...Object.values(roles), ...(after.work?.roles ?? [])];
+  const others = [...Object.values(roles).flat(), ...(after.work?.roles ?? [])];
   const elsewhere = new Set(
     (after.router?.assignments ?? [])
       .filter(({ role }) => !others.includes(role))
-      .flatMap(({ role }) => profilesOf(after, role))
+      .flatMap(({ role }) => allProfilesOf(after, role))
       .map(({ provider }) => provider),
   );
   const old = { review: providers(before, 'review'), qa: providers(before, 'qa') };
@@ -243,10 +274,13 @@ function withoutReview(file: ConfigFile): ConfigFile {
     ...bare,
     security: {
       ...file.security,
-      providerData: releasesOf(file, bare, { review: reviewRoleOf(file), qa: qaRoleOf(file) }),
+      providerData: releasesOf(file, bare, {
+        review: [reviewRoleOf(file)],
+        qa: [qaRoleOf(file)],
+      }),
     },
     review: {
-      ...file.review,
+      ...bare.review,
       rounds: file.review?.rounds === REVIEW_ROUNDS ? undefined : file.review?.rounds,
       familyPolicy: policies,
       required: undefined,
@@ -305,7 +339,7 @@ function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): 
   const reads = new Set(
     (next.router?.assignments ?? [])
       .filter(({ role }) => !plans.includes(role) && !file.work?.roles?.includes(role))
-      .flatMap(({ role }) => profilesOf(next, role))
+      .flatMap(({ role }) => allProfilesOf(next, role))
       .map(({ provider }) => provider),
   );
   // What the role leaves behind: no pictures for its provider, and no review nobody asks for.
@@ -332,7 +366,7 @@ function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): 
     ...next,
     ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), pay, hadJobs)),
     security: { ...file.security, providerData: releases.length > 0 ? releases : undefined },
-    review: { ...file.review, familyPolicy },
+    review: { ...next.review, familyPolicy },
   };
 }
 
@@ -359,7 +393,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     ]),
     choice.writers,
   );
-  const jobs = [...profilesOf(next, roles.review), ...(plans ? profilesOf(next, roles.qa) : [])];
+  const jobs = [...allProfilesOf(next, roles.review), ...(plans ? profilesOf(next, roles.qa) : [])];
   const reviewed = withRole<FamilyPolicyEntry>(file.review?.familyPolicy, roles.review, {
     role: roles.review,
     policy: 'other-family',
@@ -369,9 +403,12 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     // Version 8 brought the QA plan.
     schemaVersion: plans ? Math.max(file.schemaVersion, 8) : file.schemaVersion,
     ...startOf(next, jobs, choice.pay, isOn),
-    security: { ...file.security, providerData: releasesOf(file, next, roles) },
+    security: {
+      ...file.security,
+      providerData: releasesOf(file, next, { review: [roles.review], qa: [roles.qa] }),
+    },
     review: {
-      ...file.review,
+      ...next.review,
       ...(file.review?.familyMode === 'single-family' ? { familyMode: 'cross-family' } : {}),
       familyPolicy: plans
         ? withRole(reviewed, roles.qa, { role: roles.qa, policy: 'any' })
@@ -391,6 +428,96 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
           verdict: { effectLevel: 'required' },
         },
   };
+}
+
+/** Who reviews the work of one author: a family, or one model of it. */
+export interface Reviewers {
+  readonly family: string;
+  readonly model: string | null;
+  readonly by: readonly Unit[];
+  /** The list of the second review; `null` leaves it as it is. */
+  readonly second: readonly Unit[] | null;
+}
+
+export const secondRoleOf = (file: ConfigFile) =>
+  file.review?.second?.role ?? reviewDefaults.second.role;
+
+/**
+ * The unit a vendor reviews with: the first of its profiles in the lists of the role, else the one a
+ * setup suggests.
+ */
+export function reviewerOf(file: ConfigFile, provider: string, isSecond: boolean): Unit | null {
+  const roles = [...(isSecond ? [secondRoleOf(file)] : []), reviewRoleOf(file)];
+  const listed = roles
+    .flatMap((role) => allProfilesOf(file, role))
+    .find((profile) => profile.provider === provider);
+  if (listed) return listed;
+  const family = providerOf(provider)?.family;
+  return (family && SUGGESTED[family]) || null;
+}
+
+/** The file with a list of its own for each author. The same input gives the same answer. */
+export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): ConfigFile {
+  const [review, second] = [reviewRoleOf(file), secondRoleOf(file)];
+  const models = [...(file.models ?? [])];
+  let entries = writtenByOf(file);
+  const write = (role: string, { family, model }: Reviewers, units: readonly Unit[]) => {
+    const author: Pick<WrittenBy, 'family' | 'model'> = model === null ? { family } : { model };
+    const profiles = [...new Set(units.map((unit) => profileFor(models, unit, 'review')))];
+    const at = entries.findIndex(
+      (entry) =>
+        entry.role === role && entry.family === author.family && entry.model === author.model,
+    );
+    entries = entries.toSpliced(at < 0 ? entries.length : at, 1, { role, ...author, profiles });
+    return profiles;
+  };
+  let assignments = file.router?.assignments;
+  for (const row of rows) {
+    const { family, model } = row;
+    write(review, row, row.by);
+    if (row.second) {
+      const profiles = write(second, row, row.second);
+      // An author without a list of its own needs the general one.
+      if (!assignments?.some(({ role }) => role === second))
+        assignments = [...(assignments ?? []), { role: second, profiles }];
+    }
+    const known = models.find((profile) =>
+      model === null ? profile.family === family : profile.model === model,
+    );
+    const author = AUTHORS[family];
+    if (!known && author)
+      models.push({
+        ...author,
+        ...(model === null ? {} : { model }),
+        id: newId(models, authorId(family)),
+      });
+  }
+  const familyPolicy = file.review?.familyPolicy ?? [];
+  const isNew = rows.some((row) => row.second) && !familyPolicy.some(({ role }) => role === second);
+  const next: ConfigFile = {
+    ...file,
+    schemaVersion: Math.max(file.schemaVersion, 10),
+    models,
+    router: { ...file.router, assignments },
+    review: {
+      ...file.review,
+      familyPolicy: [
+        ...familyPolicy,
+        ...(isNew ? [{ role: second, policy: 'other-model' } as const] : []),
+      ],
+      writtenBy: entries,
+    },
+  };
+  const reviewing = [review, second];
+  const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
+  return tidy(file, {
+    ...next,
+    ...startOf(next, jobs, undefined, true),
+    security: {
+      ...file.security,
+      providerData: releasesOf(file, next, { review: reviewing, qa: [qaRoleOf(file)] }),
+    },
+  });
 }
 
 /** The file with the chosen setup. The same input gives the same answer. */

@@ -1,7 +1,7 @@
 // The matrix as text for a terminal. Model and effort stand right behind the agent as one word, in
 // the form `temrax agents` reads them too: `<model>:<effort>`.
 import type { ExitCode } from '../outcome.ts';
-import { labelOf, PROVIDERS } from './computer.ts';
+import { authorLabel, labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type {
   Access,
@@ -124,17 +124,21 @@ function readyText({ ready, code }: Access): string {
 }
 const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
 
+/** An agent has one general list, and one more for each author with reviewers of its own. */
+const listName = ({ agent, writtenBy }: AgentEntry) =>
+  writtenBy === null ? agent : `${agent} (work of ${writtenBy.model ?? authorLabel(writtenBy)})`;
+
 /** One line for each agent with the model tried first, or with `all` one line for each model. */
 function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   const later = Map.groupBy(
     agents.filter(({ place }) => place > 1),
-    ({ agent }) => agent,
+    listName,
   );
   const shown = all ? agents : agents.filter(({ place }) => place === 1);
   const [head, ...lines] = table([
     ['Agent', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
     ...shown.map((entry) => [
-      all && later.has(entry.agent) ? `${entry.agent} ${entry.place}` : entry.agent,
+      all && later.has(listName(entry)) ? `${listName(entry)} ${entry.place}` : listName(entry),
       unitOf(entry),
       DUTIES[entry.duty] + scopeOf(entry),
       labelOf(entry.provider),
@@ -145,7 +149,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   return [
     head!,
     ...lines.flatMap((line, index) => {
-      const others = all ? [] : (later.get(shown[index]!.agent) ?? []);
+      const others = all ? [] : (later.get(listName(shown[index]!)) ?? []);
       return others.length === 0
         ? [line]
         : [
@@ -161,19 +165,27 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   ];
 }
 
-const writerOf = ({ client, family, model }: Pairing['author']) =>
-  `${client ?? 'Another client'} (${model ?? family})`;
-
 function pairingsTable(pairings: readonly Pairing[]): string[] {
+  const whole = new Set(pairings.flatMap(({ author }) => (author.model ? [] : author.family)));
+  // A model with reviewers of its own stands below its vendor.
+  const writerOf = ({ author }: Pairing) => {
+    if (author.model === null) return authorLabel(author);
+    return whole.has(author.family)
+      ? `  only ${author.model}`
+      : `${authorLabel(author)}: ${author.model}`;
+  };
   const several = new Set(pairings.map(({ agent }) => agent)).size > 1;
   return table([
-    ['Written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
-    ...pairings.map(({ agent, author, reviewer, fallback, code }) => [
-      writerOf(author),
-      code === null ? unitOf(reviewer!) : `nobody (${code})`,
-      code === null && fallback ? unitOf(fallback) : '-',
-      ...(several ? [agent] : []),
-    ]),
+    ['Work written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
+    ...pairings.map((pairing) => {
+      const { agent, reviewer, fallback, code } = pairing;
+      return [
+        writerOf(pairing),
+        code === null ? unitOf(reviewer!) : `nobody (${code})`,
+        code === null && fallback ? unitOf(fallback) : '-',
+        ...(several ? [agent] : []),
+      ];
+    }),
   ]);
 }
 
@@ -194,7 +206,7 @@ const hintLines = ({ level, code, cause, next }: Hint) => [
   `    Next: ${next}`,
 ];
 
-/** The budget counts only what an API key pays, so a file without such a agent does not show it. */
+/** The budget counts only what an API key pays, so a file without such an agent does not show it. */
 function limitsLine({ limits, agents }: AgentMatrix): string {
   const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
   const budget = agents.some(({ access }) => access.payments[0] === 'api')

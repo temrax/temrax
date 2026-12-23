@@ -10,8 +10,10 @@ const sameKind = (a: unknown, b: unknown): boolean =>
 
 /** What an entry of a list is about: its id, role or provider, or the entry itself. */
 function nameOf(entry: unknown): string {
-  const { id, role, provider } = (entry ?? {}) as Readonly<Record<string, unknown>>;
-  const name = id ?? role ?? provider;
+  const { id, role, provider, family, model } = (entry ?? {}) as Readonly<Record<string, unknown>>;
+  // A role has one list for each author.
+  const author = family === undefined ? model && `model ${model}` : `family ${family}`;
+  const name = id ?? (role && author ? `${role}, ${author}` : (role ?? provider));
   return typeof name === 'string' ? name : JSON.stringify(entry);
 }
 

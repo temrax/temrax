@@ -1,7 +1,7 @@
 // What would stop a review or a QA plan, before the first one runs: the cause in a sentence, the
 // product's own code and the next step. Pure.
 import { enforcingCovers } from '@temrax/verify';
-import { labelOf, providerOf, PROVIDERS } from './computer.ts';
+import { authorLabel, labelOf, providerOf } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type { Hint, Pairing, AgentEntry, AgentMatrix } from './matrix.ts';
 
@@ -16,7 +16,8 @@ const unitOf = ({ model, effort }: { readonly model: string; readonly effort: st
   `${model}:${effort}`;
 const listOf = (items: readonly string[]) => [...new Set(items)].join(', ');
 const minutesOf = (milliseconds: number) => `${Math.round(milliseconds / 6000) / 10} minutes`;
-const writerOf = ({ author }: Pairing) => author.client ?? `the family ${author.family}`;
+const writerOf = ({ author }: Pairing) =>
+  [authorLabel(author), ...(author.model === null ? [] : [author.model])].join(' ');
 
 function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 'next'> {
   return {
@@ -25,8 +26,8 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
   };
 }
 
-/** `apply` is the command that makes the writer of this pairing known and finds it a reviewer. */
-function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' | 'next'> {
+/** `command` makes the author of this pairing known and finds a reviewer. */
+function refusalOf(pairing: Pairing, command: string | null): Pick<Hint, 'cause' | 'next'> {
   const { agent, author, code, reviewer } = pairing;
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
@@ -43,17 +44,17 @@ function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' |
     case 'author_unknown':
       return {
         cause: `${FILE} has no profile of the family ${author.family}, so work written by ${writerOf(pairing)} is refused.`,
-        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a profile of the family ${author.family} to models`}.`,
+        next: `If ${writerOf(pairing)} writes here, ${command ? `run ${command}` : `add a profile of the family ${author.family} to models`}.`,
       };
     default:
       return {
-        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the agent ${agent} is of its own family, ${author.family}.`,
-        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a model of another family to the agent ${agent}`}.`,
+        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the agent ${agent}${pairing.chosenBy === null ? '' : ' for this work'} is of its own family, ${author.family}.`,
+        next: `If ${writerOf(pairing)} writes here, ${command ? `run ${command}` : `add a model of another family to the agent ${agent}`}.`,
       };
   }
 }
 
-// The code that explains why a agent reviews nobody's work, the most basic one first.
+// The code that explains why an agent reviews nobody's work, the most basic one first.
 const LEADING = [
   'role_without_policy',
   'role_unassigned',
@@ -62,16 +63,19 @@ const LEADING = [
 ];
 
 const writerNameOf = ({ author }: Pairing) =>
-  Object.values(PROVIDERS).find(({ family }) => family === author.family)?.writer;
+  author.provider === null ? undefined : providerOf(author.provider)?.writer;
 
 function reviewHints({ pairings, setup }: Omit<AgentMatrix, 'hints'>): Hint[] {
   // A second review waits for the first one. Its file is not at fault.
   const judged = pairings.filter(({ code }) => code !== 'first_review_missing');
   return [...Map.groupBy(judged, ({ agent }) => agent)].flatMap(([agent, rows]): Hint[] => {
     const stopped = rows.filter(({ code }) => code !== null);
-    const applyFor = (row: Pairing) => {
+    const commandFor = (row: Pairing) => {
       const writer = writerNameOf(row);
       if (!writer) return null;
+      // The list of an author wins over what a setup writes.
+      if (row.chosenBy !== null)
+        return `temrax agents review --written-by ${row.author.model ?? row.author.provider} --by <another vendor>`;
       const known = rows.filter(({ author }) => author.named).flatMap((r) => writerNameOf(r) ?? []);
       const writers = [...new Set([...known, writer])].join(',');
       const chosen = setup === 'review-and-qa' ? setup : 'review';
@@ -81,13 +85,15 @@ function reviewHints({ pairings, setup }: Omit<AgentMatrix, 'hints'>): Hint[] {
       return stopped.map((row) => ({
         level: row.author.named || row.reviewer ? 'warning' : 'info',
         code: row.code,
-        ...refusalOf(row, applyFor(row)),
+        ...refusalOf(row, commandFor(row)),
       }));
     const leading =
       LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
       stopped.find(({ author }) => author.named);
     if (leading)
-      return [{ level: 'blocking', code: leading.code, ...refusalOf(leading, applyFor(leading)) }];
+      return [
+        { level: 'blocking', code: leading.code, ...refusalOf(leading, commandFor(leading)) },
+      ];
     // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
     return [
       {

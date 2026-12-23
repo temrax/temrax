@@ -80,7 +80,7 @@ test('only configuration 10 writes down agents of a client, each once and with a
   assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('configuration 10 adds only the test commands, environment names, one switch and agents of a client', () => {
+test('configuration 10 adds only the test commands, environment names, one switch, agents of a client and reviewers for an author', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -93,6 +93,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
     modulePattern,
     testCommand,
     clientAgent,
+    writtenBy,
     ...definitions
   } = structuredClone(v10.$defs);
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
@@ -100,6 +101,8 @@ test('configuration 10 adds only the test commands, environment names, one switc
   const { agents, ...properties } = v10.properties;
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
   assert.ok(clientAgent && agents);
+  const { writtenBy: entries, ...review } = definitions.review.properties;
+  assert.ok(writtenBy && entries);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
@@ -111,6 +114,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
+        review: { ...definitions.review, properties: review },
       },
     },
     v9,

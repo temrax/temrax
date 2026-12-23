@@ -1,0 +1,245 @@
+// `temrax agents review`: the lists it writes choose exactly the agents that were named for each
+// author, a setup keeps them, and a refusal writes nothing.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { assignReview } from '@temrax/review';
+import type { DeclaredAuthor } from '@temrax/review';
+import { candidate, inputOf } from '../../review/test/support/world.ts';
+import { EXIT } from '../src/outcome.ts';
+import { describeAgents } from '../src/agents/matrix.ts';
+import { makeProject, READY, verifyOnly } from './support/agents-world.ts';
+
+type Project = ReturnType<typeof makeProject>;
+const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+const fileOf = (project: Project) => JSON.parse(textOf(project));
+const write = (project: Project, command: string, ...options: string[]) =>
+  project.run('agents', command, '--repository', project.folder, ...options);
+async function written(project: Project, command: string, ...options: string[]) {
+  const { exit, text } = await write(project, command, ...options);
+  assert.equal(exit, EXIT.passed, text);
+  return text;
+}
+
+const OPUS = 'claude-opus-5-6:high';
+const FABLE = 'claude-fable-5-2:high';
+const ASTRA = 'gpt-6.3-astra:high';
+const NEON = 'gemini-4-neon:xhigh';
+const CARBON = 'gemini-4-carbon:high';
+
+/** A project where models of all three vendors write and a review is on. */
+async function reviewed(t: TestContext) {
+  const project = makeProject(t, verifyOnly);
+  await written(project, 'apply', '--setup', 'review', '--writers', 'claude,codex,antigravity');
+  return project;
+}
+
+/** Who may review this work, in the order in which `review run` tries them. */
+function reviewersOf(
+  project: Project,
+  authors: readonly (readonly [family: string, model: string, kind?: DeclaredAuthor['kind']])[],
+  first: string | null = null,
+) {
+  const answer = assignReview(
+    inputOf({
+      role: first === null ? 'review' : 'second-review',
+      firstReview: first === null ? null : { family: 'any', model: first },
+      authors: {
+        candidate,
+        entries: authors.map(([family, model, kind = 'author']) => ({ kind, family, model })),
+      },
+    }),
+    resolveConfig({ project: textOf(project) }),
+  );
+  return answer.status === 'assigned'
+    ? answer.eligible.map(({ profile: { model, effort } }) => `${model}:${effort}`)
+    : answer.reason.code;
+}
+
+test('a whole matrix of reviewers for three vendors and one model chooses exactly these agents', async (t) => {
+  const project = await reviewed(t);
+  const others = ['--by', `${OPUS},${FABLE},${NEON}`, '--second', `${ASTRA},${OPUS},${CARBON}`];
+  const text = await written(
+    project,
+    'review',
+    ...['--written-by', 'anthropic', '--by', `${ASTRA},${NEON}`],
+    ...['--second', `${OPUS},${ASTRA},${CARBON}`],
+    ...['--written-by', 'gpt-6.1-sol', '--by', `${OPUS},${NEON}`],
+    ...['--written-by', 'openai', ...others],
+    ...['--written-by', 'google', ...others],
+  );
+
+  const claude = ['claude', 'claude-opus-5-6'] as const;
+  const sol = ['gpt', 'gpt-6.1-sol'] as const;
+  const astra = ['gpt', 'gpt-6.3-astra'] as const;
+  const neon = ['gemini', 'gemini-4-neon'] as const;
+  assert.deepEqual(reviewersOf(project, [claude]), [ASTRA, NEON]);
+  assert.deepEqual(reviewersOf(project, [['claude', 'claude-new-model']]), [ASTRA, NEON]);
+  assert.deepEqual(reviewersOf(project, [sol]), [OPUS, NEON]);
+  assert.deepEqual(reviewersOf(project, [astra]), [OPUS, FABLE, NEON]);
+  // The family rule still leaves out the vendor of the work, a co-author's included.
+  assert.deepEqual(reviewersOf(project, [neon]), [OPUS, FABLE]);
+  assert.deepEqual(reviewersOf(project, [astra, [...neon, 'co-author']]), [OPUS, FABLE]);
+  assert.deepEqual(reviewersOf(project, [claude], 'gpt-6.3-astra'), [OPUS, CARBON]);
+  assert.deepEqual(reviewersOf(project, [astra], 'claude-opus-5-6'), [ASTRA, CARBON]);
+  assert.deepEqual(reviewersOf(project, [neon], 'claude-opus-5-6'), [ASTRA, CARBON]);
+
+  assert.match(text, /\n {2}Work of Anthropic is reviewed by gpt-6\.3-astra:high\.\n/u);
+  assert.match(
+    text,
+    /\n {2}Work of OpenAI is reviewed by claude-opus-5-6:high, then claude-fable/u,
+  );
+  assert.match(text, /\n {2}Work of OpenAI is reviewed a second time by gpt-6\.3-astra:high\.\n/u);
+  assert.match(text, /\n {2}Nothing asks for a second review yet\./u);
+  assert.match(
+    text,
+    /\n {2}Check: Google may receive project data: review, base and candidate\.\n/u,
+  );
+  // A model with a list of its own stands below its vendor.
+  assert.match(
+    text,
+    /\n {2}OpenAI +claude-opus-5-6:high +claude-fable-5-2:high +review\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u,
+  );
+  const shown = await project.show({}, '--all');
+  assert.match(shown.text, /\n {2}review \(work of Google\) 2 +claude-fable-5-2:high /u);
+});
+
+test('a vendor stands for the agent it reviews with, and a ring is one command', async (t) => {
+  const project = await reviewed(t);
+  const ring = [
+    ...['--written-by', 'anthropic', '--by', 'openai'],
+    ...['--written-by', 'openai', '--by', 'google'],
+    ...['--written-by', 'google', '--by', 'anthropic'],
+  ];
+  await written(project, 'review', ...ring);
+  const config = resolveConfig({ project: textOf(project) });
+  const pairs = describeAgents(config, READY).pairings.map(({ author, reviewer, chosenBy }) => [
+    ...[author.provider, reviewer?.provider, reviewer?.model, chosenBy],
+  ]);
+  assert.deepEqual(pairs, [
+    // Those of the setup stay the agents of their vendors.
+    ['anthropic', 'openai', 'gpt-6.1-sol', 'family'],
+    ['openai', 'google', 'gemini-4-neon', 'family'],
+    ['google', 'anthropic', 'claude-opus-5-5', 'family'],
+  ]);
+
+  // Again it changes nothing. One other entry leaves every other line as it is.
+  const before = textOf(project);
+  assert.match(await written(project, 'review', ...ring), /Nothing was written/u);
+  assert.equal(textOf(project), before);
+  await written(project, 'review', '--written-by', 'anthropic', '--by', 'google');
+  const lines = textOf(project).split('\n');
+  const old = before.split('\n');
+  assert.equal(lines.length, old.length);
+  assert.equal(lines.filter((line, index) => line !== old[index]).length, 1);
+  assert.deepEqual(reviewersOf(project, [['claude', 'claude-opus-5-5']]), ['gemini-4-neon:high']);
+});
+
+test('a setup keeps the reviewers of an author with all they need, and no review takes them along', async (t) => {
+  const project = await reviewed(t);
+  await written(
+    project,
+    'review',
+    ...['--written-by', 'claude-haiku-5-5', '--by', ASTRA],
+    ...['--written-by', 'openai', '--by', 'anthropic'],
+    ...['--written-by', 'google', '--by', 'openai'],
+  );
+  const { writtenBy } = fileOf(project).review;
+  // Neither the present reviewers nor Google as a writer are in the new setup.
+  await written(project, 'apply', '--setup', 'review', '--writers', 'claude', '--reviewers', ASTRA);
+  assert.deepEqual(fileOf(project).review.writtenBy, writtenBy);
+  assert.deepEqual(reviewersOf(project, [['claude', 'claude-opus-5-6']]), [ASTRA]);
+  assert.deepEqual(reviewersOf(project, [['claude', 'claude-haiku-5-5']]), [ASTRA]);
+  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-sol']]), ['claude-opus-5-5:high']);
+  assert.deepEqual(reviewersOf(project, [['gemini', 'gemini-4-neon']]), ['gpt-6.1-sol:xhigh']);
+  const providers = () =>
+    (fileOf(project).security?.providerData ?? []).map(
+      ({ provider }: { provider: string }) => provider,
+    );
+  assert.deepEqual(new Set(providers()), new Set(['openai', 'anthropic']));
+
+  await written(project, 'apply', '--setup', 'verify');
+  assert.equal(fileOf(project).review, undefined);
+  assert.deepEqual(providers(), []);
+});
+
+test('what cannot be a reviewer or an author is refused, and the file stays', async (t) => {
+  const project = await reviewed(t);
+  const before = textOf(project);
+  const anthropic = ['--written-by', 'anthropic'];
+  for (const [code, ...options] of [
+    ['missing_option'],
+    ['missing_option', ...anthropic],
+    ['invalid_option', '--by', 'openai', ...anthropic],
+    ['invalid_option', ...anthropic, '--by', 'openai,openai'],
+    ['invalid_option', ...anthropic, '--by', 'openai', '--by', 'google'],
+    ['invalid_option', ...anthropic, '--by', 'openai', ...anthropic, '--by', 'google'],
+    ['invalid_option', ...anthropic, '--by', 'codex'],
+    ['invalid_option', ...anthropic, '--by', 'gpt-6.1-sol:loud'],
+    ['invalid_option', '--written-by', 'claude', '--by', 'openai'],
+    ['no_eligible_profile', ...anthropic, '--by', FABLE],
+    ['no_eligible_profile', '--written-by', 'gpt-6.1-sol', '--by', 'openai'],
+    ['config_changed', ...anthropic, '--by', 'openai', '--expect', '0123456789ab'],
+  ] as [string, ...string[]][]) {
+    const { exit, text } = await write(project, 'review', ...options);
+    assert.equal(exit, EXIT.refused, options.join(' '));
+    assert.equal(JSON.parse(text).refusal, code, options.join(' '));
+    assert.equal(textOf(project), before);
+  }
+  // The fingerprint may stand behind any work.
+  const fingerprint = /\((?<print>[0-9a-f]{12})\)/u.exec((await project.show()).text)!.groups!
+    .print!;
+  const works = [...anthropic, '--by', 'openai', '--expect', fingerprint];
+  await written(project, 'review', ...works, '--written-by', 'openai', '--by', 'google');
+
+  // Reviewers for an author do not turn a review on, and several review agents need a decision.
+  for (const [code, file] of [
+    ['role_unassigned', verifyOnly],
+    [
+      'agents_unsupported',
+      {
+        ...fileOf(project),
+        review: {
+          ...fileOf(project).review,
+          required: [
+            { role: 'review', paths: 'repository' },
+            { role: 'extra', paths: 'repository' },
+          ],
+        },
+      },
+    ],
+  ] as const) {
+    project.write(file);
+    const { text } = await write(project, 'review', ...anthropic, '--by', 'openai');
+    assert.equal(JSON.parse(text).refusal, code);
+    assert.deepEqual(fileOf(project), file);
+  }
+});
+
+test('a list of its own is checked like every other, and its dead end names the way out', async (t) => {
+  const project = await reviewed(t);
+  await written(project, 'review', '--written-by', 'openai', '--by', 'google');
+  const file = fileOf(project);
+  const describe = (value: object, computer = READY) =>
+    describeAgents(resolveConfig({ project: JSON.stringify(value) }), computer);
+  const withoutGoogle = { ...READY, clients: { ...READY.clients, agy: false } };
+  const [missing] = describe(file, withoutGoogle).hints;
+  assert.deepEqual([missing?.level, missing?.code], ['warning', 'route_unsupported']);
+
+  file.review.writtenBy[0].profiles = ['openai-review'];
+  const { hints, pairings } = describe(file);
+  assert.deepEqual(
+    pairings.map(({ author, code }) => [author.family, code]),
+    [
+      ['claude', null],
+      ['gpt', 'no_eligible_profile'],
+      ['gemini', null],
+    ],
+  );
+  const stop = hints.find(({ code }) => code === 'no_eligible_profile')!;
+  assert.equal(stop.level, 'warning');
+  assert.match(stop.next, /temrax agents review --written-by openai --by/u);
+});

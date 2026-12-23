@@ -36,6 +36,7 @@ import {
   correctedUnits,
   declaredFor,
   domainAnswer,
+  listedProfiles,
   planRound,
   readProfileStanding,
   readRoleResults,
@@ -973,9 +974,9 @@ async function checkSelection(
   const declaration =
     authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
   if (!declaration) {
-    // Without a declaration a new round can check only the role list.
-    const listed = config.router.assignments.find((entry) => entry.role === target.role)?.profiles;
-    if (!target.profile || !listed?.includes(target.profile)) ineligible();
+    // Without a declaration a new round can check only the lists of the role.
+    if (!target.profile || !listedProfiles(config, target.role).includes(target.profile))
+      ineligible();
     return;
   }
   const assign = await assignmentFor(planned, target, declaration, firstRole);
