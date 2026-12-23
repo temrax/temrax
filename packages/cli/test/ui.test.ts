@@ -64,7 +64,7 @@ interface PageFigures {
     readonly measured: { readonly count: number; readonly verified: number; readonly allIn: Total };
   };
   setupsOf(outcomes: readonly Outcome[]): readonly {
-    readonly implementer: Setup | 'several' | null;
+    readonly implementer: Outcome['implementer'];
     readonly landed: number;
     readonly verified: number;
     readonly total: Total;
@@ -719,6 +719,26 @@ test('the decision that let a change land stands last, whatever order the record
     ['block', 'merge'],
   );
   assert.deepEqual(landed.demanded, []);
+  // The store of this computer also holds what the gate said about an earlier commit. A decision on
+  // another pull request, or one that the journal has already, adds nothing.
+  const stored = (digest: string, pullRequest: number, decidedAt: string | null) => ({
+    ...{ digest, pullRequest, decidedAt, head: 'c'.repeat(40), merge: null },
+    said: { decision: 'block', reasons: ['record_stale'] },
+  });
+  const decisions = [
+    stored('d'.repeat(64), 11, '2026-01-09T10:00:00Z'),
+    stored('e'.repeat(64), 12, '2026-01-09T10:00:00Z'),
+    stored(sha256('toy-block'), 11, '2026-01-09T11:00:00Z'),
+  ];
+  const all = costModel({ ...rest, lines: [...lines, ...records], decisions }).outcomes[0]!;
+  assert.deepEqual(
+    all.evidence.gate.map(({ digest, reasons }) => [digest, reasons]),
+    [
+      ['d'.repeat(64), ['record_stale']],
+      [sha256('toy-block'), ['assignment_missing']],
+      [sha256('toy-merge'), []],
+    ],
+  );
   // Where no decision let it through, the page names the review that the gate asked for.
   const context = { delivery: 'TOY.3' };
   const asked = [blocked, reason].map((item) =>
@@ -791,6 +811,51 @@ test('an outcome without a usage of its implementer before the landing is partly
   const reviewed = outcomeWith(new Map(before));
   assert.deepEqual([reviewed.implementer, reviewed.complete], [null, false]);
   assert.ok(reviewed.cost.valued > 0);
+});
+
+test('a plan needed no implementer, unless work was left out of the change', () => {
+  const seen = (plans: readonly string[], ...more: ObserverEvent[]) => {
+    const { measurements, analysis, ...rest } = view(more);
+    const planned = [...measurements].map(
+      ([id, item]) =>
+        [
+          id,
+          item.delivery === 'TOY.1' && item.part === 'worker'
+            ? { ...item, part: 'architect' as const, role: 'architect' }
+            : item,
+        ] as const,
+    );
+    const complete = analysis.deliveries.map((item) => ({
+      ...item,
+      coverage: { ...item.coverage, complete: more.length === 0 },
+    }));
+    const outcome = costModel(
+      {
+        ...rest,
+        analysis: { ...analysis, deliveries: complete },
+        measurements: new Map(planned),
+      },
+      new Map(),
+      new Set(plans),
+    ).outcomes[0]!;
+    const matrix = [{ role: 'implementer', name: null }] as const;
+    const line = page.linesOf(outcome, matrix).find(({ role }) => role === 'implementer')!;
+    const [row] = page.setupsOf([outcome]);
+    return [
+      ...[outcome.complete, line.gap, line.why, page.openRoles(outcome).includes('implementer')],
+      row!.implementer,
+    ];
+  };
+  const unrecorded = [false, 'unrecorded', 'implementer', true, null];
+  assert.deepEqual(seen(['TOY.1']), [true, 'unused', null, false, 'unused']);
+  // The same session and the same landing, but the change holds more than its plan.
+  assert.deepEqual(seen(['TOY.2']), unrecorded);
+  const leftOut = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: { delivery: 'TOY.1' } },
+  );
+  assert.deepEqual(seen(['TOY.1'], leftOut), unrecorded);
 });
 
 test('speed and reviews count only what is known, and a change has the same time on both sides', () => {

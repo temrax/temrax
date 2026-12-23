@@ -217,6 +217,20 @@ async function readAims(repository: string, input: MarkInput) {
       if (first && (await brought(repository, head, first)))
         landings.set(head, { merges: [first], head });
     }
+  const begun = await firstWritten(repository, input.marks, landings);
+  /** Whether the session later named another number on the same commit, whose change holds that commit. */
+  const corrected = ({ session, head, at, pullRequest }: PlacedMark) => {
+    const holding = new Set(landings.get(head)?.merges.map((merge) => merge.pullRequest));
+    return input.marks.some(
+      (later) =>
+        later.session === session &&
+        later.head === head &&
+        before(at, later.at) &&
+        later.pullRequest != null &&
+        later.pullRequest !== pullRequest &&
+        holding.has(later.pullRequest),
+    );
+  };
   const lines = new Map<string, string>();
   for (const mark of input.marks) {
     const root = mark.worktree && input.roots.get(mark.worktree);
@@ -293,7 +307,12 @@ async function readAims(repository: string, input: MarkInput) {
     if (mark.pullRequest != null) {
       const own = mergesByPull.get(mark.pullRequest) ?? [];
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
-      return open ?? (own.length > 0 ? 'past' : null);
+      if (!open) return own.length > 0 ? 'past' : null;
+      // A number from before the first commit can be right, since a branch can be written anew. It was a
+      // slip when the session then named the change that holds the very commit it stood on.
+      const first = begun.get(open);
+      const early = first !== undefined && before(mark.at, first);
+      return early && corrected(mark) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
     if (aim !== null || !replaced(mark.head)) return aim;
@@ -384,6 +403,33 @@ async function perhapsEarlier(
       })
       .map(({ commit }) => commit),
   );
+}
+
+/**
+ * When the first commit of each landing was written that a session names by its number, by its author's
+ * clock. A landing whose own commits are not known here has none.
+ */
+async function firstWritten(
+  repository: string,
+  marks: readonly PlacedMark[],
+  landings: ReadonlyMap<string, Brought>,
+): Promise<ReadonlyMap<Merge, string>> {
+  const named = new Set(marks.map((mark) => mark.pullRequest ?? null));
+  const own: { readonly commit: string; readonly merge: Merge }[] = [];
+  for (const [commit, { merges }] of landings)
+    for (const merge of merges)
+      // The commit of a squash or a merge is written at the landing.
+      if (named.has(merge.pullRequest) && (commit !== merge.commit || merge.decision?.headOnMain))
+        own.push({ commit, merge });
+  const times = await commitTimes(repository, [...new Set(own.map(({ commit }) => commit))]);
+  const first = new Map<Merge, string>();
+  for (const { commit, merge } of own) {
+    const written = times.get(commit)?.written;
+    const known = first.get(merge);
+    if (written !== undefined && (known === undefined || before(written, known)))
+      first.set(merge, written);
+  }
+  return first;
 }
 
 /** The first merge whose commit holds `head`. Each later one holds it as well. */
