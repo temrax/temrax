@@ -40,7 +40,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'common-folder',
   'branches-holding',
   'branch-graph',
-  'merge-base',
+  'commit-authors',
   'changes-between',
   'merged-file',
 ]);
@@ -404,6 +404,9 @@ export interface BranchTip {
   readonly pullRequest: number | null;
 }
 
+/** A longer list of branches is cut, the newest first. */
+export const HOLDING_BRANCHES = 1000;
+
 /** The branches and fetched pull request heads whose history holds one of the commits, newest first. */
 export async function branchesHolding(
   repository: string,
@@ -415,7 +418,7 @@ export async function branchesHolding(
   for (let start = 0; start < commits.length; start += 400) {
     const held = commits.slice(start, start + 400).map((commit) => `--contains=${commit}`);
     const listing = await run(repository, 'branches-holding', [
-      ...['for-each-ref', ...held, '--sort=-committerdate', '--count=1000'],
+      ...['for-each-ref', ...held, '--sort=-committerdate', `--count=${HOLDING_BRANCHES}`],
       ...['--format=%(objectname)%00%(refname)', 'refs/heads', 'refs/remotes', 'refs/pull'],
     ]);
     for (const line of listing.split('\n')) {
@@ -431,26 +434,35 @@ export async function branchesHolding(
 /** How many commits off the main line one collection looks at, the newest first. */
 export const GRAPH_COMMITS = 5000;
 
-/** The commits that the tips hold and the main line does not: id, parents, committer time and tree. */
+/** The commits that the tips hold and the main line does not: id, parents, committer time, tree and author. */
 export function branchGraph(repository: string, tips: readonly string[], main: string) {
   checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
   const args = ['log', '--stdin', '--date-order', `--max-count=${GRAPH_COMMITS}`];
   const input = [...tips, `^${main}`, ''].join('\n');
-  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI%x00%T'];
+  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI%x00%T%x00%ae'];
   return run(repository, 'branch-graph', [...args, ...format], 0, 'git', input);
 }
 
-/** The one commit where a branch left the main line last, `null` for none or several. */
-export async function mergeBase(repository: string, commit: string, main: string) {
-  checked(fullId.test(commit) && refName.test(main));
-  try {
-    const bases = await run(repository, 'merge-base', ['merge-base', '--all', commit, main]);
-    const [base, ...others] = bases.split('\n').filter(Boolean);
-    return base !== undefined && others.length === 0 && fullId.test(base) ? base : null;
-  } catch (error) {
-    if (!(error instanceof GitReadFailure)) throw error;
-    return null;
-  }
+/** The addresses that a commit names, in small letters: its author, then its lines for co-authors. */
+export async function commitAuthors(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  if (commits.length === 0) return new Map();
+  const others = '%(trailers:key=Co-authored-by,valueonly,separator=%x00)';
+  const args = ['log', '--stdin', '--no-walk=unsorted', '--no-show-signature'];
+  const input = `${commits.join('\n')}\n`;
+  const format = `--format=%x01%H%x00%ae%x00${others}`;
+  const answer = await run(repository, 'commit-authors', [...args, format], 0, 'git', input);
+  return new Map(
+    answer.split('\x01').flatMap((entry) => {
+      const [commit, author, ...lines] = entry.trimEnd().split('\0');
+      if (commit === undefined || author === undefined || !fullId.test(commit)) return [];
+      const named = lines.flatMap((line) => /<([^<>]+)>\s*$/u.exec(line)?.[1] ?? []);
+      return [[commit, [author, ...named].map((address) => address.toLowerCase())] as const];
+    }),
+  );
 }
 
 /** One changed file: its modes and its content before and after, as Git names them. */
@@ -471,10 +483,20 @@ export async function changesBetween(
   if (pairs.length === 0) return [];
   // A commit followed by another one is compared with that one instead of its parent.
   const input = pairs.map((pair) => `${pair.join(' ')}\n`).join('');
-  const args = ['diff-tree', '--stdin', '--always', '-r', '--raw', '-z', '--no-renames'];
+  // A project can hide changes of a submodule from every other question.
+  const args = [
+    'diff-tree',
+    '--stdin',
+    '--always',
+    '-r',
+    '--raw',
+    '-z',
+    '--ignore-submodules=none',
+  ];
   const rest = ['--no-abbrev', '--no-ext-diff', '--no-textconv'];
-  const answer = await run(repository, 'changes-between', [...args, ...rest], 0, 'git', input);
-  const parts = answer.split('\0');
+  const answer = await runBytes(repository, 'changes-between', [...args, ...rest], 0, 'git', input);
+  // A path is only compared, so its bytes stay apart also where they are no text.
+  const parts = answer.toString('latin1').split('\0');
   const all: FileChange[][] = [];
   for (let at = 0; at < parts.length - 1; at += 1) {
     const entry = /^:([0-7]{6} [0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z][0-9]*$/u.exec(parts[at]!);
@@ -488,9 +510,12 @@ export async function changesBetween(
   return all;
 }
 
+/** What Git answers for a file whose two changes do not go together. */
+export const CONFLICT = 'conflict';
+
 /**
- * The name of the content that Git makes of one file changed on both sides, `null` when the two
- * changes conflict. Git prints the content and keeps nothing.
+ * The name of the content that Git makes of one file changed on both sides, or `CONFLICT`. `null`: no
+ * answer, for a content that is not here or an older Git. Git prints the content and keeps nothing.
  */
 export async function mergedFile(
   repository: string,
@@ -504,6 +529,7 @@ export async function mergedFile(
     return hash.update(`blob ${content.byteLength}\0`).update(content).digest('hex');
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    return null;
+    // Git counts the conflicts, up to 127. Above that it could not even read the three contents.
+    return error.exitCode !== null && error.exitCode < 128 ? CONFLICT : null;
   }
 }

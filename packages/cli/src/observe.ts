@@ -1652,6 +1652,10 @@ async function collectProject(
     main: request.main,
     marked,
     named: pull ? [pull] : [],
+    recorded: [
+      ...decisions,
+      ...[...witnesses.heads.keys()].map((head) => ({ pullRequest: 0, head })),
+    ],
   });
   const account = team ? await observerAccount(host, options, request.repository) : undefined;
   const local = { ...settings, privateAccount: account ?? undefined };
