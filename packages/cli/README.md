@@ -7,6 +7,9 @@ It verifies that tests, independent code reviews and required approvals still ap
 Works with Codex, Claude Code and Antigravity.
 
 [Installation and first pull request](https://github.com/temrax/temrax#readme) in the main README.
+Requires Node.js 24.12 or newer (installer from nodejs.org on Windows and macOS; NodeSource or
+`nvm install 24` on Ubuntu/Debian; `nvm install 24` on Fedora; `apk add nodejs npm` on Alpine),
+Git 2.38 or newer, and a signed-in GitHub CLI (`gh auth login`).
 
 # The `temrax` command
 

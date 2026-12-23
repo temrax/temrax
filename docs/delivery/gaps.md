@@ -72,12 +72,15 @@ Read these limits alongside the [guarantees](guarantees.md). The
   PowerShell may refuse `npx` until the script execution policy allows it.
   `npx.cmd` starts without a script. The installation runs used a PC whose policy
   already allowed scripts.
-- **Linux and WSL.** Native Linux lacks a live client review and an installation
-  run. Qualification of arm64 and containers remains open. WSL1 and WSL2 with
-  Windows interop enabled are unsupported. Disabling interop takes a root edit of
-  the distribution's settings and a restart from Windows. In one new
-  distribution, Ubuntu's first-start setup stopped responding with interop
-  disabled.
+- **Linux and WSL.** Native Linux lacks a live client review and a desktop installation
+  run; complete scripted deliveries were merged on GitHub-hosted Linux arm64 and in
+  Ubuntu, Debian, Fedora and Alpine containers. Several Linux distributions ship an older
+  Node.js than the required 24.12 (install Node 24 from NodeSource or `nvm install 24` on
+  Ubuntu/Debian, `nvm install 24` on Fedora, or `apk add nodejs npm` on Alpine) and Ubuntu
+  22.04 ships Git 2.34 (install Git 2.38 or newer, for example from `ppa:git-core/ppa`).
+  WSL1 and WSL2 with Windows interop enabled are unsupported. Disabling interop takes a
+  root edit of the distribution's settings and a restart from Windows. In one new
+  distribution, Ubuntu's first-start setup stopped responding with interop disabled.
 - **Mac desktop.** The run on a private Mac with a standard account and system
   integrity protection on is still open, with first launch, quarantine and the
   process checks there. Nobody has observed whether macOS shows a background
