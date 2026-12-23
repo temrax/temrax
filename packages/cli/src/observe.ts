@@ -112,7 +112,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './fetch-main.ts';
+import { fetchMain } from './collection.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
