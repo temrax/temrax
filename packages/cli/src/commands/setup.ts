@@ -268,7 +268,7 @@ function isTestFileForTechnology(
     case 'Ruby':
       return (
         /(?:^|\/)(?:spec|test)\/.*_(?:spec|test)\.rb$/u.test(relPath) ||
-        /(?:^|\/)(?:test_[^/]*|[^/]*_test|runner)\.rb$/u.test(relPath) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*_(?:spec|test)|runner)\.rb$/u.test(relPath) ||
         /(?:^|\/)features\/.*\.feature$/u.test(relPath)
       );
     case 'Elixir':
