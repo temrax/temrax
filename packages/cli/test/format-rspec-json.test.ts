@@ -243,6 +243,10 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
       summary: { example_count: '0', failure_count: 0, pending_count: 0 },
     },
     {
+      examples: [{ full_description: 'ok', status: 'passed' }],
+      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+    },
+    {
       examples: [],
       summary: {
         example_count: 0,
@@ -264,4 +268,19 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
   for (const doc of invalidDocuments) {
     assert.throws(() => rspecJson(asBytes(doc)), UnreadableReport, JSON.stringify(doc));
   }
+  // Explicitly verify that adding `errors_outside_of_examples_count: 0` makes the same document pass.
+  assert.deepEqual(
+    rspecJson(
+      asBytes({
+        examples: [{ full_description: 'ok', status: 'passed' }],
+        summary: {
+          example_count: 1,
+          failure_count: 0,
+          pending_count: 0,
+          errors_outside_of_examples_count: 0,
+        },
+      }),
+    ),
+    [{ id: 'ok', outcome: 'passed' }],
+  );
 });

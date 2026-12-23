@@ -43,6 +43,7 @@ import { browserFor } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
+import { store } from './support/timing-pull.ts';
 import { CONFIG, makeWorld, type World } from './support/world.ts';
 
 const lastLine = (world: World) => JSON.parse(world.lines.at(-1)!);
@@ -363,6 +364,8 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
   git(folder, null, 'add', '--all');
   git(folder, '2030-01-01T00:00:00Z', 'commit', '-qm', 'Set up');
   git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  // The records of a store are read in one go, by a call of its own.
+  store(folder, 'decisions', ['{}\n']);
   const tools = join(world.root, 'tools');
   const alias = join(world.root, 'alias');
   symlinkSync(dirname(testGit), tools, 'junction');

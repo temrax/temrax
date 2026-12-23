@@ -13,13 +13,14 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { checkProvenance } from '@temrax/verify';
 import { CliRefusal } from './outcome.ts';
 
 const MAXIMUM_PYVENV_BYTES = 64 * 1024;
 const MAXIMUM_SYMLINK_HOPS = 40;
-const HOME_LINE = /^\s*home\s*=(.*)$/u;
+const CONFIG_LINE = /^\s*([^=\s][^=]*?)\s*=(.*)$/u;
+const WIN32_EXTENDED_DRIVE = /^\\\\\?\\[A-Za-z]:\\/u;
 
 export interface CheckedPythonEnvironment {
   readonly executable: string;
@@ -29,13 +30,45 @@ export interface CheckedPythonEnvironment {
 function missingPython(): never {
   throw new CliRefusal(
     'missing_python',
-    'Activate a trusted external Python environment with pytest. Use an interpreter outside the checkout.',
+    'Activate a trusted external Python virtual environment (made with python3 -m venv) with pytest, outside the checkout.',
   );
 }
 
-function checkSymlinkHops(root: string, program: string): void {
+function normalizePath(location: string, platform: string): string {
+  let normalized = location;
+  if (normalized.startsWith('\\\\?\\UNC\\')) normalized = `\\\\${normalized.slice(8)}`;
+  else if (WIN32_EXTENDED_DRIVE.test(normalized)) normalized = normalized.slice(4);
+  return platform === 'win32' || platform === 'darwin' ? normalized.toLowerCase() : normalized;
+}
+
+function isWithinOrEqual(base: string, target: string): boolean {
+  const rel = relative(base, target);
+  return rel === '' || !(rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel));
+}
+
+function checkHopsOutsideRoot(realRoot: string, targetPath: string, platform: string): void {
+  const normalizedRoot = normalizePath(realRoot, platform);
+  const resolved = resolve(targetPath);
+  if (isWithinOrEqual(normalizedRoot, normalizePath(resolved, platform))) missingPython();
+  const { root: fsRoot } = parse(resolved);
+  const parts = resolved.slice(fsRoot.length).split(sep).filter(Boolean);
+  let prefix = fsRoot;
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    prefix = join(prefix, parts[index]!);
+    if (isWithinOrEqual(normalizedRoot, normalizePath(prefix, platform))) missingPython();
+    const st = lstatSync(prefix);
+    if (st.isSymbolicLink()) {
+      const realPrefix = realpathSync.native(prefix);
+      if (isWithinOrEqual(normalizedRoot, normalizePath(realPrefix, platform))) missingPython();
+    }
+  }
+}
+
+function checkSymlinkHops(root: string, program: string, platform: string): void {
+  const realRoot = realpathSync.native(root);
   let current = program;
   for (let hop = 0; hop < MAXIMUM_SYMLINK_HOPS; hop += 1) {
+    checkHopsOutsideRoot(realRoot, current, platform);
     const status = lstatSync(current);
     if (!status.isSymbolicLink()) return;
     const parent = realpathSync.native(dirname(current));
@@ -87,12 +120,16 @@ function readBoundedRegularFile(path: string, maximumBytes: number): Buffer {
 }
 
 function parsePyvenvHome(text: string): string | null {
+  const seen = new Set<string>();
   let home: string | null = null;
   for (const line of text.split(/\r\n|\n|\r/u)) {
-    const match = HOME_LINE.exec(line);
+    const match = CONFIG_LINE.exec(line);
     if (!match) continue;
-    if (home !== null) missingPython();
-    const value = match[1]!.trim();
+    const key = match[1]!.trim().toLowerCase();
+    if (seen.has(key)) missingPython();
+    seen.add(key);
+    if (key !== 'home') continue;
+    const value = match[2]!.trim();
     if (value.length === 0 || !isAbsolute(value)) missingPython();
     home = value;
   }
@@ -102,10 +139,8 @@ function parsePyvenvHome(text: string): string | null {
 function checkPyvenvConfig(root: string, configPath: string, requireHome: boolean): void {
   const bytes = readBoundedRegularFile(configPath, MAXIMUM_PYVENV_BYTES);
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  checkProvenance(root, [
-    { role: 'adapter', location: dirname(configPath) },
-    { role: 'adapter', location: configPath },
-  ]);
+  // Check the regular config file itself (not its parent folder, which may validly contain a sibling checkout).
+  checkProvenance(root, [{ role: 'adapter', location: configPath }]);
   const home = parsePyvenvHome(text);
   if (home === null) {
     if (requireHome) missingPython();
@@ -143,7 +178,7 @@ export function checkedPythonEnvironment(
       checkPyvenvConfig(root, configPath, false);
       return { executable: program, files: [configPath] };
     }
-    checkSymlinkHops(root, program);
+    checkSymlinkHops(root, program, platform);
     const real = realpathSync.native(program);
     if (!lstatSync(real).isFile()) missingPython();
     if (platform !== 'win32') accessSync(real, constants.X_OK);

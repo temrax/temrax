@@ -84,7 +84,7 @@ function oracleProfileDigest(
     .map((key) => [key, sha(environment[key]!)]);
   const toolEntries = [...tools.keys()]
     .sort()
-    .map((name) => [name, oracleToolDigest(tools.get(name)!)]);
+    .map((name) => [name, oracleToolDigest(tools.get(name)!, name === 'python')]);
   return sha(canonicalJson({ environment: envEntries, tools: toolEntries }));
 }
 
@@ -143,15 +143,26 @@ test('checkedPythonEnvironment matches the independent oracle for regular files 
     copiedCfg,
   ]);
 
-  // A2: regular executable with pyvenv.cfg in dirname(program) without home (and uppercase HOME ignored).
+  // A2: regular executable with pyvenv.cfg in dirname(program) without home.
   const flatVenv = join(ext, 'flat-venv');
   mkdirSync(flatVenv, { recursive: true });
   const flatPython = join(flatVenv, 'python.exe');
   writeFileSync(flatPython, 'venvlauncher', { mode: 0o700 });
   const flatCfg = join(flatVenv, 'pyvenv.cfg');
-  writeFileSync(flatCfg, `HOME = ${root}\ninclude-system-site-packages = false\n`);
+  writeFileSync(flatCfg, 'include-system-site-packages = false\n');
   assertMatchesOracle('A2 regular with same-dir pyvenv.cfg no home', root, flatPython, 'accepted', [
     flatCfg,
+  ]);
+
+  // A2-upper: uppercase HOME pointing outside checkout is accepted; pointing inside checkout is refused.
+  const upperOkVenv = join(ext, 'upper-ok-venv');
+  mkdirSync(upperOkVenv, { recursive: true });
+  const upperOkPython = join(upperOkVenv, 'python');
+  writeFileSync(upperOkPython, 'bin', { mode: 0o700 });
+  const upperOkCfg = join(upperOkVenv, 'pyvenv.cfg');
+  writeFileSync(upperOkCfg, `HOME = ${baseHome}\n`);
+  assertMatchesOracle('A2 uppercase HOME outside root', root, upperOkPython, 'accepted', [
+    upperOkCfg,
   ]);
 
   // P1: pyvenv.cfg at exact 64 KiB boundary accepted; 64 KiB + 1 refused.
@@ -180,18 +191,33 @@ test('checkedPythonEnvironment matches the independent oracle for regular files 
   writeFileSync(dirCfgPython, 'bin', { mode: 0o700 });
   assertMatchesOracle('R6 directory pyvenv.cfg', root, dirCfgPython, 'refused');
 
-  // R6 / P2: pyvenv.cfg in ancestor directory holding root.
-  const ancestorBin = join(space, 'workspace', 'tool-bin');
-  mkdirSync(ancestorBin, { recursive: true });
-  const ancestorPython = join(ancestorBin, 'python');
-  writeFileSync(ancestorPython, 'bin', { mode: 0o700 });
-  writeFileSync(join(space, 'workspace', 'pyvenv.cfg'), `home = ${baseHome}\n`);
-  assertMatchesOracle('P2 pyvenv.cfg in ancestor holding root', root, ancestorPython, 'refused');
-  rmSync(join(space, 'workspace', 'pyvenv.cfg'));
+  // P2: venv whose parent folder also holds the checkout (`workspace/Scripts/python` + `workspace/pyvenv.cfg`
+  // beside `workspace/repo`) works as on main; pyvenv.cfg inside checkout is refused.
+  const siblingBin = join(space, 'workspace', 'Scripts');
+  mkdirSync(siblingBin, { recursive: true });
+  const siblingPython = join(siblingBin, 'python');
+  writeFileSync(siblingPython, 'bin', { mode: 0o700 });
+  const siblingCfg = join(space, 'workspace', 'pyvenv.cfg');
+  writeFileSync(siblingCfg, `home = ${baseHome}\n`);
+  assertMatchesOracle(
+    'P2 venv folder holding sibling checkout accepted',
+    root,
+    siblingPython,
+    'accepted',
+    [siblingCfg],
+  );
+  rmSync(siblingCfg);
 
-  // R6 / P3: bad home entries (duplicate, empty, relative, missing, file, root, inside root, ancestor).
+  // R6 / P3: bad home entries (case-insensitive duplicates, uppercase HOME in checkout, duplicate keys, etc.).
   const homeCases: readonly [string, string][] = [
     ['duplicate home', `home = ${baseHome}\nhome = ${baseHome}\n`],
+    ['uppercase HOME before home', `HOME = ${root}\nhome = ${baseHome}\n`],
+    ['mixed-case duplicate home', `Home = ${baseHome}\nhome = ${baseHome}\n`],
+    ['uppercase HOME in checkout', `HOME = ${root}\n`],
+    [
+      'case-insensitive duplicate non-home key',
+      `home = ${baseHome}\nInclude-System-Site-Packages = false\ninclude-system-site-packages = true\n`,
+    ],
     ['empty home', 'home =   \n'],
     ['relative home', 'home = relative/python\n'],
     ['missing home', `home = ${join(ext, 'does-not-exist')}\n`],
@@ -283,12 +309,16 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   writeFileSync(join(dirTargetVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
   assertMatchesOracle('R8 symlink to directory', root, dirTargetLink, 'refused');
 
-  // R9: symlink without pyvenv.cfg.
+  // R9: symlink without pyvenv.cfg (e.g. /usr/bin/python3) refused with message stating a virtual environment is needed.
   const bareLinkDir = join(ext, 'bare-link');
   mkdirSync(bareLinkDir, { recursive: true });
   const bareLink = join(bareLinkDir, 'python');
   symlinkSync(baseBin, bareLink, 'file');
   assertMatchesOracle('R9 symlink without pyvenv.cfg', root, bareLink, 'refused');
+  assert.throws(() => checkedPythonEnvironment(root, bareLink, process.platform), {
+    code: 'missing_python',
+    message: /virtual environment/iu,
+  });
 
   // R10: symlink inside checkout (.venv/bin/python -> external baseBin).
   const inCheckoutVenv = join(root, '.venv');
@@ -332,7 +362,7 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   writeFileSync(join(noHomeVenv, 'pyvenv.cfg'), 'include-system-site-packages = false\n');
   assertMatchesOracle('P4 symlink pyvenv.cfg without home', root, noHomeLink, 'refused');
 
-  // Defense in depth: external symlink hopping through an intermediate symlink inside checkout.
+  // Defense in depth: external symlink hopping through an intermediate file or directory link inside checkout.
   const bounceHop = join(root, 'hop');
   symlinkSync(baseBin, bounceHop, 'file');
   const bounceVenv = join(ext, 'bounce-venv');
@@ -340,9 +370,31 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   const bounceLink = join(bounceVenv, 'bin', 'python');
   symlinkSync(bounceHop, bounceLink, 'file');
   writeFileSync(join(bounceVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
-  assert.throws(() => checkedPythonEnvironment(root, bounceLink, process.platform), {
-    code: 'missing_python',
-  });
+  assertMatchesOracle('R11b file symlink hop inside checkout', root, bounceLink, 'refused');
+
+  // Directory link inside checkout (root/dir-hop -> baseHome) and indirect dir link (ext/to-root -> root).
+  const dirHop = join(root, 'dir-hop');
+  symlinkSync(baseHome, dirHop, process.platform === 'win32' ? 'junction' : 'dir');
+  const dirBounceVenv = join(ext, 'dir-bounce-venv');
+  mkdirSync(join(dirBounceVenv, 'bin'), { recursive: true });
+  const dirBounceLink = join(dirBounceVenv, 'bin', 'python');
+  symlinkSync(join(dirHop, 'python3.12'), dirBounceLink, 'file');
+  writeFileSync(join(dirBounceVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle('R11c directory link hop inside checkout', root, dirBounceLink, 'refused');
+
+  const toRootLink = join(ext, 'to-root');
+  symlinkSync(root, toRootLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const indirectVenv = join(ext, 'indirect-bounce-venv');
+  mkdirSync(join(indirectVenv, 'bin'), { recursive: true });
+  const indirectLink = join(indirectVenv, 'bin', 'python');
+  symlinkSync(join(toRootLink, 'dir-hop', 'python3.12'), indirectLink, 'file');
+  writeFileSync(join(indirectVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle(
+    'R11d indirect directory link hop through checkout',
+    root,
+    indirectLink,
+    'refused',
+  );
 
   // Homebrew-style multi-hop symlink traversing a symlinked directory with relative `..` hops.
   const brewRoot = join(ext, 'homebrew');
@@ -468,6 +520,16 @@ test('environmentProfileDigest matches the independent oracle across D1-D5', (t)
     args: [],
     files: [cfgA],
   });
+
+  // Non-Python tools (`node`, `playwright`, etc.) still refuse symlinked executables as on main.
+  for (const nonPythonTool of ['node', 'playwright'] as const) {
+    assert.throws(
+      () =>
+        environmentProfileDigest(env, new Map([[nonPythonTool, { executable: head, args: [] }]])),
+      TypeError,
+      `symlinked ${nonPythonTool} must be refused`,
+    );
+  }
 
   // D5.2: retarget intermediate link.
   rmSync(mid);

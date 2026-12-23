@@ -9,7 +9,7 @@ import {
   statSync,
 } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
 export type OraclePythonResult =
   | {
@@ -35,7 +35,7 @@ type PyvenvLookup =
 
 const MAX_PYVENV_CFG_BYTES = 64 * 1024;
 const REFUSED: OraclePythonResult = { outcome: 'refused' };
-const HOME_LINE_RE = /^\s*home\s*=\s*(.*)$/u;
+const CONFIG_LINE_RE = /^\s*([^=\s][^=]*?)\s*=(.*)$/u;
 const WIN32_EXTENDED_DRIVE_RE = /^\\\\\?\\[A-Za-z]:\\/u;
 
 function normalizeForProvenance(realPath: string, platform: NodeJS.Platform): string {
@@ -143,31 +143,26 @@ function validatePyvenvCfg(
     return false;
   }
 
-  // P2: dirname(cfg) and cfg must both pass provenance.
-  if (
-    !checkProvenance(normalizedRoot, dirname(cfgPath), platform) ||
-    !checkProvenance(normalizedRoot, cfgPath, platform)
-  ) {
+  // P2: cfg itself must pass provenance (its parent folder may validly hold a sibling checkout).
+  if (!checkProvenance(normalizedRoot, cfgPath, platform)) {
     return false;
   }
 
-  // P3 & P4: parse case-sensitive `home` lines.
-  const homes: string[] = [];
+  // P3 & P4: parse all keys case-insensitively and refuse duplicate keys.
+  const seenKeys = new Set<string>();
+  let home: string | null = null;
   for (const line of text.split(/\r\n|\n|\r/u)) {
-    const match = HOME_LINE_RE.exec(line);
-    if (match !== null) {
-      homes.push((match[1] ?? '').trim());
-    }
+    const match = CONFIG_LINE_RE.exec(line);
+    if (match === null) continue;
+    const key = (match[1] ?? '').trim().toLowerCase();
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    if (key === 'home') home = (match[2] ?? '').trim();
   }
 
-  if (homes.length > 1) {
-    return false;
-  }
-  if (homes.length === 0) {
+  if (home === null) {
     return !requireHome;
   }
-
-  const home = homes[0] ?? '';
   if (home.length === 0 || !isAbsolute(home)) {
     return false;
   }
@@ -252,6 +247,60 @@ export function oracleCheckPythonEnv(
   }
 
   // Symlinked interpreter (A3, R7-R12).
+  // Walk every symlink hop and directory component: no hop may enter or link into root.
+  let current = program;
+  let hops = 0;
+  for (;;) {
+    if (hops >= 40) return REFUSED;
+    const resolvedCurrent = resolve(current);
+    if (containsOrEqual(normalizedRoot, normalizeForProvenance(resolvedCurrent, platform))) {
+      return REFUSED;
+    }
+    const { root: fsRoot } = parse(resolvedCurrent);
+    const parts = resolvedCurrent.slice(fsRoot.length).split(sep).filter(Boolean);
+    let prefix = fsRoot;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      prefix = join(prefix, parts[index]!);
+      if (containsOrEqual(normalizedRoot, normalizeForProvenance(prefix, platform))) {
+        return REFUSED;
+      }
+      try {
+        if (lstatSync(prefix).isSymbolicLink()) {
+          const realPrefix = tryRealpath(prefix);
+          if (
+            realPrefix === undefined ||
+            containsOrEqual(normalizedRoot, normalizeForProvenance(realPrefix, platform))
+          ) {
+            return REFUSED;
+          }
+        }
+      } catch {
+        return REFUSED;
+      }
+    }
+    let st: Stats;
+    try {
+      st = lstatSync(current);
+    } catch {
+      return REFUSED;
+    }
+    if (!st.isSymbolicLink()) break;
+    const realParent = tryRealpath(dirname(current));
+    if (
+      realParent === undefined ||
+      !checkProvenance(normalizedRoot, dirname(current), platform) ||
+      !checkProvenance(normalizedRoot, realParent, platform)
+    ) {
+      return REFUSED;
+    }
+    try {
+      current = resolve(realParent, readlinkSync(current));
+    } catch {
+      return REFUSED;
+    }
+    hops += 1;
+  }
+
   // R7: resolve symlink target; refuse dangling links or loops.
   const realTarget = tryRealpath(program);
   if (realTarget === undefined) {
@@ -315,7 +364,7 @@ function canonicalJson(value: JsonValue): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
 }
 
-function executableDigest(executable: string): string {
+function executableDigest(executable: string, allowSymlink: boolean): string {
   let stat: Stats;
   try {
     stat = lstatSync(executable);
@@ -331,7 +380,7 @@ function executableDigest(executable: string): string {
     }
   }
 
-  if (stat.isSymbolicLink()) {
+  if (allowSymlink && stat.isSymbolicLink()) {
     let real: string;
     let link: string;
     let realStat: Stats;
@@ -364,8 +413,8 @@ function executableDigest(executable: string): string {
   throw new TypeError('Tool executable must be a regular file or symlink to a regular file');
 }
 
-export function oracleToolDigest(tool: OracleToolCommand): string {
-  const execDigest = executableDigest(tool.executable);
+export function oracleToolDigest(tool: OracleToolCommand, allowSymlink = true): string {
+  const execDigest = executableDigest(tool.executable, allowSymlink);
   const args = [...tool.args];
   const files: [string, string][] = [];
   const seenFilePaths = new Set<string>();

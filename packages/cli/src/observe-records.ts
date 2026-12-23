@@ -448,6 +448,11 @@ export async function collectRecords(
     for (const kind of ['gate-decision', 'verdict', 'role-result'] as const)
       await collectStore(collection, input, bindings, kind);
   }
+  const landedHeads = merges.flatMap(({ commit, delivery, pullRequest }) => {
+    const head = bindings.heads.get(commit);
+    const own = head && head !== commit && bindings.landingsByHead.get(head) === commit;
+    return own ? [{ head, delivery, pullRequest }] : [];
+  });
   return {
     reviews: bindings.reviews,
     /** `null`: no repository name was given, so no store was read. */
@@ -459,13 +464,8 @@ export async function collectRecords(
      * The delivery of each head that a record of the queue or the pull request's timeline names.
      * Only the head itself: other work can already stand on the commits below it.
      */
-    heads: new Map(
-      merges.flatMap(({ commit, delivery }) => {
-        const head = bindings.heads.get(commit);
-        const own = head && head !== commit && bindings.landingsByHead.get(head) === commit;
-        return own ? [[head, delivery] as const] : [];
-      }),
-    ),
+    heads: new Map(landedHeads.map(({ head, delivery }) => [head, delivery])),
+    landedHeads,
     // Router results name the reviewed head, whereas verification names the landed group.
     routerDelivery(candidate: string): string | null {
       const commit = bindings.landingsByHead.get(candidate);

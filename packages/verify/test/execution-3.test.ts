@@ -496,17 +496,31 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
     throw error;
   }
 
+  // Non-Python tools still refuse symlinks.
+  assert.throws(
+    () =>
+      environmentProfileDigest(
+        toyEnvironment,
+        new Map([
+          ['node', { executable: process.execPath, args: [] }],
+          ['toy-compiler', { executable: join(probe, 'link'), args: ['--toy-compile'] }],
+        ]),
+      ),
+    TypeError,
+  );
+
   for (const mutation of ['retarget', 'edit-target', 'replace-regular'] as const) {
     const folder = temporaryFolder(t, 'tool-link-' + mutation);
     const targetOne = join(folder, 'base-one');
     const targetTwo = join(folder, 'base-two');
-    const linked = join(folder, 'linked-tool');
+    const linked = join(folder, 'linked-python');
     writeFileSync(targetOne, 'binary-one\n');
     writeFileSync(targetTwo, 'binary-two\n');
     symlinkSync(targetOne, linked, 'file');
     const tools = new Map([
       ['node', { executable: process.execPath, args: [] }],
-      ['toy-compiler', { executable: linked, args: ['--toy-compile'] }],
+      ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+      ['python', { executable: linked, args: [] }],
     ]);
     const world = await executionWorld(t, {
       profile: environmentProfileDigest(toyEnvironment, tools),
