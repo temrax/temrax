@@ -12,7 +12,7 @@ import {
 } from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import type { TelemetryContext } from '@temrax/core/observation';
-import type { DeliveryMerge } from '@temrax/observer';
+import { observerProgram, type DeliveryMerge } from '@temrax/observer';
 import { githubPullSource, readTelemetryRecord } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
@@ -25,13 +25,32 @@ export const GITHUB_OBSERVATION_OPTIONS = {
   '--gh': 'value',
 } as const;
 
-/** The GitHub CLI that the call names. */
-export function githubProgram(host: Host, options: ParsedOptions): string | undefined {
-  const program = options.value('--gh');
-  return program === undefined ? undefined : hostPath(host, program, '--gh');
+export function observationGit(host: Host, options: ParsedOptions, repository: string): string {
+  const given = options.value('--git');
+  if (given !== undefined) return hostPath(host, given, '--git');
+  const git = observerProgram(repository, 'git');
+  if (git === undefined)
+    throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+  return git;
 }
 
-export function githubObservation(host: Host, options: ParsedOptions, prefix: string) {
+export function githubProgram(
+  host: Host,
+  options: ParsedOptions,
+  repository: string,
+): string | undefined {
+  const program = options.value('--gh');
+  return program === undefined
+    ? observerProgram(repository, 'gh')
+    : hostPath(host, program, '--gh');
+}
+
+export function githubObservation(
+  host: Host,
+  options: ParsedOptions,
+  prefix: string,
+  local: string,
+) {
   const repository =
     options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
   const number = options.value('--github-pull-request');
@@ -49,7 +68,8 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
   return {
     repository,
     pullRequest: number === undefined ? null : Number(number),
-    program: githubProgram(host, options) ?? 'gh',
+    program: githubProgram(host, options, local),
+    git: observationGit(host, options, local),
   };
 }
 
@@ -82,13 +102,14 @@ async function* readFacts(
   runner: GhRunner,
   ci: CiChoice,
   local: string,
+  git: string,
   merge: DeliveryMerge,
 ) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
   const vcs = githubVcs({
     repository: target.repository,
     runner,
-    local: { repository: local, git: 'git' },
+    local: { repository: local, git },
     reports: {
       async add() {
         throw new Error('observation is read only');
@@ -154,11 +175,12 @@ export async function collectGitHub(
   const records: object[] = [];
   try {
     const { program } = source;
-    const runner = limited(
-      (timeout) => host.github?.(program) ?? ghCommand({ program, timeout }),
-      limitMs,
-    );
-    for await (const facts of readFacts(target, runner, ci, local, merge)) {
+    const runner = limited((timeout) => {
+      if (host.github) return host.github(program ?? '');
+      if (!program) throw new Error('GitHub CLI unavailable');
+      return ghCommand({ program, timeout });
+    }, limitMs);
+    for await (const facts of readFacts(target, runner, ci, local, source.git, merge)) {
       if (facts.kind === 'timing') {
         lines.push(
           ...groupTimes(

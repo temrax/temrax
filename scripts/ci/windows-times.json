@@ -541,7 +541,7 @@
   "packages/verify/test/git-starts.test.ts": 13935,
   "packages/verify/test/governance-store.test.ts": 25334,
   "packages/verify/test/graph.test.ts": 591,
-  "packages/verify/test/green-tree.test.ts": 131756,
+  "packages/verify/test/green-tree.test.ts": 264568,
   "packages/verify/test/growth-after-2.test.ts": 20517,
   "packages/verify/test/growth-after.test.ts": 26397,
   "packages/verify/test/growth.test.ts": 20671,

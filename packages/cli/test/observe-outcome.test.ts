@@ -35,6 +35,7 @@ import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
 import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
+import { assertSameFigures, dataOf } from './support/page.ts';
 import {
   API_MODEL,
   git as gitIn,
@@ -167,6 +168,55 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
   );
   assert.equal(report.figures.costPerCheckedDelivery.perDelivery, null);
   assert.ok(report.figures.unattributed.valued > 0);
+});
+
+test('after a delivery the page asks for the fetch, then shows the change as verified', async (t) => {
+  for (const gate of ['tests', 'tests + review', 'red'] as const) {
+    const { world, repository, result } = project(t, gate);
+    put(
+      join(placesOf(world.home).state, 'verify', 'results', 'one', 'verify-result.json'),
+      JSON.stringify(result),
+    );
+    let html = '';
+    const cost = async () => {
+      const exit = await run(['ui', '--no-open', '--repository', repository], world.host);
+      assert.equal(exit, EXIT.passed);
+      html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+      return dataOf(html).cost!;
+    };
+    const main = 'refs/remotes/origin/main';
+    const head = git(repository, null, 'rev-parse', main);
+    git(repository, null, 'update-ref', main, `${head}~2`);
+    const early = await cost();
+    // A change that the gate blocked will not come with a fetch.
+    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    if (gate === 'red') continue;
+    git(repository, null, 'update-ref', main, head);
+
+    const { unfetched, outcomes } = await cost();
+    assert.equal(unfetched, 0);
+    const [outcome, ...others] = outcomes;
+    assert.deepEqual(others, []);
+    assert.deepEqual([outcome?.id, outcome?.state, outcome?.level], ['3', 'verified', gate]);
+    assert.deepEqual(
+      outcome?.evidence.gate.map((item) => item.decision),
+      ['merge'],
+    );
+    assert.ok(outcome?.evidence.gate[0]?.at);
+    assert.equal(outcome?.direct, true);
+    assert.equal(outcome?.evidence.verification.length, 1);
+    // 400,000 tokens out at 0.50 USD per million, and less than a cent for the rest.
+    const usd = Number(outcome?.cost.max) / 1e9;
+    assert.ok(usd > 0.2 && usd < 0.21, String(usd));
+    const { line } = await typed(t, world, repository);
+    const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const file = join(placesOf(world.home).state, 'observation', store!, line.reportJson);
+    assertSameFigures(html, JSON.parse(readFileSync(file, 'utf8')));
+    // The review took place, but its result was not collected. Its cost is unknown and not zero.
+    const reviewed = gate === 'tests + review';
+    const unpaid = outcome?.work.filter((entry) => entry.cost === null).map((entry) => entry.role);
+    assert.deepEqual([unpaid, outcome?.complete], [reviewed ? ['review'] : [], !reviewed]);
+  }
 });
 
 /** Types `temrax observe` in a folder; the answer is the line for programs and the last sentence. */
@@ -867,6 +917,100 @@ test('a session names its role, and the answer says when no client session calle
   assert.deepEqual(await name(caller, '--role', 'architect'), [EXIT.passed, 'not_marked']);
   markJob(world.host, randomUUID(), 'work-codex');
   assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
+});
+
+test('planning counts for the pull request it names, in a session of its own or before the building', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const on = (minute: string, session: string) => ({
+    ...world.host,
+    environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session },
+    now: () => new Date(`2030-01-02T${minute}:30Z`),
+  });
+  // The first line and the last line of a procedure, and a command that SHIP starts.
+  const name = async (minute: string, session: string, folder: string, ...words: string[]) => {
+    const argv = ['observe', 'session', '--repository', folder, '--role', ...words];
+    assert.equal(await run(argv, on(minute, session)), EXIT.passed);
+    assert.equal(JSON.parse(world.lines.at(-1)!).session, 'marked');
+  };
+  const check = (minute: string, session: string, folder: string) =>
+    markCaller(on(minute, session), ['verify', 'run', '--repository', folder]);
+  const draft = (branch: string, minute: string) => {
+    const at = `2030-01-02T${minute}:00Z`;
+    const folder = join(world.root, branch);
+    git(repository, at, 'worktree', 'add', '--quiet', '-b', branch, folder, main);
+    commit(folder, at, `${branch}.md`, `Describe ${branch}`);
+    return folder;
+  };
+  const land = (folder: string, minute: string, pull: number) => {
+    const tree = git(folder, null, 'rev-parse', 'HEAD^{tree}');
+    const message = `Land it (#${pull})`;
+    const at = `2030-01-02T${minute}:00Z`;
+    const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
+    git(repository, null, 'update-ref', main, landed);
+  };
+  const [spec, define, ship, both] = ['a', 'b', 'c', 'd'].map(
+    (digit) => `1f2e3d4c-0000-4000-8000-00000000000${digit}`,
+  ) as [string, string, string, string];
+
+  // SPEC opens the pull request of the plan, stops, and lands it after the owner's yes.
+  await name('10:00', spec, repository, 'architect');
+  const plan = draft('plan', '10:02');
+  await name('10:02', spec, plan, 'architect', '--pull-request', '21');
+  await check('10:04', spec, plan);
+  land(plan, '10:05', 21);
+  // DEFINE opens the draft of the first package in a second session, SHIP builds it in a third.
+  await name('10:06', define, repository, 'architect');
+  const first = draft('first', '10:08');
+  await name('10:08', define, first, 'architect', '--pull-request', '22');
+  await name('10:10', ship, first, 'implementer');
+  commit(first, '2030-01-02T10:12:00Z', 'first.txt', 'Build first');
+  await check('10:12', ship, first);
+  land(first, '10:14', 22);
+  // One session defines the second package and goes on to build it.
+  await name('10:15', both, repository, 'architect');
+  const second = draft('second', '10:17');
+  await name('10:17', both, second, 'architect', '--pull-request', '23');
+  await name('10:19', both, second, 'implementer');
+  commit(second, '2030-01-02T10:21:00Z', 'second.txt', 'Build second');
+  await check('10:21', both, second);
+  land(second, '10:23', 23);
+
+  // Each answer costs a different power of two, so a sum names its answers.
+  const unit = 100_000;
+  sessionElsewhere(world, { '10:01': unit, '10:04': 2 * unit }, spec);
+  sessionElsewhere(world, { '10:07': 4 * unit, '10:09': 8 * unit }, define);
+  sessionElsewhere(world, { '10:11': 16 * unit, '10:13': 32 * unit }, ship);
+  sessionElsewhere(
+    world,
+    { '10:16': 64 * unit, '10:18': 128 * unit, '10:20': 256 * unit, '10:22': 512 * unit },
+    both,
+  );
+  const { exit, line } = await typed(t, world, repository);
+  assert.equal(exit, EXIT.passed);
+  const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const { deliveries, figures }: ObservationReport = JSON.parse(
+    readFileSync(join(placesOf(world.home).state, 'observation', store!, line.reportJson), 'utf8'),
+  );
+  // 100,000 output tokens at 0.50 USD per million.
+  const usd = (units: number) => (units * unit * 0.5) / 1e6;
+  assert.deepEqual(
+    Object.fromEntries(
+      deliveries.flatMap(({ delivery, cost, costByPart: { architect, worker } }) =>
+        cost.valued
+          ? [[delivery, [cost, architect, worker].map((part) => Number(part?.maxUsd ?? 0))]]
+          : [],
+      ),
+    ),
+    {
+      // Everything, the planning and the building.
+      21: [usd(1 + 2), usd(1 + 2), 0],
+      22: [usd(4 + 16 + 32), usd(4), usd(16 + 32)],
+      23: [usd(64 + 128 + 256 + 512), usd(64 + 128), usd(256 + 512)],
+    },
+  );
+  // What DEFINE said after it had named the draft belongs to no change until it names one again.
+  assert.equal(Number(figures.unattributed.maxUsd), usd(8));
 });
 
 test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
