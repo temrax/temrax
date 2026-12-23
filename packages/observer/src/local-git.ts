@@ -195,7 +195,7 @@ const HOST = /^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
  */
 export async function otherOrigin(
   repository: string,
-  git: string,
+  git?: string,
 ): Promise<{ readonly host: string; readonly path: string } | null> {
   const address = await onlyOrigin(repository, git);
   if (address === null) return null;

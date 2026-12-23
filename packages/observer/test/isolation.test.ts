@@ -281,7 +281,7 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
     [`git@toy word.example:${name}`, null],
   ] as const) {
     git(root, 'config', 'remote.origin.url', origin);
-    assert.deepEqual(await otherOrigin(root, 'git'), expected, origin);
+    assert.deepEqual(await otherOrigin(root), expected, origin);
   }
   // With two addresses it is open which one names the project.
   git(root, 'config', 'remote.origin.url', `https://github.com/${name}`);
@@ -289,7 +289,7 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
   assert.equal(await githubOrigin(root), null);
   git(root, 'config', '--replace-all', 'remote.origin.url', `https://one.example/${name}`);
   git(root, 'config', '--add', 'remote.origin.url', `https://two.example/${name}`);
-  assert.equal(await otherOrigin(root, 'git'), null);
+  assert.equal(await otherOrigin(root), null);
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {
