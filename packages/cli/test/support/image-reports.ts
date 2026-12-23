@@ -47,7 +47,7 @@ for(const [name,data] of Object.entries(plan.images))
 export const plain = configuration([command({ reports: [{ files: '{reports}/out.xml' }] })]);
 export function baseConfig(attachments = true, assigned = true, qa = false) {
   const config = reviewOnly('required');
-  if (assigned) config.router.assignments.push({ role: 'image', profiles: ['sol'] });
+  if (assigned) config.router.assignments.push({ role: 'image-checker', profiles: ['sol'] });
   if (qa) config.router.assignments.push({ role: 'qa', profiles: ['claude-review'] });
   return {
     ...config,

@@ -134,7 +134,8 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
-`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
+`notCovered` names that technology. `notRun` names tests that the project's own build leaves out,
+with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 Run it again to check the installation or to add files that a newer version installs.
@@ -195,7 +196,7 @@ temrax image check --before old.png --image new.png --image small.png --expect @
 The default repository is the current directory. Fetch the trusted default branch
 first. Temrax reads its configuration from `origin/HEAD`, then `origin/main` if
 the first ref is absent. Alternatively pass `--repository <dir> --base <full trusted commit ID>`.
-The base must assign the `image` role to an OpenAI profile and release `review`
+The base must assign the `image-checker` role to an OpenAI profile and release `review`
 and attachments to that provider. There is no author restriction. The attachment
 permission applies to the provider. Check pictures for private content, including
 metadata, before sending them. The router cannot redact pixels.
@@ -744,6 +745,10 @@ The `procedure` field reports whether the marked instructions in `AGENTS.md` are
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
 then the working directory. The observation never changes the exit code or rewrites the file.
 
+The `recording` field says for each client what `temrax observe` cannot record of its work on this
+computer, and why. It only looks whether the client's session folder exists. The observation never
+changes the exit code.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
@@ -1072,6 +1077,8 @@ temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
                [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
+               [--fetch]
+temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
 ```
 
 Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
@@ -1086,12 +1093,27 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
   the project requires one, and the sentence names the level where the records show it. After a
   delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
+- **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
+  background and does not wait for it, so the usage is kept before a worktree or a session file is
+  deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
+  version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
+  GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
+  `--github-pull-request`). Without an answer these times stay unknown.
+- **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
+  session called them and on which commit. A session counts for the changes it ran them for, wherever
+  it began, and one with several changes is divided at these calls. Work before a call for a change
+  that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
+  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
+  or when one client started the other, a session counts as before, by the worktree it began in.
+- **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
+  same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
-  Antigravity gives no token counts, so the cost of work done with it is unknown. When only the
-  review of a change has a known cost, the sentence says so. A review or a QA run whose result is not
-  on this computer counts as usage without a known price.
+  When only the review of a change has a known cost, the sentence says so. A review or a QA run whose
+  result is not on this computer counts as usage without a known price.
 - **Where the data stands.** The journal and the reports are kept outside the project, below
   `<home>/.temrax/state/observation/<project>/`, one place for all worktrees of the project.
 

@@ -6,6 +6,9 @@ Plan only: change nothing outside \`docs/plan/\`, build nothing, and start neith
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SPEC section still asks
 for a list of packages, this file wins.
 
+First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
+
 1. **Keep the source.** Leave out secrets. In a public repository, ask before you store the text;
    without a yes, keep only the plan. Save pasted input word for word as \`docs/plan/SOURCE.md\`,
    later input as \`SOURCE-2.md\` and so on; never overwrite a source. Link files that are already
@@ -93,6 +96,9 @@ has a draft that nobody is building, continue there. If somebody is building it,
 If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\` has no Temrax
 section, stop and name \`temrax init\`.
 
+First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
+
 ## A milestone, such as \`M2\`
 
 Read its entry and "For every milestone" in \`docs/plan/PLAN.md\`, the source sections it names and
@@ -169,6 +175,9 @@ const ship = `# SHIP: deliver one package
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow its SHIP section for the
 order given with this command. If the package already has a draft pull request, continue there. If
 the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
+
+First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
 
 Use \`temrax image check --image <file> --expect <claim>\` for a visible risk that assertions cannot cover.
 For a QA image demand, have the test record the exact claim and run \`temrax image check --from-tests\` after verification.

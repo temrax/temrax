@@ -41,7 +41,9 @@ const unitOf = (context: EventContext): WorkUnit =>
     unitKeys.flatMap((key) => (context[key] === undefined ? [] : [[key, context[key]]])),
   );
 // A context that names any part of a work unit is attributed already; its attribution is kept.
-const namesUnit = (context: EventContext) => unitKeys.some((key) => context[key] !== undefined);
+// A role alone names nobody's change: a helper or an advisor works for the change of its session.
+const namesUnit = ({ delivery, cut, run }: EventContext) =>
+  [delivery, cut, run].some((part) => part !== undefined);
 const sameUnit = (a: WorkUnit, b: WorkUnit) => unitKeys.every((key) => a[key] === b[key]);
 
 // Timestamps of schema version 1 compare by instant; the fraction has up to nine digits.
@@ -124,9 +126,13 @@ export function attributeUsage(journalLines: readonly string[]): AttributionResu
   const attributed: Attribution[] = [];
   const unattributed: string[] = [];
   const ambiguous: string[] = [];
+  // A fuller reading of a usage can stand behind the first one, with the same session and time.
+  const seen = new Set<string>();
   for (const event of events) {
     if (event.kind !== 'usage' || event.context.session === undefined || namesUnit(event.context))
       continue;
+    if (seen.has(event.eventId)) continue;
+    seen.add(event.eventId);
     const at = event.occurredAt === null ? null : instant(event.occurredAt);
     const holding =
       at === null

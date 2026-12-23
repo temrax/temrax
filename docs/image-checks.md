@@ -18,7 +18,7 @@ The earlier reference counts towards the limit of eight pictures. Each must be
 a static PNG, JPEG or WebP of at most 5 MiB. The file name does not decide the
 format. The local check examines file structure and the provider decodes the picture.
 
-The trusted base must assign an OpenAI profile to `image` and release `review`
+The trusted base must assign an OpenAI profile to `image-checker` and release `review`
 and attachments to OpenAI. The permission covers the provider. Check for private
 content in pixels and metadata before sending. Temrax cannot redact pictures.
 Fetch the default branch first or give a trusted full commit ID with `--base`.

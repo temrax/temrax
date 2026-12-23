@@ -125,7 +125,7 @@ async function checkProviders(t: test.TestContext) {
 
 function project(attachments: boolean) {
   const config = reviewOnly('required');
-  config.router.assignments.push({ role: 'image', profiles: ['sol'] });
+  config.router.assignments.push({ role: 'image-checker', profiles: ['sol'] });
   return {
     ...config,
     security: {
@@ -191,7 +191,7 @@ test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without rev
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(code, exit, JSON.stringify(line));
     assert.equal(sends, 2);
-    assert.equal(line.role, 'image');
+    assert.equal(line.role, 'image-checker');
     assert.deepEqual(line.warnings, []);
     assert.deepEqual(readdirSync(join(placesOf(world.home).routerResults, line.job)).sort(), [
       'job-record.json',

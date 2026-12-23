@@ -13,6 +13,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { route } from './route.ts';
+import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
@@ -45,7 +46,7 @@ const HELP = {
   doctor:
     'temrax doctor [--git <file>] [--config-dir <dir>] [--probe-profiles] [options]\nCheck the launcher, configured clients, WSL and slot state. Supply client settings for profile probes.',
   observe:
-    'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation or hook --client claude-code for one time marker.',
+    'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation, session --role <name> for the role of the calling session or hook --client claude-code for one time marker.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
     'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
@@ -97,6 +98,7 @@ export const USAGE = [
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
   '           emit --kind <kind> records one operation in the inbox',
+  '           session --role <name> notes what the calling session works as',
   '           hook --client claude-code reads one time marker from standard input',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
@@ -152,6 +154,7 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(version);
       return EXIT.passed;
     }
+    if (showsWork(argv)) await markCaller(host, argv);
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);

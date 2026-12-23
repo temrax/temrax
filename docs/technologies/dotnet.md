@@ -38,6 +38,40 @@ A failed test is red even with exit code zero. A skipped test contributes no
 pass. Repeated display names are allowed. A repeated execution ID, inconsistent
 summary or unsupported result such as nested test results makes a report unreadable.
 
+## .NET Framework on Windows
+
+On Windows the VSTest preset also accepts SDK-style projects with literal
+targets `net462`, `net47`, `net471`, `net472`, `net48` and `net481`. Install
+the matching targeting packs or restore the reference assemblies. For
+`<TargetFrameworks>net48;net8.0</TargetFrameworks>` restore both targets,
+then run verification on Windows. Each target needs its own passing test and
+its own TRX file. On Linux and macOS, setup stops and names the project that
+requires Windows. Older Framework targets and the native Microsoft.Testing.Platform
+runner with Framework targets need an explicit command.
+
+### Classic projects
+
+A non-SDK project may need `packages.config`, a specific solution configuration
+and its own test adapter. Setup cannot infer the assembly to run. On Windows,
+restore the packages before verification. Commit a `test-framework.cmd` in
+the repository root that does the following on every run.
+
+1. Rebuild the selected test project with MSBuild using `/t:Rebuild /nr:false
+/p:UseSharedCompilation=false`. Stop immediately on a nonzero exit.
+2. Run `vstest.console.exe` on the newly built assembly with the matching
+   adapter, `/ResultsDirectory:"%~1"` and `/Logger:"trx;LogFileName=tests.trx"`.
+   Return its exit code. Use [vswhere](https://github.com/microsoft/vswhere/wiki/Find-VSTest)
+   to locate the Visual Studio tools if they are absent from PATH.
+
+For one such test project run this from the repository root.
+
+```powershell
+temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"
+```
+
+Explicit commands replace automatic discovery. Include every other test
+project and target in the same setup, each with its own required report.
+
 ## Discovery limits
 
 With a .NET marker outside test folders, setup also finds projects under
@@ -46,7 +80,16 @@ in other stacks from introducing a .NET requirement on their own. Setup also
 checks projects outside a solution's membership. It looks for test SDKs,
 test adapters or `IsTestProject` and literal
 `TargetFramework` or `TargetFrameworks` values, including declarations in nearby
-`Directory.Build.props` and `Directory.Build.targets`. Check the commands printed
+`Directory.Build.props` and `Directory.Build.targets`. A literal project
+property overrides the corresponding default in `Directory.Build.props`.
+Setup follows a literal [parent props import](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
+with `GetPathOfFileAbove` and a parent path relative to `MSBuildThisFileDirectory`.
+It does not evaluate MSBuild expressions. If a test project needs a conditional
+`IsTestProject`, setup names the file that defines it. A packable helper
+referencing only NUnit among the test packages needs an explicit
+`<IsTestProject>true</IsTestProject>` if it also hosts tests.
+
+Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
 configurations stay in place. The limit is 32 commands across the repository.
 
@@ -64,5 +107,4 @@ setting in VSTest mode requires an explicit command.
 
 For custom imports, computed targets or the older VSTest-to-platform bridge,
 supply explicit [test commands](../design/test-commands.md) with
-`--test-format trx` and a separate required report per run. The preset covers
-modern SDK-style C# projects. It does not configure .NET Framework 4.x.
+`--test-format trx` and a separate required report per run.

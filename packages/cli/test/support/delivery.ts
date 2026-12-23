@@ -49,7 +49,9 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
     ...['--test-reports', `{reports}/${name}.xml`],
   ]);
   assert.equal(await run(['init', '--repository', folder, ...command], host), 0, lines.at(-1));
-  return readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+  const config = JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8'));
+  // This project wants no collection after a delivery.
+  return JSON.stringify({ ...config, observation: { collectAfterDelivery: false } }, null, 2);
 }
 
 export async function setup(

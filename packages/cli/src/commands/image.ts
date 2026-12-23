@@ -26,7 +26,7 @@ import { imageFiles } from './image-input.ts';
 import { batchInput } from './image-reports.ts';
 import { imageStore } from './image-state.ts';
 
-const role = 'image';
+const role = 'image-checker';
 
 async function project(host: Host, options: ParsedOptions) {
   const repository = resolve(options.value('--repository') ?? '.');
@@ -62,7 +62,10 @@ async function project(host: Host, options: ParsedOptions) {
   requireReadRole(config, role);
   const assignment = config.router.assignments.find((entry) => entry.role === role);
   if (!assignment)
-    throw new CliRefusal('role_unassigned', 'Assign the image role in the base configuration.');
+    throw new CliRefusal(
+      'role_unassigned',
+      'Assign the image-checker role in the base configuration.',
+    );
   const releases = providerDataOf(config.security);
   if (!releases)
     throw new CliRefusal('provider_data_missing', 'The base has no project data release.');
