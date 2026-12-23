@@ -93,6 +93,10 @@ export interface ObservationConfigV7 extends ObservationConfig {
   readonly measurementLine?: boolean;
 }
 export type ObservationSettingsV7 = Required<ObservationConfigV7>;
+export interface ObservationConfigV10 extends ObservationConfigV7 {
+  /** Absent means `true`. */
+  readonly collectAfterDelivery?: boolean;
+}
 /** The separate slot parameters of version 3 (REQ-SUP-005); times in milliseconds. */
 export interface SlotsConfig {
   readonly load?: number;
@@ -327,9 +331,13 @@ export interface ConfigLayerV8 extends Omit<ConfigLayerV7, 'schemaVersion'> {
 export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
-/** Version 10 equals version 9 plus the test commands and environment names of the stack. */
-export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion'> {
+/**
+ * Version 10 equals version 9 plus the test commands and environment names of the stack, and the
+ * switch of the collection after a delivery.
+ */
+export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {
   readonly schemaVersion: 10;
+  readonly observation?: ObservationConfigV10;
 }
 export type ConfigLayer =
   | ConfigLayerV1
