@@ -1,4 +1,6 @@
 // The area "Cost per verified outcome": the key figures, which setup delivers, and what costs most.
+const UNBOUND = 'work that belongs to no outcome, such as work before a change began';
+
 function keyFigures(figures, all) {
   const { verified, priced, landed, open, allIn, direct, lost, unbound, recorded } = figures;
   const { partial, unknown: none, measured } = figures;
@@ -30,7 +32,7 @@ function keyFigures(figures, all) {
               ),
           unbound.valued === 0
             ? null
-            : outside(`Not included: ${money(unbound)} USD of usage that belongs to no outcome.`),
+            : outside(`Not included: ${money(unbound)} USD of ${UNBOUND}.`),
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
             : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
@@ -98,9 +100,7 @@ function keyFigures(figures, all) {
             lost,
             share === null ? null : `${share} of the recorded cost. `,
             'Outcomes not verified or still open',
-            unbound.valued === 0
-              ? '.'
-              : `, and ${money(unbound)} USD of usage that belongs to no outcome.`,
+            unbound.valued === 0 ? '.' : `, and ${money(unbound)} USD of ${UNBOUND}.`,
           ),
     ),
   );

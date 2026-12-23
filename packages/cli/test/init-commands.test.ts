@@ -646,3 +646,139 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
     );
   }
 });
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+
+  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  const csproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
+  const dotnetFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const proj = `Proj${String(i).padStart(2, '0')}`;
+    dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
+    dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
+  }
+  const dotnetWorld = project(t, dotnetFiles);
+  const tooManyDotnet = await dotnetWorld.init();
+  assert.equal(tooManyDotnet.exit, EXIT.refused);
+  assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
+  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
+  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
+});
+
+test('init upgrades untouched 1.0.0 config on LF/CRLF without conflict and keeps user-edited config refused', async (t) => {
+  // 1. Java project previously initialized with 1.0.0 default v7 config (both LF and CRLF) upgrades to v10.
+  for (const eol of ['\n', '\r\n'] as const) {
+    const world = project(t, {
+      'pom.xml': '<project/>',
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+      'temrax.config.json': NODE_BEFORE.replaceAll('\n', eol),
+    });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.stack, 'command');
+    assert.equal(JSON.parse(world.read()).schemaVersion, 10);
+    assert.ok(answer.changed.includes('temrax.config.json'));
+    assert.ok(answer.extended.includes('temrax.config.json'));
+    const again = await world.init();
+    assert.equal(again.exit, EXIT.passed);
+    assert.deepEqual(again.answer.changed, []);
+    assert.equal(again.answer.message, 'Already set up.');
+  }
+
+  // 2. Node+Jest project previously initialized with 1.0.0 default v7 config in CRLF keeps v7 without conflict.
+  const nodeJest = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'app.test.js': 'test("ok", () => expect(1).toBe(1));\n',
+    'temrax.config.json': NODE_BEFORE.replaceAll('\n', '\r\n'),
+  });
+  const kept = await nodeJest.init();
+  assert.equal(kept.exit, EXIT.passed, JSON.stringify(kept.answer));
+  assert.equal(kept.answer.stack, 'node');
+  assert.equal(nodeJest.read(), NODE_BEFORE.replaceAll('\n', '\r\n'));
+
+  // 3. Hand-edited temrax.config.json is still refused with init_conflict.
+  const custom =
+    JSON.stringify(
+      { ...JSON.parse(NODE_BEFORE), observation: { collectAfterDelivery: false } },
+      null,
+      2,
+    ) + '\n';
+  const edited = project(t, {
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    'temrax.config.json': custom,
+  });
+  const refused = await edited.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'init_conflict');
+  assert.match(refused.answer.message, /temrax\.config\.json/u);
+  assert.equal(edited.read(), custom);
+});
+
+test('init gives language-specific no-test hints and a general unknown-project hint without Maven', async (t) => {
+  // Go project without tests: Go example, never Maven.
+  const goEmpty = project(t, {
+    'go.mod': 'module example.com/app\ngo 1.22\n',
+    'main.go': 'package main\n',
+  });
+  const goRes = await goEmpty.init();
+  assert.equal(goRes.exit, EXIT.refused);
+  assert.equal(goRes.answer.refusal, 'stack_unknown');
+  assert.match(goRes.answer.message, /Found Go in the repository root, but no test/u);
+  assert.match(goRes.answer.message, /Add a test and run "temrax init" again/u);
+  assert.match(goRes.answer.message, /go test -json/u);
+  assert.doesNotMatch(goRes.answer.message, /\bmvn\b/u);
+
+  // Unknown language (Zig): general --test-command / --test-reports form, never Maven.
+  const zig = project(t, {
+    'build.zig': 'pub fn build() void {}\n',
+    'src/main.zig': 'test "ok" {}\n',
+  });
+  const zigRes = await zig.init();
+  assert.equal(zigRes.exit, EXIT.refused);
+  assert.equal(zigRes.answer.refusal, 'stack_unknown');
+  assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
+  assert.match(
+    zigRes.answer.message,
+    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
+  );
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+});

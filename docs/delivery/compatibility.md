@@ -81,9 +81,11 @@ A supplied executable is never evidence of a passed probe.
 | `verify aggregate-status` | `--repository --base --git` |
 | `verify aggregate-release` | `--repository --base --git --run` |
 | `verify --ci-shard` | `--ci-out --git` |
-| `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect` |
+| `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect --fetch` |
 | `observe emit` | Journal + `--main --kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
 | `observe hook` | `--client` |
+| `observe session` | `--role --pull-request --repository` |
+| `ui` | `--no-open` and the options of `observe` without `--ci --github-repository --github-pull-request --measurement-line --report-version --fetch` |
 
 The plain `route` row covers review and role jobs. Work has its own set of options.
 Use `--` before the child command of `slot run`. Arguments after that separator
@@ -131,7 +133,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `mergeGovernance` | `approvers gate verdict` |
 | `mergeGovernance.gate` | `effectLevel` |
 | `mergeGovernance.verdict` | `effectLevel` |
-| `observation` | `destination namespace freeText paths predicate measurementLine` |
+| `observation` | `destination namespace freeText paths predicate measurementLine collectAfterDelivery` |
 | `execution` | `slots resources` |
 | `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
 | `execution.resources[]` | `name provider container port image` |

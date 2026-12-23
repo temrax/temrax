@@ -285,6 +285,38 @@ function expandRunAll(
   return expanded.length ? expanded : null;
 }
 
+function matchMemberName(member: WorkspaceMember, expr: string): boolean {
+  if (!member.name) return false;
+  if (!expr.includes('*')) return member.name === expr;
+  const pattern = new RegExp(
+    `^${expr.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&').replace(/\*+/gu, '.*')}$`,
+    'u',
+  );
+  return pattern.test(member.name);
+}
+
+function matchMemberFolder(member: WorkspaceMember, expr: string): boolean {
+  const clean = expr.replace(/^\.\/|\/+$/gu, '');
+  if (!expr.includes('/') && !expr.includes('*')) {
+    return member.folder === clean || posix.basename(member.folder) === clean;
+  }
+  if (clean.endsWith('/**')) {
+    const base = clean.slice(0, -3);
+    return member.folder === base || member.folder.startsWith(`${base}/`);
+  }
+  return globToRegExp(clean).test(member.folder);
+}
+
+function matchingFolders(members: readonly WorkspaceMember[], expr: string): ReadonlySet<string> {
+  if (!expr.startsWith('./')) {
+    const byName = members.filter((member) => matchMemberName(member, expr));
+    if (byName.length > 0) return new Set(byName.map((member) => member.folder));
+  }
+  return new Set(
+    members.filter((member) => matchMemberFolder(member, expr)).map((member) => member.folder),
+  );
+}
+
 function filterMembers(
   members: readonly WorkspaceMember[],
   filters: readonly ScriptFilter[],
@@ -294,26 +326,17 @@ function filterMembers(
       return (filter.negated ? '!' : '') + filter.expr;
     }
   }
-  const matches = (member: WorkspaceMember, expr: string) => {
-    if (!/[/*]/u.test(expr) && !expr.startsWith('./')) {
-      return (
-        member.name === expr || member.folder === expr || posix.basename(member.folder) === expr
-      );
-    }
-    const clean = expr.replace(/^\.\/|\/+$/gu, '');
-    if (clean.endsWith('/**')) {
-      const base = clean.slice(0, -3);
-      return member.folder === base || member.folder.startsWith(`${base}/`);
-    }
-    return globToRegExp(expr).test(member.folder);
-  };
-  const positive = filters.filter((filter) => !filter.negated);
-  const negative = filters.filter((filter) => filter.negated);
+  const positive = filters
+    .filter((filter) => !filter.negated)
+    .map((filter) => matchingFolders(members, filter.expr));
+  const negative = filters
+    .filter((filter) => filter.negated)
+    .map((filter) => matchingFolders(members, filter.expr));
   return members
     .filter(
       (member) =>
-        (!positive.length || positive.some((filter) => matches(member, filter.expr))) &&
-        !negative.some((filter) => matches(member, filter.expr)),
+        (!positive.length || positive.some((set) => set.has(member.folder))) &&
+        !negative.some((set) => set.has(member.folder)),
     )
     .map((member) => member.folder);
 }
@@ -330,6 +353,28 @@ function isCheckCommand(words: readonly string[]): boolean {
       NON_TEST_SCRIPT.test((words[1] === 'run' ? words[2] : words[1]) ?? '')) ||
     (words[0] === 'node' && words[1] === '--run' && NON_TEST_SCRIPT.test(words[2] ?? ''))
   );
+}
+
+export function nodePositionalArgs(args: readonly string[]): string[] {
+  const positional: string[] = [];
+  let afterDoubleDash = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (afterDoubleDash) {
+      positional.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      if (NODE_VALUE_FLAG.test(arg) && !arg.includes('=')) index += 1;
+      continue;
+    }
+    positional.push(arg);
+  }
+  return positional;
 }
 
 export function inspectScriptLink(link: string) {
@@ -377,10 +422,7 @@ export function inspectScriptLink(link: string) {
         ? { kind: 'check' as const, label: rest.join(' ') }
         : { kind: 'unknown' as const };
     }
-    const nodePositional = args.some(
-      (arg, index) =>
-        !arg.startsWith('-') && !(index > 0 && NODE_VALUE_FLAG.test(args[index - 1]!)),
-    );
+    const nodePositional = nodePositionalArgs(args).length > 0;
     return matchedRunner('node', args, { nodePositional });
   }
   if (rest[0] === 'bun' && rest[1] === 'test') return matchedRunner('bun', rest.slice(2));
