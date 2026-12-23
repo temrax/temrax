@@ -14,10 +14,10 @@ const askSystem: Ask = (program, argument) =>
 
 /**
  * Whether a Windows program that this process starts has a desktop. Services and a remote shell run in
- * session 0, which has none. The list of tasks tells it about itself.
+ * session 0, which has none. `task` names this process or, from WSL, the list of tasks itself.
  */
-function hasDesktop(tasklist: string, ask: Ask): boolean {
-  const answer = ask(tasklist, ['/fi', 'IMAGENAME eq tasklist.exe', '/fo', 'csv', '/nh']);
+function hasDesktop(tasklist: string, task: string, ask: Ask): boolean {
+  const answer = ask(tasklist, ['/fi', task, '/fo', 'csv', '/nh']);
   const sessions = [...answer.matchAll(/^(?:"[^"]*",){3}"(\d+)"/gmu)].map(([, session]) => session);
   return sessions.length > 0 && !sessions.includes('0');
 }
@@ -40,8 +40,7 @@ export function browserFor(
     const system = environment.SystemRoot ?? environment.SYSTEMROOT;
     if (!system) return null;
     const programs = win32.join(system, 'System32');
-    // SESSIONNAME is often missing on a desktop, too, so the system is asked then.
-    return environment.SESSIONNAME || hasDesktop(win32.join(programs, 'tasklist.exe'), ask)
+    return hasDesktop(win32.join(programs, 'tasklist.exe'), `PID eq ${process.pid}`, ask)
       ? [win32.join(programs, 'rundll32.exe'), onWindows(file)]
       : null;
   }
@@ -51,7 +50,7 @@ export function browserFor(
   // Windows opens the page of a WSL distribution, unless its interop is switched off. WSL puts the
   // Windows programs on the search path.
   if (environment.WSL_DISTRO_NAME)
-    return environment.WSL_INTEROP && hasDesktop('tasklist.exe', ask)
+    return environment.WSL_INTEROP && hasDesktop('tasklist.exe', 'IMAGENAME eq tasklist.exe', ask)
       ? ['rundll32.exe', onWindows(ask('/usr/bin/wslpath', ['-w', file]))]
       : null;
   return environment.DISPLAY || environment.WAYLAND_DISPLAY ? ['xdg-open', [file]] : null;
@@ -69,7 +68,8 @@ export async function showPage(
     const program = browserFor(file, platform, environment);
     if (program === null) return false;
     return await new Promise((resolve) => {
-      const child = spawn(...program, { detached: true, stdio: 'ignore', windowsHide: true });
+      // Not hidden: a browser that is not running yet would start hidden as well.
+      const child = spawn(...program, { detached: true, stdio: 'ignore' });
       const timer = setTimeout(() => resolve(true), OPENER_MS);
       const end = (shown: boolean) => {
         clearTimeout(timer);
