@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -10,6 +10,7 @@ import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup, greenDigests } from './support/delivery.ts';
+import { holding } from './support/test-command.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
@@ -123,6 +124,23 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.throws(() => git(red.world.work, ['grep', 'PRINTED-MARK', ...refs.trim().split('\n')]), {
     status: 1,
   });
+  // Neither do the events and the report of an observation, which reads the result of the run.
+  const { home, root } = red.world.world;
+  const store = join(root, 'observed');
+  mkdirSync(store);
+  const results = join(home, '.temrax', 'state', 'verify', 'results');
+  const observe = ['observe', '--repository', red.world.work, '--main', 'refs/heads/main'];
+  const options = [...observe, '--root', store, '--verify-results', results];
+  assert.equal(await run(options, red.world.host), EXIT.passed, red.world.world.lines.at(-1));
+  const observed = JSON.parse(red.world.world.lines.at(-1)!);
+  const report = JSON.parse(readFileSync(join(store, observed.reportJson), 'utf8'));
+  const [source] = report.run.sources.filter(
+    (entry: { adapter: string }) => entry.adapter === 'verify-result',
+  );
+  assert.equal(source.read, 1);
+  for (const text of ['PRINTED-MARK', 'output-slow', 'report-slow'])
+    assert.deepEqual(holding(store, text), [], text);
+  assert.deepEqual(holding(home, 'PRINTED-MARK'), [output]);
   assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
   assert.equal(stopped.hint, cures.redTestOfCommand);
 });

@@ -194,6 +194,31 @@ export async function checkStoreChain(
   }
 }
 
+/**
+ * The first commit under `tip`, by the parents the raw commits name. The boundary of a shallow clone
+ * hides what lies below it from a walk, and it can come and go. A history that is cut short here has
+ * no first commit and breaks the store.
+ */
+export async function readStoreOrigin(
+  store: DigestStore,
+  tip: string,
+  broken: BrokenStore,
+): Promise<string> {
+  for (let at = tip; ;) {
+    const walk = await runGit(store, ['rev-list', '--max-parents=0', at]);
+    const [first = '', ...others] =
+      walk.code === 0 ? decodeText(walk.stdout).trim().split('\n') : [];
+    if (!objectIdPattern.test(first) || others.length > 0) throw new VerifyRefusal(broken);
+    const [headers = ''] = decodeText((await commitContents(store, [first])).get(first)!).split(
+      '\n\n',
+    );
+    const parents = [...headers.matchAll(/^parent (.+)$/gmu)].map(([, parent]) => parent!);
+    if (parents.length === 0) return first;
+    if (parents.length > 1 || !objectIdPattern.test(parents[0]!)) throw new VerifyRefusal(broken);
+    at = parents[0]!;
+  }
+}
+
 /** The bytes of a stored blob, which must hash to the digest it is named by. */
 export async function readStoreBlob(
   store: DigestStore,

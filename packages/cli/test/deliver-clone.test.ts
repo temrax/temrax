@@ -52,6 +52,12 @@ test('a project cloned anew at the same place delivers, and runs of an earlier v
   row.head = git(work, ['rev-parse', 'HEAD']).trim();
   const second = await deliver();
   assert.equal(starts(), 3);
+  // The boundary of a shallow clone in the store of the plans makes no other clone of it.
+  const known = await journalOf(work);
+  const shallow = join(work, '.git', 'shallow');
+  writeFileSync(shallow, `${git(work, ['rev-parse', 'refs/temrax/approvals']).trim()}\n`);
+  assert.equal(await journalOf(work), known);
+  rmSync(shallow);
   const copy = join(root, 'copy');
   git(work, ['clone', '--no-local', '--quiet', work, copy]);
   rmSync(work, { recursive: true, force: true });

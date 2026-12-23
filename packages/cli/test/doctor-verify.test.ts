@@ -3,13 +3,17 @@
 // the whole suite and the reuse grants. Each check is `passed` only from an answer it read; a check
 // that could not run says why. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
+import { mkdirSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import type { StackAdapter } from '@temrax/core/evidence';
 import type { Execution } from '@temrax/supervisor/execution';
+import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { runnersCheck } from '../src/doctor-verify.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { command, configuration } from './support/test-command.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
 
@@ -22,6 +26,10 @@ const PROJECT = {
 const report = (world: World) => JSON.parse(world.lines.at(-1)!) as DoctorReport;
 const verifyChecks = (world: World): Check[] =>
   report(world).checks.filter((entry) => entry.id.startsWith('verify.'));
+const adapterChecks = (world: World) =>
+  verifyChecks(world)
+    .filter(({ id }) => ['verify.adapter', 'verify.runners'].includes(id))
+    .map(({ id, status, reason }) => [id, status, reason]);
 const doctor = (world: World, ...extra: string[]) => [
   'doctor',
   '--git',
@@ -181,24 +189,29 @@ test('without a qualified launcher no adapter runs, and nothing is reported read
   );
   // No adapter was started.
   assert.ok(slots.length > 0);
-  assert.ok(slots.every((slot) => !slot.includes('verify-adapter')));
+  assert.ok(slots.every((slot) => basename(slot) !== 'adapter'));
 });
 
-test('an adapter answer the supervisor did not confirm blocks, and its folder is kept', async (t) => {
+test('an adapter answer the supervisor did not confirm blocks, and its folder is kept and named', async (t) => {
   const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: PROJECT });
   const host = world.host;
   // The launcher probe passes through the real supervisor; every adapter start ends unconfirmed.
+  let starts = 0;
   const execution = (slot: string): Execution =>
-    slot.includes('verify-adapter')
-      ? async () => ({
-          started: true,
-          code: null,
-          stdout: '',
-          stderr: '',
-          aborted: false,
-          expired: false,
-          confirmedEnd: false,
-        })
+    basename(slot) === 'adapter'
+      ? async () => {
+          starts += 1;
+          mkdirSync(join(slot, 'generation-1'), { recursive: true });
+          return {
+            started: true,
+            code: null,
+            stdout: '',
+            stderr: '',
+            aborted: false,
+            expired: false,
+            confirmedEnd: false,
+          };
+        }
       : host.execution(slot);
   assert.equal(await run(doctor(world), { ...host, execution }), EXIT.domainBlocked);
   const checks = verifyChecks(world);
@@ -211,7 +224,50 @@ test('an adapter answer the supervisor did not confirm blocks, and its folder is
       ['verify.reuse', 'not_run', 'no_grant'],
     ],
   );
-  assert.ok(report(world).operatorSteps.some((step) => step.includes('are kept')));
+  const jobRoot = join(placesOf(host.home).state, 'verify', 'jobs');
+  const [name, ...others] = readdirSync(jobRoot).filter((entry) => entry !== 'owners');
+  assert.deepEqual(others, []);
+  const kept = join(jobRoot, name!, 'adapter');
+  const named = () => report(world).operatorSteps.filter((step) => step.endsWith(kept)).length;
+  assert.equal(named(), 1);
+  // It holds the checkout now, for a second look as for a verification.
+  assert.equal(starts, 1);
+  assert.equal(await run(doctor(world), { ...host, execution }), EXIT.domainBlocked);
+  assert.deepEqual(adapterChecks(world), [
+    ['verify.adapter', 'blocked', 'end_unconfirmed'],
+    ['verify.runners', 'not_run', 'end_unconfirmed'],
+  ]);
+  assert.equal(starts, 1);
+  assert.ok(named() > 0);
+});
+
+test('doctor asks no adapter in a checkout that a verification owns, and owns it while it asks', async (t) => {
+  const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: PROJECT });
+  const { host, repository } = world;
+  let starts = 0;
+  const refused = () => assert.fail('started beside doctor');
+  const execution =
+    (slot: string): Execution =>
+    async (request) => {
+      if (basename(slot) === 'adapter') {
+        starts += 1;
+        await assert.rejects(ownCheckout(host, repository, refused), { code: 'checkout_busy' });
+      }
+      return host.execution(slot)(request);
+    };
+  const ask = () => run(doctor(world), { ...host, execution });
+  await ownCheckout(host, repository, async () => assert.equal(await ask(), EXIT.passed));
+  assert.deepEqual(adapterChecks(world), [
+    ['verify.adapter', 'not_run', 'checkout_busy'],
+    ['verify.runners', 'not_run', 'checkout_busy'],
+  ]);
+  assert.equal(starts, 0);
+  assert.equal(await ask(), EXIT.passed);
+  assert.deepEqual(adapterChecks(world), [
+    ['verify.adapter', 'passed', null],
+    ['verify.runners', 'passed', null],
+  ]);
+  assert.ok(starts > 0);
 });
 
 test('a project the adapter cannot plan whole is not reported ready', async (t) => {

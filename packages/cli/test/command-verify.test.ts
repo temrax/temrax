@@ -18,6 +18,7 @@ import { basename, delimiter, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import type { Execution } from '@temrax/supervisor/execution';
 import { watchCommands } from '../src/commands/answer.ts';
 import { copyPath, indexPath, outputPath } from '../src/commands/judge.ts';
 import { leftoversOf, type ListedProcess, type RunningStep } from '../src/commands/leftovers.ts';
@@ -32,6 +33,7 @@ import {
   commitAll,
   configuration,
   FAILED,
+  holding,
   makeRepository,
   PASSED,
   runOnce,
@@ -123,13 +125,6 @@ test('a run without a change against the base says so and starts nothing', async
   assert.equal(existsSync(witness), true);
 });
 
-/** The files below `folder` that hold `text`. */
-const holding = (folder: string, text: string) =>
-  readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .filter((file) => readFileSync(file).includes(text));
-
 test('only a command that did not pass leaves its output, in one private file', async (t) => {
   const PRINTED = 'Sum.java:3: error: incompatible types\n';
   const COMPLAINT = 'The build has failed.\n';
@@ -170,6 +165,98 @@ test('only a command that did not pass leaves its output, in one private file', 
   assert.equal(green.line.hint, undefined);
   assert.equal(green.output, undefined);
 });
+
+test('a command that is stopped leaves what it had printed until then', async (t) => {
+  const witness = join(makeHost(t).root, 'runs');
+  const tool = { print: 'Compiling\n', complain: 'still waiting\n', witness, hang: true };
+  const world = commandWorld(t, plan(tool), own);
+  const stop = new AbortController();
+  const execution = (slot: string): Execution => {
+    const real = world.host.execution(slot);
+    // The supervisor ends the command as it does when the time is up.
+    return (request) =>
+      real(basename(slot) === 'adapter' ? request : { ...request, signal: stop.signal });
+  };
+  const ended = world.verify({}, { execution });
+  for (const end = Date.now() + 60_000; !existsSync(witness) && Date.now() < end;) await delay(50);
+  assert.ok(existsSync(witness));
+  stop.abort();
+  const { exit, line } = await ended;
+  assert.equal(exit, EXIT.domainBlocked);
+  assert.equal(line.outcome, 'blocked', JSON.stringify(line));
+  const [{ output, ...answer }] = line.commands;
+  assert.deepEqual([answer.exit, answer.problems], [null, ['The command did not finish.']]);
+  assert.equal(readFileSync(output, 'utf8'), 'Compiling\nstill waiting\n');
+});
+
+test('a red report on standard output is kept as it was written, and the log has it with the rest', async (t) => {
+  const stdout = configuration([command({ reports: 'stdout' })]);
+  const tool = { print: FAILED, complain: 'a warning\n', exit: 1 };
+  const { exit, line } = await commandWorld(t, plan(tool), stdout).verify();
+  assert.equal(exit, EXIT.domainBlocked);
+  assert.equal(line.reason, 'red_evidence', JSON.stringify(line));
+  const [{ failed, output, reports }] = line.commands;
+  assert.deepEqual(failed, ['keeps']);
+  assert.equal(readFileSync(output, 'utf8'), `${FAILED}a warning\n`);
+  assert.deepEqual(
+    reports.map((file: string) => readFileSync(file, 'utf8')),
+    [FAILED],
+  );
+});
+
+test('a run whose output cannot be kept ends like one whose output is kept', async (t) => {
+  const tool = plan({ print: 'an error', exit: 1, write: { 'target/a.xml': FAILED } });
+  const end = async (blocked: boolean) => {
+    const world = commandWorld(t, tool, own);
+    const verifying = join(world.home, '.temrax', 'state', 'verify');
+    const execution = (slot: string): Execution => {
+      const real = world.host.execution(slot);
+      if (!blocked || basename(slot) === 'adapter') return real;
+      return async (request) => {
+        const [journal] = readdirSync(join(verifying, 'journal'));
+        const [run] = readdirSync(join(verifying, 'journal', journal!)).filter((name) =>
+          /^[0-9a-f]{32}/u.test(name),
+        );
+        // Folders stand where the two files have to be.
+        for (const name of ['output-tests.log', 'report-tests-1.xml'])
+          mkdirSync(join(verifying, 'results', run!.slice(0, 32), name), { recursive: true });
+        return real(request);
+      };
+    };
+    const { exit, line } = await world.verify({}, { execution });
+    const [{ output, reports, ...answer }] = line.commands;
+    const { outcome, stopped, reason, hint } = line;
+    return { kept: [output, reports], told: { exit, outcome, stopped, reason, hint, answer } };
+  };
+  const [free, blocked] = await Promise.all([end(false), end(true)]);
+  assert.ok(free!.kept.every((entry) => entry !== undefined));
+  assert.deepEqual(blocked!.kept, [undefined, undefined]);
+  assert.deepEqual(blocked!.told, free!.told);
+  assert.deepEqual([free!.told.reason, free!.told.answer.failed], ['red_evidence', ['keeps']]);
+});
+
+test(
+  'a command that failed stays red beside a folder that cannot be read',
+  {
+    skip:
+      WINDOWS || process.getuid?.() === 0 ? 'this user can read every folder of the test' : false,
+  },
+  async (t) => {
+    const reports = [{ files: 'target/**/*.xml' }];
+    const reasonOf = async (exit: number) => {
+      const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': PASSED };
+      const tool = plan({ write, lock: 'target/locked', exit });
+      const world = commandWorld(t, tool, configuration([command({ reports })]));
+      const { line } = await world.verify();
+      chmodSync(join(world.repository, 'target/locked'), 0o755);
+      const [{ failed, problems }] = line.commands;
+      assert.deepEqual([failed, problems.length], [[], 1], JSON.stringify(line));
+      assert.match(problems[0], /"target\/locked" cannot be read/u);
+      return line.reason;
+    };
+    assert.deepEqual(await Promise.all([reasonOf(1), reasonOf(0)]), ['red_evidence', 'no_results']);
+  },
+);
 
 test('a long output keeps its end, and an interrupted command keeps what it printed', (t) => {
   const root = realpathSync.native(makeHost(t).root);

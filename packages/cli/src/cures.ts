@@ -43,7 +43,7 @@ export const cures = {
   untracked: (paths: readonly string[]) => {
     const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
     const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
-    return `The checkout holds what is neither committed nor ignored: ${names.join(', ')}${more}. Remove it, or add it to .gitignore and commit that. Git status does not show an empty folder.`;
+    return `The checkout holds what is neither committed nor ignored: ${names.join(', ')}${more}. Commit what belongs to your change. What a command left behind belongs into .gitignore, or remove it. Git status does not show an empty folder.`;
   },
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>

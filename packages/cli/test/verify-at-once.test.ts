@@ -13,10 +13,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import type { Execution } from '@temrax/supervisor/execution';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -61,10 +62,11 @@ function project(t: TestContext) {
   };
   git(main, ['init', '--quiet', '--initial-branch=main']);
   const base = commit(main, 'Start');
-  const worktree = (name: string) => {
+  const worktree = (name: string, files: Readonly<Record<string, string>> = {}) => {
     const folder = join(root, name);
     git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
     writeFileSync(join(folder, `${name}.txt`), name);
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(folder, path), text);
     return { folder, head: commit(folder, `Change ${name}`) };
   };
   const witness = () =>
@@ -86,7 +88,7 @@ function project(t: TestContext) {
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
   return {
-    ...{ root, home, worktree, witness, until, argv, verify, verifyOn },
+    ...{ host, root, home, worktree, witness, until, argv, verify, verifyOn },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -110,6 +112,48 @@ test('two worktrees of one repository verify at the same moment, each with its o
   );
   assert.notEqual(results[0].answer.green, results[1].answer.green);
   // Nothing piles up: only the record of the owners stays.
+  assert.deepEqual(p.jobs(), ['owners']);
+});
+
+test('a verification held at its adapter disturbs no other worktree, and each gets its own answer', async (t) => {
+  const p = project(t);
+  p.letGo();
+  const left = p.worktree('left');
+  const right = p.worktree('right', {
+    'test/red.test.mjs':
+      "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
+  });
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  // The first job of the left one ran and nobody has its answer yet.
+  const execution = (slot: string): Execution => {
+    const real = p.host.execution(slot);
+    if (basename(slot) !== 'adapter') return real;
+    return async (request) => {
+      const answer = await real(request);
+      held.resolve();
+      await release.promise;
+      return answer;
+    };
+  };
+  const waiting = p.verifyOn({ execution }, left.folder);
+  await held.promise;
+  const red = await p.verify(right.folder);
+  release.resolve();
+  const green = await waiting;
+  const told = ({ exit, answer }: typeof red) => {
+    const { outcome, reason, stopped, counts, failures = [] } = answer;
+    const failed = failures.map((step: { failed: unknown }) => step.failed);
+    return { exit, outcome, reason, stopped, counts, failed };
+  };
+  assert.partialDeepStrictEqual(told(green), { exit: EXIT.passed, outcome: 'passed', failed: [] });
+  assert.partialDeepStrictEqual(told(red), {
+    ...{ exit: EXIT.domainBlocked, reason: 'red_evidence' },
+    failed: [['red']],
+  });
+  // Alone each of them says the same.
+  assert.deepEqual(told(await p.verify(left.folder)), told(green));
+  assert.deepEqual(told(await p.verify(right.folder)), told(red));
   assert.deepEqual(p.jobs(), ['owners']);
 });
 

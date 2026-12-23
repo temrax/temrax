@@ -101,8 +101,7 @@ run and the queue run, and the gate for the checkout it judges in.
   `verify/jobs/listing`. A job there may belong to any checkout, so it blocks all of them: a running
   one with `checkout_busy`, one without a confirmed end with `end_unconfirmed`.
 - **Not seen:** a verification by another user or with another home folder, such as one in Windows and
-  one in WSL, and one by an older Temrax while it runs its steps, since that knows no owner. `temrax
-doctor` with a repository asks its stack adapter without owning the checkout.
+  one in WSL, and one by an older Temrax while it runs its steps, since that knows no owner.
 
 **What a stopped run says.** The answer of `run` names the cause and the next step. `temrax deliver`
 passes the same fields on, with the `stage` at which verification stopped:
@@ -156,7 +155,10 @@ installed adapter's `describe` answer through the supervisor: adapter, version, 
 `verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner;
 blocked `steps_incomplete` when the test steps leave a member or an affected test uncovered),
 `verify.reuse` (`not_run` `no_grant`: no grant exists). A check that could not run is `not_run`
-with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read.
+with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read. The
+adapter works in the checkout, so doctor owns it like a verification does. Beside a running one the two
+adapter checks are `not_run` with `checkout_busy`. When an earlier job has no confirmed end,
+`verify.adapter` is `blocked` with `end_unconfirmed`, and the operator steps name its folder.
 
 ## Telemetry
 
