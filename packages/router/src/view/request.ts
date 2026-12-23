@@ -77,17 +77,27 @@ export function isBoundRequest(value: unknown): value is BoundRequest {
 const refuse = (reason: string) => new RouterRefusal('request_refused', reason);
 
 function composeText(view: ReviewView, prompt: string, attachments: readonly Attachment[]): string {
+  const listingNote =
+    view.listingDigest === undefined
+      ? []
+      : [
+          `Additional repository paths that did not fit in the view are listed in listing.txt (digest ${view.listingDigest}).`,
+        ];
   return [
     prompt,
     ...attachments.map(
       (attachment, index) => `Attachment ${index + 1} (${attachment.name}):\n${attachment.text}`,
     ),
     baseOnlyView(view)
-      ? `QA view ${view.sha256} at base ${view.base}. Read base/ and changes.txt for omissions.`
+      ? [
+          `QA view ${view.sha256} at base ${view.base}. Read base/ and changes.txt for omissions.`,
+          ...listingNote,
+        ].join('\n')
       : [
           `Review view ${view.sha256}: base ${view.base}, candidate ${view.candidate}.`,
           'Read it through the read functions, or in the working directory under base/, candidate/ and',
           'changes.txt. Withheld items are listed by read_diff and in changes.txt.',
+          ...listingNote,
         ].join('\n'),
   ].join('\n\n');
 }
