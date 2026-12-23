@@ -67,6 +67,12 @@ interface Brought {
 const before = (a: string, b: string) => instant(a) < instant(b);
 const later = (a: string, b: string) => (before(a, b) ? b : a);
 
+/**
+ * What main held before a landing. A fast-forward puts several commits there, and the first parent of
+ * its last one is one of them.
+ */
+const baseOf = ({ base, decision }: Merge) => (decision?.headOnMain ? decision.base : base);
+
 /** Answers for one repository which merge the work at a commit went into, and where that work began. */
 async function readAims(repository: string, input: MarkInput) {
   const merges = input.merges.toSorted((a, b) =>
@@ -152,7 +158,7 @@ async function readAims(repository: string, input: MarkInput) {
       open.push(...offGraph.get(commit)!.parents.filter((parent) => offGraph.has(parent)));
     }
   }
-  // Build one in-memory DAG over the merge window for fast `firstHolding`/`brought` ancestry checks.
+  // The commits that main holds now, from the first landing on, with their parents.
   let windowGraph: ReadonlyMap<string, readonly string[]> | null = null;
   if (onMainHeads.length > 0 && merges.length > 0) {
     const oldest = merges[0]!;
@@ -162,18 +168,35 @@ async function readAims(repository: string, input: MarkInput) {
       () => null,
     );
   }
-  const ancestorOf = async (commit: string, target: string): Promise<boolean | null> => {
-    if (commit === target) return true;
-    if (windowGraph !== null && windowGraph.has(target)) {
-      if (windowGraph.has(commit)) return isDescendantInGraph(windowGraph, commit, target);
+  const graph = windowGraph;
+  const headsByPull = Map.groupBy(input.heads ?? [], ({ pullRequest }) => pullRequest);
+  if (graph !== null) {
+    // In the order of main: what it held before a landing belongs to none, then what the landing brought.
+    // The commits of a squashed branch reach main when a branch above it lands as it is.
+    const passed = new Set<string>();
+    const sweep = (from: string, landing: Brought | null) => {
+      const open = [from];
+      for (let commit = open.pop(); commit !== undefined; commit = open.pop()) {
+        const parents = graph.get(commit);
+        if (!parents || passed.has(commit)) continue;
+        passed.add(commit);
+        if (landing) landings.set(commit, landing);
+        open.push(...parents);
+      }
+    };
+    for (const merge of input.merges) {
+      const before = baseOf(merge);
+      if (before) sweep(before, null);
+      for (const { head } of headsByPull.get(merge.pullRequest) ?? [])
+        sweep(head, { merges: [merge], head });
+      sweep(merge.commit, { merges: [merge], head: merge.commit });
     }
-    return isAncestor(repository, commit, target);
-  };
-  for (const head of onMainHeads) {
-    const first = await firstHolding(ancestorOf, head, merges);
-    if (first && (await brought(ancestorOf, head, first)))
-      landings.set(head, { merges: [first], head });
-  }
+  } else
+    for (const head of onMainHeads) {
+      const first = await firstHolding(repository, head, merges);
+      if (first && (await brought(repository, head, first)))
+        landings.set(head, { merges: [first], head });
+    }
   const lines = new Map<string, string>();
   for (const mark of input.marks) {
     const root = mark.worktree && input.roots.get(mark.worktree);
@@ -196,7 +219,19 @@ async function readAims(repository: string, input: MarkInput) {
   const asked = new Set(
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
   );
-  const doubtful = await perhapsEarlier(repository, asked, { merges, landings, offGraph });
+  // A landing is explained when its head is known here, or when main holds the branch itself.
+  const explained = new Set<Merge>(landedHeads.flatMap((landing) => landing.merges));
+  for (const merge of merges)
+    if (
+      merge.decision?.headOnMain ||
+      headsByPull.get(merge.pullRequest)?.some(({ head }) => known.has(head))
+    )
+      explained.add(merge);
+  const doubtful = await perhapsEarlier(repository, asked, {
+    unknown: merges.filter((merge) => !explained.has(merge)),
+    landings,
+    parentsOf: (commit) => offGraph.get(commit)?.parents ?? graph?.get(commit),
+  });
   const pick = (commit: string, at: string): Aim => {
     if (doubtful.has(commit)) return null;
     const all = landings.get(commit)?.merges ?? [];
@@ -207,14 +242,14 @@ async function readAims(repository: string, input: MarkInput) {
     return onMain.has(commit) || all.length > 0 || recorded.has(commit) ? 'past' : null;
   };
   /** The first commit of the branch that ends at `head`, and the state of main it was built on. */
-  const branchOf = (head: string, { base, decision }: Merge) => {
+  const branchOf = (head: string, merge: Merge) => {
     // A branch that landed as it was is on main now. Main did not hold it before that landing.
-    const before = decision?.headOnMain ? decision.base : base;
+    const before = baseOf(merge);
     const parentsOf = (commit: string) =>
       offGraph.has(head)
         ? offGraph.get(commit)?.parents
-        : before && !(windowGraph && isDescendantInGraph(windowGraph, commit, before))
-          ? windowGraph?.get(commit)
+        : before && graph && !isDescendantInGraph(graph, commit, before)
+          ? graph.get(commit)
           : undefined;
     let first: string | null = null;
     let main = head;
@@ -267,31 +302,35 @@ async function perhapsEarlier(
   repository: string,
   commits: ReadonlySet<string>,
   {
-    merges,
+    unknown,
     landings,
-    offGraph,
+    parentsOf,
   }: {
-    readonly merges: readonly Merge[];
+    /** The landings whose head nobody knows. */
+    readonly unknown: readonly Merge[];
     readonly landings: ReadonlyMap<string, Brought>;
-    readonly offGraph: ReadonlyMap<string, CommitNode>;
+    readonly parentsOf: (commit: string) => readonly string[] | undefined;
   },
 ): Promise<ReadonlySet<string>> {
-  const explained = new Set([...landings.values()].flatMap((landing) => landing.merges));
-  const unknown = merges.filter((merge) => !explained.has(merge));
-  const suspects = new Map<string, { readonly work: string; readonly earlier: string[] }>();
-  for (const commit of commits) {
+  const below = new Map<string, { readonly work: string; readonly until: string }>();
+  for (const commit of unknown.length > 0 ? commits : []) {
     const landing = landings.get(commit);
     if (!landing || landing.head === commit) continue;
     // A merge into the branch is not its work. The commit before it is.
-    let work = offGraph.get(commit);
-    while (work && work.parents.length > 1) work = offGraph.get(work.parents[0]!);
-    if (!work) continue;
-    const { committedAt } = work;
-    const { mergedAt: until } = landing.merges[0]!;
+    let work = commit;
+    for (let own = parentsOf(work); own && own.length > 1; own = parentsOf(work)) work = own[0]!;
+    if (parentsOf(work)) below.set(commit, { work, until: landing.merges[0]!.mergedAt });
+  }
+  const times = await commitTimes(repository, [
+    ...new Set([...below.values()].map(({ work }) => work)),
+  ]);
+  const suspects = new Map<string, { readonly work: string; readonly earlier: string[] }>();
+  for (const [commit, { work, until }] of below) {
+    const { placed } = times.get(work)!;
     const earlier = unknown
-      .filter(({ mergedAt }) => !before(mergedAt, committedAt) && before(mergedAt, until))
+      .filter(({ mergedAt }) => !before(mergedAt, placed) && before(mergedAt, until))
       .map((merge) => merge.commit);
-    if (earlier.length > 0) suspects.set(commit, { work: work.commit, earlier });
+    if (earlier.length > 0) suspects.set(commit, { work, earlier });
   }
   const read = new Set([...suspects.values()].flatMap(({ work, earlier }) => [work, ...earlier]));
   const files = await changedFiles(repository, [...read]).catch((error: unknown) => {
@@ -310,31 +349,22 @@ async function perhapsEarlier(
 }
 
 /** The first merge whose commit holds `head`. Each later one holds it as well. */
-async function firstHolding(
-  ancestorOf: (commit: string, target: string) => Promise<boolean | null>,
-  head: string,
-  merges: readonly Merge[],
-) {
+async function firstHolding(repository: string, head: string, merges: readonly Merge[]) {
   let from = 0;
   let to = merges.length;
   while (from < to) {
     const middle = (from + to) >> 1;
-    if ((await ancestorOf(head, merges[middle]!.commit)) === true) to = middle;
+    if ((await isAncestor(repository, head, merges[middle]!.commit)) === true) to = middle;
     else from = middle + 1;
   }
   return merges[from];
 }
 
 /** Whether the merge itself put the commit on the main line, which did not hold it before. */
-async function brought(
-  ancestorOf: (commit: string, target: string) => Promise<boolean | null>,
-  head: string,
-  { commit, base, decision }: Merge,
-) {
-  if (head === commit) return true;
-  // A fast-forward puts several commits there. The first parent of its last one is one of them.
-  const before = decision?.headOnMain ? decision.base : base;
-  return !!before && (await ancestorOf(head, before)) === false;
+async function brought(repository: string, head: string, merge: Merge) {
+  if (head === merge.commit) return true;
+  const before = baseOf(merge);
+  return !!before && (await isAncestor(repository, head, before)) === false;
 }
 
 /** A marked session: its name in a client file, and its marks in time with what they were for. */
