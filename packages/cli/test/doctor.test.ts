@@ -807,7 +807,9 @@ test('doctor runs the helper verbs from the artifact the product uses', async (t
     store?.steps,
     process.platform === 'win32'
       ? ['provision', 'birth', 'identity', 'cleanup', 'job']
-      : ['provision', 'job'],
+      : process.platform === 'darwin'
+        ? ['provision', 'desktop', 'coalition', 'job']
+        : ['provision', 'job'],
   );
   // The artifact every new job uses: the current version in the helper store.
   const current = provisionCurrentHelper();
@@ -824,7 +826,8 @@ test('a helper whose process creation is refused is named by its class; nothing 
     process.platform === 'win32'
       ? // The keeper's verb follows `-I -S -B keeper.py`.
         basename(file) === 'python.exe' && args?.[4] === 'birth'
-      : basename(file) === 'keeper' && args?.length === 0;
+      : basename(file) === 'keeper' &&
+        (process.platform === 'darwin' ? args?.[0] === 'check' : args?.length === 0);
   const original = childProcess.spawnSync;
   childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
     refused(file, args)
