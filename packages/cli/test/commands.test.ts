@@ -1,6 +1,6 @@
 // The command table, the refusals before any job and the exit codes of a result.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Result } from '@temrax/schema';
@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, USAGE } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
@@ -73,6 +74,7 @@ test('each command describes its own syntax without touching the host', async (t
     route: '--role',
     doctor: '--git',
     observe: 'hook',
+    ui: '--no-open',
     slot: 'run',
     verify: 'plan',
     review: 'status',
@@ -196,10 +198,24 @@ test('options are an allow-list: positional, unknown and repeated options are re
     ['route', '--role=reviewer'],
     ['route', '--role', 'a', '--role', 'b'],
     ['doctor', '--claude'],
+    ['ui', 'extra'],
+    ['ui', '--shell', 'value'],
+    ['ui', '--no-open', '--no-open'],
+    // The page asks no service, and `observe` opens no page.
+    ['ui', '--github-repository', 'toy-org/toy-repo'],
+    ['ui', '--github-pull-request', '1'],
+    ['ui', '--fetch'],
+    ['ui', '--gh', 'gh'],
+    ['ui', '--vcs', 'local', '--gh', 'gh'],
+    ['ui', '--ci', 'none'],
+    ['ui', '--measurement-line', 'TOY.1'],
+    ['ui', '--report-version', '4'],
+    ['observe', '--no-open'],
   ]) {
     assert.equal(await run(argv, world.host), EXIT.refused);
     assert.equal(lastLine(world.lines).refusal, 'invalid_option');
   }
+  assert.ok(!existsSync(join(placesOf(world.home).state, 'ui')));
 });
 
 test('a refusal never repeats a positional value', async (t) => {

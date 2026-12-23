@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
@@ -10,6 +11,7 @@ import {
 } from '@temrax/core/config';
 import {
   measurementLineEnabled,
+  observationDefaults,
   observationNamespace,
   observationSettings,
   observationVariablePrefix,
@@ -59,6 +61,7 @@ import {
   writeReport,
   createInbox,
   endAtLanding,
+  commonGitFolder,
   githubOrigin,
   GitReadFailure,
   type CollectResult,
@@ -156,15 +159,12 @@ const TARGET_OPTIONS = {
   '--stream': 'value',
 } as const;
 
-export const OBSERVE_OPTIONS = {
-  ...CI_OPTIONS,
+/** What names a project and its records. `temrax ui` takes these and asks no service. */
+export const SOURCE_OPTIONS = {
   ...TARGET_OPTIONS,
-  ...GITHUB_OBSERVATION_OPTIONS,
   '--project-folder': 'list',
   '--antigravity-conversation': 'list',
   '--codex-home': 'list',
-  '--measurement-line': 'value',
-  '--report-version': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
@@ -175,6 +175,13 @@ export const OBSERVE_OPTIONS = {
   '--queue-runs': 'list',
   '--record-repository': 'value',
   '--expect': 'list',
+} as const;
+const OBSERVE_OPTIONS = {
+  ...CI_OPTIONS,
+  ...GITHUB_OBSERVATION_OPTIONS,
+  ...SOURCE_OPTIONS,
+  '--measurement-line': 'value',
+  '--report-version': 'value',
   '--fetch': 'flag',
 } as const;
 
@@ -194,6 +201,7 @@ interface ObserveRequest {
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
+  readonly rootNamed: boolean;
   readonly stream: ObservationStream;
   readonly main: string;
   /** `null`: a delivery is named by its pull request number. */
@@ -318,6 +326,21 @@ async function projectName(host: Host, repository: string) {
     if (!(error instanceof GitReadFailure)) throw error;
     throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
   }
+  return nameOf(host, main);
+}
+
+/** The main folder of a checkout where Git cannot tell it: a worktree has a file that names it. */
+function mainFolder(checkout: string): string {
+  try {
+    const text = readFileSync(join(checkout, '.git'), 'utf8');
+    const main = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/u.exec(text)?.[1];
+    return main === undefined ? checkout : resolve(checkout, main);
+  } catch {
+    return checkout;
+  }
+}
+
+function nameOf(host: Host, main: string) {
   const name = basename(main);
   const key = sha256(Buffer.from(folderKey(host.platform, main) ?? main));
   const folder = `${name.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 40)}-${key.slice(0, 12)}`;
@@ -338,12 +361,26 @@ async function observeRequest(
   base: ReturnType<typeof observeBase>,
   prefix: string,
 ): Promise<ObserveRequest> {
-  const { repository } = base;
-  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   // The host's root holds the project the host works for. A project found from the current folder
   // never writes into it.
   const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
-  const root = named.given ? named.path : await ownRoot(host, state, repository);
+  const root = named.given
+    ? named.path
+    : await ownRoot(host, placesOf(realHome(host.home)).state, base.repository);
+  const request = await besideOwnRoot(host, options, base, prefix, named);
+  return { ...request, root, rootNamed: named.given };
+}
+
+/** What the call and the host name. The project's own place is left out, since only Git knows it. */
+async function besideOwnRoot(
+  host: Host,
+  options: ParsedOptions,
+  base: ReturnType<typeof observeBase>,
+  prefix: string,
+  named: ReturnType<typeof folderOption>,
+): Promise<Omit<ObserveRequest, 'root' | 'rootNamed'>> {
+  const { repository } = base;
+  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   const { main } = base;
   // Without a pattern a delivery is named by its pull request number.
   const deliveryPattern = options.value('--delivery-pattern') ?? null;
@@ -409,11 +446,10 @@ async function observeRequest(
   const line = options.value('--measurement-line');
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
-  const request: ObserveRequest = {
+  const request = {
     github: githubObservation(host, options, prefix),
     platform: host.platform,
     repository,
-    root,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -443,7 +479,7 @@ async function observeRequest(
   };
   for (const [path, name] of [
     [request.repository, '--repository'],
-    ...(named.given ? [[request.root, '--root']] : []),
+    ...(named.given ? [[named.path, '--root']] : []),
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
@@ -460,13 +496,17 @@ async function observeRequest(
     if (state === 'refused')
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
-  requireExternalRoot(request.root);
-  if (!named.given) {
-    createPrivateFolder(root, host.platform, host.environment);
-    if (rootState(host.platform, root) !== 'folder')
-      throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
-  }
+  if (named.given) requireExternalRoot(named.path);
   return request;
+}
+
+/** The project's own place is created when it is missing. A named one has to exist. */
+function createOwnRoot(host: Host, { root, rootNamed }: ObserveRequest) {
+  if (rootNamed) return;
+  requireExternalRoot(root);
+  createPrivateFolder(root, host.platform, host.environment);
+  if (rootState(host.platform, root) !== 'folder')
+    throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
 }
 
 function requireExternalRoot(root: string) {
@@ -639,6 +679,8 @@ interface Collected {
   readonly filePlaces: { observation: string; session: string; worktree: string | null }[];
   /** The conversations of routed workers. Their results count them already. */
   readonly workers: Set<string>;
+  /** The helpers of marked Codex threads, with the thread whose marks count for them. */
+  readonly helpers: Map<string, string>;
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -723,14 +765,22 @@ const parseLine = (line: string): unknown => {
 
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutFolder(bytes: Uint8Array): string | null {
+function rolloutStart(bytes: Uint8Array) {
+  const none = { folder: null, parent: null };
   const end = bytes.indexOf(0x0a);
   const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
   const first = text === null ? null : parseLine(text);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
-    return null;
-  const cwd = first.payload.cwd;
-  return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
+    return none;
+  const { cwd, source } = first.payload;
+  const subagent = plainObject(source) ? source.subagent : null;
+  const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  return {
+    folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
+    // The thread that started this one as its helper.
+    parent: typeof parent === 'string' ? fileSession('codex', `${parent}.jsonl`) : null,
+  };
 }
 
 // The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
@@ -897,11 +947,14 @@ function readClients(
       }
       const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
-      // A rollout of another folder belongs to another project and is not read.
-      const worktree = placeOf(
-        rolloutFolder(record.bytes),
-        fileSession('codex', basename(found.path)),
-      );
+      // A rollout of another folder belongs to another project and is not read. A helper works for
+      // the change of the thread that started it, which stands before it in the folder.
+      const { folder: started, parent } = rolloutStart(record.bytes);
+      const session = fileSession('codex', basename(found.path));
+      const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
+      const called = session !== null && caller !== undefined && marked.has(caller);
+      if (called && !marked.has(session)) collected.helpers.set(session, caller);
+      const worktree = placeOf(started, called ? caller : session);
       if (worktree !== undefined)
         readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
@@ -1314,6 +1367,7 @@ async function readProject(
     base,
     observationNamespace(settings).variablePrefix,
   );
+  createOwnRoot(host, request);
   const observedAt = new Date().toISOString();
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
@@ -1474,28 +1528,137 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 }
 
 /**
- * The project of a `temrax ui` call. `collect` does what `temrax observe` does, `stored` reads the
- * journal as it is and writes nothing.
+ * Refuses an option of `temrax ui` that is wrong or names something which is not there, whatever state
+ * the project is in. What the host names is no option: a mistake in it is named on the page.
+ */
+async function checkOptions(
+  host: Host,
+  options: ParsedOptions,
+  base: ReturnType<typeof observeBase>,
+) {
+  const { gh } = vcsChoice(host, options);
+  if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
+    throw new CliRefusal('source_missing', 'option --git names no Git');
+  // Windows starts a program without the end of its name, too.
+  const names = gh === null ? [] : host.platform === 'win32' ? [gh, `${gh}.exe`] : [gh];
+  if (gh !== null && !names.some(isFile))
+    throw new CliRefusal('source_missing', 'the program of option --gh does not exist');
+  const settings = await observeSettings(host, options, base).catch((error: unknown) => {
+    if (error instanceof NotSetUp && base.configDir !== null)
+      throw new CliRefusal(
+        'source_missing',
+        'the folder of option --config-dir holds no configuration',
+      );
+    return null;
+  });
+  const git = await workingGit(host, options, base.repository);
+  // An option can need a repository name that the host gives, or an origin that only Git can read.
+  const records = 'RECORD_REPOSITORY';
+  const { variablePrefix } = observationNamespace(settings?.settings ?? observationDefaults);
+  const named =
+    git === null ||
+    host.environment[variablePrefix + records] !== undefined ||
+    (await githubOrigin(base.repository, git)) !== null;
+  const own = { ...host, environment: named ? { [records]: 'named/elsewhere' } : {} };
+  const root = folderOption(own, options, '--root', null, '');
+  await besideOwnRoot(own, options, base, '', root).catch((error: unknown) => {
+    if (error instanceof CliRefusal) throw error;
+    throw new CliRefusal('source_refused', 'a folder that an option names cannot be read');
+  });
+  for (const folder of options.values('--antigravity-conversation'))
+    if (rootState(host.platform, resolve(folder)) !== 'folder')
+      throw new CliRefusal(
+        'source_missing',
+        'the folder of option --antigravity-conversation does not exist',
+      );
+  if (options.value('--main') === undefined || git === null) return;
+  const target = { repository: base.repository, git };
+  if ((await resolveCommit(target, base.main).catch(() => undefined)) === null)
+    throw new CliRefusal('source_missing', 'the ref of option --main does not exist');
+}
+
+const canRead = (repository: string, git: string) =>
+  commonGitFolder(repository, git).then(
+    () => true,
+    () => false,
+  );
+
+/** A Git that can read the project: the one of this call, else the one on the search path. */
+async function workingGit(host: Host, options: ParsedOptions, repository: string) {
+  try {
+    const git = gitExecutable(host, options);
+    if (await canRead(repository, git)) return git;
+  } catch {
+    // Git is not at its usual place, and the call names none.
+  }
+  return (await canRead(repository, 'git')) ? 'git' : null;
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isGit(program: string): boolean {
+  try {
+    const answer = execFileSync(program, ['--version'], {
+      ...{ encoding: 'utf8', timeout: 5000, windowsHide: true },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return answer.startsWith('git version ');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The project of a `temrax ui` call. `collect` does what `temrax observe` does without a network,
+ * `stored` reads the journal as it is and writes nothing.
  */
 export async function observedProject(host: Host, options: ParsedOptions) {
   const base = observeBase(host, options, currentCheckout('ui'));
-  const name = await projectName(host, base.repository);
+  let read = true;
+  const name = await projectName(host, base.repository).catch((error: unknown) => {
+    const checkout = checkoutOf(base.repository);
+    if (!(error instanceof CliRefusal) || checkout === null) throw error;
+    read = false;
+    return nameOf(host, mainFolder(checkout));
+  });
   return {
     ...name,
     repository: base.repository,
-    /** Refuses what `temrax observe` refuses. */
+    /** Refuses a wrong option. */
+    check: () => checkOptions(host, options, base),
+    /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      const project = await readProject(host, options, base);
-      const { request, settings } = project;
+      const unreadable = new CliRefusal(
+        'repository_unreadable',
+        'Git could not read the project folder.',
+      );
+      // The configuration is read with the Git of this call, everything else with the one on the path.
+      const own = base.configDir === null ? gitExecutable(host, options) : 'git';
+      if (!read || !(await canRead(base.repository, own))) throw unreadable;
+      const found = await readProject(host, options, base).catch((error: unknown) => {
+        throw error instanceof GitReadFailure ? unreadable : error;
+      });
+      // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
+      const request = { ...found.request, github: null };
+      const project = { ...found, request };
+      const account = project.team
+        ? await observerAccount(host, options, request.repository)
+        : undefined;
+      const settings = { ...project.settings, privateAccount: account ?? undefined };
       return {
+        /** `null`: the journal belongs to one member of a team, and nothing says to whom. */
+        account,
         collect: () => collectProject(host, options, project),
         async stored(): Promise<JournalView | null> {
-          const account = project.team
-            ? await observerAccount(host, options, request.repository)
-            : undefined;
           if (account === null) return null;
           const layout = {
-            ...streamLayout(request.root, { ...settings, privateAccount: account }, request.stream),
+            ...streamLayout(request.root, settings, request.stream),
             repository: request.repository,
           };
           const destination = openDestination(layout, settings.destination);
@@ -1536,6 +1699,7 @@ async function collectProject(
     workResults: new Map(),
     sessions: [],
     filePlaces: [],
+    helpers: new Map(),
     workers: new Set(),
     tallies: new Map(),
   };
@@ -1721,8 +1885,13 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
-      // All of them: a session that began here and marks only another project worked for that one.
-      marks,
+      marks: [
+        // All of them: a session that began here and marks only another project worked for that one.
+        ...marks,
+        ...[...collected.helpers].flatMap(([session, caller]) =>
+          marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
+        ),
+      ],
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)
