@@ -1063,3 +1063,159 @@ test('templates/ projects are skipped unless listed in a solution, and .github/ 
     ['./templates/MyTemplate.Tests/MyTemplate.Tests.csproj'],
   );
 });
+
+test('V1.114 C7: literal tracked MSBuild imports, TUnit under MTP, non-literal own IsTestProject, and Rule 1', () => {
+  // PowerShell shape: relative literal `<Import Project="../Test.Common.props" />` supplies TargetFramework.
+  const powerShell = configured({
+    'test/Test.Common.props':
+      '<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>',
+    'test/xUnit/xUnit.tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><Import Project="../Test.Common.props" />' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.deepEqual(powerShell.commands[0]!.args?.slice(1, 4), [
+    './test/xUnit/xUnit.tests.csproj',
+    '-f',
+    'net11.0',
+  ]);
+
+  // Avalonia shape: literal `$(MSBuildThisFileDirectory)/build/TargetFrameworks.props`, literal
+  // parent Directory.Build.props import, and literal `..\..\build\XUnit.props` with MTP + TrxReport.
+  const avalonia = configured({
+    'global.json': native,
+    'Directory.Build.props':
+      '<Project><Import Project="$(MSBuildThisFileDirectory)/build/TargetFrameworks.props"/></Project>',
+    'build/TargetFrameworks.props':
+      '<Project><PropertyGroup><AvsCurrentTargetFramework>net10.0</AvsCurrentTargetFramework></PropertyGroup></Project>',
+    'build/XUnit.props':
+      '<Project><ItemGroup><PackageReference Include="xunit.v3.mtp-v2" /></ItemGroup></Project>',
+    'tests/Directory.Build.props':
+      '<Project><Import Project="..\\Directory.Build.props" />' +
+      '<ItemGroup><PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup></Project>',
+    'tests/Analyzers/Analyzers.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk">' +
+      '<PropertyGroup><TargetFramework>$(AvsCurrentTargetFramework)</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>' +
+      '<Import Project="..\\..\\build\\XUnit.props" /></Project>',
+  });
+  assert.equal(avalonia.commands.length, 1);
+  assert.deepEqual(avalonia.commands[0]!.args?.slice(1, 5), [
+    '--project',
+    './tests/Analyzers/Analyzers.Tests.csproj',
+    '-f',
+    'net10.0',
+  ]);
+  assert.ok(avalonia.commands[0]!.args?.includes('--report-trx'));
+
+  // Cyclic literal imports never loop infinitely and still resolve defined properties.
+  const cyclic = configured({
+    'a.props':
+      '<Project><Import Project="b.props" /><PropertyGroup><Tf>net10.0</Tf></PropertyGroup></Project>',
+    'b.props': '<Project><Import Project="a.props" /></Project>',
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><Import Project="a.props" />' +
+      '<PropertyGroup><TargetFramework>$(Tf)</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.equal(cyclic.commands[0]!.args?.[3], 'net10.0');
+
+  // 2dust/v2rayN shape: TUnit metapackage accepted under global.json Microsoft.Testing.Platform
+  // (bundles Microsoft.Testing.Extensions.TrxReport), while TUnit.Engine alone still requires TrxReport,
+  // and TUnit without global.json MTP still refuses.
+  const tunitCsproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="TUnit" /></ItemGroup></Project>';
+  const v2rayN = configured({
+    'global.json': native,
+    'v2rayN/Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+    'v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj': tunitCsproj,
+  });
+  assert.equal(v2rayN.commands.length, 1);
+  assert.ok(v2rayN.commands[0]!.args?.includes('--project'));
+  assert.ok(v2rayN.commands[0]!.args?.includes('--report-trx'));
+
+  const tunitNoMtp = setup({
+    'v2rayN/Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+    'v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj': tunitCsproj,
+  });
+  assert.ok(typeof tunitNoMtp === 'string' && tunitNoMtp.includes('TUnit'));
+
+  const tunitEngineOnly = setup({
+    'global.json': native,
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="TUnit.Engine" /></ItemGroup></Project>',
+  });
+  assert.ok(typeof tunitEngineOnly === 'string' && tunitEngineOnly.includes('TrxReport'));
+
+  // dotnet/aspnetcore shape: build helper with non-literal own IsTestProject is named in notRun
+  // instead of refusing real test projects.
+  const aspnetcore = configured({
+    'src/BuildAfterTargetingPack/BuildAfterTargetingPack.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><IsTestProject>$(IsUnitTestProject)</IsTestProject></PropertyGroup></Project>',
+    'tests/Core.Tests/Core.Tests.csproj': project('xunit'),
+  });
+  assert.deepEqual(
+    aspnetcore.commands.map((c) => c.args?.[1]),
+    ['./tests/Core.Tests/Core.Tests.csproj'],
+  );
+  assert.deepEqual(aspnetcore.notRun, [
+    {
+      folder: 'src/BuildAfterTargetingPack',
+      file: 'src/BuildAfterTargetingPack/BuildAfterTargetingPack.csproj',
+      reason: 'sets a non-literal IsTestProject that setup cannot evaluate',
+    },
+  ]);
+
+  // Rule 1 across .NET test projects: when clear test projects hold >= test files than an unclear
+  // side project, configure the clear ones and name the unclear project under notRun; when unclear
+  // holds more test files, refuse naming the larger unclear project first.
+  const rule1Pass = configured({
+    'tests/Main/Main.csproj': project('xunit'),
+    'tests/Main/A.cs': '',
+    'tests/Main/B.cs': '',
+    'tests/Side/Side.csproj': project('xunit').replace('net10.0', '$(Unknown)'),
+    'tests/Side/SideTest.cs': '',
+  });
+  assert.deepEqual(
+    rule1Pass.commands.map((c) => c.args?.[1]),
+    ['./tests/Main/Main.csproj'],
+  );
+  assert.equal(rule1Pass.notRun?.length, 1);
+  assert.equal(rule1Pass.notRun![0]!.file, 'tests/Side/Side.csproj');
+
+  const rule1Refuse = setup({
+    'tests/SmallClear/SmallClear.csproj': project('xunit'),
+    'tests/SmallClear/One.cs': '',
+    'tests/SmallUnclear/SmallUnclear.csproj': project('xunit').replace('net10.0', '$(BadSmall)'),
+    'tests/SmallUnclear/A.cs': '',
+    'tests/MainUnclear/MainUnclear.csproj': project('xunit').replace('net10.0', '$(BadMain)'),
+    'tests/MainUnclear/One.cs': '',
+    'tests/MainUnclear/Two.cs': '',
+    'tests/MainUnclear/Three.cs': '',
+  });
+  assert.ok(
+    typeof rule1Refuse === 'string' && rule1Refuse.includes('tests/MainUnclear/MainUnclear.csproj'),
+    String(rule1Refuse),
+  );
+
+  // READING-593 F8: an unlisted templates/ test project that actually holds test source files is
+  // named under notRun rather than dropped silently.
+  const templatesWithTests = configured({
+    'tests/Core/Core.csproj': project('xunit'),
+    'tests/Core/CoreTests.cs': '',
+    'tests/Templates/Templates.Tests.csproj': project('xunit'),
+    'tests/Templates/TemplateTests.cs': '',
+  });
+  assert.deepEqual(
+    templatesWithTests.commands.map((c) => c.args?.[1]),
+    ['./tests/Core/Core.csproj'],
+  );
+  assert.deepEqual(templatesWithTests.notRun, [
+    {
+      folder: 'tests/Templates',
+      file: 'tests/Templates/Templates.Tests.csproj',
+      reason: 'lies under templates/ and is not listed in a solution file',
+    },
+  ]);
+});

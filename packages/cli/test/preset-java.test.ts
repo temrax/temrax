@@ -442,3 +442,89 @@ test('Gradle excludes modules omitted from static settings.gradle(.kts) and name
     },
   ]);
 });
+
+test('V1.114 Maven: inherited <testSourceDirectory>, root <modules> omission, and Eclipse Tycho bundles', () => {
+  // google/guava shape: parent sets <testSourceDirectory>test</testSourceDirectory>, child inherits,
+  // and android/ sibling build is omitted from root <modules>.
+  const guava: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>guava-parent</artifactId>',
+      '<modules><module>guava</module><module>guava-tests</module></modules>',
+      '<build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    ].join('\n'),
+    'guava/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava</artifactId></project>',
+    'guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+    'android/pom.xml':
+      '<project><artifactId>guava-android-parent</artifactId><build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    'android/guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-android-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'android/guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+  };
+  const guavaAnswer = commands(project(guava));
+  assert.ok(typeof guavaAnswer !== 'string');
+  assert.equal(guavaAnswer.commands.length, 1);
+  assert.deepEqual(requiredBy(guava), [['guava-tests'], [], []]);
+  assert.deepEqual(guavaAnswer.notRun, [
+    { folder: 'android/guava-tests', file: 'pom.xml', reason: 'does not include this module' },
+  ]);
+
+  // Custom <testSourceDirectory> on one module never falsely requires a sibling module that uses
+  // the default directory and happens to hold a plain `test/` folder.
+  const noLeak: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'custom/pom.xml':
+      '<project><artifactId>custom</artifactId><build><testSourceDirectory>${project.basedir}/custom-tests</testSourceDirectory></build></project>',
+    'custom/custom-tests/CustomTest.java': '@Test void ok() {}',
+    'other/pom.xml': '<project><artifactId>other</artifactId></project>',
+    'other/src/test/java/OtherTest.java': '@Test void ok() {}',
+    'other/custom-tests/FixtureTest.java': '',
+  };
+  assert.deepEqual(requiredBy(noLeak), [['custom', 'other'], [], []]);
+
+  // dbeaver/dbeaver shape: Eclipse Tycho test bundles (eclipse-test-plugin) dominate profile-only
+  // standard Maven tests -> refuses cleanly instead of silently ignoring 488 Tycho classes.
+  const dbeaver: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>dbeaver</artifactId>',
+      '<modules><module>plugins</module></modules>',
+      '<profiles><profile><id>eclipse-babel</id><modules><module>tools/babel</module></modules></profile></profiles>',
+      '</project>',
+    ].join('\n'),
+    'tools/babel/pom.xml': '<project><artifactId>babel</artifactId></project>',
+    'tools/babel/src/test/java/BabelTest.java': '@Test void ok() {}',
+    'test/org.jkiss.dbeaver.model.test/pom.xml':
+      '<project><artifactId>model.test</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'test/org.jkiss.dbeaver.model.test/src/ModelTest.java': '@Test void ok() {}',
+    'test/org.jkiss.dbeaver.model.test/src/SqlTest.java': '@Test void ok() {}',
+  };
+  const dbeaverRefusal = refusalOf(dbeaver);
+  assert.match(dbeaverRefusal, /Eclipse Tycho.*eclipse-test-plugin/u);
+  assert.match(dbeaverRefusal, /--test-command/u);
+  assert.match(dbeaverRefusal, /--test-folder/u);
+
+  // Rule 1 counterpart: a side eclipse-test-plugin bundle beside a larger standard Maven suite
+  // sets up Maven and names the Tycho bundle under notRun.
+  const sideTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/OneTest.java': '@Test void ok() {}',
+    'core/src/test/java/TwoTest.java': '@Test void ok() {}',
+    'ide/pom.xml':
+      '<project><artifactId>ide</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'ide/src/IdeTest.java': '@Test void ok() {}',
+  };
+  const sideAnswer = commands(project(sideTycho));
+  assert.ok(typeof sideAnswer !== 'string');
+  assert.equal(sideAnswer.commands.length, 1);
+  assert.deepEqual(sideAnswer.notRun, [
+    {
+      folder: 'ide',
+      file: 'ide/pom.xml',
+      reason:
+        'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
+    },
+  ]);
+});

@@ -227,3 +227,87 @@ test('Go lists benchmark-only and helper-only modules under notCovered and count
     assert.equal(res.withoutTests, undefined, label);
   }
 });
+
+test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and build-tagged tests are named under notRun', () => {
+  // Real fatedier/frp shape: //go:build !noweb + untracked //go:embed dist + //go:build noweb stub,
+  // plus test/e2e suite beside unit tests in client/, pkg/, test/bench/.
+  const frp = setupFiles({
+    'go.mod': 'module github.com/fatedier/frp\n',
+    'web/frps/embed.go':
+      '//go:build !noweb\n\npackage frps\n//go:embed dist\nvar EmbedFS embed.FS\n',
+    'web/frps/embed_stub.go': '//go:build noweb\n\npackage frps\n',
+    'client/service_test.go':
+      '//go:build !frps\n\npackage client\nfunc TestService(t *testing.T) {}\n',
+    'pkg/msg/msg_test.go': 'package msg\nfunc TestMsg(t *testing.T) {}\n',
+    'test/bench/main_test.go': 'package main\nfunc TestBench(t *testing.T) {}\n',
+    'test/e2e/e2e_test.go': 'package e2e\nfunc TestE2E(t *testing.T) {}\n',
+    'test/e2e/compatibility/compat_test.go': 'package compat\nfunc TestCompat(t *testing.T) {}\n',
+    'pkg/integration_test.go':
+      '//go:build integration\n\npackage pkg\nfunc TestLiveCluster(t *testing.T) {}\n',
+  });
+  if (typeof frp === 'string') assert.fail(frp);
+  assert.deepEqual(frp.commands, [
+    {
+      name: 'go-1',
+      tool: 'go',
+      args: [
+        'test',
+        '-json',
+        '-count=1',
+        '-run=.',
+        '-skip=',
+        '-short=false',
+        '-tags',
+        'noweb',
+        './client/...',
+        './pkg/...',
+        './test/bench/...',
+      ],
+      format: 'go-json',
+      reports: 'stdout',
+    },
+  ]);
+  assert.deepEqual(frp.notRun, [
+    {
+      folder: 'pkg',
+      file: 'pkg/integration_test.go',
+      reason: 'requires build tag "integration", which default go test does not set',
+    },
+    {
+      folder: 'test/e2e',
+      file: 'test/e2e/compatibility/compat_test.go',
+      reason: 'holds end-to-end tests that default go test does not run',
+    },
+  ]);
+
+  // Valid counterpart: when the embedded path IS tracked, no -tags flag is added; standard OS/arch
+  // build tags still count as default unit tests.
+  const trackedEmbed = setupFiles({
+    'go.mod': 'module example.com/app\n',
+    'web/embed.go': '//go:build !noweb\n\npackage web\n//go:embed dist\nvar EmbedFS embed.FS\n',
+    'web/embed_stub.go': '//go:build noweb\n\npackage web\n',
+    'web/dist/index.html': '<html/>',
+    'pkg/unix_test.go':
+      '//go:build linux || darwin\n\npackage pkg\nfunc TestUnix(t *testing.T) {}\n',
+  });
+  if (typeof trackedEmbed === 'string') assert.fail(trackedEmbed);
+  assert.deepEqual(trackedEmbed.commands[0]!.args, testArgs);
+  assert.equal(trackedEmbed.notRun, undefined);
+
+  // Module whose ONLY tests require a custom build tag emits no command (no false no_results)
+  // and names the build-tagged test under notRun.
+  const tagOnly = setupFiles({
+    'go.mod': 'module example.com/it\n',
+    'it_test.go': '//go:build e2e\n\npackage it\nfunc TestCluster(t *testing.T) {}\n',
+  });
+  if (typeof tagOnly === 'string') assert.fail(tagOnly);
+  assert.deepEqual(tagOnly.commands, []);
+  assert.deepEqual(tagOnly.withoutTests, ['.']);
+  assert.deepEqual(tagOnly.notRun, [
+    {
+      folder: '.',
+      file: 'it_test.go',
+      reason: 'requires build tag "e2e", which default go test does not set',
+    },
+  ]);
+});

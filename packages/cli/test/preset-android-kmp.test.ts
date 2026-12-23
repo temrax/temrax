@@ -107,7 +107,7 @@ test('Android version catalog alias and mixed pure-JVM module run in one command
   assert.deepEqual(requiredModules(command!.reports[1]!, Object.keys(files)), ['core/domain']);
 });
 
-test('Android project with productFlavors or custom buildTypes refuses naming choices and a copyable line', () => {
+test('Android project with productFlavors or custom buildTypes and variant test folders refuses naming choices and a copyable line', () => {
   const flavored: Files = {
     'settings.gradle.kts': 'include(":app")',
     'app/build.gradle.kts': [
@@ -118,6 +118,7 @@ test('Android project with productFlavors or custom buildTypes refuses naming ch
       '}',
     ].join('\n'),
     'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+    'app/src/testDemo/kotlin/DemoTest.kt': '@Test fun demo() {}',
   };
   const flavorRefusal = refusalOf(flavored);
   assert.match(flavorRefusal, /product flavors \(demo, prod\)/u);
@@ -126,6 +127,7 @@ test('Android project with productFlavors or custom buildTypes refuses naming ch
     flavorRefusal,
     /`temrax init --test-command 'gradle .* testDemoDebugUnitTest' --test-reports '\*\*\/build\/test-results\/testDemoDebugUnitTest\/TEST-\*\.xml'.*--test-environment ANDROID_HOME/u,
   );
+  assert.match(flavorRefusal, /--test-folder/u);
   assert.match(flavorRefusal, /connectedAndroidTest/u);
   assert.equal(JSON.stringify(flavorRefusal), `"${flavorRefusal}"`);
 
@@ -138,14 +140,16 @@ test('Android project with productFlavors or custom buildTypes refuses naming ch
       'android { buildTypes { release {} create("benchmark") {} } }',
     ].join('\n'),
     'app/src/test/java/AppTest.java': '@Test void ok() {}',
+    'app/src/testBenchmark/java/BenchTest.java': '@Test void bench() {}',
   };
   const typeRefusal = refusalOf(customType);
   assert.match(typeRefusal, /custom build types \(benchmark\)/u);
   assert.match(typeRefusal, /testDebugUnitTest, testBenchmarkUnitTest, test/u);
   assert.match(typeRefusal, /\.\/gradlew .* testDebugUnitTest/u);
+  assert.match(typeRefusal, /--test-folder/u);
 });
 
-test('Android convention plugins in build-logic declaring flavors trigger variant refusal', () => {
+test('Android convention plugins in build-logic declaring flavors trigger variant refusal when variant tests exist', () => {
   const files: Files = {
     'settings.gradle.kts': 'pluginManagement { includeBuild("build-logic") }\ninclude(":app")',
     'build-logic/convention/src/main/kotlin/Flavors.kt':
@@ -153,10 +157,82 @@ test('Android convention plugins in build-logic declaring flavors trigger varian
     'app/build.gradle.kts': 'plugins { id("my.android.app") }',
     'app/src/main/AndroidManifest.xml': '<manifest/>',
     'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+    'app/src/testDemo/kotlin/DemoTest.kt': '@Test fun demo() {}',
   };
   const refusal = refusalOf(files);
   assert.match(refusal, /product flavors \(demo\)/u);
   assert.match(refusal, /testDemoDebugUnitTest/u);
+});
+
+test('V1.114 C6: flavored Android projects without variant test folders run test, and untested flavored modules never block KMP or other Android modules', () => {
+  // 2dust/v2rayNG shape: productFlavors with unit tests ONLY in src/test.
+  const v2rayNG: Files = {
+    'settings.gradle.kts': 'include(":app")',
+    gradlew: '',
+    'app/build.gradle.kts': [
+      'plugins { id("com.android.application") }',
+      'android {',
+      '  flavorDimensions.add("distribution")',
+      '  productFlavors { create("fdroid") {} create("playstore") {} }',
+      '}',
+    ].join('\n'),
+    'app/src/test/java/com/v2ray/ang/UtilsTest.kt': '@Test fun ok() {}',
+  };
+  const v2Answer = answerOf(v2rayNG);
+  assert.equal(v2Answer.commands.length, 1);
+  assert.equal(v2Answer.commands[0]!.args!.at(-1), 'test');
+  assert.ok(v2Answer.commands[0]!.reports !== 'stdout');
+  assert.equal(v2Answer.commands[0]!.reports[0]!.files, '{module}/build/test-results/*/TEST-*.xml');
+  assert.deepEqual(requiredModules(v2Answer.commands[0]!.reports[0]!, Object.keys(v2rayNG)), [
+    'app',
+  ]);
+
+  // gkd-kit/gkd shape: flavored Android app has NO unit tests; KMP library has androidHostTest + jvmTest.
+  const gkd: Files = {
+    'settings.gradle.kts': 'include(":gkd-android", ":gkd-app")',
+    'gkd-android/build.gradle.kts': [
+      'plugins { id("com.android.application") }',
+      'android { productFlavors { create("gkd") {} create("play") {} } }',
+    ].join('\n'),
+    'gkd-app/build.gradle.kts': [
+      'plugins {',
+      '  id("org.jetbrains.kotlin.multiplatform")',
+      '  id("com.android.kotlin.multiplatform.library")',
+      '}',
+      'kotlin { android { withHostTest {} }; jvm() }',
+    ].join('\n'),
+    'gkd-app/src/commonTest/kotlin/QueryTest.kt': '@Test fun ok() {}',
+    'gkd-app/src/androidHostTest/kotlin/DumpTest.kt': '@Test fun ok() {}',
+  };
+  const gkdAnswer = answerOf(gkd);
+  assert.deepEqual(gkdAnswer.commands[0]!.args!.slice(-2), ['testAndroidHostTest', 'jvmTest']);
+
+  // team-spotube/spotube shape: KMP + androidApplication module with flavors and commonTest + jvm().
+  const spotube: Files = {
+    'settings.gradle.kts': 'include(":composeApp")',
+    'composeApp/build.gradle.kts': [
+      'plugins {',
+      '  id("org.jetbrains.kotlin.multiplatform")',
+      '  id("com.android.application")',
+      '}',
+      'kotlin { androidTarget {}; jvm() }',
+      'android { productFlavors { create("nightly") {} create("stable") {} } }',
+    ].join('\n'),
+    'composeApp/src/commonTest/kotlin/QueueTest.kt': '@Test fun ok() {}',
+  };
+  const spotubeAnswer = answerOf(spotube);
+  assert.deepEqual(spotubeAnswer.commands[0]!.args!.at(-1), 'jvmTest');
+
+  // react-native shape: flavored benchmark module has NO unit tests; unflavored ReactAndroid has src/test.
+  const reactNative: Files = {
+    'settings.gradle.kts': 'include(":ReactAndroid", ":bench")',
+    'bench/build.gradle.kts':
+      'plugins { id("com.android.application") }\nandroid { productFlavors { create("hermes") {} create("jsc") {} } buildTypes { create("benchmark") {} } }',
+    'ReactAndroid/build.gradle.kts': 'plugins { id("com.android.library") }',
+    'ReactAndroid/src/test/java/BridgeTest.java': '@Test void ok() {}',
+  };
+  const rnAnswer = answerOf(reactNative);
+  assert.equal(rnAnswer.commands[0]!.args!.at(-1), 'testDebugUnitTest');
 });
 
 test('Android project with only device tests or com.android.test returns no command and names notRun', () => {
@@ -233,7 +309,7 @@ test('Kotlin Multiplatform configures jvmTest, testAndroidHostTest, and names no
   );
 });
 
-test('mixed repository: green Node root plus flavored Android subfolder refuses instead of silently skipping Android', async (t) => {
+test('mixed repository: green Node root plus flavored Android subfolder with variant tests refuses instead of silently skipping Android', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'mixed');
   mkdirSync(folder);
@@ -245,12 +321,14 @@ test('mixed repository: green Node root plus flavored Android subfolder refuses 
     'mobile/app/build.gradle.kts':
       'plugins { id("com.android.application") }\nandroid { productFlavors { create("free") {} } }',
     'mobile/app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+    'mobile/app/src/testFree/kotlin/FreeTest.kt': '@Test fun free() {}',
   });
   const exit = await run(['init', '--repository', folder], host);
   assert.equal(exit, EXIT.refused);
   const answer = JSON.parse(lines.at(-1)!);
   assert.equal(answer.refusal, 'stack_unsupported');
   assert.match(answer.message, /product flavors \(free\).*testFreeDebugUnitTest/u);
+  assert.match(answer.message, /--test-folder/u);
 });
 
 test('React Native layout: green Node root plus android/ without unit tests configures Node and names androidTest', async (t) => {

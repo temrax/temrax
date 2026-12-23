@@ -55,6 +55,7 @@ type PropertyStep =
       readonly conditional: boolean;
     }
   | { readonly kind: 'parent-import'; readonly levels: number }
+  | { readonly kind: 'file-import'; readonly project: string }
   | { readonly kind: 'unread-import' };
 
 const xmlEntities: Readonly<Record<string, string>> = {
@@ -97,6 +98,25 @@ function parentImportLevels(
   return match ? match[3]!.split('/').length : 0;
 }
 
+function literalImportTarget(
+  fromFile: string,
+  projectAttr: string | undefined,
+  pathSet: ReadonlySet<string>,
+  pathByLower: ReadonlyMap<string, string>,
+): string | null {
+  if (!projectAttr) return null;
+  let cleaned = projectAttr.trim().replaceAll('\\', '/');
+  if (!cleaned) return null;
+  cleaned = cleaned.replace(/^\$\(MSBuildThisFileDirectory\)\/?/iu, '');
+  if (!cleaned || cleaned.includes('$')) return null;
+  const dir = posix.dirname(fromFile);
+  const resolved =
+    dir === '.' ? posix.normalize(cleaned) : posix.normalize(posix.join(dir, cleaned));
+  if (!resolved || resolved === '.' || resolved === '..' || resolved.startsWith('../')) return null;
+  if (pathSet.has(resolved)) return resolved;
+  return pathByLower.get(resolved.toLowerCase()) ?? null;
+}
+
 function propertyStepsOf(source: string): readonly PropertyStep[] {
   const steps: PropertyStep[] = [];
   const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
@@ -136,7 +156,13 @@ function propertyStepsOf(source: string): readonly PropertyStep[] {
       const sdkAttr = attributeValue(attrs, 'Sdk');
       const levels =
         !parentConditional && !sdkAttr ? parentImportLevels(projectAttr, condition) : 0;
-      steps.push(levels > 0 ? { kind: 'parent-import', levels } : { kind: 'unread-import' });
+      if (levels > 0) {
+        steps.push({ kind: 'parent-import', levels });
+      } else if (!parentConditional && !sdkAttr && !condition && projectAttr) {
+        steps.push({ kind: 'file-import', project: projectAttr });
+      } else {
+        steps.push({ kind: 'unread-import' });
+      }
     }
     const conditional = parentConditional || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
     if (selfClosing) {
@@ -194,7 +220,8 @@ function resolveTargetProperties(
   propsByFile: ReadonlyMap<string, ParsedDeclarations>,
   nearestProps: ParsedDeclarations | undefined,
   late: ParsedDeclarations | undefined,
-  pathSet: ReadonlySet<string>,
+  index: ProjectIndex,
+  readImport: (file: string) => ParsedDeclarations,
 ): { readonly single: string | undefined; readonly multiple: string | undefined } {
   const env = new Map<string, string | '?'>();
   const deps = new Map<string, ReadonlySet<string>>();
@@ -212,9 +239,23 @@ function resolveTargetProperties(
           for (const key of env.keys()) tainted.add(key);
           continue;
         }
-        const parentPath = findPropsAtOrAbove(itemFolders, startDepth, pathSet);
+        const parentPath = findPropsAtOrAbove(itemFolders, startDepth, index.pathSet);
         const parentItem = parentPath ? propsByFile.get(parentPath) : undefined;
         if (parentItem) apply(parentItem);
+        continue;
+      }
+      if (step.kind === 'file-import') {
+        const target = literalImportTarget(
+          item.file,
+          step.project,
+          index.pathSet,
+          index.pathByLower,
+        );
+        if (target === null) {
+          for (const key of env.keys()) tainted.add(key);
+          continue;
+        }
+        apply(readImport(target));
         continue;
       }
       if (step.kind === 'unread-import') {
@@ -307,6 +348,8 @@ function solutionProjects(file: string, text: string): readonly string[] | null 
   return found.length > 0 ? found : null;
 }
 
+const isTunitPackage = (name: string) => name === 'tunit' || name.startsWith('tunit.');
+
 function isTestProjectCandidate(
   project: PresetProject,
   path: string,
@@ -317,10 +360,11 @@ function isTestProjectCandidate(
     const has = (name: string) => sources.some((item) => item.packages.has(name));
     const mstest = own.sdk === 'mstest.sdk';
     const packages = [...testPackages].filter(has);
+    const hasTunit = sources.some((item) => [...item.packages].some(isTunitPackage));
     const classic =
       !own.sdk &&
       (sources.some((item) => item.testReference) || classicPackages(project, path, index.pathSet));
-    const detected = mstest || classic || packages.length > 0;
+    const detected = mstest || classic || packages.length > 0 || hasTunit;
     const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
     const marker = sourceOf('istestproject');
     if (!detected && marker !== own && marker?.values.get('istestproject') === '?') return false;
@@ -339,7 +383,7 @@ function isTestProjectCandidate(
       if (app === 'unclear') return true;
       if (app === false) return false;
     }
-    if (!explicit && !mstest && packages.length === 1 && has('nunit')) {
+    if (!explicit && !mstest && !hasTunit && packages.length === 1 && has('nunit')) {
       const packable = readBool('ispackable');
       if (packable === 'unclear') return true;
       if (packable === true) return false;
@@ -388,6 +432,7 @@ function solutionMembership(
 
 interface ProjectIndex {
   readonly pathSet: ReadonlySet<string>;
+  readonly pathByLower: ReadonlyMap<string, string>;
   readonly declarationsCache: Map<string, ParsedDeclarations>;
   nativePlatform?: boolean;
 }
@@ -512,10 +557,11 @@ function declarations(text: string) {
     if (name === 'packagereference') {
       const include = element.attributes.get('Include')?.trim().toLowerCase();
       if (include) {
-        if (include === 'tunit' || include.startsWith('tunit.')) throw new Unclear('TUnit');
         if (
           conditional &&
-          (testPackages.has(include) || include === 'microsoft.testing.extensions.trxreport')
+          (testPackages.has(include) ||
+            isTunitPackage(include) ||
+            include === 'microsoft.testing.extensions.trxreport')
         )
           throw new Unclear('conditional PackageReference ' + include);
         packages.add(include);
@@ -551,8 +597,21 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
     if (cache) index.declarationsCache.set(file, parsed);
     return parsed;
   };
+  const readImport = (file: string) => read(file, true);
+  const visited = new Set<string>();
+  const appendWithImports = (item: ParsedDeclarations, out: ParsedDeclarations[]) => {
+    if (visited.has(item.file)) return;
+    visited.add(item.file);
+    out.push(item);
+    for (const step of item.steps) {
+      if (step.kind !== 'file-import') continue;
+      const target = literalImportTarget(item.file, step.project, index.pathSet, index.pathByLower);
+      if (target !== null) appendWithImports(readImport(target), out);
+    }
+  };
   const own = read(path, false);
-  const sources = [own];
+  const sources: ParsedDeclarations[] = [];
+  appendWithImports(own, sources);
   const propsByFile = new Map<string, ParsedDeclarations>();
   let nearestProps: ParsedDeclarations | undefined;
   const folders = path.split('/').slice(0, -1);
@@ -569,7 +628,7 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
     const item = read(props, true);
     if (!nearestProps) nearestProps = item;
     propsByFile.set(props, item);
-    sources.push(item);
+    appendWithImports(item, sources);
     if (!item.parent) break;
     depth -= item.parent;
   }
@@ -580,13 +639,15 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
         : `${folders.slice(0, depth).join('/')}/Directory.Build.targets`;
     if (!index.pathSet.has(file)) continue;
     const late = read(file, true);
-    return { own, sources: [...sources, late], propsByFile, nearestProps, late };
+    const allSources = [...sources];
+    appendWithImports(late, allSources);
+    return { own, sources: allSources, propsByFile, nearestProps, late, readImport };
   }
-  return { own, sources, propsByFile, nearestProps, late: undefined };
+  return { own, sources, propsByFile, nearestProps, late: undefined, readImport };
 }
 
 function settings(project: PresetProject, path: string, index: ProjectIndex) {
-  const { own, sources, propsByFile, nearestProps, late } = projectDeclarations(
+  const { own, sources, propsByFile, nearestProps, late, readImport } = projectDeclarations(
     project,
     path,
     index,
@@ -609,20 +670,39 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
   const has = (name: string) => sources.some((item) => item.packages.has(name));
   const mstest = own.sdk === 'mstest.sdk';
   const packages = [...testPackages].filter(has);
+  const hasTunit = sources.some((item) => [...item.packages].some(isTunitPackage));
   const classic =
     !own.sdk &&
     (sources.some((item) => item.testReference) || classicPackages(project, path, index.pathSet));
   const marker = sourceOf('istestproject');
-  const detected = mstest || classic || packages.length > 0;
+  const detected = mstest || classic || packages.length > 0 || hasTunit;
   // A shared condition for test projects also reaches unrelated applications.
   if (!detected && marker !== own && marker?.values.get('istestproject') === '?') return null;
+  // A build helper with a non-literal own IsTestProject and no test packages is named under notRun
+  // instead of refusing the entire repository.
+  const ownIsTestLiteral = marker === own ? own.values.get('istestproject') : undefined;
+  if (
+    !detected &&
+    ownIsTestLiteral !== undefined &&
+    ownIsTestLiteral !== 'true' &&
+    ownIsTestLiteral !== 'false'
+  )
+    return 'non-literal-is-test-project';
   const explicit = flag('IsTestProject');
   if (!(explicit ?? detected) || (mstest && flag('IsTestApplication') === false)) return null;
   if (!own.sdk) return 'classic';
   // A packable helper can use NUnit assertions without hosting a test suite.
-  if (!explicit && !mstest && packages.length === 1 && has('nunit') && flag('IsPackable'))
+  if (
+    !explicit &&
+    !mstest &&
+    !hasTunit &&
+    packages.length === 1 &&
+    has('nunit') &&
+    flag('IsPackable')
+  )
     return null;
   const native = usesNativePlatform(project, index);
+  if (hasTunit && !native) throw new Unclear('TUnit');
   const vstest = flag('UseVSTest');
   if (!native && (flag('TestingPlatformDotnetTestSupport') || (mstest && !vstest)))
     throw new Unclear('TestingPlatformDotnetTestSupport or MSTest.Sdk runner');
@@ -630,7 +710,9 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     if (vstest) throw new Unclear('UseVSTest with global.json test.runner');
     const enabled = flag('EnableMicrosoftTestingExtensionsTrxReport');
     const profile = value('TestingExtensionsProfile') ?? 'default';
-    const included = mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile));
+    const included =
+      (mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile))) ||
+      (has('tunit') && enabled !== false);
     if (!included && !has('microsoft.testing.extensions.trxreport')) {
       const plainPath = /^[A-Za-z0-9_./-]+$/u.test(path);
       const installAdvice = plainPath
@@ -647,7 +729,8 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     propsByFile,
     nearestProps,
     late,
-    index.pathSet,
+    index,
+    readImport,
   );
   const targets = (single ?? multiple ?? '')
     .split(';')
@@ -695,26 +778,70 @@ function testCommand(name: string, file: string, target: string, native: boolean
   };
 }
 
+const dotnetSourceFile = /\.(?:cs|fs|vb)$/iu;
+
+function sourceCountsByProjectDir(
+  paths: readonly string[],
+  projectDirs: ReadonlySet<string>,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const path of paths) {
+    if (!dotnetSourceFile.test(path) || /(?:^|\/)(?:bin|obj|Properties)\//iu.test(path)) continue;
+    let folder = posix.dirname(path);
+    while (folder !== '.' && !projectDirs.has(folder)) folder = posix.dirname(folder);
+    if (projectDirs.has(folder)) counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
+  const pathByLower = new Map<string, string>();
+  for (const path of project.paths) {
+    const key = path.toLowerCase();
+    if (!pathByLower.has(key)) pathByLower.set(key, path);
+  }
   const index: ProjectIndex = {
     pathSet: new Set(project.paths),
+    pathByLower,
     declarationsCache: new Map(),
   };
   const listed = solutionListedProjects(project);
   const solution = solutionMembership(project, index);
+  const candidates = project.paths.filter(
+    (file) => /\.(?:cs|fs|vb)proj$/iu.test(file) && nonTemplateProjectPath(file),
+  );
+  const sourceCounts = sourceCountsByProjectDir(
+    project.paths,
+    new Set(candidates.map((file) => posix.dirname(file))),
+  );
   const commands: PresetCommand[] = [];
   const notRun: NotRun[] = [];
-  for (const file of project.paths) {
-    if (
-      !/\.(?:cs|fs|vb)proj$/iu.test(file) ||
-      !nonTemplateProjectPath(file) ||
-      (templatePath(file) && !listed.has(file.toLowerCase()))
-    )
+  const unclear: {
+    readonly folder: string;
+    readonly file: string;
+    readonly testFiles: number;
+    readonly reason: string;
+    readonly message: string;
+  }[] = [];
+  let clearTestFiles = 0;
+
+  for (const file of candidates) {
+    const folder = posix.dirname(file);
+    const testFiles = sourceCounts.get(folder) ?? 0;
+    if (templatePath(file) && !listed.has(file.toLowerCase())) {
+      if (testFiles > 0 && isTestProjectCandidate(project, file, index)) {
+        notRun.push({
+          folder,
+          file,
+          reason: 'lies under templates/ and is not listed in a solution file',
+        });
+      }
       continue;
+    }
     if (solution !== null && !solution.members.has(file.toLowerCase())) {
       if (isTestProjectCandidate(project, file, index)) {
         notRun.push({
-          folder: posix.dirname(file),
+          folder,
           file: solution.file,
           reason: `does not include "${file}"`,
         });
@@ -724,23 +851,65 @@ export function commands(project: PresetProject): PresetAnswer {
     try {
       const test = settings(project, file, index);
       if (!test) continue;
-      if (test === 'classic')
-        return (
-          'Classic .NET test project "' +
-          file +
-          '" needs a Windows build and test command. Commit test-framework.cmd in the repository root ' +
-          'to rebuild and run VSTest into tests.trx in its first argument. For this project alone use ' +
-          'temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"'
-        );
+      if (test === 'non-literal-is-test-project') {
+        notRun.push({
+          folder,
+          file,
+          reason: 'sets a non-literal IsTestProject that setup cannot evaluate',
+        });
+        continue;
+      }
+      if (test === 'classic') {
+        unclear.push({
+          folder,
+          file,
+          testFiles,
+          reason:
+            'is a classic .NET Framework test project that needs a Windows test-framework.cmd script',
+          message:
+            'Classic .NET test project "' +
+            file +
+            '" needs a Windows build and test command. Commit test-framework.cmd in the repository root ' +
+            'to rebuild and run VSTest into tests.trx in its first argument. For this project alone use ' +
+            'temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"',
+        });
+        continue;
+      }
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+      clearTestFiles += testFiles;
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;
-      if (error instanceof Unclear && error.fullMessage) return error.fullMessage;
-      return `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;
+      const message =
+        error instanceof Unclear && error.fullMessage
+          ? error.fullMessage
+          : `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;
+      unclear.push({
+        folder,
+        file,
+        testFiles,
+        reason: `could not be configured automatically (${error.message})`,
+        message,
+      });
     }
   }
+
+  if (unclear.length > 0) {
+    const unclearTestFiles = unclear.reduce((sum, entry) => sum + entry.testFiles, 0);
+    if (commands.length > 0 && clearTestFiles > 0 && clearTestFiles >= unclearTestFiles) {
+      for (const entry of unclear) {
+        notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
+      }
+    } else {
+      let main = unclear[0]!;
+      for (const entry of unclear) {
+        if (entry.testFiles > main.testFiles) main = entry;
+      }
+      return main.message;
+    }
+  }
+
   return {
     commands,
     environment: commands.length ? environment : [],

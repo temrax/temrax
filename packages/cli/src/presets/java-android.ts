@@ -312,84 +312,134 @@ function collectModules(
   return { modules, rootText, hasManifest: moduleHasManifest.size > 0 };
 }
 
-/** Returns a refusal naming choices when Android build variants cannot be chosen from text alone. */
-function variantRefusal(
+const isAndroidVariantTestSet = (set: string) =>
+  set === 'test' || (!DEVICE_TEST_SETS.has(set) && /^test[A-Z]/u.test(set));
+
+interface VariantAnalysis {
+  readonly refusal: string | null;
+  readonly flavoredAllVariantsModules: ReadonlySet<string>;
+}
+
+/**
+ * Inspects Android product flavors and custom build types ONLY for Android modules that actually
+ * hold unit tests. When flavored modules hold unit tests only in `src/test` (no variant-specific
+ * `src/test<Variant>` folders), runs `test` instead of refusing.
+ */
+function analyzeVariants(
   project: PresetProject,
   aux: readonly string[],
   modules: readonly ModuleInfo[],
+  rootText: string,
   base: GradleBase,
   environment: readonly string[],
-): string | null {
-  const variantFiles = project.paths.filter(
-    (path) => gradleScript.test(path) || (insideAny(path, aux) && /\.(?:kt|groovy)$/u.test(path)),
+): VariantAnalysis {
+  const androidTested = modules.filter(
+    (mod) =>
+      (mod.androidAppOrLib && !mod.kmp && [...mod.testSets].some(isAndroidVariantTestSet)) ||
+      (mod.kmp &&
+        hasLegacyKmpAndroid(`${mod.text}\n${rootText}`, mod.plugins) &&
+        (mod.testSets.has('commonTest') || mod.testSets.has('androidUnitTest'))),
   );
-  const variantTexts = variantFiles.map((path) => stripComments(project.read(path) ?? ''));
-  const hasFlavors = variantTexts.some((text) =>
-    /\b(?:productFlavors|flavorDimensions)\b/u.test(text),
-  );
-  const flavors = [
-    ...new Set(
-      variantTexts.flatMap((text) => blockEntryNames(text, 'productFlavors', FLAVOR_IGNORED)),
-    ),
-  ].sort();
-  const customTypes = [
-    ...new Set(
-      variantTexts.flatMap((text) => blockEntryNames(text, 'buildTypes', BUILTIN_BUILD_TYPES)),
-    ),
-  ].sort();
+  if (androidTested.length === 0) return { refusal: null, flavoredAllVariantsModules: new Set() };
 
-  const variantTestSets = new Set<string>();
-  for (const mod of modules) {
-    if (!mod.androidAppOrLib) continue;
-    for (const set of mod.testSets) {
-      if (set === 'test' || set === 'testDebug' || DEVICE_TEST_SETS.has(set)) continue;
-      if (/^test[A-Z]/u.test(set)) variantTestSets.add(set);
+  const sharedTexts: string[] = [];
+  if (/\b(?:subprojects|allprojects)\s*\{/u.test(rootText)) sharedTexts.push(rootText);
+  for (const path of project.paths) {
+    if (insideAny(path, aux) && /\.(?:kt|groovy)$/u.test(path)) {
+      sharedTexts.push(stripComments(project.read(path) ?? ''));
     }
   }
-  if (!hasFlavors && customTypes.length === 0 && variantTestSets.size === 0) return null;
 
-  const reasons: string[] = [];
-  const choices: string[] = [];
-  if (hasFlavors) {
-    reasons.push(
-      flavors.length > 0 ? `product flavors (${flavors.join(', ')})` : 'product flavors',
+  const flavoredAllVariantsModules = new Set<string>();
+  const blockingReasons: string[] = [];
+  const blockingChoices: string[] = [];
+  const blockingFlavors = new Set<string>();
+  const blockingCustomTypes = new Set<string>();
+  const blockingVariantTestSets = new Set<string>();
+  let hasBlockingFlavors = false;
+
+  for (const mod of androidTested) {
+    const texts = [mod.text, ...sharedTexts];
+    const hasFlavors = texts.some((text) => /\b(?:productFlavors|flavorDimensions)\b/u.test(text));
+    const flavors = [
+      ...new Set(texts.flatMap((text) => blockEntryNames(text, 'productFlavors', FLAVOR_IGNORED))),
+    ];
+    const customTypes = [
+      ...new Set(texts.flatMap((text) => blockEntryNames(text, 'buildTypes', BUILTIN_BUILD_TYPES))),
+    ];
+    const variantSets = [...mod.testSets].filter(
+      (set) => set !== 'test' && !DEVICE_TEST_SETS.has(set) && /^test[A-Z]/u.test(set),
     );
-    choices.push(
-      ...(flavors.length > 0
-        ? flavors.map((name) => `test${capitalize(name)}DebugUnitTest`)
+    const nonDebugVariantSets = variantSets.filter((set) => set !== 'testDebug');
+
+    if (!hasFlavors && customTypes.length === 0 && nonDebugVariantSets.length === 0) continue;
+
+    // A flavored Android app/lib with unit tests ONLY in shared `src/test` runs `test` cleanly.
+    const onlySharedTest =
+      mod.androidAppOrLib && !mod.kmp && mod.testSets.has('test') && variantSets.length === 0;
+    if (onlySharedTest) {
+      flavoredAllVariantsModules.add(mod.folder);
+      continue;
+    }
+
+    if (hasFlavors) {
+      hasBlockingFlavors = true;
+      for (const name of flavors) blockingFlavors.add(name);
+    }
+    for (const name of customTypes) blockingCustomTypes.add(name);
+    for (const set of nonDebugVariantSets) blockingVariantTestSets.add(set);
+  }
+
+  if (!hasBlockingFlavors && blockingCustomTypes.size === 0 && blockingVariantTestSets.size === 0) {
+    return { refusal: null, flavoredAllVariantsModules };
+  }
+
+  const sortedFlavors = [...blockingFlavors].sort();
+  const sortedTypes = [...blockingCustomTypes].sort();
+  const sortedVariantSets = [...blockingVariantTestSets].sort();
+
+  if (hasBlockingFlavors) {
+    blockingReasons.push(
+      sortedFlavors.length > 0
+        ? `product flavors (${sortedFlavors.join(', ')})`
+        : 'product flavors',
+    );
+    blockingChoices.push(
+      ...(sortedFlavors.length > 0
+        ? sortedFlavors.map((name) => `test${capitalize(name)}DebugUnitTest`)
         : ['test<Flavor>DebugUnitTest']),
     );
   }
-  if (customTypes.length > 0) {
-    reasons.push(`custom build types (${customTypes.join(', ')})`);
-    choices.push(
+  if (sortedTypes.length > 0) {
+    blockingReasons.push(`custom build types (${sortedTypes.join(', ')})`);
+    blockingChoices.push(
       'testDebugUnitTest',
-      ...customTypes.map((name) => `test${capitalize(name)}UnitTest`),
+      ...sortedTypes.map((name) => `test${capitalize(name)}UnitTest`),
     );
   }
-  if (variantTestSets.size > 0) {
-    const sorted = [...variantTestSets].sort();
-    reasons.push(`variant test folders (${sorted.join(', ')})`);
-    if (choices.length === 0)
-      choices.push(
+  if (sortedVariantSets.length > 0) {
+    blockingReasons.push(`variant test folders (${sortedVariantSets.join(', ')})`);
+    if (blockingChoices.length === 0)
+      blockingChoices.push(
         'testDebugUnitTest',
-        ...sorted.map((set) => `test${set.slice('test'.length)}UnitTest`),
+        ...sortedVariantSets.map((set) => `test${set.slice('test'.length)}UnitTest`),
       );
   }
-  const distinctChoices = [...new Set([...choices, 'test'])];
+  const distinctChoices = [...new Set([...blockingChoices, 'test'])];
   const exampleTask =
     distinctChoices[0] === 'test<Flavor>DebugUnitTest' ? 'test' : distinctChoices[0]!;
   const exampleReports =
     exampleTask === 'test'
       ? '**/build/test-results/*/TEST-*.xml'
       : `**/build/test-results/${exampleTask}/TEST-*.xml`;
-  return (
-    `This Android project defines ${reasons.join(' and ')}, so Temrax cannot choose one unit test variant from reading alone. ` +
+  const refusal =
+    `This Android project defines ${blockingReasons.join(' and ')}, so Temrax cannot choose one unit test variant from reading alone. ` +
     `Choices: ${distinctChoices.join(', ')}. ` +
     `Run \`${setupLine(base, exampleTask, exampleReports, environment)}\` ` +
     'with the variant task that counts (or `test` for all variants). ' +
-    'Device tests (connectedAndroidTest) need a device or emulator and are not run.'
-  );
+    'For a folder below the repository root add --test-folder with its name. ' +
+    'Device tests (connectedAndroidTest) need a device or emulator and are not run.';
+  return { refusal, flavoredAllVariantsModules };
 }
 
 /** Exclusions for sibling modules that have test files matching `sets` under another task. */
@@ -424,12 +474,15 @@ export function androidOrMultiplatformCommands(
     );
   const environment = usesAndroid ? ANDROID_ENV : JVM_ENV;
 
+  let flavoredAllVariantsModules: ReadonlySet<string> = new Set();
   if (usesAndroid) {
-    const refusal = variantRefusal(project, aux, modules, base, environment);
-    if (refusal !== null) return refusal;
+    const variants = analyzeVariants(project, aux, modules, rootText, base, environment);
+    if (variants.refusal !== null) return variants.refusal;
+    flavoredAllVariantsModules = variants.flavoredAllVariantsModules;
   }
 
   const androidUnitModules: string[] = [];
+  const androidFlavoredModules: string[] = [];
   const kmpLegacyAndroidModules: string[] = [];
   const kmpHostAndroidModules: string[] = [];
   const jvmTaskModules = new Map<string, string[]>();
@@ -524,8 +577,11 @@ export function androidOrMultiplatformCommands(
     }
 
     if (mod.androidAppOrLib) {
-      if (mod.testSets.has('test') || mod.testSets.has('testDebug'))
+      if (flavoredAllVariantsModules.has(mod.folder)) {
+        androidFlavoredModules.push(mod.folder);
+      } else if (mod.testSets.has('test') || mod.testSets.has('testDebug')) {
         androidUnitModules.push(mod.folder);
+      }
       continue;
     }
 
@@ -604,6 +660,27 @@ export function androidOrMultiplatformCommands(
     });
   }
 
+  if (androidFlavoredModules.length > 0) {
+    for (const folder of androidFlavoredModules.sort()) {
+      tasks.push(
+        androidFlavoredModules.length === 1 &&
+          modules.filter((m) => m.testSets.size > 0).length === 1
+          ? 'test'
+          : `${gradleProjectPath(folder)}:test`,
+      );
+    }
+    reports.push({
+      files: '{module}/build/test-results/*/TEST-*.xml',
+      modules: [
+        '{module}/src/test/java/**/*.java',
+        '{module}/src/test/java/**/*.kt',
+        '{module}/src/test/kotlin/**/*.kt',
+        '{module}/src/test/groovy/**/*.groovy',
+        ...siblingExclusions(modules, androidFlavoredModules, ['test']),
+      ],
+    });
+  }
+
   if (pureJvmModules.length > 0) {
     for (const folder of pureJvmModules.sort()) tasks.push(`${gradleProjectPath(folder)}:test`);
     reports.push({
@@ -620,7 +697,8 @@ export function androidOrMultiplatformCommands(
 
   if (tasks.length === 0) return { commands: [], environment: [], ...left };
 
-  reports.push({ files: '{module}/build/test-results/*/TEST-*.xml', optional: true });
+  if (!reports.some((place) => place.files === '{module}/build/test-results/*/TEST-*.xml'))
+    reports.push({ files: '{module}/build/test-results/*/TEST-*.xml', optional: true });
 
   return {
     commands: [

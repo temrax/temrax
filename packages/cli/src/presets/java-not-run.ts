@@ -134,31 +134,219 @@ function switchedOff(poms: readonly Pom[], plugin: Plugin): Switch | null {
 
 const mavenSource = /^(?:(.*?)\/)?src\/test\/(?:java|kotlin)\/.*\.(?:java|kt)$/u;
 const failsafeName = /(?:^|\/)(?:IT[^/]*|[^/]*(?:IT|ITCase))\.(?:java|kt)$/u;
+const tychoTestFile = /(?:^|\/)(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase))\.(?:java|kt)$/u;
+const DEFAULT_TEST_DIR = 'src/test/java';
 
-/** The modules whose tests Maven leaves out, and whether it still runs any. */
-export function mavenNotRun(project: PresetProject, isUnitTest: (path: string) => boolean) {
-  const modules = Map.groupBy(
-    project.paths.filter(
-      (path) => isModule(mavenSource.exec(path)?.[1] ?? '.') && mavenSource.test(path),
+function normalizeMavenTestDir(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  let cleaned = raw.trim().replaceAll('\\', '/');
+  cleaned = cleaned.replace(/^\$\{(?:project\.)?basedir\}\/?/u, '').replace(/^\.\//u, '');
+  cleaned = cleaned.replace(/\/+$/u, '');
+  if (!cleaned || cleaned.includes('$') || cleaned.startsWith('/')) return null;
+  const normalized = posix.normalize(cleaned);
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../'))
+    return null;
+  return normalized;
+}
+
+function testSourceDirectoryOf(poms: readonly Pom[]): string | null {
+  for (const { text } of poms) {
+    for (const build of blocks(text, 'build')) {
+      const ownBuild = without(without(build, 'plugins'), 'pluginManagement');
+      const raw = valueOf(ownBuild, 'testSourceDirectory');
+      if (raw !== undefined) return normalizeMavenTestDir(raw);
+    }
+  }
+  return null;
+}
+
+function declaredModulesIn(text: string): readonly string[] {
+  return blocks(text, 'modules')
+    .flatMap((block) => blocks(block, 'module'))
+    .map((entry) => posix.normalize(entry.trim().replaceAll('\\', '/')).replace(/\/+$/u, ''))
+    .filter((entry) => entry.length > 0 && entry !== '.' && !entry.startsWith('..'));
+}
+
+function reachableMavenModules(project: PresetProject): {
+  readonly active: ReadonlySet<string> | null;
+  readonly profileOnly: ReadonlySet<string>;
+} {
+  if (!project.paths.includes('pom.xml')) return { active: null, profileOnly: new Set() };
+  const rawRoot = (project.read('pom.xml') ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+  const rootNoProfiles = without(rawRoot, 'profiles');
+  const rootModules = declaredModulesIn(rootNoProfiles);
+  const profileOnly = new Set<string>();
+  for (const profile of blocks(rawRoot, 'profile')) {
+    for (const mod of declaredModulesIn(profile)) profileOnly.add(mod);
+  }
+  if (rootModules.length === 0) return { active: null, profileOnly };
+  const active = new Set<string>(['.']);
+  const queue = rootModules.map((mod) => posix.normalize(mod));
+  while (queue.length > 0) {
+    const folder = queue.shift()!;
+    if (active.has(folder)) continue;
+    active.add(folder);
+    const pom = posix.join(folder, 'pom.xml');
+    if (!project.paths.includes(pom)) continue;
+    const text = without((project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, ''), 'profiles');
+    for (const child of declaredModulesIn(text)) {
+      const joined = posix.normalize(posix.join(folder, child));
+      if (!joined.startsWith('..') && !active.has(joined)) queue.push(joined);
+    }
+  }
+  return { active, profileOnly };
+}
+
+function isTychoTestBundle(pomText: string): boolean {
+  const packaging = valueOf(without(pomText, 'parent'), 'packaging');
+  if (packaging === 'eclipse-test-plugin') return true;
+  return /<artifactId>\s*tycho-surefire-plugin\s*<\/artifactId>/u.test(pomText);
+}
+
+export interface MavenAnalysis {
+  readonly notRun: readonly NotRun[];
+  readonly excludedModules: readonly string[];
+  readonly customTestDirs: readonly string[];
+  readonly customKotlinDirs: readonly string[];
+  readonly tychoBundles: readonly {
+    readonly folder: string;
+    readonly file: string;
+    readonly testFiles: number;
+  }[];
+  readonly coveredUnitTestFiles: number;
+  readonly runs: boolean;
+}
+
+/**
+ * Inspects Maven modules, inherited `<testSourceDirectory>`, root `<modules>` reachability,
+ * Surefire/Failsafe switches, and Eclipse Tycho test bundles.
+ */
+export function mavenAnalysis(
+  project: PresetProject,
+  isSurefireTestFile: (path: string) => boolean,
+): MavenAnalysis {
+  const { active, profileOnly } = reachableMavenModules(project);
+  const pomFolders = [
+    ...new Set(
+      project.paths
+        .filter((path) => posix.basename(path) === 'pom.xml')
+        .map((path) => posix.dirname(path))
+        .filter(isModule),
     ),
-    (path) => mavenSource.exec(path)![1] ?? '.',
-  );
-  const notRun: NotRun[] = [];
-  let runs = false;
-  for (const [folder, files] of modules) {
+  ].sort();
+
+  const customDirByModule = new Map<string, string>();
+  const tychoBundles: {
+    readonly folder: string;
+    readonly file: string;
+    readonly testFiles: number;
+  }[] = [];
+
+  for (const folder of pomFolders) {
     const poms = lineage(project, folder);
+    const ownPom = poms[0];
+    if (ownPom && isTychoTestBundle(ownPom.text)) {
+      const prefix = folder === '.' ? '' : `${folder}/`;
+      const tychoTests = project.paths.filter(
+        (path) =>
+          path.startsWith(prefix) &&
+          !path.slice(prefix.length).startsWith('target/') &&
+          /\.(?:java|kt)$/u.test(path) &&
+          (tychoTestFile.test(path) || isTest(project, path)),
+      );
+      if (tychoTests.length > 0) {
+        tychoBundles.push({ folder, file: ownPom.file, testFiles: tychoTests.length });
+      }
+    }
+    const customDir = testSourceDirectoryOf(poms);
+    if (customDir !== null && customDir !== DEFAULT_TEST_DIR && customDir !== 'src/test/kotlin') {
+      customDirByModule.set(folder, customDir);
+    }
+  }
+
+  const moduleFiles = new Map<string, string[]>();
+  const addFile = (folder: string, path: string) => {
+    const list = moduleFiles.get(folder) ?? [];
+    if (!list.includes(path)) list.push(path);
+    moduleFiles.set(folder, list);
+  };
+  for (const path of project.paths) {
+    const std = mavenSource.exec(path);
+    if (std && isModule(std[1] ?? '.')) {
+      const folder = std[1] ?? '.';
+      if (!customDirByModule.has(folder)) addFile(folder, path);
+      continue;
+    }
+    if (!/\.(?:java|kt)$/u.test(path)) continue;
+    for (const [folder, dir] of customDirByModule) {
+      const prefix = folder === '.' ? `${dir}/` : `${folder}/${dir}/`;
+      if (path.startsWith(prefix)) addFile(folder, path);
+    }
+  }
+
+  const notRun: NotRun[] = [];
+  const excludedModules: string[] = [];
+  const customTestDirs = new Set<string>();
+  const customKotlinDirs = new Set<string>();
+  const coveredModules = new Set<string>();
+  let coveredUnitTestFiles = 0;
+  let runs = false;
+
+  for (const [folder, files] of moduleFiles) {
+    const poms = lineage(project, folder);
+    const customDir = customDirByModule.get(folder);
+    const isUnitInModule = (path: string) => {
+      if (customDir !== undefined) {
+        const prefix = folder === '.' ? `${customDir}/` : `${folder}/${customDir}/`;
+        if (!path.startsWith(prefix)) return false;
+        return tychoTestFile.test(path) || (path.endsWith('.kt') && isTest(project, path));
+      }
+      return isSurefireTestFile(path);
+    };
+
+    const unitFiles = files.filter((path) => !failsafeName.test(path) && isUnitInModule(path));
+    if (active !== null && !active.has(folder)) {
+      if (
+        unitFiles.length > 0 ||
+        files.some((path) => failsafeName.test(path) || isTest(project, path))
+      ) {
+        excludedModules.push(`!${folder}`);
+        const inProfile = [...profileOnly].some(
+          (entry) => folder === entry || folder.startsWith(`${entry}/`),
+        );
+        notRun.push({
+          folder,
+          file: 'pom.xml',
+          reason: inProfile
+            ? 'includes this module only in a profile, so it does not run by default'
+            : 'does not include this module',
+        });
+      }
+      continue;
+    }
+
     const reasons = {
       surefire: switchedOff(poms, 'surefire'),
       failsafe: switchedOff(poms, 'failsafe'),
     };
-    if (reasons.surefire === null && files.some(isUnitTest)) runs = true;
+    if (reasons.surefire === null && unitFiles.length > 0) {
+      runs = true;
+      coveredModules.add(folder);
+      coveredUnitTestFiles += unitFiles.length;
+      if (customDir !== undefined) {
+        const prefix = folder === '.' ? `${customDir}/` : `${folder}/${customDir}/`;
+        if (unitFiles.some((path) => path.startsWith(prefix))) customTestDirs.add(customDir);
+        if (unitFiles.some((path) => path.startsWith(prefix) && path.endsWith('.kt')))
+          customKotlinDirs.add(customDir);
+      }
+    }
     if (reasons.surefire === null && reasons.failsafe === null) continue;
     const declared = poms.some(({ text }) =>
       text.includes(`<artifactId>${PLUGINS.failsafe}</artifactId>`),
     );
     for (const path of files) {
       const named = failsafeName.test(path);
-      const unit = !named && isUnitTest(path);
+      const unit = !named && isUnitInModule(path);
       if (!unit && !named && !isTest(project, path)) continue;
       const plugin = !unit && (named || declared) ? 'failsafe' : 'surefire';
       const reason = reasons[plugin];
@@ -166,7 +354,58 @@ export function mavenNotRun(project: PresetProject, isUnitTest: (path: string) =
       else if (unit || declared) runs = true;
     }
   }
-  return { notRun: distinct(notRun), runs };
+
+  // Prevent a custom `<testSourceDirectory>` from falsely matching another module that has a
+  // directory of the same name without declaring that `<testSourceDirectory>`.
+  if (customTestDirs.size > 0) {
+    for (const dir of customTestDirs) {
+      const pattern = new RegExp(
+        `^(?:(.*?)/)?${escaped(dir)}/(?:.*/)?(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase))\\.(?:java|kt)$`,
+        'u',
+      );
+      for (const path of project.paths) {
+        const match = pattern.exec(path);
+        if (!match) continue;
+        const folder = match[1] ?? '.';
+        if (!isModule(folder) || coveredModules.has(folder)) continue;
+        if (customDirByModule.get(folder) !== dir && !excludedModules.includes(`!${folder}`)) {
+          excludedModules.push(`!${folder}`);
+        }
+      }
+    }
+  }
+
+  const validExclusions = [...new Set(excludedModules)]
+    .filter((entry) => {
+      const folder = entry.slice(1);
+      return (
+        folder.length <= 511 &&
+        /^(?:\.|(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+(?:\/(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+)*)$/u.test(
+          folder,
+        ) &&
+        ![...coveredModules].some((child) => child.startsWith(`${folder}/`))
+      );
+    })
+    .sort();
+  const baseModulesCount = 12 + customTestDirs.size * 8;
+  const safeExclusions =
+    baseModulesCount + validExclusions.length <= 64 ? validExclusions : [];
+
+  return {
+    notRun: distinct(notRun),
+    excludedModules: safeExclusions,
+    customTestDirs: [...customTestDirs].sort(),
+    customKotlinDirs: [...customKotlinDirs].sort(),
+    tychoBundles,
+    coveredUnitTestFiles,
+    runs,
+  };
+}
+
+/** The modules whose tests Maven leaves out, and whether it still runs any. */
+export function mavenNotRun(project: PresetProject, isUnitTest: (path: string) => boolean) {
+  const { notRun, runs } = mavenAnalysis(project, isUnitTest);
+  return { notRun, runs };
 }
 
 const gradleFile = /\.gradle(?:\.kts)?$/u;

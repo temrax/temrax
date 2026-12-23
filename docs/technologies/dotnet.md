@@ -84,12 +84,17 @@ unconditional `TargetFramework` or `TargetFrameworks` values (including
 references such as `$(TargetFrameworks);net10.0` whose parts are declared in
 the project file and nearby `Directory.Build.props`). A literal project
 property overrides the corresponding default in `Directory.Build.props`.
-Setup follows a literal [parent props import](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
-with `GetPathOfFileAbove` and a parent path relative to `MSBuildThisFileDirectory`.
-It does not evaluate conditional properties or MSBuild functions. If a test project needs a conditional
-`IsTestProject`, setup names the file that defines it. A packable helper
-referencing only NUnit among the test packages needs an explicit
-`<IsTestProject>true</IsTestProject>` if it also hosts tests.
+Setup follows literal tracked `<Import Project="..." />` files (relative or
+prefixed with `$(MSBuildThisFileDirectory)`) and literal
+[parent props imports](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
+with `GetPathOfFileAbove` for unconditional properties and package references.
+It does not evaluate conditional properties or MSBuild functions. If a build
+helper sets a non-literal own `IsTestProject` without test packages, setup skips
+it and names it under `notRun`. When clear test projects hold at least as many
+source files as unclear side projects, setup configures the clear projects and
+names the rest under `notRun`; otherwise it stops and names the main unclear
+project first. A packable helper referencing only NUnit among the test packages
+needs an explicit `<IsTestProject>true</IsTestProject>` if it also hosts tests.
 
 Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
@@ -97,8 +102,11 @@ configurations stay in place. The limit is 32 commands across the repository.
 
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.
-If a project references TUnit or a TUnit component, setup names the project
-and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`, `vendor`, `fixtures`,
+TUnit projects are supported when `global.json` selects
+`"test": { "runner": "Microsoft.Testing.Platform" }` (the `TUnit` metapackage
+bundles TRX reporting; split `TUnit.*` packages also need
+`Microsoft.Testing.Extensions.TrxReport`). Without Microsoft.Testing.Platform,
+setup names the TUnit project and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`, `vendor`, `fixtures`,
 `example`, `examples`, `sample`, `samples`, `third_party`, `testdata`,
 `__tests__`, `docs`, and `.github`, and skips `templates/` unless a solution
 explicitly lists the project.

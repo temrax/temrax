@@ -15,9 +15,14 @@ go -C orders test -json -count=1 -run=. -skip= -short=false ./...
 go -C tax test -json -count=1 -run=. -skip= -short=false ./...
 ```
 
-A root module runs without `-C`. To include tests guarded by
-`//go:build integration` that the generated command skips by default, specify
-a test command with `-tags integration`. Go selects the workspace and the
+A root module runs without `-C`. Tests guarded by a custom build tag such as
+`//go:build integration` are named under `notRun` rather than run silently; to
+include them, specify a test command with `-tags integration`. When a package
+uses a negated tag with an untracked `//go:embed` beside a positive-tag stub
+(such as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags`
+automatically. When a module has unit tests alongside a smaller `e2e` folder,
+setup excludes the `e2e` folder from the package list and names it under
+`notRun`. Go selects the workspace and the
 [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep
 the workspace members in the checkout. A module outside the checkout has no
 test command. Check the configured commands when adding or moving modules.

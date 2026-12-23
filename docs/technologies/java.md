@@ -27,8 +27,9 @@ Projects that need a choice:
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
   line for each. Run the one for the build that counts. Set up this way, Temrax reads every report it
   finds but does not notice a single module that writes none.
-- Android projects with `productFlavors`, custom `buildTypes` (beyond `debug` and `release`), or
-  non-debug variant test folders (such as `src/testRelease`) have more than one unit test task.
+- Android projects with `productFlavors` or custom `buildTypes` whose unit tests live only in
+  shared `src/test` (no variant-specific `src/test<Variant>` folders) run `gradle ... test`.
+  Flavors on modules without unit tests are ignored. When variant-specific test folders exist,
   `temrax init` lists the variant choices and prints a command line to copy.
 - Kotlin Multiplatform projects whose targets are hidden behind a convention plugin or have no JVM
   or Android host target cannot be picked automatically. `temrax init` lists the choices (`jvmTest`,
@@ -37,7 +38,8 @@ Projects that need a choice:
 ## What counts
 
 - Every module with unit tests must write a report. For Maven these are classes named `Test*`,
-  `*Test`, `*Tests` or `*TestCase` below `src/test`, for Gradle all sources below `src/test`.
+  `*Test`, `*Tests` or `*TestCase` below `src/test` (or a custom `<testSourceDirectory>` declared in
+  or inherited by `pom.xml`), for Gradle all sources below `src/test`.
 - A Kotlin file may hold a class of another name. So with Maven every module with a Kotlin file below
   `src/test` must write a report, from unit tests or from integration tests.
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
@@ -55,8 +57,10 @@ Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` names the te
 this does not start, with the folder, the build file and the reason, under `notRun`:
 
 - Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
-  `maven.test.skip.exec` to `true`, or switches Surefire or Failsafe off, also through a property of
-  your own such as `skipE2E`.
+  `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
+  your own such as `skipE2E`), omits a module from root `<modules>` (or places it only in a
+  profile), or uses Eclipse Tycho (`eclipse-test-plugin`). When Eclipse Tycho test bundles hold
+  more test files than standard Maven modules, `temrax init` refuses with a Maven command line.
 - Gradle: a build added with `includeBuild` has tests, a folder with `src/test/` is omitted from or
   only conditionally included in `settings.gradle(.kts)`, a Cucumber task is not part of `check`,
   or a folder such as `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules
