@@ -1407,7 +1407,7 @@ async function layoutOf(planned: PlannedChange) {
   // Scoped commands run in full on an empty diff. The layout protocol needs at least one path.
   if (
     planned.basePlan.changed.length === 0 &&
-    planned.commands.run.some((command) => command.paths !== undefined)
+    planned.commands?.run.some((command) => command.paths !== undefined)
   )
     return [];
   const layout = await planned.adapter.layout(planned.basePlan.changed);
