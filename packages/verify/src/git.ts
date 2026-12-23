@@ -566,7 +566,8 @@ const inertKeys: ReadonlySet<string> = new Set([
   // strategy, which Git starts as a program, so they refuse.
   'pull.rebase',
   'pull.ff',
-  // No fetch of Temrax prunes: it says so, or it names only refs that the remote has.
+  // A fetch of Temrax names each ref. Git prunes below those alone, and it ends before that when the
+  // remote does not have one of them.
   'fetch.prune',
   'fetch.prunetags',
   // They act on conflicts in a working tree. Temrax merges with `git merge-tree`, which has none.

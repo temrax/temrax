@@ -6,8 +6,12 @@
 export const HARMLESS: readonly (readonly [string, string, string])[] = [
   ['pull.rebase', 'true', 'only `git pull` reads it, and Temrax never pulls'],
   ['pull.ff', 'only', 'only `git pull` reads it, and Temrax never pulls'],
-  ['fetch.prune', 'true', 'a fetch of Temrax says --no-prune or names refs that the remote has'],
-  ['fetch.pruneTags', 'true', 'the same, and it needs a fetch that names no ref'],
+  [
+    'fetch.prune',
+    'true',
+    'a fetch of Temrax names each ref, and Git ends without one that the remote does not have',
+  ],
+  ['fetch.pruneTags', 'true', 'only a fetch that names no ref acts on it'],
   ['rerere.enabled', 'true', 'it acts on conflicts in a working tree, and merge-tree has none'],
   [
     'rerere.autoUpdate',
