@@ -14,10 +14,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { executionDefaults, slotStateLocation } from '@temrax/core/execution';
 import { slotJobRoot, type Slots } from '@temrax/slots';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
@@ -355,6 +356,35 @@ test('only a proven end takes an owner away, and leaving never changes a result'
     own(path, () => assert.fail('started')),
     busy,
   );
+});
+
+test('a link in place of an ended folder goes, and what it leads to stays', async (t) => {
+  const { root, checkout, jobRoot, folders, own } = world(t);
+  const outside = join(root, 'outside');
+  mkdirSync(join(outside, 'below'), { recursive: true });
+  writeFileSync(join(outside, 'below', 'kept.txt'), 'kept');
+  const path = checkout('project');
+  const folder = basename(await own(path, (jobs) => jobs));
+  symlinkSync(outside, join(jobRoot, folder), 'junction');
+  await own(checkout('another'), () => null);
+  assert.equal(readFileSync(join(outside, 'below', 'kept.txt'), 'utf8'), 'kept');
+  assert.deepEqual(folders(), []);
+});
+
+test('jobs and owners of verifications never lie in the state of the slots', async (t) => {
+  const { home, checkout, jobRoot, own } = world(t);
+  const jobs = await own(checkout('project'), (folder) => folder);
+  const { state } = placesOf(home);
+  // A project may call the state of its slots like the folder of the verifications.
+  for (const name of [executionDefaults.slots.stateDir, 'verify', 'jobs', 'owners']) {
+    const slots = slotStateLocation(state, name);
+    for (const own of [jobs, join(jobRoot, 'owners')])
+      for (const [outer, inner] of [
+        [slots, own],
+        [own, slots],
+      ] as const)
+        assert.ok(relative(outer, inner).startsWith('..'), `${inner} in ${outer}`);
+  }
 });
 
 test('a record of the owners that does not read exactly is refused and stays', async (t) => {
