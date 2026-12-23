@@ -17,7 +17,7 @@ export interface GitHubQueueOptions {
   readonly repository: string;
   /** The platform host; `github.com` when absent. */
   readonly host?: string;
-  /** The branch whose merge queue is read; `main` when absent. */
+  /** The default branch the caller expects; any name GitHub reports when absent. */
   readonly target?: string;
   readonly runner: GitHubRunner;
 }
@@ -62,7 +62,8 @@ export interface GitHubQueue {
    * The entry of the target's merge queue whose group commit is `subject.group`, by the note's
    * table. Throws `invalid_input` for a malformed subject before any call, `PlatformUnavailable`
    * for a call that does not complete or fails, `invalid_record` for an answer that is not exactly
-   * the expected one, and `queue_required` when the target has no merge queue.
+   * the expected one, `wrong_target` when the default branch is not the expected one, and
+   * `queue_required` when it has no merge queue.
    */
   groupEntry(subject: GroupSubject): Promise<GroupResult>;
 }
@@ -107,14 +108,11 @@ class GitHubQueueReader implements GitHubQueue {
       `owner=${owner}`,
       '-f',
       `name=${name}`,
-      '-f',
-      `target=${target}`,
-      '-f',
-      `ref=refs/heads/${target}`,
     ]);
     if (exit !== 0) throw new PlatformUnavailable('the GitHub queue read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
-    const { tip, entries } = readQueueAnswer(document);
+    const { target: branch, tip, entries } = readQueueAnswer(document);
+    if (branch !== (target ?? branch)) throw new AdapterRefusal('wrong_target');
     if (entries === null) throw new AdapterRefusal('queue_required');
     // The table of the note, first match wins.
     const naming = entries.filter((entry) => entry.group?.commit === group);

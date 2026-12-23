@@ -227,3 +227,38 @@ test('a failure after the run created its folder removes it; a failed publicatio
   assert.ok(q.world.lines.slice(lines).every((line) => !line.includes('"subcommand":"queue-run"')));
   assert.deepEqual(q.runsLeft(), []);
 });
+
+test('T8: gate queue-run reads the merge queue of default branch develop, and blocks entry_missing when absent there', async (t) => {
+  const q = await queueWorld(t);
+  const developEntry = ok(
+    queueAnswer(
+      [
+        entry({
+          group: { commit: q.group, parents: [q.base] },
+          base: q.base,
+          pull: { number: PULL, head: q.head },
+        }),
+      ],
+      q.base,
+      false,
+      'develop',
+    ),
+  );
+  const { host: devHost, github: devGithub } = q.hostWith(() => developEntry);
+  const devOut = join(q.world.root, 'dev-out');
+  assert.equal(await run(q.args({ '--out': devOut }), devHost), EXIT.domainBlocked);
+  const devLine = q.last();
+  assert.equal(devLine.outcome, 'blocked', JSON.stringify(devLine));
+  assert.equal(devLine.pullRequest, PULL);
+  assert.equal(devLine.head, q.head);
+  assert.equal(devGithub.calls.length, 2);
+
+  // Twin: default branch is develop, and its queue holds no matching entry (entry only in main's queue).
+  const emptyDevelop = ok(queueAnswer([], q.base, false, 'develop'));
+  const { host: missingHost } = q.hostWith(() => emptyDevelop);
+  const missingOut = join(q.world.root, 'missing-out');
+  assert.equal(await run(q.args({ '--out': missingOut }), missingHost), EXIT.jobBlocked);
+  const missingLine = q.last();
+  assert.equal(missingLine.outcome, 'void', JSON.stringify(missingLine));
+  assert.equal(missingLine.entry.first.reason, 'entry_missing');
+});

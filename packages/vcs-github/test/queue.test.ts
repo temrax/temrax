@@ -47,7 +47,7 @@ const stale = (reason: string) => ({ outcome: 'stale', reason });
 const refused = (reason: string) => ({ outcome: 'refused', reason });
 
 test('the read sends one query of fixed text with checked variables to the named host and repository', async () => {
-  const github = queuePlatform(() => ok(queueAnswer([entry()])));
+  const github = queuePlatform(() => ok(queueAnswer([entry()], B, false, 'trunk')));
   const queue = githubQueue({
     repository: REPOSITORY,
     host: 'git.example.org',
@@ -62,8 +62,6 @@ test('the read sends one query of fixed text with checked variables to the named
     query: QUEUE_QUERY,
     owner: 'example-owner',
     name: 'example-repo',
-    target: 'trunk',
-    ref: 'refs/heads/trunk',
   });
   // Every variable is sent as a string; the read writes nothing.
   assert.ok(!call!.args.includes('-F'));
@@ -283,8 +281,13 @@ test('an answer that is not exactly the selection, or does not show the whole qu
   const variants: [string, (document: any) => void][] = [
     ['errors beside data', (d) => (d.errors = [{ message: 'partial' }])],
     ['a foreign field', (d) => (d.data.repository.extra = 1)],
-    ['the ref missing', (d) => delete d.data.repository.ref],
-    ['a foreign field in the ref', (d) => (d.data.repository.ref.name = 'main')],
+    ['the default branch missing', (d) => delete d.data.repository.defaultBranchRef],
+    [
+      'a foreign field in the default branch',
+      (d) => (d.data.repository.defaultBranchRef.id = 'REF_1'),
+    ],
+    ['no name of the default branch', (d) => delete d.data.repository.defaultBranchRef.name],
+    ['a name with a space', (d) => (d.data.repository.defaultBranchRef.name = 'my main')],
     ['the queue as a list', (d) => (d.data.repository.mergeQueue = [])],
     [
       'more entries than one page',

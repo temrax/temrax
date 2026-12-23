@@ -58,18 +58,19 @@ export function waiting(id: string, position: number, number: number): Record<st
 }
 
 /**
- * The answer of `QUEUE_QUERY`: the target's tip and its queue entries (`null`: no merge queue),
+ * The answer of `QUEUE_QUERY`: the default branch, its tip and its queue entries (`null`: no merge queue),
  * checked against the query's selection.
  */
 export function queueAnswer(
   entries: readonly Record<string, unknown>[] | null,
   tip: string | null = B,
   hasNextPage = false,
+  main = 'main',
 ): string {
   const text = JSON.stringify({
     data: {
       repository: {
-        ref: tip === null ? null : { target: { oid: tip } },
+        defaultBranchRef: tip === null ? null : { name: main, target: { oid: tip } },
         mergeQueue:
           entries === null ? null : { entries: { pageInfo: { hasNextPage }, nodes: entries } },
       },

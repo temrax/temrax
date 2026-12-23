@@ -40,6 +40,7 @@ import {
   decidedHeads,
   DECISION_STORE,
   measurementLine,
+  originDefault,
   readCollectionState,
   readCommitDeliveries,
   knownCommits,
@@ -196,7 +197,13 @@ const OBSERVE_OPTIONS = {
 const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+// Without a record of the default branch of `origin`.
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
+const unresolvedMain = (Refusal = CliRefusal) =>
+  new Refusal(
+    'repository_unreadable',
+    'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+  );
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -282,7 +289,7 @@ const currentCheckout = (command: 'observe' | 'ui') => (): string => {
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option, the
 // host's `TEMRAX_OBS_REPOSITORY` or `current`) and the configuration folder.
-function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+async function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
   const variable = `${observationVariablePrefix}REPOSITORY`;
   const named = host.environment[variable] || undefined;
   const given = options.value('--repository');
@@ -294,15 +301,14 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
           ? hostPath(host, named, variable)
           : hostPath(host, requiredValue(options, '--repository'), '--repository'),
       );
-  const main = options.value('--main') ?? DEFAULT_MAIN;
-  if (!MAIN_REF.test(main))
+  const main = options.value('--main');
+  if (main !== undefined && !MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
     // The project is the one around the current folder; neither the call nor the host names it.
     found,
-    main,
     configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
   // Checked before the configuration is read: a link named by the host or the command line is never
@@ -321,7 +327,24 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
     );
-  return base;
+  let chosenMain = main;
+  let mainNote: string | null = null;
+  if (chosenMain === undefined) {
+    const recorded = await originDefault(repository);
+    const git = await workingGit(host, options, repository);
+    const hasOriginMain =
+      git !== null &&
+      (await resolveCommit({ repository, git }, DEFAULT_MAIN).catch(() => null)) !== null;
+    if (hasOriginMain) {
+      chosenMain = DEFAULT_MAIN;
+      if (recorded !== null && recorded !== DEFAULT_MAIN) {
+        mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} or run "git remote set-head origin --auto" if another branch is the default.`;
+      }
+    } else {
+      chosenMain = recorded ?? DEFAULT_MAIN;
+    }
+  }
+  return { ...base, main: chosenMain, mainNote };
 }
 
 /** One name for all worktrees of a project: its main folder's own name and a key of its place. */
@@ -365,7 +388,7 @@ const ownRoot = async (host: Host, state: string, repository: string) =>
 async function observeRequest(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
 ): Promise<ObserveRequest> {
   // The host's root holds the project the host works for. A project found from the current folder
@@ -382,7 +405,7 @@ async function observeRequest(
 async function besideOwnRoot(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
   named: ReturnType<typeof folderOption>,
 ): Promise<Omit<ObserveRequest, 'root' | 'rootNamed'>> {
@@ -530,13 +553,12 @@ export class NotSetUp extends CliRefusal {}
 async function settingsSource(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit)
-    throw new NotSetUp('repository_unreadable', 'Git could not resolve the selected main ref.');
+  if (!commit) throw unresolvedMain(NotSetUp);
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -545,7 +567,7 @@ async function settingsSource(
 async function observeSettings(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
@@ -563,8 +585,7 @@ async function observeSettings(
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
-    if (error instanceof VerifyRefusal)
-      throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
+    if (error instanceof VerifyRefusal) throw unresolvedMain();
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
       throw new Refusal(
@@ -1321,7 +1342,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     });
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
-    const base = observeBase(host, options);
+    const base = await observeBase(host, options);
     const { config, settings, assignmentRoles } = await observeSettings(host, options, base);
     const event = operationEvent(options, stream, observedAt, assignmentRoles);
     if (event.kind === 'gap') warn(event.payload.reason);
@@ -1359,7 +1380,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
 async function readProject(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch')) {
@@ -1548,13 +1569,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const base = observeBase(host, options, currentCheckout('observe'));
+  const base = await observeBase(host, options, currentCheckout('observe'));
   const { exit, line, sentence } = await collectProject(
     host,
     options,
     await readProject(host, options, base),
   );
   host.write(JSON.stringify(line));
+  if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
 }
@@ -1566,7 +1588,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 async function checkOptions(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const { gh } = vcsChoice(host, options);
   if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
@@ -1650,7 +1672,7 @@ function isGit(program: string): boolean {
  * `stored` reads the journal as it is and writes nothing.
  */
 export async function observedProject(host: Host, options: ParsedOptions) {
-  const base = observeBase(host, options, currentCheckout('ui'));
+  const base = await observeBase(host, options, currentCheckout('ui'));
   let read = true;
   const name = await projectName(host, base.repository).catch((error: unknown) => {
     const checkout = checkoutOf(base.repository);

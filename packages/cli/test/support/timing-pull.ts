@@ -29,6 +29,7 @@ export function mergedPull(headRefOid: string, base: string) {
   return {
     data: {
       repository: {
+        defaultBranchRef: { name: 'main' },
         mergeQueue: null,
         pullRequest: {
           id: 'PR_example',

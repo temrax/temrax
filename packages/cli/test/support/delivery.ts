@@ -14,6 +14,7 @@ import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { FAILED, makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
 import {
+  defaultBranchAnswer,
   enqueueAnswer,
   landingAnswer,
   ok,
@@ -81,9 +82,11 @@ export async function setup(
     | 'observing'
     | 'moved'
     | 'counted' = 'pass',
-  /** Whether main has a merge queue. */
-  queue = false,
+  /** Whether main has a merge queue, or the default branch name. */
+  queueOrMain: boolean | string = false,
 ) {
+  const queue = typeof queueOrMain === 'boolean' ? queueOrMain : false;
+  const main = typeof queueOrMain === 'string' ? queueOrMain : 'main';
   const own = mode === 'command' || mode === 'failing-command' || mode === 'cached-command';
   const world = await gateWorld(t, {
     ...(own ? { configText: await setUp(t, commandProject()) } : {}),
@@ -158,34 +161,46 @@ export async function setup(
     draft: false,
     head,
     base,
-    ref: 'main',
+    ref: main,
   };
+  // What GitHub reports as the default branch of the repository; a test may switch it.
+  // When `tip` is set separately from `row.base`, the fixture reproduces GitHub leaving a PR's
+  // `.base.sha` / `baseRefOid` at an older commit after the default branch moved.
+  const remote: { main: string; tip?: string } = { main };
   let lastMerge = '';
   let hook: (() => void) | undefined;
+  let landingHook: (() => void) | undefined;
   const service = platform({
     read: () => {
       hook?.();
+      const tip = remote.tip ?? row.base;
       return ok(
         pullAnswer(
           {
             headRefOid: row.head,
-            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
+            baseRefName: row.ref,
+            baseRefOid: row.base,
+            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : tip } },
           },
-          queue ? {} : { mergeQueue: null },
+          { ...(queue ? {} : { mergeQueue: null }), defaultBranchRef: { name: remote.main } },
         ),
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
     landing: (n) => {
+      landingHook?.();
       const after = n % 2 === 0;
-      const result = landingAnswer(row.base, row.head, after);
-      if (row.base !== base) {
-        const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
+      const tip = remote.tip ?? row.base;
+      const result = landingAnswer(tip, row.head, after, row.ref);
+      result.data.repository.defaultBranchRef.name = remote.main;
+      result.data.repository.pullRequest.baseRefOid = row.base;
+      if (tip !== base) {
+        const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);
         const oid = git(work, [
           'commit-tree',
           tree,
           '-p',
-          row.base,
+          tip,
           '-p',
           row.head,
           '-m',
@@ -201,7 +216,7 @@ export async function setup(
             potentialMergeCommit: {
               oid,
               tree: { oid: tree },
-              parents: { totalCount: 2, nodes: [{ oid: row.base }, { oid: row.head }] },
+              parents: { totalCount: 2, nodes: [{ oid: tip }, { oid: row.head }] },
             },
           });
         }
@@ -209,6 +224,7 @@ export async function setup(
       return ok(JSON.stringify(result));
     },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(remote.main, remote.tip ?? row.base)),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
@@ -228,7 +244,7 @@ export async function setup(
       .replaceAll(built.id, counted);
     return { ...result, stdout };
   };
-  const hostFor = (rows: unknown): Host => ({
+  const hostFor = (rows: unknown, closedRows: unknown = [], onClosed?: () => void): Host => ({
     ...world.host,
     execution: (slot) => {
       if (mode === 'counted' && basename(slot) === 'listing') {
@@ -291,11 +307,19 @@ export async function setup(
       run: async (args, input, limit) => {
         if (args[0] === 'api' && args[1] === '--hostname') {
           assert.equal(args[2], 'github.com');
-          assert.equal(
-            args[3],
-            'repos/' + NAME + '/pulls?state=open&per_page=2&head=example-org%3Afeature%2Ffirst',
-          );
-          return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+          if (
+            args[3] ===
+            'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'
+          )
+            return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+          if (
+            args[3] ===
+            'repos/' + NAME + '/pulls?state=closed&per_page=10&head=example-org%3Afeature%2Ffirst'
+          ) {
+            onClosed?.();
+            return { exit: 0, stdout: Buffer.from(JSON.stringify(closedRows)) };
+          }
+          assert.fail('unexpected GitHub API call: ' + args[3]);
         }
         return service.runner.run(args, input, limit);
       },
@@ -307,10 +331,14 @@ export async function setup(
     service,
     target,
     row,
+    remote,
     hostFor,
     listings: () => listings,
-    onRead(fn: () => void) {
+    onRead(fn?: () => void) {
       hook = fn;
+    },
+    onLanding(fn?: () => void) {
+      landingHook = fn;
     },
   };
 }

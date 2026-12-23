@@ -165,6 +165,55 @@ test('an absent configuration on main cannot enable a working-tree note', async 
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).payload.note, 'uncommitted note');
 });
 
+test('observe reads the default branch a clone recorded for origin, before origin/main', async (t) => {
+  const w = makeWorld(t);
+  const { repository, store } = observed(w, config({ namespace: 'main-watch' }));
+  const branch = 'refs/remotes/origin/release/2.x';
+  const emit = async (...more: string[]) => {
+    const kind = ['--kind', 'intervention', '--class', 'correction', '--count', '1'];
+    const target = ['--repository', repository, '--root', store, ...more];
+    const exit = await run(['observe', 'emit', ...target, ...kind], w.host);
+    return [exit, w.output.stderr.split('\n').at(-2) ?? ''] as const;
+  };
+  const inbox = join(store, '.temrax', 'main-watch', 'operational', 'inbox');
+  const events = () => (existsSync(inbox) ? readdirSync(inbox).length : 0);
+  // Without `origin/HEAD` the ref is `origin/main`, which this repository does not have.
+  const before = await emit();
+  assert.equal(events(), 0, before.join(' '));
+  git(repository, null, 'update-ref', branch, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', branch);
+  assert.equal((await emit())[0], 0);
+  assert.equal(events(), 1);
+  // A record that leads out of `origin` is not taken, and a named ref still wins.
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', MAIN);
+  await emit();
+  assert.equal(events(), 1);
+  assert.equal((await emit('--main', branch))[0], 0);
+  assert.equal(events(), 2);
+
+  // When both `origin/main` and a stale `origin/HEAD` (e.g. `origin/master`) exist,
+  // standalone `observe` prefers `origin/main` and reports the choice on stderr.
+  const master = 'refs/remotes/origin/master';
+  git(repository, null, 'update-ref', master, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', master);
+  const mainCommit = git(repository, null, 'rev-parse', MAIN);
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'main-preferred' })),
+  );
+  git(repository, '2030-01-07T00:00:00Z', 'commit', '-qam', 'Rename default to main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repository, null, 'checkout', '--quiet', mainCommit);
+  const obsRoot = join(w.root, 'main-preferred-store');
+  mkdirSync(obsRoot);
+  assert.equal(await run(['observe', '--repository', repository, '--root', obsRoot], w.host), 0);
+  assert.equal(existsSync(join(obsRoot, '.temrax', 'main-preferred')), true);
+  assert.match(
+    w.output.stderr,
+    /Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)/u,
+  );
+});
+
 test('emit uses the default main ref and never writes below a checkout', async (t) => {
   const w = makeWorld(t);
   const { repository, store } = observed(w, config({ namespace: 'main-watch' }));

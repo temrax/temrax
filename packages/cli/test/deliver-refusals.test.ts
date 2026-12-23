@@ -13,17 +13,19 @@ import { git } from './support/gate-world.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
 
 test('a base without a setup is sent to init and not to another fetch', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
+  const { world, target, row, remote, hostFor } = await setup(t);
   git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
   git(world.work, ['rm', '--quiet', 'temrax.config.json']);
   git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
   const base = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  const stop = (at: string, message: RegExp) =>
-    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+  const stop = (at: string, message: RegExp) => {
+    remote.tip = at;
+    return assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
       code: 'base_changed',
       message,
     });
+  };
   await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
   // One that cannot be used is corrected there. One that is not here yet is fetched.
   git(world.work, ['switch', '--quiet', 'bare']);

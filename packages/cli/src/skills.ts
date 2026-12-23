@@ -188,8 +188,8 @@ a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
-its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
-product behaves today, \`main\` is right.`;
+its pull request is merged. Where the plan and the default branch disagree about what is delivered or
+how the product behaves today, the default branch is right.`;
 
 const runs = 'Runs only when the user calls it.';
 const commands = [
