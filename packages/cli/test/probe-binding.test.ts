@@ -4,7 +4,6 @@
 // Invented adapters in a folder of the test's own; no process, no helper.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -26,6 +25,7 @@ import {
 } from '../src/qualification.ts';
 import type { JobProbeEntry, QualificationParts } from '../src/qualification.ts';
 import { removeAll } from './support/world.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 interface Seen {
   readonly provider: string;
@@ -72,7 +72,7 @@ function client(
 }
 
 function scene(t: test.TestContext, adapters: readonly ProviderAdapter[]) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-binding-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-binding-'));
   t.after(() => removeAll(root));
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts);
