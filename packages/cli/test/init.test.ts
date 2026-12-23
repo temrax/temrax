@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -33,6 +34,19 @@ function project(t: TestContext) {
     read: (name: string) => readFileSync(path(name), 'utf8'),
     answer: () => JSON.parse(lines.at(-1)!),
     init: () => run(['init', '--repository', dir], host),
+    /** Runs a command of this project as its text says, in a client session at that time. */
+    type: (command: string, session: string, at: string) =>
+      run([...command.split(' ').slice(1), '--repository', dir], {
+        ...host,
+        environment: { ...host.environment, CLAUDE_CODE_SESSION_ID: session },
+        now: () => new Date(at),
+      }),
+    marks: () => {
+      const { sessionMarks } = placesOf(host.home);
+      return readdirSync(sessionMarks).map((name) =>
+        JSON.parse(readFileSync(join(sessionMarks, name), 'utf8')),
+      );
+    },
   };
 }
 
@@ -101,6 +115,28 @@ test('the three commands are the same for every client and wait for the user', a
   for (const name of files) writeFileSync(p.path(name), p.read(name).replaceAll('\n', '\r\n'));
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, []);
+
+  // Each one names what its session works as. The call, typed as it stands there, leaves that role.
+  git(p.path('.'), ['init', '--quiet', '--initial-branch', 'main']);
+  git(p.path('.'), ['add', '--all']);
+  git(p.path('.'), ['commit', '--quiet', '-m', 'Set up Temrax']);
+  const session = '0a1b2c3d-0000-4000-8000-00000000000a';
+  for (const [hour, [name, role]] of [
+    ['temrax-spec', 'architect'],
+    ['temrax-define', 'architect'],
+    ['temrax-ship', 'implementer'],
+  ].entries()) {
+    const [call] =
+      /temrax observe session [^`]+/u.exec(p.read(`.agents/skills/${name}/SKILL.md`)) ?? [];
+    assert.equal(call, `temrax observe session --role ${role}`);
+    const at = new Date(Date.UTC(2030, 0, 2, hour)).toISOString();
+    assert.equal(await p.type(call!, session, at), EXIT.passed);
+    assert.equal(p.answer().session, 'marked');
+    assert.deepEqual(
+      p.marks().flatMap((mark) => (mark.at === at ? [mark.role] : [])),
+      [role],
+    );
+  }
 });
 
 test('setup accepts the same instructions before and after Markdown formatting', async (t) => {

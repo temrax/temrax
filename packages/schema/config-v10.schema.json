@@ -613,6 +613,9 @@
         },
         "measurementLine": {
           "type": "boolean"
+        },
+        "collectAfterDelivery": {
+          "type": "boolean"
         }
       },
       "required": [],

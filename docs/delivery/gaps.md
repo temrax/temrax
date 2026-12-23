@@ -119,9 +119,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
 - **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
-  Anthropic. The rule for reviewers knows the family of an author's model, not the model, so it
-  cannot choose different reviewers for two models of one family. A further reviewer of another
-  provider runs only when `review run --profile` names it.
+  Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
+  also when the first one is unavailable.
 
 ## Verification and local trust
 

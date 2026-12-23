@@ -105,6 +105,10 @@ export interface ObservationConfigV7 extends ObservationConfig {
   readonly measurementLine?: boolean;
 }
 export type ObservationSettingsV7 = Required<ObservationConfigV7>;
+export interface ObservationConfigV10 extends ObservationConfigV7 {
+  /** Absent means `true`. */
+  readonly collectAfterDelivery?: boolean;
+}
 /** The separate slot parameters of version 3 (REQ-SUP-005); times in milliseconds. */
 export interface SlotsConfig {
   readonly load?: number;
@@ -350,11 +354,16 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
 /**
- * Version 10 equals version 9 plus the test commands and environment names of the stack, the agents
- * that work in a client and the reviewers for each author.
+ * Version 10 equals version 9 plus the test commands and environment names of the stack, the
+ * switch of the collection after a delivery, the agents that work in a client and the reviewers for
+ * each author.
  */
-export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'review'> {
+export interface ConfigLayerV10 extends Omit<
+  ConfigLayerV9,
+  'schemaVersion' | 'observation' | 'review'
+> {
   readonly schemaVersion: 10;
+  readonly observation?: ObservationConfigV10;
   readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
   readonly agents?: readonly ClientAgent[];
 }

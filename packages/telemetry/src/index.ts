@@ -37,11 +37,15 @@ export type { AttemptBilling } from './router-result.ts';
 export {
   callingSession,
   fileSession,
-  keepSessionMark,
+  keepMark,
   MARK_BYTES,
-  parseSessionMark,
+  markedRole,
+  parseMark,
+  ROUTED_WORKER,
+  type JobMark,
   type MarkClient,
   type SessionMark,
+  workJobPseudonym,
 } from './session-mark.ts';
 export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';

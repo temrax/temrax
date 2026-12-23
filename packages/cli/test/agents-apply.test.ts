@@ -262,7 +262,7 @@ test('a setup leaves the agents of the clients and their profiles alone', async 
   assert.equal(router.assignments, undefined);
 });
 
-test('the help of apply names each option it takes, and asks for no project', async (t) => {
+test('the help of each command that writes names its options, and asks for no project', async (t) => {
   const { host, lines } = makeHost(t);
   for (const flag of ['--help', '-h']) {
     assert.equal(await run(['agents', 'apply', flag], host), EXIT.passed);
@@ -270,6 +270,8 @@ test('the help of apply names each option it takes, and asks for no project', as
     assert.match(text, /^temrax agents apply --setup /u);
     for (const option of ['--writers', '--reviewers', '--qa', '--scope', '--pay', '--expect'])
       assert.ok(text.includes(option), option);
+    assert.equal(await run(['agents', 'review', flag], host), EXIT.passed);
+    assert.match(lines.at(-1)!, /^temrax agents review --written-by .*--by .*\n.*--second /u);
   }
 });
 

@@ -87,6 +87,16 @@ export async function readMain(repository: string, git: string) {
   return { branch: ref.replace('refs/remotes/', ''), commit, file };
 }
 
+/** `temrax-agents`, or the first name behind it that neither this repository nor its origin has. */
+export async function freeBranch(repository: string, git: string): Promise<string> {
+  for (let next = 1; ; next += 1) {
+    const name = next === 1 ? 'temrax-agents' : `temrax-agents-${next}`;
+    const refs = [`refs/heads/${name}`, `refs/remotes/origin/${name}`];
+    const found = await Promise.all(refs.map((ref) => resolveCommit({ repository, git }, ref)));
+    if (found.every((commit) => commit === null)) return name;
+  }
+}
+
 /** Whether the commit has a configuration, accepted or not. */
 export async function isCommitted(repository: string, commit: string, git: string) {
   try {

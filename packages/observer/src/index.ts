@@ -60,6 +60,7 @@ export {
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
+  checkedOutCommit,
   blobsAt,
   commonGitFolder,
   githubOrigin,
@@ -82,6 +83,7 @@ export {
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';
+export type { PlacedMark } from './mark-windows.ts';
 export { withQueueDecisions } from './queue-decisions.ts';
 export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';

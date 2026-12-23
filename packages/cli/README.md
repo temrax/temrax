@@ -305,11 +305,12 @@ experimental.
   of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
-  the file has none. That is the most one job may cost.
-- `--expect` takes the fingerprint `temrax agents` shows. The command stops when the file has changed
-  since then (`config_changed`).
+  the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
+- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
+  stops when the file has changed since then (`config_changed`).
 
-An option you leave out keeps what the file says. Without an earlier choice every change is reviewed
+An option you leave out keeps what the file says. The writers are then those the file has a profile for
+that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
 on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
 QA plan comes from `claude-fable-5-2:high`.
 
@@ -317,13 +318,17 @@ The command also writes what the setup needs: the family rule, the data release 
 `review.rounds` with 4 when the file has no number, so that a correction can be reviewed again, and a
 time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
 A provider gets no more than its agent needs: base and candidate for a review, the base for a QA plan.
+What the project withholds from one provider (`exclude`) is withheld from a new one too.
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
-family (`no_eligible_profile`). Other sections stay as they are. A file that asks for several review
-or QA agents is refused (`agents_unsupported`). The command changes nothing in Git, and nothing is in
-effect until the file is on the main branch. Reviewers written with `temrax agents review` stay, and
-leave when the review turns off.
+family (`no_eligible_profile`). Other sections stay as they are, each line as you wrote it.
+A file that asks for several review or QA agents is refused (`agents_unsupported`), and so is one that
+reviews within one family while `--reviewers` is not given. Turning the review off takes the second
+review along and leaves the agents that review by hand.
+
+The command changes nothing in Git, and nothing is in effect until the file is on the main branch.
+Reviewers written with `temrax agents review` stay, and leave when the review turns off.
 
 ## `temrax agents review`
 
@@ -346,8 +351,8 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
   that the review agent has, else the one `temrax agents apply` suggests, and `gemini-4-neon:high` for
   Google. Temrax takes the first one that may review. When its model is unavailable, the next one of
   the same vendor follows. The others review when you name their profile (`--profile`).
-- `--second` lists who gives the second review. It takes another model than the first review. Nothing
-  asks for a second review until `review.second.tags` names the risks that need one.
+- `--second` lists who gives the second review. It takes another model than the first review when its
+  list has one, also of the family that wrote. Nothing asks for a second review until `review.second.tags` names the risks that need one.
 - `--expect` works as in `temrax agents apply`.
 
 The command writes `review.writtenBy`, which needs configuration version 10:
@@ -360,12 +365,13 @@ The command writes `review.writtenBy`, which needs configuration version 10:
 ```
 
 **An entry only chooses the list.** The family rule still decides who of the list may review, so an
-entry can leave a work without a reviewer (`no_eligible_profile`) and never give it to a model of its
-own family. When models with different lists wrote one change, the general list of the role in
+entry can leave a work without a reviewer (`no_eligible_profile`) and never give its first review to a
+model of its own family. When models with different lists wrote one change, the general list of the role in
 `router.assignments` counts. Co-authors choose no list, but the family rule sees them.
 
-It makes the same checks as `temrax agents apply`. A project without a review turns it on first
-(`role_unassigned`).
+It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
+the release of project data, the time and, over an API key, a budget. A project without a review turns
+it on first (`role_unassigned`).
 
 ## `temrax route`
 
@@ -889,6 +895,10 @@ The `procedure` field reports whether the marked instructions in `AGENTS.md` are
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
 then the working directory. The observation never changes the exit code or rewrites the file.
 
+The `recording` field says for each client what `temrax observe` cannot record of its work on this
+computer, and why. It only looks whether the client's session folder exists. The observation never
+changes the exit code.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
@@ -1217,6 +1227,8 @@ temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
                [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
+               [--fetch]
+temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
 ```
 
 Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
@@ -1231,12 +1243,27 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
   the project requires one, and the sentence names the level where the records show it. After a
   delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
+- **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
+  background and does not wait for it, so the usage is kept before a worktree or a session file is
+  deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
+  version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
+  GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
+  `--github-pull-request`). Without an answer these times stay unknown.
+- **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
+  session called them and on which commit. A session counts for the changes it ran them for, wherever
+  it began, and one with several changes is divided at these calls. Work before a call for a change
+  that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
+  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
+  or when one client started the other, a session counts as before, by the worktree it began in.
+- **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
+  same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
-  Antigravity gives no token counts, so the cost of work done with it is unknown. When only the
-  review of a change has a known cost, the sentence says so. A review or a QA run whose result is not
-  on this computer counts as usage without a known price.
+  When only the review of a change has a known cost, the sentence says so. A review or a QA run whose
+  result is not on this computer counts as usage without a known price.
 - **Where the data stands.** The journal and the reports are kept outside the project, below
   `<home>/.temrax/state/observation/<project>/`, one place for all worktrees of the project.
 

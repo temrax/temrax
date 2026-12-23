@@ -618,7 +618,11 @@ test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', 
 
 // Profile selection oracle. The expected profiles, calls and verdicts below are a
 // decision table written independently of assignment, routing and record validity.
-function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author']) {
+function selection(
+  t: TestContext,
+  order = ['sol', 'low', 'high', 'claude-author'],
+  writtenBy?: readonly object[],
+) {
   const names = ['low', 'high'].map((effort) => ({
     id: effort,
     effort,
@@ -628,6 +632,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
   }));
   const config = {
     ...CONFIG,
+    ...(writtenBy ? { schemaVersion: 10, review: { ...CONFIG.review, writtenBy } } : {}),
     models: [...CONFIG.models, ...names, { ...names[0]!, id: 'outside', effort: 'medium' }],
     router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: order }] },
     credentials: {
@@ -732,6 +737,32 @@ test('selection oracle: only a listed, independent profile at the base can run',
   assert.equal(record?.profile.used.id, 'high');
   assert.deepEqual(record?.profile.switches, []);
   assert.equal((await p.validity(record!)).status, 'effective');
+});
+
+test('selection oracle: the list of the author decides, by itself, on request and after a failure', async (t) => {
+  const { p, calls, unavailable, check } = selection(
+    t,
+    ['sol'],
+    [
+      { role: 'code-review', family: 'claude', profiles: ['high', 'low'] },
+      { role: 'code-review', family: 'gpt', profiles: ['claude-author'] },
+    ],
+  );
+  // Without a declaration any list of the role may hold the named profile.
+  assert.equal(await check('status', 'high'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(await check('status', 'outside'), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  // With one only the list of this author counts.
+  assert.equal(await check('run', 'sol', [author]), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+  unavailable.add('HIGH');
+  assert.equal(await check('run', undefined, [author]), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual(
+    new Set(calls),
+    new Set(['count HIGH', 'review HIGH', 'count LOW', 'review LOW']),
+  );
+  assert.equal(p.verdicts()[0]?.profile.used.id, 'low');
 });
 
 test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {

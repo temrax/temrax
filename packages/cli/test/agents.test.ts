@@ -328,7 +328,7 @@ test('the main branch and the working folder are shown apart, whatever the branc
     fresh.text,
     /^In effect on origin\/trunk \([0-9a-f]{12}, as last fetched\):\n {2}Verify only/u,
   );
-  assert.match(fresh.text, /In the working folder: the same\./u);
+  assert.match(fresh.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
 
   project.write(example());
   const changed = await project.show();

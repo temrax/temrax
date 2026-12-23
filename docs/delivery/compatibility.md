@@ -84,9 +84,10 @@ A supplied executable is never evidence of a passed probe.
 | `verify aggregate-status` | `--repository --base --git` |
 | `verify aggregate-release` | `--repository --base --git --run` |
 | `verify --ci-shard` | `--ci-out --git` |
-| `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect` |
+| `observe` | Journal + `--ci --github-repository --github-pull-request --project-folder --antigravity-conversation --codex-home --measurement-line --report-version --main --delivery-pattern --claude-projects --codex-sessions --router-results --router-job-records --verify-results --verify-evidence --queue-runs --record-repository --expect --fetch` |
 | `observe emit` | Journal + `--main --kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
 | `observe hook` | `--client` |
+| `observe session` | `--role --pull-request --repository` |
 
 The plain `route` row covers review and role jobs. Work has its own set of options.
 Use `--` before the child command of `slot run`. Arguments after that separator
@@ -97,7 +98,7 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 
 All listed keys are **stable** within their schema version. Start with
 [`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
-commands or a written list of its agents. The
+commands, a written list of its agents or reviewers for each author. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -125,8 +126,9 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `evidence.stack` | `adapter checks commands environment` |
 | `evidence.stack.commands[]` | `name cwd tool wrapper args format reports` |
 | `evidence.stack.commands[].reports[]` | `files modules optional` |
-| `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
+| `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict writtenBy` |
 | `review.familyPolicy[]` | `role policy` |
+| `review.writtenBy[]` | `role family model profiles` |
 | `review.required[]` | `role paths` |
 | `qa` | `required` |
 | `qa.required[]` | `role paths` |
@@ -134,7 +136,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `mergeGovernance` | `approvers gate verdict` |
 | `mergeGovernance.gate` | `effectLevel` |
 | `mergeGovernance.verdict` | `effectLevel` |
-| `observation` | `destination namespace freeText paths predicate measurementLine` |
+| `observation` | `destination namespace freeText paths predicate measurementLine collectAfterDelivery` |
 | `execution` | `slots resources` |
 | `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
 | `execution.resources[]` | `name provider container port image` |

@@ -168,7 +168,7 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
  * Follow it only when it resolves to an existing directory strictly inside the repository that
  * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
  */
-function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+export function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
   if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
     return { kind: 'default' };
   const full = join(root, CLAUDE_SKILLS);
@@ -561,6 +561,11 @@ export async function init(argv: readonly string[], host: Host) {
     ...(outdated
       ? [
           `The Temrax section in ${agents.name} is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
+        ]
+      : []),
+    ...(changes.length > 0
+      ? [
+          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
         ]
       : []),
     changes.length
