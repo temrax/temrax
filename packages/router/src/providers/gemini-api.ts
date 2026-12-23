@@ -9,7 +9,7 @@ import { DEFAULT_LIMITS, INSTRUCTIONS } from './openai-responses-api.ts';
 import type { ResponsesApiOptions } from './openai-responses-api.ts';
 import { field, text } from './process.ts';
 
-const endpoint = 'https://generativelanguage.googleapis.com/v1beta';
+export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 export type GeminiApiOptions = ResponsesApiOptions;
 
 function refused(detail: string): AttemptReport {
@@ -181,7 +181,7 @@ async function run(
 }
 
 export function geminiApiProvider(options: GeminiApiOptions): ProviderAdapter {
-  const url = new URL(options.baseUrl ?? endpoint);
+  const url = new URL(options.baseUrl ?? GEMINI_BASE_URL);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw new TypeError('gemini-api: the base URL must be https without credentials');
   const base = url.href.replace(/\/$/u, '');

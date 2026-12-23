@@ -35,6 +35,7 @@ export interface ClaudeCliOptions {
 }
 
 const PROVIDER = 'anthropic';
+export const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/';
 
 // Host-session variables of a calling Claude Code session: the nested call must run as a plain
 // CLI, or it may take over the host's own authentication.
@@ -549,7 +550,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
     operations,
     usageFormat: 'claude-stream-json',
     readsView: 'checkout',
-    ...(options.billing === 'api' ? { endpoint: 'https://api.anthropic.com/' } : {}),
+    ...(options.billing === 'api' ? { endpoint: ANTHROPIC_ENDPOINT } : {}),
     // Anthropic switches on exhausted credit and on unavailability; it has no spending limit code.
     ...(options.billing === 'api'
       ? {

@@ -1,5 +1,7 @@
 export { billingRoute, decide, firstBilling, SWITCHABLE } from './billing.ts';
 export type { Action, DecisionInput } from './billing.ts';
+export { checkConnection } from './connection.ts';
+export type { Connection, ConnectionProvider } from './connection.ts';
 export {
   CREDENTIAL_NAME,
   credentialName,

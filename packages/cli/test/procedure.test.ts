@@ -32,6 +32,8 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     ship,
     /inspect the generated files\. Commit and push only those files to unprotected main\. Otherwise use normal review\. Never change protections\./u,
   );
+  // An edit of its text would end the QA plan of the pull request.
+  assert.match(ship, /List minors in a pull request comment\./u);
   assert.doesNotMatch(
     ship,
     /with permission|review status|Read `review\.required`|For each required review/iu,
@@ -42,7 +44,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery reports `assignment_missing` for a review role, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
+    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery asks for a review, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
   );
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
   assert.ok(ship.includes('In a team, start with the authorized contract.'));

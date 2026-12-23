@@ -12,7 +12,13 @@ import type {
   ProviderAdapter,
 } from '@temrax/router';
 import { decodeJsonText, readSchemaVersion } from '@temrax/schema/json-text';
-import { PROBE_CRITERIA_VERSION, probePrompt, profileProbe, selectedAdapter } from './probe.ts';
+import {
+  CODEX_CLIENT,
+  PROBE_CRITERIA_VERSION,
+  probePrompt,
+  profileProbe,
+  selectedAdapter,
+} from './probe.ts';
 import type { ProbeEntry, ProbeInput } from './probe.ts';
 
 // What a remembered qualification of the `strict` read confinement is bound to: the client and how
@@ -80,7 +86,7 @@ export function builderDigest(inputs: BuilderInputs): string {
 export function qualificationBuilder(): string {
   return builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }, CODEX_CLIENT),
     criteria: PROBE_CRITERIA_VERSION,
   });
 }
@@ -245,6 +251,26 @@ export async function listQualifications(
     );
   }
   return listings;
+}
+
+/**
+ * How many days ago each model at its effort last passed the check on this computer, as `model:effort`.
+ * Only passes of the check as this version of Temrax makes it count. A job also compares the client and
+ * its version, so it can check once more all the same.
+ */
+export async function passedChecks(
+  folder: string,
+  now: number,
+): Promise<Readonly<Record<string, number>>> {
+  const builder = qualificationBuilder();
+  const ages: Record<string, number> = {};
+  for (const { parts, qualifiedAt } of await listQualifications(folder, now, Infinity)) {
+    if (parts?.builder !== builder) continue;
+    const unit = `${parts.model}:${parts.effort}`;
+    const age = (now - Date.parse(qualifiedAt!)) / DAY_MS;
+    ages[unit] = Math.min(ages[unit] ?? Infinity, age);
+  }
+  return ages;
 }
 
 // The digest of an installation: each regular file below its root as its path relative to the
@@ -511,8 +537,6 @@ export interface QualifiedProbeInput {
   ) => Promise<PartsAnswer>;
 }
 
-const CODEX = 'codex-cli';
-
 /** The read confinement an adapter runs under: its own, `strict` when it names none. */
 export function adapterConfinement(adapter: ProviderAdapter): ReadConfinement {
   return adapter.confinement?.kind ?? 'strict';
@@ -534,7 +558,7 @@ export function qualifiedProbe(
   return async (request) => {
     const adapter = selectedAdapter(input.probe, request);
     const { profile } = request;
-    if (adapter?.id !== CODEX)
+    if (adapter?.id !== CODEX_CLIENT)
       return profileProbe(input.probe, (entry) => onProbe({ ...entry, qualification: null }))(
         request,
       );

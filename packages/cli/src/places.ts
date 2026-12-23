@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { chmodSync, mkdirSync, realpathSync, rmdirSync } from 'node:fs';
+import { dirname, join, relative, sep, toNamespacedPath } from 'node:path';
 import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
@@ -8,7 +8,7 @@ import { rootState } from './observe-root.ts';
 export interface Places {
   // `<home>/.temrax`
   readonly root: string;
-  // The only key file the CLI reads, in dotenv form, holding configured key names only.
+  // The only key file the CLI reads, in dotenv form, holding key names only. All projects share it.
   readonly keyFile: string;
   // The CLI's persistent state: the supervisor's job directories, fresh review checkouts and the
   // slot state of `temrax slot` (below `execution`).
@@ -57,11 +57,12 @@ export function realHome(home: string): string {
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** Runs a tool of the Windows system folder and gives its output. */
+/** Runs a tool of the Windows system folder and gives its output. It gets no key of the shell. */
 function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
   const system = environment.SystemRoot ?? environment.SYSTEMROOT;
   if (!system) throw new Error('system-root-unknown');
   return execFileSync(join(system, 'System32', name), words, {
+    env: { SystemRoot: system },
     ...{ encoding: 'utf8', windowsHide: true, timeout: 15000 },
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -75,11 +76,16 @@ function windowsUser(environment: Environment) {
   return { name, sid };
 }
 
-const grantAlone = (environment: Environment, folder: string, sid: string) =>
-  windowsTool(
-    environment,
-    ...(['icacls.exe', folder, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`] as const),
-  );
+/** Gives a file or a folder on Windows an access list of its own with only the current user. */
+function restrictToUser(
+  path: string,
+  kind: 'file' | 'folder',
+  environment: Environment,
+  { sid } = windowsUser(environment),
+): void {
+  const rights = kind === 'folder' ? '(OI)(CI)F' : 'F';
+  windowsTool(environment, 'icacls.exe', path, '/inheritance:r', '/grant:r', `*${sid}:${rights}`);
+}
 
 // Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
 // an access list of its own with only the user (the supervisor refuses a job directory that others can
@@ -91,7 +97,34 @@ export function createPrivateFolder(
 ): void {
   const created = mkdirSync(path, { recursive: true, mode: 0o700 });
   if (created === undefined || platform !== 'win32') return;
-  grantAlone(environment, created, windowsUser(environment).sid);
+  try {
+    restrictToUser(created, 'folder', environment);
+  } catch (error) {
+    // Left there, a later call would take it for a folder with a list of its own. Only empty folders
+    // go: another call may have stored something in it by now.
+    try {
+      for (let at = toNamespacedPath(path); at.length >= created.length; at = dirname(at))
+        rmdirSync(at);
+    } catch {
+      // It stays with what it holds.
+    }
+    throw error;
+  }
+}
+
+/** On macOS a list of further rights stands beside the mode, and new files inherit it. */
+function dropAccessList(path: string, platform: NodeJS.Platform): void {
+  if (platform === 'darwin') execFileSync('/bin/chmod', ['-N', path], { env: {}, stdio: 'ignore' });
+}
+
+/** Leaves a file that was created with the mode 0600 to the current user alone. */
+export function restrictFile(
+  file: string,
+  platform: NodeJS.Platform,
+  environment: Environment,
+): void {
+  if (platform === 'win32') restrictToUser(file, 'file', environment);
+  else dropAccessList(file, platform);
 }
 
 /**
@@ -105,11 +138,11 @@ export function takeBack(
 ): void {
   if (platform !== 'win32') {
     chmodSync(folder, 0o700);
-    // On macOS a list of further rights stands beside the mode, and new files inherit it.
-    if (platform === 'darwin') execFileSync('/bin/chmod', ['-N', folder], { stdio: 'ignore' });
+    dropAccessList(folder, platform);
     return;
   }
-  const { name, sid } = windowsUser(environment);
+  const user = windowsUser(environment);
+  const { name, sid } = user;
   // An owner can grant rights again at any time.
   windowsTool(environment, 'icacls.exe', folder, '/setowner', `*${sid}`);
   // One line for each right. Rights that are right stay untouched: while they change, another call of
@@ -121,7 +154,7 @@ export function takeBack(
   if (rights.length === 1 && rights[0]!.endsWith(` ${name.toLowerCase()}:(oi)(ci)(f)`)) return;
   // Only a reset removes what was granted to others by name.
   windowsTool(environment, 'icacls.exe', folder, '/reset');
-  grantAlone(environment, folder, sid);
+  restrictToUser(folder, 'folder', environment, user);
 }
 
 /**

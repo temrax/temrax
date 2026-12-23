@@ -157,7 +157,14 @@ const ship = firstStable
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
   )
-  .replace('from a different family than the authors', 'from another family than the authors')
+  .replace(
+    `Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from a different family than the authors.`,
+    `Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote.`,
+  )
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  .replace('List minors in the pull request.', 'List minors in a pull request comment.')
   .replace(
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
     "Watch the merge and main's checks. Fix or revert a broken delivery first.",

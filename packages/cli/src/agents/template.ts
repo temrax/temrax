@@ -5,6 +5,7 @@ import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/con
 import { authorId, providerOf, PROVIDERS } from './computer.ts';
 import { LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
+import { usualKeyName } from '../keys.ts';
 
 export type ConfigFile = Omit<Extract<ConfigLayer, { schemaVersion: 10 }>, 'schemaVersion'> & {
   readonly schemaVersion: number;
@@ -50,7 +51,7 @@ const AUTHORS: Readonly<Record<string, Unit>> = {
   gemini: { provider: 'google', family: 'gemini', model: 'gemini-4-neon', effort: 'high' },
 };
 /** Who reviews for a vendor when the file names nobody. */
-const SUGGESTED: Readonly<Record<string, Unit>> = { ...AUTHORS, gpt: SOL };
+export const SUGGESTED: Readonly<Record<string, Unit>> = { ...AUTHORS, gpt: SOL };
 const AUTHOR_IDS: ReadonlySet<string> = new Set(
   Object.values(PROVIDERS).map(({ family }) => authorId(family)),
 );
@@ -392,7 +393,7 @@ function credentialsOf(file: ConfigFile, profiles: readonly ModelProfile[]) {
   const names = [...(file.credentials?.names ?? [])];
   for (const { provider, credentialName } of profiles)
     if (credentialName === undefined && !names.some((entry) => entry.provider === provider))
-      names.push({ provider, name: `TEMRAX_${provider.toUpperCase()}_API_KEY` });
+      names.push({ provider, name: usualKeyName(provider) });
   return names.length > 0 ? { ...file.credentials, names } : file.credentials;
 }
 

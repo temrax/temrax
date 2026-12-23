@@ -54,6 +54,7 @@ import {
 } from '@temrax/review';
 import type {
   AuthorDeclaration,
+  Blocked,
   DeclaredAuthor,
   DomainAnswer,
   DomainBlockCode,
@@ -67,6 +68,7 @@ import {
   findingLines,
   readPersonalHost,
   refusedResult,
+  resultText as textOfResult,
   ROUTES,
   routerLimits,
   STATE_FORMAT,
@@ -82,8 +84,11 @@ import {
   changedPaths,
   gitGovernanceStore,
   mergeBase,
+  resolveCommit,
 } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { ghCommand } from '@temrax/core';
+import { githubOrder } from '@temrax/vcs-github';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
 import { verifyEnforcing } from './enforcing.ts';
@@ -113,6 +118,15 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import { changeAuthors, namedAuthors } from './change-authors.ts';
+import { findClient, missingClient } from './clients.ts';
+import { checkoutPull, project } from './deliver.ts';
+import { failedCheck } from './probe-message.ts';
+import type { ClientSettings } from './providers.ts';
+import { passedChecks } from './qualification.ts';
+import { providerOf } from './agents/computer.ts';
+import { SUGGESTED } from './agents/template.ts';
+import { reviewPrompt } from './reviewer.ts';
 import {
   commonFolder,
   APP_OPTIONS,
@@ -147,10 +161,22 @@ const PULL_OPTIONS = {
   '--operation': 'value',
   '--profile': 'value',
   '--authors': 'value',
+  '--author': 'list',
   '--contract': 'value',
   ...VCS_OPTIONS,
   ...APP_OPTIONS,
 } as const;
+
+// The options that say where a pull request is. Without any of them the checkout in the current
+// folder says it, as for `temrax deliver` and `temrax qa`.
+const PLACE_OPTIONS = [
+  '--git',
+  '--repository',
+  '--pull-request',
+  '--repository-name',
+  ...Object.keys(VCS_OPTIONS),
+  ...Object.keys(APP_OPTIONS),
+];
 
 export const REVIEW_STATUS_OPTIONS = PULL_OPTIONS;
 
@@ -217,22 +243,58 @@ interface PullTarget {
   readonly ci: CiChoice;
 }
 
-function pullTarget(host: Host, options: ParsedOptions): PullTarget {
+/** The checkout whose branch the review is about, when no option names a pull request. */
+interface Here {
+  readonly branch: string;
+  readonly gh: string;
+  readonly operation: PullTarget['operation'];
+  readonly target: Omit<PullTarget, 'role'>;
+  readonly pull: Pair;
+}
+
+function commonTarget(host: Host, options: ParsedOptions) {
   const operation = choice(options, '--operation', OPERATIONS, 'review');
   const profile = options.value('--profile');
   const file = options.value('--contract');
   return {
     contract:
       file === undefined ? repositoryHead() : readContract(hostPath(host, file, '--contract')),
+    profile: profile === undefined ? null : identifier(profile, '--profile'),
+    operation,
+    ci: ciChoice(options),
+  };
+}
+
+const roleOf = (options: ParsedOptions) => identifier(requiredValue(options, '--role'), '--role');
+
+function pullTarget(host: Host, options: ParsedOptions): PullTarget {
+  return {
+    ...commonTarget(host, options),
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
     name: repositoryName(requiredValue(options, '--repository-name')),
     number: pullRequestNumber(requiredValue(options, '--pull-request')),
-    role: identifier(requiredValue(options, '--role'), '--role'),
-    profile: profile === undefined ? null : identifier(profile, '--profile'),
-    operation,
+    role: roleOf(options),
     adapter: pullVcsChoice(host, options),
-    ci: ciChoice(options),
+  };
+}
+
+/** Where the review is: at the pull request the options name, else at the checkout's own. */
+async function readPlace(host: Host, options: ParsedOptions): Promise<Here | PullTarget> {
+  if (PLACE_OPTIONS.some((name) => options.value(name) !== undefined))
+    return pullTarget(host, options);
+  const common = commonTarget(host, options);
+  const checkout = await project(host, process.cwd());
+  const { repo, name, gh, branch } = checkout;
+  const pull = await checkoutPull(host, checkout, 'review');
+  const adapter = { vcs: 'github', gh } as const;
+  const target = { ...common, ...repo, name, number: pull.number, adapter };
+  return {
+    branch,
+    gh,
+    operation: common.operation,
+    target,
+    pull: { base: pull.base, head: pull.head },
   };
 }
 
@@ -262,7 +324,10 @@ interface Pair {
  * what the pull request introduces, since the platform's queue does not need branches that contain
  * the tip. Validity is still judged against the base tip, as the gate judges it.
  */
-async function reviewPair(target: PullTarget, pull: PullRequest): Promise<Pair> {
+async function reviewPair(
+  target: Pick<PullTarget, 'adapter' | 'repository' | 'git'>,
+  pull: Pair,
+): Promise<Pair> {
   if (target.adapter.vcs === 'local') return { base: pull.base, head: pull.head };
   let base: string | null;
   try {
@@ -330,7 +395,7 @@ async function refreshPaths(
 // The configuration of the base commit only, as the assignment reads it; a per-run layer may set
 // only the router fields `route` and `readConfinement`.
 async function baseConfig(
-  target: PullTarget,
+  target: Pick<PullTarget, 'repository' | 'git'>,
   base: string,
   override: string | undefined,
 ): Promise<EffectiveConfig> {
@@ -358,7 +423,7 @@ async function baseConfig(
   return config;
 }
 
-const git = (target: PullTarget): GitRepository => ({
+const git = (target: Pick<PullTarget, 'repository' | 'git'>): GitRepository => ({
   repository: target.repository,
   git: target.git,
 });
@@ -636,6 +701,131 @@ async function planReview(
   return { ...result, ...next };
 }
 
+/** The review a call is about, or `null` when the changed files need none. */
+interface Chosen {
+  readonly target: PullTarget;
+  readonly planned: Planned;
+  /** Every role that has to review the change, in the order in which they do. */
+  readonly roles: readonly string[];
+  /** The caller named the role, so nothing is known about the others. */
+  readonly isNamed: boolean;
+  /** The roles before this one, whose reviews pass. */
+  readonly passed: readonly Pick<Chosen, 'target' | 'planned'>[];
+}
+
+/** The roles whose review the gate will ask for. One that needs a first review comes after it. */
+function demandedRoles(config: EffectiveConfig, changed: readonly string[]): string[] {
+  const { familyPolicy } = reviewSettings(config);
+  const second = (role: string) =>
+    familyPolicy.some((entry) => entry.role === role && entry.policy === 'other-model');
+  return deriveRequired({ contract: null, changed, config })
+    .assignments.filter(({ qa }) => qa !== 'only')
+    .map(({ role }) => role)
+    .toSorted((a, b) => Number(second(a)) - Number(second(b)));
+}
+
+const passes = ({ plan, newest, config }: Planned) =>
+  plan?.status === 'current' && recordAnswer(newest!.record, config).reasons.length === 0;
+
+/** One role for each call: the first whose review is missing, out of date or asks for changes. */
+async function chooseReview(
+  host: Host,
+  places: Places,
+  here: Here,
+  options: ParsedOptions,
+  request?: Pick<RunRequest, 'override' | 'confinement'>,
+): Promise<Chosen | null> {
+  const { target, pull } = here;
+  if ((await resolveCommit(git(target), pull.base)) === null)
+    throw new CliRefusal(
+      'base_unresolved',
+      'This clone does not have the current default branch yet. Run git fetch and start again.',
+    );
+  const config = await baseConfig(target, pull.base, request?.override);
+  if (operationSettings(config).mode !== 'single-user')
+    throw new CliRefusal(
+      'delivery_mode',
+      'In team mode name the pull request, the role and the contract with their options.',
+    );
+  const isNamed = options.value('--role') !== undefined || target.operation === 'role';
+  if (!isNamed && reviewSettings(config).required.length === 0)
+    throw new CliRefusal(
+      'review_unconfigured',
+      'The default branch requires no review. temrax agents apply --setup review turns it on.',
+    );
+  const { base, head } = await reviewPair(target, pull);
+  const roles = demandedRoles(config, await changedPaths(git(target), base, head));
+  let chosen: Chosen | null = null;
+  const passed: Pick<Chosen, 'target' | 'planned'>[] = [];
+  for (const role of isNamed ? [roleOf(options)] : roles) {
+    // A profile the caller names is for the review to come.
+    if (chosen !== null) passed.push({ ...chosen, target: { ...chosen.target, profile: null } });
+    const own = { ...target, role };
+    const planned = await planReview(host, places, own, request);
+    if (planned.pull.head !== pull.head || planned.pull.base !== pull.base)
+      throw new CliRefusal('pull_changed', 'The pull request changed. Start again.');
+    chosen = { target: own, planned, roles, isNamed, passed };
+    if (!passes(planned)) break;
+  }
+  return chosen;
+}
+
+const NO_REVIEWER =
+  'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
+
+/** What to do when a job ended before its first call, `null` when only the message can say it. */
+function jobCure(cause: string, provider: string): string | null {
+  const again = 'Then run temrax review run again.';
+  if (cause === 'subscription_not_personal')
+    return `If this computer is yours alone, run temrax host mark-personal --subscription ${provider} once. ${again}`;
+  if (cause === 'key_missing')
+    return `Run temrax keys set ${provider} in a terminal of your own. ${again}`;
+  return null;
+}
+
+/** What to say when the reviewer did not pass the check of its reading; `null` for every other end. */
+export async function checkFailure(job: Pick<JobRun, 'probes' | 'result'>, places: Places) {
+  const failed = job.probes.findLast(({ passed }) => !passed);
+  if (!failed || job.result.status !== 'blocked' || job.result.cause !== 'probe_failed')
+    return null;
+  // Only the passes of Codex are remembered.
+  const ages =
+    failed.channel === 'codex-cli' ? await passedChecks(places.qualifications, Date.now()) : {};
+  const passed = Object.keys(ages).toSorted((a, b) => ages[a]! - ages[b]!);
+  const unit = SUGGESTED[providerOf(failed.provider ?? '')?.family ?? ''];
+  return failedCheck(failed, { passed, suggested: unit ? `${unit.model}:${unit.effort}` : null });
+}
+
+const UNFINISHED =
+  'The review did not finish, and it used none of the reviews this change may have. Run temrax review run once more. If it ends the same way, run temrax doctor.';
+
+/** What the caller can do when the change has used its rounds. */
+function moreRounds(config: EffectiveConfig): string {
+  const listed = mergeGovernanceSettings(config).approvers.length > 0;
+  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? 'A listed approver can allow one more at a terminal with temrax review authorize. ' : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run temrax review run again.`;
+}
+
+const NOT_REQUIRED = {
+  command: 'review',
+  exit: EXIT.passed,
+  status: 'not_required',
+  hint: 'No changed file needs a review. Run temrax deliver.',
+} as const;
+
+/** What the caller does after this answer, for a call that read everything from the checkout. */
+function nextStep({ target, roles, isNamed }: Chosen, answer: DomainAnswer): string {
+  if (answer.reasons.includes('changes_required'))
+    return 'The review asks for changes: correct the findings, commit, push and run temrax review run again.';
+  if (answer.reasons.length > 0)
+    return `The gate does not take this answer (${answer.reasons.join(', ')}). Settle that, then run temrax review run again.`;
+  if (isNamed && roles.some((role) => role !== target.role))
+    return 'Run temrax review run without --role: it goes on with the next review that is missing, or says that every one is there.';
+  const next = isNamed ? undefined : roles[roles.indexOf(target.role) + 1];
+  return next === undefined
+    ? 'Every review this change needs is there. Run temrax deliver.'
+    : `Run temrax review run again for the role "${next}".`;
+}
+
 // The answer of a stored record under the base configuration.
 function recordAnswer(record: Recorded, config: EffectiveConfig): DomainAnswer {
   const settings = reviewSettings(config);
@@ -841,13 +1031,29 @@ async function checkSelection(
 // `status`: the role's records, the newest one's standing and the next round; no job, no write.
 async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_STATUS_OPTIONS);
-  const target = pullTarget(host, options);
+  const place = await readPlace(host, options);
+  const named = authorOptions(host, options);
   const places = placesOf(host.home);
-  const planned = await planReview(host, places, target);
-  const file = options.value('--authors');
-  const authors =
-    file === undefined ? null : parseAuthors(utf8File(hostPath(host, file, '--authors')));
-  await checkSelection(planned, target, authors, null);
+  const chosen = await reviewAt(host, places, place, options);
+  if (chosen === null) {
+    host.write(JSON.stringify({ ...NOT_REQUIRED, subcommand: 'status' }));
+    return EXIT.passed;
+  }
+  const { target, planned, roles } = chosen;
+  const { plan, newest, config } = planned;
+  const declared = declaredAuthors(named, target, planned);
+  if (isHere(place))
+    await checkWriters(chosen, await authorsHere(host, place, declared, planned), null);
+  if (!isHere(place) || plan?.status !== 'current')
+    await checkSelection(planned, target, declared?.authors ?? null, null);
+  const step =
+    plan === null
+      ? null
+      : plan.status === 'current'
+        ? nextStep(chosen, recordAnswer(newest!.record, config))
+        : plan.status === 'blocked'
+          ? moreRounds(config)
+          : 'Run temrax review run.';
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   host.write(
     JSON.stringify({
@@ -869,16 +1075,64 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
         : recordSummary(planned.newest.digest, planned.newest.record, planned.config)),
       plan: planned.plan,
       ...(planned.cause === null ? {} : { cause: planned.cause }),
+      ...(isHere(place) ? { roles, ...(step === null ? {} : { hint: step }) } : {}),
     }),
   );
   return exit;
 }
 
+const isHere = (place: Here | PullTarget): place is Here => 'branch' in place;
+
+/** The review that the options or the checkout name. */
+async function reviewAt(
+  host: Host,
+  places: Places,
+  place: Here | PullTarget,
+  options: ParsedOptions,
+  request?: Pick<RunRequest, 'override' | 'confinement'>,
+): Promise<Chosen | null> {
+  if (isHere(place)) return chooseReview(host, places, place, options, request);
+  const planned = await planReview(host, places, place, request);
+  return { target: place, planned, roles: [place.role], isNamed: true, passed: [] };
+}
+
+interface Declared {
+  readonly from: 'file' | 'option' | 'sessions';
+  readonly authors: AuthorDeclaration;
+  /** Sessions of the change that only planned. */
+  readonly planning?: number;
+  /** What the marks leave open. A new review starts only without it. */
+  readonly open?: CliRefusal | null;
+}
+
+/** What the caller says about the authors, checked before anything is read. */
+function authorOptions(host: Host, options: ParsedOptions) {
+  const file = options.value('--authors');
+  const named = options.values('--author');
+  if (file !== undefined && named.length > 0)
+    throw new CliRefusal('invalid_option', 'give the authors with --author or with --authors');
+  return { file: file === undefined ? null : hostPath(host, file, '--authors'), named };
+}
+
+/** The authors the caller declares, or `null` when it names none. */
+function declaredAuthors(
+  { file, named }: ReturnType<typeof authorOptions>,
+  { role }: PullTarget,
+  { config, pull }: Planned,
+): Declared | null {
+  if (file !== null) return { from: 'file', authors: parseAuthors(utf8File(file)) };
+  if (named.length === 0) return null;
+  const isSingleFamily = reviewSettings(config).familyMode === 'single-family';
+  const entries = namedAuthors(named, config, { role, isSingleFamily });
+  return { from: 'option', authors: { candidate: pull.head, entries } };
+}
+
 interface RunRequest {
-  readonly target: PullTarget;
-  readonly authorsFile: string;
-  readonly prompt: string;
-  readonly resultFile: string;
+  readonly authors: ReturnType<typeof authorOptions>;
+  /** `null`: the text of the pull request is the order. */
+  readonly prompt: string | null;
+  /** `null`: only the private folder keeps the result. */
+  readonly resultFile: string | null;
   readonly answerFile: string | null;
   readonly probeRecordFile: string | null;
   readonly firstRole: string | null;
@@ -889,16 +1143,20 @@ interface RunRequest {
 }
 
 function runRequest(host: Host, options: ParsedOptions): RunRequest {
-  const target = pullTarget(host, options);
-  const resultFile = hostPath(host, requiredValue(options, '--result'), '--result');
+  const result = options.value('--result');
+  const resultFile = result === undefined ? null : hostPath(host, result, '--result');
   const answer = options.value('--answer');
   const answerFile = answer === undefined ? null : hostPath(host, answer, '--answer');
   const probeRecord = options.value('--probe-record');
   const probeRecordFile =
     probeRecord === undefined ? null : hostPath(host, probeRecord, '--probe-record');
+  if (resultFile === null && probeRecordFile !== null)
+    throw new CliRefusal('missing_option', 'option --probe-record needs --result');
   checkOutputFiles(host, [resultFile, answerFile, probeRecordFile]);
-  const prompt = utf8File(hostPath(host, requiredValue(options, '--prompt-file'), '--prompt-file'));
-  if (prompt === null)
+  const promptFile = options.value('--prompt-file');
+  const prompt =
+    promptFile === undefined ? null : utf8File(hostPath(host, promptFile, '--prompt-file'));
+  if (promptFile !== undefined && prompt === null)
     throw new CliRefusal('prompt_unreadable', 'the prompt file is not readable UTF-8 text');
   const route = options.value('--route');
   if (route !== undefined && !(ROUTES as readonly string[]).includes(route))
@@ -912,8 +1170,7 @@ function runRequest(host: Host, options: ParsedOptions): RunRequest {
     throw new CliRefusal('invalid_option', 'option --caller-provider takes a provider name');
   const firstRole = options.value('--first-role');
   return {
-    target,
-    authorsFile: hostPath(host, requiredValue(options, '--authors'), '--authors'),
+    authors: authorOptions(host, options),
     prompt,
     resultFile,
     answerFile,
@@ -947,7 +1204,7 @@ function overrideText(
 // The first review an `other-model` role differs from: the newest verdict of `--first-role`, or of
 // the one `other-family` role with a verdict on the pull request.
 async function firstReview(
-  request: Pick<RunRequest, 'target' | 'firstRole'>,
+  request: Pick<RunRequest, 'firstRole'> & { readonly target: PullTarget },
   config: EffectiveConfig,
 ): Promise<{ family: string; model: string } | null> {
   const settings = reviewSettings(config);
@@ -1007,7 +1264,10 @@ function writeEvidence(
   result: Result,
   text: string | null,
 ): { readonly resultText: string; readonly answerWritten: boolean } {
-  const resultText = writeResultFile(request.resultFile, result);
+  const resultText =
+    request.resultFile === null
+      ? textOfResult(result)
+      : writeResultFile(request.resultFile, result);
   if (request.answerFile === null || text === null) return { resultText, answerWritten: false };
   writeFileSync(request.answerFile, text, { flag: 'wx' });
   return { resultText, answerWritten: true };
@@ -1019,13 +1279,14 @@ function writeEvidence(
 // current record, a blocked plan or assignment, a plan that could not be made) writes none.
 async function writeProbeRecord(
   host: Host,
+  target: PullTarget,
   request: RunRequest,
   job: JobRun,
   resultText: string,
   readConfinement: ReadConfinement,
 ) {
   return writeJobRecordOf(
-    await keeperFor(host, request.target, request.target.name),
+    await keeperFor(host, target, target.name),
     job.result.job,
     request.resultFile,
     resultText,
@@ -1113,6 +1374,101 @@ function gitFound(host: Host, options: ParsedOptions): boolean {
   }
 }
 
+/** The client the reviewer needs, from where its installer puts it, unless the caller names one. */
+function withClient(
+  host: Host,
+  target: PullTarget,
+  config: EffectiveConfig,
+  settings: ClientSettings,
+  profiles: readonly ModelProfile[],
+): ClientSettings {
+  const providers = new Set(profiles.map(({ provider }) => provider));
+  const program = providers.has('anthropic')
+    ? 'claude'
+    : providers.has('openai')
+      ? 'codex'
+      : providers.has('google')
+        ? 'agy'
+        : null;
+  if (program === null || settings[program] !== undefined || settings.launcher === 'wsl')
+    return settings;
+  const found = findClient(host, target.repository, program);
+  if (found !== null) return { ...settings, [program]: found };
+  // With a key an OpenAI and a Google model answer over the API. Claude always runs in its client.
+  if (program !== 'claude' && config.router.route !== 'subscription-only') return settings;
+  throw missingClient(host, program, true);
+}
+
+/**
+ * The authors for a call from a checkout: those the caller names, else those the marks and records on
+ * this computer show, and with either those of the earlier verdicts on this pull request. What stays
+ * open is returned beside them: a review that is there already needs no answer to it, but whoever is
+ * known to have written counts against it.
+ */
+async function authorsHere(
+  host: Host,
+  { branch, target, pull }: Here,
+  given: Declared | null,
+  { all, config }: Planned,
+): Promise<Declared> {
+  let known = given;
+  if (known === null) {
+    const change = { repo: git(target), name: target.name, number: target.number, branch, ...pull };
+    const { entries, planning, open } = await changeAuthors(host, change, config);
+    known = { from: 'sessions', authors: { candidate: pull.head, entries }, planning, open };
+  }
+  const { candidate, entries } = known.authors;
+  const has = ({ family, model }: DeclaredAuthor) =>
+    entries.some((own) => own.family === family && own.model === model);
+  const earlier = all
+    .flatMap(({ record }) => (record.kind === 'verdict' ? record.binding.authors : []))
+    .filter((author) => !has(author));
+  return { ...known, authors: { candidate, entries: [...entries, ...earlier] } };
+}
+
+// The gate judges a stored review by the authors stored with it. Whoever wrote since then shows here.
+async function checkStored(
+  { target, planned }: Pick<Chosen, 'target' | 'planned'>,
+  authors: AuthorDeclaration,
+  firstRole: string | null,
+): Promise<void> {
+  try {
+    await checkSelection(planned, target, authors, firstRole);
+  } catch (error) {
+    const codes = ['no_eligible_profile', 'profile_not_eligible'];
+    if (!(error instanceof CliRefusal) || !codes.includes(error.code)) throw error;
+    const { family } = planned.newest!.record.profile.used;
+    throw new CliRefusal(
+      'profile_not_eligible',
+      `The review of the role "${target.role}" came from the family ${family}, which also wrote in this change. If it wrote nothing, name the writers with --author <family>. If it did, the change needs a review by another family: temrax review run starts it after the next commit to the reviewed files.`,
+    );
+  }
+}
+
+/** Checks every stored review that passes, the one of this call included, against who wrote. */
+async function checkWriters(
+  chosen: Chosen,
+  { authors, open = null }: Declared,
+  firstRole: string | null,
+): Promise<void> {
+  const { plan, newest } = chosen.planned;
+  // The authors of a role result have to be the same ones, which an open question cannot show.
+  const counts = open === null || newest?.record.kind === 'verdict';
+  for (const review of [
+    ...chosen.passed,
+    ...(plan?.status === 'current' && counts ? [chosen] : []),
+  ])
+    await checkStored(review, authors, firstRole);
+}
+
+async function readOrder(host: Host, { gh, target }: Here): Promise<string> {
+  const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+  const order = await githubOrder(runner, target.name, target.number);
+  if (order === null)
+    throw new CliRefusal('order_unreadable', 'Cannot read the text of the pull request.');
+  return order;
+}
+
 // One refusal names every missing option, so a caller does not learn them one attempt at a time.
 // Some are required only by what else was given: `--gh` without a GitHub App, an app's two options,
 // and the four of the WSL launcher on the host that has it.
@@ -1123,7 +1479,7 @@ function requireRunOptions(host: Host, options: ParsedOptions): void {
   const wsl =
     host.platform === 'win32' && (options.value('--launcher') === 'wsl' || WSL_OPTIONS.some(given));
   const missing = [
-    ...RUN_REQUIRED,
+    ...RUN_REQUIRED.filter((name) => name !== '--authors' || !options.values('--author').length),
     ...(options.value('--vcs') === 'github' && !app ? ['--gh'] : []),
     ...(app ? appOptions : []),
     ...(wsl ? WSL_OPTIONS : []),
@@ -1140,12 +1496,21 @@ function requireRunOptions(host: Host, options: ParsedOptions): void {
 // `run`: the planned round of the role; a current record answers without a job.
 async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
-  requireRunOptions(host, options);
+  const named = PLACE_OPTIONS.some((name) => options.value(name) !== undefined);
+  if (named) requireRunOptions(host, options);
+  const place = await readPlace(host, options);
+  const here = isHere(place) ? place : null;
   const request = runRequest(host, options);
   const settings = clientSettings(host, options);
-  const { target } = request;
   const places = placesOf(host.home);
-  const planned = await planReview(host, places, target, request);
+  if (place.operation === 'role' && request.prompt === null)
+    throw new CliRefusal('missing_option', 'option --prompt-file is required for --operation role');
+  const chosen = await reviewAt(host, places, place, options, request);
+  if (chosen === null) {
+    host.write(JSON.stringify({ ...NOT_REQUIRED, subcommand: 'run' }));
+    return EXIT.passed;
+  }
+  const { target, planned, roles } = chosen;
   const { vcs, pull, pair, config, plan, read } = planned;
   const review = reviewSettings(config);
   const effect = mergeGovernanceSettings(config).verdict.effectLevel;
@@ -1155,7 +1520,9 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     role: target.role,
     operation: target.operation,
     pullRequest: target.number,
+    ...(here === null ? {} : { roles }),
   };
+  const next = (answer: DomainAnswer) => (here === null ? {} : { hint: nextStep(chosen, answer) });
   const head: ResultHead = {
     job: randomUUID(),
     operation: target.operation,
@@ -1180,11 +1547,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: plan.reason,
       ...answerSummary(answer),
+      ...(here === null ? {} : { hint: moreRounds(config) }),
     });
   }
-  const authors = parseAuthors(utf8File(request.authorsFile));
+  const given = declaredAuthors(request.authors, target, planned);
+  const known = here === null ? given! : await authorsHere(host, here, given, planned);
+  if (here !== null) await checkWriters(chosen, known, request.firstRole);
+  const { from, authors, planning = 0, open = null } = known;
+  const authorship = { from, entries: authors.entries, ...(planning > 0 ? { planning } : {}) };
   if (plan.status === 'current') {
-    await checkSelection(planned, target, authors, request.firstRole);
+    if (here === null) await checkSelection(planned, target, given!.authors, request.firstRole);
     // No job: the effective record answers, and is reported from the record alone.
     const stored = planned.newest!;
     const answer = recordAnswer(stored.record, config);
@@ -1202,13 +1574,22 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
       ...answerSummary(answer),
       report: reported,
+      ...(here === null ? {} : { authors: authorship }),
+      ...next(answer),
     });
   }
 
+  if (open !== null) throw open;
+  const refused = (reason: Blocked['reason']) =>
+    out(EXIT.refused, {
+      status: 'blocked',
+      reason,
+      authors: authorship,
+      ...(here !== null && reason.code === 'no_eligible_profile' ? { hint: NO_REVIEWER } : {}),
+    });
   const assign = await assignmentFor(planned, target, authors, request.firstRole);
   const first = assign(read);
-  if (first.status !== 'assigned')
-    return out(EXIT.refused, { status: 'blocked', reason: first.reason });
+  if (first.status !== 'assigned') return refused(first.reason);
   // The job sends what its provider may receive: where that provider's release narrows the global
   // rules (a side, or exclusions of its own), the view is read again under it, and the assignment
   // is made again on it, so the assignment, the job and the verdict hold one view. Eligibility does
@@ -1228,13 +1609,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if ('cause' in jobRead)
     return out(EXIT.jobBlocked, { status: 'job_blocked', cause: jobRead.cause, round: plan.round });
   const assigned = jobRead === read ? first : assign(jobRead);
-  if (assigned.status !== 'assigned')
-    return out(EXIT.refused, { status: 'blocked', reason: assigned.reason });
+  if (assigned.status !== 'assigned') return refused(assigned.reason);
 
   const eligible = jobProfiles(assigned.eligible, target.profile);
   const profiles = planned.exception?.grant ? eligible.slice(0, 1) : eligible;
+  const client = here === null ? settings : withClient(host, target, config, settings, profiles);
+  const task = request.prompt ?? reviewPrompt(await readOrder(host, here!));
   const facts = reviewFacts(jobRead.view, config, await verifyEnforcing(), planned.authored);
-  let brief = request.prompt + '\n\n' + factsBlock(facts);
+  let brief = task + '\n\n' + factsBlock(facts);
   if (planned.authored !== null) {
     brief +=
       '\n\nThe head is unchanged. Read the PR edits on top of the current base. ' +
@@ -1263,7 +1645,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...answerSummary(answer),
     });
   }
-  const job = await runBoundJob(host, places, settings, config, {
+  const job = await runBoundJob(host, places, client, config, {
     head,
     operation: target.operation,
     commits: {
@@ -1282,30 +1664,46 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
   const probeRecord = await writeProbeRecord(
     host,
+    target,
     request,
     job,
     resultText,
-    codexJobSettings(config, host.home, places, settings).confinement.kind,
+    codexJobSettings(config, host.home, places, client).confinement.kind,
   );
   // The job's files, and its deny paths that did not exist, by role: the output line is the only
   // place for them when no probe record is asked for.
   const warnings = [...(job.job?.warnings ?? []), ...probeRecord.warnings];
   const files = {
+    authors: authorship,
     result: request.resultFile,
     answer: answerWritten ? request.answerFile : null,
     probeRecord: probeRecord.file,
     deny: job.deny,
     ...(warnings.length ? { warnings } : {}),
   };
-  if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined)
+  const check = await checkFailure(job, places);
+  if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined) {
+    const cause = job.result.status === 'blocked' ? job.result.cause : null;
+    const cure = here === null || cause === null ? null : jobCure(cause, profiles[0]!.provider);
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
-      cause: job.result.status === 'blocked' ? job.result.cause : null,
+      cause,
       // The router's message for a job it refused before any call, such as the missing key.
-      ...(job.message === null ? {} : { message: job.message }),
+      ...(job.message !== null
+        ? { message: job.message, ...(cure === null ? {} : { hint: cure }) }
+        : request.prompt === null &&
+            job.result.status === 'blocked' &&
+            job.result.cause === 'request_refused'
+          ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
+          : check !== null
+            ? { message: check.message, ...(here === null ? {} : { hint: check.hint }) }
+            : here === null
+              ? {}
+              : { hint: cure ?? UNFINISHED }),
       round: plan.round,
       ...files,
     });
+  }
 
   const input = {
     vcs,
@@ -1347,6 +1745,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     ...answerSummary(answer),
     report: reported,
     ...files,
+    ...next(answer),
   });
 }
 
@@ -1356,10 +1755,15 @@ async function authorize(argv: readonly string[], host: Host): Promise<ExitCode>
   const terminal = host.terminal?.();
   if (!terminal)
     throw new CliRefusal('terminal_required', 'review authorize requires an interactive terminal');
-  const target = pullTarget(host, options);
-  if ('appId' in target.adapter)
+  const place = await readPlace(host, options);
+  if (!isHere(place) && 'appId' in place.adapter)
     throw new CliRefusal('invalid_option', 'an app cannot authorize a review');
-  const planned = await planReview(host, placesOf(host.home), target);
+  const chosen = await reviewAt(host, placesOf(host.home), place, options);
+  if (chosen === null) {
+    host.write(JSON.stringify({ ...NOT_REQUIRED, subcommand: 'authorize' }));
+    return EXIT.passed;
+  }
+  const { target, planned } = chosen;
   const { exception, plan, config, vcs } = planned;
   const out = (exit: ExitCode, fields: Record<string, unknown>) => {
     host.write(

@@ -12,9 +12,12 @@ export function configuredKeyNames(
   return [...names].sort();
 }
 
+/** The name of a vendor's key where the project has not chosen one. */
+export const usualKeyName = (provider: string) => `TEMRAX_${provider.toUpperCase()}_API_KEY`;
+
 // The key source of the CLI: exactly the configured variable of the environment, else the same
 // name in the CLI's one key file. No other variable, file or name is read; the file is opened only
-// when a key is needed and refused when it holds a name the configuration does not know.
+// when a key is needed. A key name of another project in it is passed over.
 export function cliCredentials(input: {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly keyFile: string;

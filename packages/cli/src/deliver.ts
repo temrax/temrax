@@ -3,12 +3,15 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { LocalGitFailure, mergeTree, readPersonalTarget } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
+  fromVersion8,
   mergeGovernanceSettings,
   operationSettings,
+  reviewSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { AdapterRefusal } from '@temrax/core/vcs';
+import { otherOrigin } from '@temrax/observer';
 import {
   checkProvenance,
   githubCheckout,
@@ -19,10 +22,10 @@ import {
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
+import { baseCure, cures, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
@@ -93,6 +96,9 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
+  // The name of the server is the only part of the address that is shown.
+  const other = await otherOrigin(root, git);
+  if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
   throw new CliRefusal(
     'checkout_refused',
     'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
@@ -130,7 +136,11 @@ export async function checkDefaultBranch(host: Host, target: Project) {
     throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
 }
 
-export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
+export async function checkoutPull(
+  host: Host,
+  target: Project,
+  purpose: 'deliver' | 'qa' | 'review',
+) {
   const { name, branch, head } = target;
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
@@ -163,9 +173,9 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
   if (refused)
     throw new CliRefusal(
       'pull_refused',
-      purpose === 'qa'
-        ? 'Push this branch and open one pull request to main in the same repository.'
-        : 'Push this branch and make exactly one same-repository pull request to main ready.',
+      purpose === 'deliver'
+        ? 'Push this branch and make exactly one same-repository pull request to main ready.'
+        : 'Push this branch and open one pull request to main in the same repository.',
     );
   return { number: pull.number as number, base: pull.base as string, head };
 }
@@ -329,12 +339,20 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const answering: Host =
-    commands === undefined
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  const { config } = configuration;
+  const rolesOf = (entries: readonly { readonly role: string }[]) =>
+    entries.map(({ role }) => role);
+  const duties = {
+    planners: fromVersion8(config) ? rolesOf(config.qa?.required ?? []) : [],
+    reviewers: rolesOf(reviewSettings(config).required),
+  };
+  const answering: Host = {
+    ...host,
+    write: (line) => {
+      const answer = JSON.parse(line);
+      const cure = answer.decision ? gateCure(answer.decision, duties) : null;
+      host.write(JSON.stringify({ ...answer, ...found, ...(cure === null ? {} : { hint: cure }) }));
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

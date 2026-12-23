@@ -18,6 +18,8 @@ Works with Codex, Claude Code and Antigravity.
 - `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
   `agents apply` turns review on or off in `temrax.config.json`, and `agents review` sets who reviews whose
   work.
+- `keys` shows which vendors are connected by an API key, `keys set` asks for one hidden in the terminal
+  and `keys remove` takes one out.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -38,9 +40,10 @@ Works with Codex, Claude Code and Antigravity.
 Started with a Node.js before 24.12, every command names the version it needs on standard error and
 exits 3. Only `temrax observe hook` stays silent and exits 0.
 
-Help prints plain text, and so do `agents` without `--json`, `agents apply` and `agents review`. Every other command writes one JSON
-line to standard output. Options are an allow-list: `--name value`
-or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
+Help prints plain text, and so do `agents` without `--json`, `agents apply`, `agents review` and `keys`
+without `--json`. Every other command, and every refusal, writes one JSON line to standard output.
+Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
+of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
 never repeats an input value.
 
@@ -93,8 +96,10 @@ when the variable is absent or empty, from the same name in `<home>/.temrax/keys
 TEMRAX_EXAMPLE_ANTHROPIC_KEY=...
 ```
 
-The file is read only when a key is needed (`api-first`), in dotenv form, and is refused
-(`key_file_refused`) when it holds a name the configuration does not know. No other variable
+[`temrax keys set`](#temrax-keys) puts a key there. A job reads the file only when it needs a key
+(`api-first`), in dotenv form. All projects of the user share the file: a `TEMRAX_` name that the
+configuration does not know is passed over, and a name of any other form refuses the whole file
+(`key_file_refused`). No other variable
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like), no other file (a repository's `.env`, a
 `keys.env` elsewhere) and no other name is read. A missing key stops `api-first` before any call
 (`key_missing`) and never switches to the subscription. Key values never appear in the output, in
@@ -224,7 +229,10 @@ Use configuration 8 with `qa.required`, for example
 allow `qa` and the base side in that provider's release. Install the native client in
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
-and plan or failure cause. A missing state or failed job blocks delivery. Run the command
+and plan or failure cause. A plan holds for the title and the text of the pull request as they were:
+write both before you run the command, and put one-time evidence into a comment. After a change of
+the title or the text, run the command again. If something necessary is missing in them, the plan is
+`blocked` and names it as a finding. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. `message` names the reason of a run
 that was refused, such as a missing client, or that stopped because the client did not pass its read
 check. Without `router.maxBudgetUsd` no paid API call starts,
@@ -254,7 +262,8 @@ In effect on origin/main (6691591c68ae, as last fetched):
   Google           nobody (author_unknown)       -
 
   Agent   Model:effort       What it does          Provider  Paid by       On this computer
-  review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
+  review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  not checked yet
+  Not checked yet: the first job checks that this model reads only what it may. That takes about half a minute and can fail.
   Each job: at most 30 minutes.
 
   Provider  May receive for  Files               Attachments
@@ -278,9 +287,14 @@ In effect on origin/main (6691591c68ae, as last fetched):
   unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
   provider (`--caller-provider`) uses the subscription alone.
 - **On this computer** compares the agent with the clients found, the subscriptions you allowed with
-  `temrax host` and the keys that are set. It does not check whether a client is signed in.
+  `temrax host` and the keys that are set. It does not check whether a client is signed in. Before a
+  client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
+  remembers that a model of Codex passed at this effort, for seven days or as long as
+  `router.qualificationMaxAgeDays` says, and only then calls it `ready`.
+  `not checked yet` means that the first review makes this check, and that it can fail. Claude Code
+  and Antigravity are checked at each job, so the table says `set up`.
 - **Keys** appear by name only. A key that is not in the shell is `unknown` when
-  `~/.temrax/keys.env` exists, because only a job opens that file.
+  `~/.temrax/keys.env` exists, because this command does not open that file. `temrax keys` does.
 - **Hints** name the cause, the reason code and the next step. `STOPS` marks what would block every
   review or every QA plan. The example leaves out two notes, on work of OpenAI and of Google.
 
@@ -418,6 +432,52 @@ model of its own family. When models with different lists wrote one change, the 
 It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
 the release of project data, the time and, over an API key, a budget. A project without a review turns
 it on first (`role_unassigned`).
+
+## `temrax keys`
+
+Connects a vendor by its API key. Type this in a terminal of your own and paste the key at the
+question:
+
+```sh
+temrax keys set openai
+```
+
+The vendor is `anthropic`, `google` or `openai`. Nothing appears while you type or paste, not even a
+dot. Temrax then asks the vendor for its list of models, which uses no tokens, and stores the key in
+`~/.temrax/keys.env`:
+
+| The vendor                         | Temrax says     | The key    | Exit |
+| ---------------------------------- | --------------- | ---------- | ---- |
+| sends the list                     | `Connected`     | stored     | 0    |
+| answers 400, 401, 403              | `Not connected` | not stored | 1    |
+| does not answer, or something else | `Not confirmed` | stored     | 0    |
+
+The list proves that the vendor knows the key. It does not prove that the account has credit or may
+use a certain model. A key with limited rights can be refused for the list and still work for a
+review; `--no-check` stores it without asking the vendor.
+
+`temrax keys` shows for each vendor the name of its key, whether it is set in the shell, in the key
+file or not at all, and the agents of the project that use it. `temrax keys remove openai` takes the
+key out of the file. The key itself stays valid until you withdraw it at the vendor.
+
+- **Only a person gives a key.** It is taken from the question at a terminal and from nowhere else: no
+  option, no pipe and no variable. A call without a terminal, in a CI run or by a coding agent
+  (Claude Code, Codex or Antigravity) is refused with `terminal_required`. Temrax knows an agent by
+  the variables of its client, so type a key only in a terminal that you opened yourself.
+- **The key stays where it belongs.** It goes to the fixed address of its vendor, without following a
+  redirect, and into the key file. No output, message, log, session mark, report or page has it or
+  anything about it, such as its length.
+- **The key file** belongs to you alone, on Windows by an access list of its own. It is replaced in
+  one step, and the lines of all other names stay as they are, byte for byte. A link, a folder that
+  others may write, a file with other names and one that Temrax cannot change safely are refused before
+  you type anything. When a call is killed at the very moment of the change, its new file
+  `~/.temrax/.keys.env.new` stays, also for you alone. The next `keys set` or `keys remove` clears it
+  away.
+- **The name** is the one that `temrax.config.json` in the project folder has for the vendor in
+  `credentials.names`. Without one, and outside a project, it is `TEMRAX_ANTHROPIC_API_KEY`,
+  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`, as `temrax agents apply --pay api` writes it.
+
+A key alone changes no payment. `temrax agents apply --pay api` lets the project use it.
 
 ## `temrax route`
 
@@ -616,31 +676,35 @@ Without an installed copy, write `npx temrax` for `temrax`.
    review reads the configuration of the base commit. For other models, paths or a QA plan see
    [`temrax agents apply`](#temrax-agents-apply).
 
-3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
-   until a review is recorded. For the review the agent writes two files outside the checkout:
-   a prompt that says what to review, and this author declaration:
+3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
+   review is recorded, and names the line to type. The agent runs it in the project folder, on the
+   pushed branch of the pull request:
 
-   ```json
-   {
-     "candidate": "<head commit>",
-     "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]
-   }
+   ```sh
+   temrax review run
    ```
 
-   `kind` is `author`, `co-author` or `writer`, and one entry must be `author`. `family` is that
-   of a profile in `models`; `model` is the model that wrote. After fetching `main`, the agent
-   runs the review and then `temrax deliver` again:
+   The reviewer reads the change against the title and text of the pull request. Exit 1 means that it
+   asks for changes: the answer lists the findings. Correct them, commit, push and run the same line
+   again. Its `hint` always says what comes next, at the end `temrax deliver`.
+   Exit 2 with `probe_failed` means that the reviewer's model did not pass the check of what it can
+   read, so it got nothing of the project. The answer says why and which other model to name.
 
-   ```text
-   temrax review run --vcs github --gh <gh> --codex <codex>
-                --repository <checkout> --repository-name <owner/name> --pull-request <n>
-                --role review --authors <authors file> --prompt-file <prompt file>
-                --result <new file> --answer <new file>
-   ```
+Temrax knows who wrote the change from the sessions of Claude Code, Codex and Antigravity that ran
+`temrax deliver`, `qa`, `review run`, `verify run` or `observe session` on this branch, and it takes the
+models from their own records. The answer names them under `authors`. When it cannot tell, it asks
+instead of guessing. Then name every family that wrote in the change, as `models` in
+`temrax.config.json` spells it:
 
-   Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
-   format to the prompt. Exit 1 means the reviewer asks for changes. The findings are in the
-   `--answer` file: fix, push and review again with the new head in the author declaration.
+```sh
+temrax review run --author claude
+```
+
+Do the same when something was written without one of these commands: by hand with another tool, by a
+client that another client started, on another computer, before the branch was created, or on a branch
+whose commits you took over. Temrax does not see that. A session that calls
+itself `architect` (`temrax observe session --role architect`) plans and is no author. If its own
+helpers write, let it name `implementer` instead.
 
 To see who would review whom and what is missing on this computer, run [`temrax agents`](#temrax-agents)
 after step 2.
@@ -699,11 +763,15 @@ second, a review of Claude's work is refused (`author_unknown`); Temrax never ca
 A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
 
 To check before a review that a profile may review these authors, give `temrax review status`
-both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family.
+both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family of a
+reviewer to come.
 
 ## `temrax review`
 
 ```text
+temrax review status
+temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>]
+
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
              [--profile <id>] [--authors <file>]
@@ -718,8 +786,34 @@ temrax review run --repository <bare repository> --pull-request <n>
              and the client options of `route`
 ```
 
-For one user, `temrax deliver` checks required reviews. Use `temrax review run` for a missing
-review role only if delivery reports `assignment_missing`. Then retry delivery.
+For one user, `temrax deliver` checks required reviews. Use `temrax review run` only if delivery asks
+for it: with `assignment_missing`, `record_stale` or `changes_requested`. Then retry delivery.
+
+**Without an option that names a pull request** `status`, `run` and `authorize` take everything from the
+checkout in the current folder, as `temrax deliver` and `temrax qa` do:
+
+- the one open pull request of this branch to the default branch, a draft included, at the pushed
+  commit;
+- the role: the first one that `review.required` of the base demands for the changed files and that has
+  no current passing review. A role with the policy `other-model` comes after the others. One call
+  runs one role. `roles` in the answer names all of them. When none is demanded the status is
+  `not_required`, exit 0;
+- the order: the title and text of the pull request. Each of its lines is marked, so it cannot pass for
+  a part of the reviewer's task or of the answer format;
+- the authors, as [Turn on review](#turn-on-review) describes. With `--author` the caller names them.
+  Either way the authors of earlier verdicts on this pull request still count. In the `single-family`
+  mode `--author` needs the model, too;
+- the client: where its own installer puts it. For Claude Code that is `~/.local/bin`, for the Codex CLI
+  `~/AppData/Local/Programs/OpenAI/Codex/bin` and for Antigravity `~/AppData/Local/agy/bin` on Windows.
+  Elsewhere Claude Code and Codex are also looked for in `/usr/local/bin`, `/opt/homebrew/bin` and
+  `/usr/bin`. For another place add `--codex <file>`, `--claude <file>` or `--agy <file>`. An OpenAI or a
+  Google model over an API key needs no client.
+
+The result and its job record are kept in `<home>/.temrax/state/router/results`, and nothing is
+written into the checkout. The other options below can be added, for example `--prompt-file` for
+another order. As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
+`--git`, `--ci` or the app options is given, the call names its pull request itself and needs all
+options of the long form, which scripts and team mode use.
 
 The review of one role on one pull request
 ([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
@@ -758,8 +852,8 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
-After `rounds_exhausted`, a listed approver can run `temrax review authorize` with the same
-target and role options as `status`. Read the proposed delta and confirm at the terminal. In
+After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 10, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
+options as `status` or with none from the checkout. Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
 account. An empty response cancels. A successful confirmation records one permission in
 `refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
@@ -970,6 +1064,10 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                              |
 | `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default `main`. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
+
+When the current folder holds the project named by `--repository-name` from another server than
+github.com, `vcs.github.settings` asks nothing. It is blocked with `host_unsupported` and names the
+server.
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it

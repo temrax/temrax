@@ -56,6 +56,20 @@ export const cures = {
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
+  otherHost: (host: string) =>
+    `Temrax works with repositories on github.com. This one is on ${host}.`,
+  planHolds:
+    'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
+  planMissing: (role: string) =>
+    `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
+  planAndReviewMissing: (role: string) =>
+    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa, then temrax review run, then temrax deliver again. What is current costs nothing.`,
+  planBlocked: (role: string) =>
+    `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then temrax deliver again.`,
+  reviewMissing: (role: string) =>
+    `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
+  changesRequested: (role: string) =>
+    `The review of the role "${role}" asks for changes. Correct the findings, commit, push and run temrax review run, then temrax deliver again.`,
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
@@ -80,6 +94,43 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
     default:
       return null;
   }
+}
+
+/**
+ * The line to type when the gate waits for a review or a QA plan, or `null`. The QA plan comes first,
+ * because the reviewer reads it. Then come changes that a review asks for, which end its round for
+ * every role. An outdated one of these waits for a new review instead: the work goes on already. The
+ * decision does not say which roles plan and which review, so `duties` names them.
+ */
+export function gateCure(
+  decision: {
+    readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
+    readonly required: { readonly assignments: readonly { readonly role: string }[] };
+  },
+  duties: { readonly planners: readonly string[]; readonly reviewers: readonly string[] },
+): string | null {
+  const { reasons, required } = decision;
+  const has = (role: string, ...codes: string[]) =>
+    reasons.some((reason) => reason.role === role && codes.includes(reason.code));
+  const isOpen = (role: string) => has(role, 'assignment_missing', 'record_stale');
+  const open = required.assignments.filter(({ role }) => isOpen(role));
+  const isPlanner = ({ role }: { readonly role: string }) => duties.planners.includes(role);
+  const plan = open.find(isPlanner);
+  // The reasons do not say which of the two is missing for a role that has both duties.
+  if (plan)
+    return duties.reviewers.includes(plan.role)
+      ? cures.planAndReviewMissing(plan.role)
+      : cures.planMissing(plan.role);
+  const halted = required.assignments.find(
+    (entry) => isPlanner(entry) && has(entry.role, 'result_blocked', 'result_owner_needed'),
+  );
+  if (halted) return cures.planBlocked(halted.role);
+  const red = required.assignments.find(
+    ({ role }) => has(role, 'changes_requested') && !isOpen(role),
+  );
+  if (red) return cures.changesRequested(red.role);
+  const review = open[0];
+  return review === undefined ? null : cures.reviewMissing(review.role);
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */

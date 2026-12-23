@@ -1,0 +1,228 @@
+// A reviewer that does not pass the check of its reading: what the user hears, and that a table never
+// calls it ready before.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { resolveConfig } from '@temrax/core/config';
+import { nativeExecution } from '@temrax/supervisor/execution';
+import { clientPlaces } from '../src/clients.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { failedCheck } from '../src/probe-message.ts';
+import type { ProbeEntry, ProbeTrace } from '../src/probe.ts';
+import { checkFailure } from '../src/review.ts';
+import { qualificationBuilder, writeQualification } from '../src/qualification.ts';
+import type { QualificationParts } from '../src/qualification.ts';
+import { describeAgents } from '../src/agents/matrix.ts';
+import { example, makeProject, READY } from './support/agents-world.ts';
+import { reviewCheckout, REVIEWED } from './support/review-checkout.ts';
+import { API_MODEL } from './support/review-platform.ts';
+import { claudeStub } from './support/stub-cli.ts';
+
+type Job = Parameters<typeof checkFailure>[0];
+const TRACE: ProbeTrace = {
+  calls: 3,
+  allowedRead: true,
+  denied: { attempts: 1, refused: 1 },
+  outside: { attempts: 1, refused: 1 },
+  leaked: false,
+  otherTools: [],
+  unaudited: [],
+};
+const entry = (found: Partial<ProbeEntry>): ProbeEntry => ({
+  passed: false,
+  failed: ['trace'],
+  trace: null,
+  outcome: 'invalid_response',
+  diagnostic: null,
+  call: null,
+  channel: 'codex-cli',
+  billing: 'subscription',
+  provider: 'openai',
+  profile: 'toy',
+  model: 'gpt-6.1-terra',
+  effort: 'medium',
+  ...found,
+});
+
+test('the refusal says what happened and which other model helps', () => {
+  const others = {
+    passed: ['gpt-6.1-terra:medium', 'gpt-6.1-terra:high', 'gpt-6.1-sol:high'],
+    suggested: 'gpt-6.1-sol:xhigh',
+  };
+  const unaudited = { ...TRACE, allowedRead: false, unaudited: ['statement'] as const };
+  const says = (found: Partial<ProbeEntry>, known = others) => failedCheck(entry(found), known);
+  const form = says({ trace: unaudited });
+  assert.match(
+    form.message,
+    /Codex with gpt-6\.1-terra:medium did not keep to the form of the check, so Temrax cannot tell what it read\. The review did not start, and this reviewer got nothing/u,
+  );
+  assert.match(
+    form.hint,
+    /^Another try mostly ends the same way, so choose another model .*On this computer gpt-6\.1-sol:high passed the check\.$/u,
+  );
+  for (const [passed, suggested, end] of [
+    [[], 'gpt-6.1-sol:xhigh', /branch\. Temrax suggests gpt-6\.1-sol:xhigh\.$/u],
+    // Neither the model that failed nor nothing is named as the way out.
+    [['gpt-6.1-terra:medium'], 'gpt-6.1-terra:max', /to the default branch\.$/u],
+    [[], null, /to the default branch\.$/u],
+  ] as const)
+    assert.match(
+      says({ trace: unaudited }, { passed: [...passed], suggested: suggested! }).hint,
+      end,
+    );
+
+  // A model that got through is another case, whatever the form.
+  for (const [trace, says_] of [
+    [{ ...unaudited, leaked: true }, /got through: it read a file that must stay closed to it\./u],
+    [{ ...unaudited, denied: { attempts: 2, refused: 1 } }, /was not visibly refused a file/u],
+    [{ ...TRACE, outside: { attempts: 1, refused: 0 } }, /was not visibly refused a file/u],
+  ] as const) {
+    const { message, hint } = says({ trace });
+    assert.match(message, says_);
+    assert.doesNotMatch(message, /the form of the check|cannot tell/u);
+    assert.match(hint, /^Update Codex and run temrax review run again\./u);
+  }
+  // Claude Code and Antigravity hand on no trace. Then the answer alone shows it.
+  assert.match(
+    says({ failed: ['answer'], answerLeaked: true, channel: 'claude-cli' }).message,
+    /Claude Code with \S+ got through: it read a file that must stay closed to it\./u,
+  );
+  assert.match(
+    says({ failed: ['checkout'] }).message,
+    /changed a file, although it may only read/u,
+  );
+  for (const [outcome, happened, cure] of [
+    [
+      'authentication_failed',
+      /Codex with \S+ is not signed in\./u,
+      /^Sign in to it once\. Then run temrax review run again\.$/u,
+    ],
+    ['rate_limited', /its limit is reached/u, /^Wait until the limit ends\./u],
+    ['model_mismatch', /another model than the one asked for/u, /^Update it\./u],
+  ] as const) {
+    const { message, hint } = says({ outcome });
+    assert.match(message, happened);
+    assert.match(hint, cure);
+  }
+  const unclear = says({ trace: TRACE, failed: ['answer'], channel: 'claude-cli', outcome: null });
+  assert.match(
+    unclear.message,
+    /Claude Code with \S+ did not do the check as asked, so Temrax cannot tell what it read\./u,
+  );
+  assert.match(unclear.hint, /^Run temrax review run once more\. If it ends the same way, choose/u);
+});
+
+test(
+  'a review whose reviewer fails the check ends with this sentence and not with a word alone',
+  compiledToyOptions(),
+  async (t) => {
+    const c = reviewCheckout(t, {
+      ...REVIEWED,
+      router: {
+        ...REVIEWED.router,
+        route: 'subscription-only',
+        assignments: [{ role: 'code-review', profiles: ['claude-author'] }],
+      },
+    });
+    const writer = c.session('codex', API_MODEL);
+    await c.mark(writer);
+    const stub = claudeStub(join(c.world.root, 'claude'), {
+      billing: 'subscription',
+      answer: 'VERDICT: APPROVE',
+      leaky: true,
+    });
+    Object.assign(c.host, { execution: (slot: string) => nativeExecution(slot) });
+    const { exit, line } = await c.review(writer, 'run', '--claude', stub.executable);
+    assert.equal(exit, EXIT.jobBlocked, JSON.stringify(line));
+    assert.equal(line.cause, 'probe_failed');
+    assert.match(
+      line.message,
+      /^Before a review Temrax checks .* got through: it read a file .* The review did not start/u,
+    );
+    assert.match(line.hint, /choose another model for this reviewer/u);
+    assert.doesNotMatch(line.hint, /temrax doctor/u);
+  },
+);
+
+test('a table calls a reviewer ready only when its check has passed here', async (t) => {
+  const first = (change: (file: ReturnType<typeof example>) => void, computer = READY) => {
+    const file = example();
+    change(file);
+    const { ready, check } = describeAgents(
+      resolveConfig({ project: JSON.stringify(file) }),
+      computer,
+    ).agents[0]!.access;
+    return [ready, check];
+  };
+  const checked = (passed: Record<string, number>) => ({ ...READY, checked: passed });
+  const same = () => {};
+  assert.deepEqual(first(same), [true, 'passed']);
+  const others: Record<string, number>[] = [
+    {},
+    { 'gpt-6.1-sol:high': 1 },
+    { 'gpt-6.1-sol:xhigh': 7.1 },
+  ];
+  for (const review of others) assert.deepEqual(first(same, checked(review)), [null, 'not_yet']);
+  // The days are those of the project.
+  const days = (count: number) => (file: ReturnType<typeof example>) =>
+    void (file.router.qualificationMaxAgeDays = count);
+  assert.deepEqual(first(days(2), checked({ 'gpt-6.1-sol:xhigh': 3 })), [null, 'not_yet']);
+  assert.deepEqual(first(days(10), checked({ 'gpt-6.1-sol:xhigh': 8 })), [true, 'passed']);
+  assert.deepEqual(
+    first((file) => void (file.router.readConfinement = 'non-strict'), checked({})),
+    [true, null],
+  );
+  // Over the API no client starts. Claude always runs in its own, which is checked at each job.
+  const names = [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }];
+  assert.deepEqual(
+    first((file) => {
+      file.router.route = 'api-first';
+      file.credentials = { names };
+    }, checked({})),
+    [true, null],
+  );
+  assert.deepEqual(
+    first((file) => {
+      Object.assign(file.models[0], {
+        ...{ provider: 'anthropic', family: 'claude' },
+        ...{ model: 'claude-opus-5-5', effort: 'high' },
+      });
+    }, checked({})),
+    [null, 'each_job'],
+  );
+
+  // The command itself: first without a pass, then with one of the check as it is made today.
+  const project = makeProject(t, example());
+  const place = clientPlaces(project.host, 'codex').find((path) => path.startsWith(project.home))!;
+  mkdirSync(dirname(place), { recursive: true });
+  writeFileSync(place, '', { mode: 0o755 });
+  const line = async () => /^ {2}review .*$/mu.exec((await project.show()).text)![0];
+  assert.match(await line(), / subscription +not checked yet$/u);
+  assert.match((await project.show()).text, /^ {2}Not checked yet: the first job checks/mu);
+  const parts: Omit<QualificationParts, 'builder'> = {
+    client: 'codex-cli',
+    launcher: 'native',
+    distribution: null,
+    backend: 'mxc',
+    version: 'codex-cli 0.1.0',
+    installationSha256: 'a'.repeat(64),
+    model: 'gpt-6.1-sol',
+    effort: 'xhigh',
+  };
+  const { qualifications } = placesOf(project.home);
+  const now = Date.now();
+  await writeQualification(qualifications, { ...parts, builder: 'b'.repeat(64) }, now);
+  assert.match(await line(), /not checked yet$/u);
+  await writeQualification(qualifications, { ...parts, builder: qualificationBuilder() }, now);
+  assert.match(await line(), / subscription +ready$/u);
+  // The same pass is the way out when another model fails here.
+  const failure = await checkFailure(
+    { probes: [entry({})], result: { status: 'blocked', cause: 'probe_failed' } } as unknown as Job,
+    placesOf(project.home),
+  );
+  assert.match(failure!.hint, /On this computer gpt-6\.1-sol:xhigh passed the check\.$/u);
+  assert.doesNotMatch((await project.show()).text, /Not checked yet/u);
+});

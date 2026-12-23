@@ -23,6 +23,7 @@ export const READY: Computer = {
   subscriptions: ['anthropic', 'google', 'openai'],
   ci: false,
   keys: { TEMRAX_OPENAI_API_KEY: 'set' },
+  checked: { 'gpt-6.1-sol:xhigh': 1 },
 };
 
 /** The reviewer, the fallback and the refusal `review run` has for this author, from its own rules. */

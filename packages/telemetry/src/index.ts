@@ -36,6 +36,7 @@ export { routerResultSource, routerResultSourceFor } from './router-result.ts';
 export type { AttemptBilling } from './router-result.ts';
 export {
   callingSession,
+  startedByClient,
   fileSession,
   keepMark,
   MARK_BYTES,
