@@ -53,11 +53,13 @@ export { ObservationPathError, streamLayout, type StreamLayout } from './layout.
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
   DECISION_STORE,
+  decidedHeads,
   readDecisionCommits,
   readDecisions,
   storedRecords,
   type DecisionReader,
   type GateDecisionFacts,
+  type LandedHead,
   type MergeProof,
   type StoredDecision,
   type StoredDecisions,
@@ -74,6 +76,7 @@ export {
   originDefault,
   recordAdditions,
   recordBlob,
+  recordBlobs,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {

@@ -94,7 +94,23 @@ export function nextestNote(commands: readonly TestCommandConfig[]): string | nu
   );
 }
 
-function packageCommand(name: string, index: number, locked: boolean): PresetCommand {
+function workspaceSelectionArgs(
+  selected: readonly string[],
+  excluded: readonly string[],
+): readonly string[] {
+  // Keep total command args within schema maxItems (64): 9 base + 2 (-E) + 1 (--workspace) = 12,
+  // leaving room for up to 26 `--exclude <member>` pairs before falling back to explicit `--package`.
+  if (excluded.length <= 26)
+    return ['--workspace', ...excluded.flatMap((member) => ['--exclude', member])];
+  return selected.flatMap((member) => ['--package', member]);
+}
+
+function packageCommand(
+  name: string,
+  index: number,
+  locked: boolean,
+  workspaceArgs: readonly string[] | null,
+): PresetCommand {
   return {
     name: 'rust-' + index,
     tool: 'cargo',
@@ -108,8 +124,7 @@ function packageCommand(name: string, index: number, locked: boolean): PresetCom
       '--no-tests',
       'fail',
       '--ignore-default-filter',
-      '--package',
-      name,
+      ...(workspaceArgs ? [...workspaceArgs, '-E', `package(=${name})`] : []),
     ],
     format: 'junit-xml',
     reports: [{ files: report }],
@@ -315,7 +330,8 @@ export function commands(project: PresetProject): PresetAnswer {
   const members = workspace ? workspaceMembers(workspace) : [];
   if (members === null) return `Name the workspace members to cover in Cargo.toml. ${usage}`;
 
-  const commands: PresetCommand[] = [];
+  const selectedNames: string[] = [];
+  const excludedNames: string[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
   const nonMembers: string[] = [];
@@ -370,10 +386,17 @@ export function commands(project: PresetProject): PresetAnswer {
     }
     if (!tested.has(folder)) {
       withoutTests.push(folder);
+      excludedNames.push(name);
       continue;
     }
-    commands.push(packageCommand(name, commands.length + 1, tracked.has('Cargo.lock')));
+    selectedNames.push(name);
   }
+  const locked = tracked.has('Cargo.lock');
+  const workspaceArgs =
+    workspace !== null ? workspaceSelectionArgs(selectedNames, excludedNames) : null;
+  const commands = selectedNames.map((name, index) =>
+    packageCommand(name, index + 1, locked, workspaceArgs),
+  );
   if (names.size === 0)
     return `Cannot select the package in "Cargo.toml" from Cargo.toml. ${usage}`;
   if (commands.length && tracked.has(profile)) {
