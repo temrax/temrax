@@ -262,7 +262,7 @@ test('each start of a project gets its page, and a folder without a project is r
       ['invalid_option', '--git', 'relative'],
       ['invalid_option', '--main', 'main'],
       ['source_missing', '--git', missing],
-      ['source_refused', '--git', process.execPath],
+      ['source_missing', '--git', process.execPath],
       ['source_missing', '--vcs', 'github', '--gh', missing],
       ['invalid_option', '--queue-runs', empty],
       ['source_missing', '--root', missing],
@@ -277,7 +277,8 @@ test('each start of a project gets its page, and a folder without a project is r
     }
     assert.deepEqual(readdirSync(pages).length, 1);
     assert.equal(readFileSync(join(pages, readdirSync(pages)[0]!), 'utf8'), before);
-    assert.equal(await typed(t, world.host, folder, '--stream', 'evaluation'), EXIT.passed);
+    const right = ['--stream', 'evaluation', '--git', testGit.replace(/\.exe$/iu, '')];
+    assert.equal(await typed(t, world.host, folder, ...right), EXIT.passed);
   };
   const land = (config: string | null, at: string) => {
     writeFileSync(join(folder, 'README.md'), at);

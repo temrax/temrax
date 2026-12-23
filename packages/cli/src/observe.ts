@@ -1505,14 +1505,17 @@ async function checkNamed(
   options: ParsedOptions,
   base: { repository: string; main: string },
 ) {
-  for (const name of ['--git', '--gh']) {
-    const program = options.value(name);
-    if (program !== undefined && !statSync(program, { throwIfNoEntry: false })?.isFile())
-      throw new CliRefusal('source_missing', `the program of option ${name} does not exist`);
-  }
   const git = gitExecutable(host, options);
   if (options.value('--git') !== undefined && !isGit(git))
-    throw new CliRefusal('source_refused', 'the program of option --git is not Git');
+    throw new CliRefusal('source_missing', 'option --git names no Git');
+  const gh = options.value('--gh');
+  // Windows starts a program without the end of its name, too.
+  const places = gh === undefined ? [] : [gh, `${gh}.exe`];
+  if (
+    gh !== undefined &&
+    !places.some((path) => statSync(path, { throwIfNoEntry: false })?.isFile())
+  )
+    throw new CliRefusal('source_missing', 'the program of option --gh does not exist');
   if (
     options.value('--main') !== undefined &&
     (await resolveCommit({ repository: base.repository, git }, base.main)) === null
