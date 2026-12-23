@@ -33,7 +33,18 @@ const code = (text: string) => {
   }
 };
 
-test('configuration 10 adds only the test commands and environment names', () => {
+test('only configuration 10 can switch off the collection after a delivery', () => {
+  const text = (schemaVersion: number, value: unknown) =>
+    JSON.stringify({ schemaVersion, observation: { collectAfterDelivery: value } });
+  assert.deepEqual([text(10, false), text(10, true), text(10, 'no'), text(9, false)].map(code), [
+    'accepted',
+    'accepted',
+    'invalid_document',
+    'invalid_document',
+  ]);
+});
+
+test('configuration 10 adds only the test commands, environment names and one switch', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -47,6 +58,8 @@ test('configuration 10 adds only the test commands and environment names', () =>
     testCommand,
     ...definitions
   } = structuredClone(v10.$defs);
+  const { collectAfterDelivery, ...observation } = definitions.observation.properties;
+  assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
@@ -57,6 +70,7 @@ test('configuration 10 adds only the test commands and environment names', () =>
       properties: { ...v10.properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
+        observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
       },
     },
@@ -125,6 +139,13 @@ test('a command that does not say exactly what runs and where its reports lie is
     ],
   ] as const)
     assert.equal(code(text), 'invalid_document', reason);
+});
+
+test('configuration 10 accepts up to 64 test commands and refuses 65', () => {
+  const list = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ ...command, name: `tests-${index + 1}` }));
+  assert.equal(code(commands(...list(64))), 'accepted');
+  assert.equal(code(commands(...list(65))), 'invalid_document');
 });
 
 test('names of credentials and of variables that change the watching program are refused', () => {

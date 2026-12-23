@@ -7,13 +7,25 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - **Other languages and tools.** Any project can name its own
   [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
-  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX.
+  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
+  including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
+  Classic .NET Framework projects need a rebuild and test wrapper.
   The whole suite then runs for every change. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
-- **Project test commands in a merge queue.** A merge queue refuses their plan
-  as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
-  failed cases of a red command but does not show its output.
+- **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
+  [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
+  (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
+  (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
+  iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
+  matching host OS.
+- **Project test commands inside a merge queue.** `temrax deliver` works
+  [with your merge queue](your-merge-queue.md), and your own CI tests the project
+  there. The [server check](../design/queue-gate.md) that runs Temrax inside the
+  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
+  requires that check, so it does not support project test commands yet.
+- **Output of a red test command.** The answer names the failed cases of a red
+  command but does not show its output.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
@@ -144,6 +156,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- `temrax observe` and `temrax ui` read the full first-parent history of the
+  main line without a time cut-off. On a very large repository (`microsoft/vscode`,
+  ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
+  the initial full collection took 153 s while subsequent `observe` and `ui`
+  runs took 32–33 s.
 
 ## Process and capacity limits
 
@@ -161,6 +178,29 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - A refused PostgreSQL container lease can leave a hold until recovery or
   operator release. An interruption during acquisition can leave a database
   and role behind. Check those resources before reusing the environment.
+
+## Large repositories
+
+We measured Temrax on six real monorepos (21,745 to 65,612 tracked files, up to 174,260 commits,
+on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file repository.
+
+- **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
+  end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
+  73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
+  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  follows or reports tracked `.claude/skills` links.
+- **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
+  full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
+  monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
+  planned separately.
+- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
+  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
+  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
+  `lfs.repositoryformatversion` into `.git/config`.
+- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
+  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
+  windowed history collection lands.
 
 ## Command line
 

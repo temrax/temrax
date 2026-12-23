@@ -38,8 +38,12 @@ function checkSymlinkHops(root: string, program: string): void {
   for (let hop = 0; hop < MAXIMUM_SYMLINK_HOPS; hop += 1) {
     const status = lstatSync(current);
     if (!status.isSymbolicLink()) return;
-    checkProvenance(root, [{ role: 'adapter', location: dirname(current) }]);
-    current = resolve(dirname(current), readlinkSync(current));
+    const parent = realpathSync.native(dirname(current));
+    checkProvenance(root, [
+      { role: 'adapter', location: dirname(current) },
+      { role: 'adapter', location: parent },
+    ]);
+    current = resolve(parent, readlinkSync(current));
   }
   missingPython();
 }

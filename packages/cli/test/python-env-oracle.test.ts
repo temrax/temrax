@@ -343,6 +343,52 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   assert.throws(() => checkedPythonEnvironment(root, bounceLink, process.platform), {
     code: 'missing_python',
   });
+
+  // Homebrew-style multi-hop symlink traversing a symlinked directory with relative `..` hops.
+  const brewRoot = join(ext, 'homebrew');
+  const cellarBin = join(brewRoot, 'Cellar', 'python314', '3.14.0', 'bin');
+  const frameworkBin = join(
+    brewRoot,
+    'Cellar',
+    'python314',
+    'Frameworks',
+    'Python.framework',
+    'Versions',
+    '3.14',
+    'Resources',
+    'Python.app',
+    'Contents',
+    'MacOS',
+  );
+  mkdirSync(cellarBin, { recursive: true });
+  mkdirSync(frameworkBin, { recursive: true });
+  mkdirSync(join(brewRoot, 'opt'), { recursive: true });
+  const realMachO = join(frameworkBin, 'Python');
+  writeFileSync(realMachO, '#!/bin/sh\necho brew\n', { mode: 0o755 });
+  symlinkSync(
+    '../../Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python',
+    join(cellarBin, 'python3.14'),
+    'file',
+  );
+  symlinkSync(
+    join('..', 'Cellar', 'python314', '3.14.0'),
+    join(brewRoot, 'opt', 'python@3.14'),
+    'dir',
+  );
+  const brewVenv = join(ext, 'brew-venv');
+  mkdirSync(join(brewVenv, 'bin'), { recursive: true });
+  const brewVenvBin = join(brewVenv, 'bin', 'python');
+  symlinkSync(join(brewRoot, 'opt', 'python@3.14', 'bin', 'python3.14'), brewVenvBin, 'file');
+  writeFileSync(
+    join(brewVenv, 'pyvenv.cfg'),
+    `home = ${join(brewRoot, 'opt', 'python@3.14', 'bin')}\n`,
+  );
+  assertMatchesOracle(
+    'Homebrew-style multi-hop venv through symlinked directory',
+    root,
+    brewVenvBin,
+    'accepted',
+  );
 });
 
 test('environmentProfileDigest matches the independent oracle across D1-D5', (t) => {

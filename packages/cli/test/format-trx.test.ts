@@ -65,6 +65,43 @@ function refuse(text: string) {
   assert.match(result.problems[0]!, /tests\.trx.*unreadable/u);
 }
 
+// Reduced VSTest 18.0.1 reports from the same project with and without the target runtime.
+test('a failed host with zero counters cannot stand in for an empty completed run', () => {
+  const failed = fixture('host-failed').toString();
+  refuse(failed);
+  const problem = judge(Buffer.from(failed)).problems[0]!;
+  assert.match(problem, /run failed without test results.*test host and target runtime/u);
+  assert.doesNotMatch(problem, /Example host/u);
+  const missing = failed.replace('total="0"', 'total="1"');
+  assert.throws(() => read(missing), /summary disagrees with results/u);
+  const completed = failed
+    .replace('Failed', 'Completed')
+    .replace(/<Output>[\s\S]*<\/RunInfos>/u, '');
+  assert.deepEqual(read(completed), []);
+  assert.ok(judge(Buffer.from(completed)).problems.length);
+});
+
+test('data rows and a skip count once each even when the skip counter is zero', () => {
+  const rows = fixture('rows').toString();
+  for (const report of [rows, rows.replace('notExecuted="0"', 'notExecuted="1"')]) {
+    assert.deepEqual(read(report), [
+      { id: 'Rows.Positive(1)', outcome: 'passed' },
+      { id: 'Rows.Offline', outcome: 'skipped' },
+      { id: 'Rows.Positive(2)', outcome: 'passed' },
+    ]);
+    for (const row of report.match(/<UnitTestResult [^>]+\/>/gu)!) {
+      refuse(report.replace(row, ''));
+      refuse(report.replace(row, row + row));
+    }
+    refuse(report.slice(0, report.indexOf('</Results>')));
+    refuse(report + report);
+    refuse(
+      report.replace('total="3" executed="2" passed="2"', 'total="4" executed="3" passed="3"'),
+    );
+    refuse(report.replace('outcome="Passed"', 'outcome="Inconclusive"'));
+  }
+});
+
 test('the SDK byte-order mark and Windows line endings preserve a pass and a skip', () => {
   const windows = '\uFEFF' + mixed.replace(/^\uFEFF/u, '').replace(/\r?\n/gu, '\r\n');
   assert.deepEqual(judge(Buffer.from(windows)), {

@@ -7,12 +7,17 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
+  type Stats,
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { join, delimiter, dirname, isAbsolute } from 'node:path';
+import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import type { PresetAnswer } from './presets/types.ts';
+import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -22,12 +27,30 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import {
+  applyLineEnding,
+  detectProjectStyle,
+  existingLineEnding,
+  normalizeLines,
+  stripLeadingLicenceHeader,
+  type LineEnding,
+} from './init-style.ts';
+import {
+  baseBranchMessage,
+  diagnoseCheckoutRefusal,
+  GENERAL_COMMAND_HINT,
+  hintForTechnology,
+  lowercaseFirst,
+  runGit,
+  uncommittedPaths,
+  unknownProject,
+} from './init-advice.ts';
+import {
   checkCommands,
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MAXIMUM_COMMANDS,
   namedCommands,
-  noProject,
   ownCommands,
   projectFiles,
   recognizedCommands,
@@ -35,6 +58,10 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
+import { cmakeScripts } from './presets/cpp.ts';
+import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { javascriptExternalNote } from './presets/javascript.ts';
+import { nextestNote, nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -65,15 +92,22 @@ const layouts = (texts: readonly string[]) =>
   texts.flatMap((text) => [[start, text, end].join('\n'), [start, '', text, end].join('\n')]);
 const earlier = layouts(previousProcedures);
 const known = [...layouts([procedure]), ...earlier];
-const lines = (text: string) => text.replaceAll('\r\n', '\n');
+const lines = normalizeLines;
 const holds = (text: string, blocks: readonly string[]) =>
   blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+const nodeDefaultSettings = json(configuration);
+const pythonDefaultSettings = json({
+  ...configuration,
+  evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
+});
 
-function conflict(name: string): never {
+function conflict(name: string, detail?: string): never {
   throw new CliRefusal(
     'init_conflict',
-    `cannot install without changing existing content in ${name}`,
+    detail
+      ? `cannot install without changing existing content in ${name}: ${detail}`
+      : `cannot install without changing existing content in ${name}`,
   );
 }
 
@@ -88,18 +122,59 @@ export function procedureState(previous: string) {
   return 'current';
 }
 
-// Only append to project instructions. A partial or edited block needs a human decision.
-function addition(name: string, previous: string | undefined, content: string) {
-  if (previous === undefined) return content + '\n';
-  if (content === block) {
-    const state = procedureState(previous);
-    if (state === 'changed') conflict(name);
-    if (state === 'current') return '';
-  } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(previous)) return '';
-  return (previous.length === 0 ? '' : previous.endsWith('\n') ? '\n' : '\n\n') + content + '\n';
+function replaceEarlierProcedure(previous: string): string | null {
+  const from = previous.indexOf(start);
+  const endAt = previous.indexOf(end);
+  if (from < 0 || endAt < from) return null;
+  const to = endAt + end.length;
+  const startsLine =
+    from === 0 || previous[from - 1] === '\n' || (from === 1 && previous[0] === '\uFEFF');
+  const endsLine =
+    to === previous.length ||
+    previous[to] === '\n' ||
+    (previous[to] === '\r' && previous[to + 1] === '\n');
+  if (!startsLine || !endsLine) return null;
+  const current = previous.slice(from, to);
+  if (!earlier.includes(lines(current))) return null;
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const next = eol === '\r\n' ? block.replaceAll('\n', '\r\n') : block;
+  return previous.slice(0, from) + next + previous.slice(to);
 }
 
-function prepare(root: string, name: string, content: string, append = false) {
+function withHeader(content: string, header: string | null): string {
+  return header ? `${header}\n\n${content}` : content;
+}
+
+// Only append to project instructions. A partial or edited block needs a human decision.
+function addition(
+  name: string,
+  previous: string | undefined,
+  content: string,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+) {
+  if (previous === undefined) return applyLineEnding(withHeader(content, header) + '\n', eol);
+  if (content === block) {
+    const state = procedureState(previous);
+    if (state === 'changed') conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
+    if (state === 'current') return '';
+  } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(lines(previous))) return '';
+  const targetEol = existingLineEnding(previous, eol);
+  const gap =
+    previous.length === 0 ? '' : previous.endsWith('\n') ? targetEol : targetEol + targetEol;
+  return gap + applyLineEnding(content + '\n', targetEol);
+}
+
+interface PreparedChange {
+  readonly name: string;
+  readonly file: string;
+  readonly previous: string | undefined;
+  readonly stat: Stats | undefined;
+  readonly write: string;
+  readonly whole: boolean;
+}
+
+function checkDestination(root: string, name: string) {
   // A link or a file in place of a folder would lead the new file somewhere else.
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
@@ -110,18 +185,156 @@ function prepare(root: string, name: string, content: string, append = false) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
-  // Git can check the same file out with other line ends.
-  if (!append && previous !== undefined && lines(previous) !== lines(content)) conflict(name);
-  const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
+  return { file, stat, previous };
+}
+
+function prepare(
+  root: string,
+  name: string,
+  content: string,
+  append = false,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, name);
+  // Git can check the same file out with other line ends, and root Markdown may carry a licence header.
+  if (!append && previous !== undefined) {
+    const prevLines = lines(previous);
+    const nextLines = lines(content);
+    const same =
+      prevLines === nextLines ||
+      (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines);
+    if (!same) conflict(name);
+  }
+  const write = append
+    ? addition(name, previous, content, eol, header)
+    : previous === undefined
+      ? applyLineEnding(content, eol)
+      : '';
   return { name, file, previous, stat, write, whole: false };
 }
 
+function prepareProcedure(
+  root: string,
+  name: string,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, name);
+  if (
+    previous !== undefined &&
+    procedureState(previous) === 'current' &&
+    holds(previous, earlier)
+  ) {
+    const renewed = replaceEarlierProcedure(previous);
+    if (renewed === null) conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
+    return { name, file, previous, stat, write: renewed, whole: true };
+  }
+  const write = addition(name, previous, block, eol, header);
+  return { name, file, previous, stat, write, whole: false };
+}
+
+function prepareConfiguration(
+  root: string,
+  settings: string,
+  stack: string,
+  eol: LineEnding = '\n',
+): PreparedChange {
+  const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
+  if (previous !== undefined && lines(previous) !== lines(settings)) {
+    const untouchedDefault =
+      lines(previous) === lines(nodeDefaultSettings) ||
+      lines(previous) === lines(pythonDefaultSettings);
+    if (stack === COMMAND_STACK && untouchedDefault) {
+      const write = applyLineEnding(settings, existingLineEnding(previous, eol));
+      return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+    }
+    conflict('temrax.config.json');
+  }
+  const write = previous === undefined ? applyLineEnding(settings, eol) : '';
+  return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
+}
+
 const CLAUDE_SETTINGS = '.claude/settings.json';
+const CLAUDE_SKILLS = '.claude/skills';
+const AGENTS_SKILLS = '.agents/skills';
+const MAXIMUM_REFUSALS = 3;
+
+type SkillsLinkResolution =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'follow'; readonly folder: string }
+  | { readonly kind: 'skip'; readonly reason: string };
+
+function isTrackedSymlink(host: Host, root: string, path: string): boolean {
+  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return false;
+  const output = runGit(host, root, ['ls-tree', 'HEAD', '--', path]);
+  return output !== null && output.startsWith('120000 ');
+}
+
+function readLinkTarget(host: Host, root: string, name: string, stat: Stats): string | null {
+  const full = join(root, name);
+  if (stat.isSymbolicLink()) return readlinkSync(full);
+  if (host.platform === 'win32' && stat.isFile() && isTrackedSymlink(host, root, name)) {
+    const text = readFileSync(full, 'utf8');
+    if (text.length > 0 && !/[\r\n\0]/u.test(text)) return text;
+  }
+  return null;
+}
+
+/**
+ * `.claude/skills` may be a tracked symlink in repositories that share skills across clients.
+ * Follow it only when it resolves to an existing directory strictly inside the repository that
+ * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
+ */
+function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+  if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
+    return { kind: 'default' };
+  const full = join(root, CLAUDE_SKILLS);
+  const stat = lstatSync(full, { throwIfNoEntry: false });
+  if (!stat || stat.isDirectory()) return { kind: 'default' };
+  const target = readLinkTarget(host, root, CLAUDE_SKILLS, stat);
+  if (target === null) return { kind: 'conflict' };
+  const realRoot = realpathSync.native(root);
+  const candidate = resolve(dirname(full), target);
+  let realTarget: string;
+  try {
+    realTarget = realpathSync.native(candidate);
+  } catch {
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link whose target "${target}" does not exist`,
+    };
+  }
+  if (!realTarget.startsWith(realRoot + sep))
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that points outside the repository`,
+    };
+  if (!statSync(realTarget).isDirectory())
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that does not point to a folder`,
+    };
+  const folder = relative(realRoot, realTarget).split(sep).join('/');
+  const lowered = folder.toLowerCase();
+  if (lowered === '.git' || lowered.startsWith('.git/'))
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that points into .git`,
+    };
+  if (host.platform === 'win32' ? lowered === AGENTS_SKILLS : folder === AGENTS_SKILLS)
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} links directly to ${AGENTS_SKILLS}, which already receives the shared skill files`,
+    };
+  return { kind: 'follow', folder };
+}
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
-function prepareSettings(root: string) {
+function prepareSettings(root: string, eol: LineEnding = '\n') {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
-  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }));
+  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }), false, eol);
   if (!stat.isFile() || stat.nlink !== 1) return null;
   const file = join(root, CLAUDE_SETTINGS);
   const bytes = readFileSync(file);
@@ -167,6 +380,90 @@ function stackOf(root: string) {
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
 
+const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
+  `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
+
+const placeOf = ({ preset, folder }: FoundProject) =>
+  `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
+
+/** The commands of the presets, and the tests they see but do not start. */
+function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
+  const notRun: TestsNotRun[] = [];
+  const observed: { readonly project: FoundProject; readonly answer: PresetAnswer }[] = [];
+  const tracked = notingNotRun(findProjects(paths), notRun).map((entry): FoundProject => ({
+    folder: entry.folder,
+    preset: {
+      ...entry.preset,
+      commands: (project) => {
+        const answer = entry.preset.commands(project);
+        observed.push({ project: entry, answer });
+        return answer;
+      },
+    },
+  }));
+  try {
+    return { ...recognizedCommands(root, paths, adapter, tracked), notRun };
+  } catch (error) {
+    if (error instanceof CliRefusal && error.code === 'stack_unsupported') {
+      const refused = observed.filter(
+        (item): item is { readonly project: FoundProject; readonly answer: string } =>
+          typeof item.answer === 'string',
+      );
+      if (refused.length > MAXIMUM_REFUSALS) {
+        const shown = refused
+          .slice(0, MAXIMUM_REFUSALS)
+          .map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`)
+          .join(' ');
+        const rest = refused.length - MAXIMUM_REFUSALS;
+        throw new CliRefusal(
+          'stack_unsupported',
+          `${shown} And ${rest} more ${rest === 1 ? 'project' : 'projects'} could not be configured automatically.`,
+        );
+      }
+      if (refused.length === 0) {
+        const covered = observed.filter(
+          (
+            item,
+          ): item is {
+            readonly project: FoundProject;
+            readonly answer: Exclude<PresetAnswer, string>;
+          } => typeof item.answer !== 'string' && item.answer.commands.length > 0,
+        );
+        const total = covered.reduce((sum, item) => sum + item.answer.commands.length, 0);
+        if (total > MAXIMUM_COMMANDS) {
+          const titles = [...new Set(covered.map(({ project }) => project.preset.title))];
+          const primary = titles[0]!;
+          const sample = covered[0]?.answer.commands[0];
+          const label = titles.length === 1 ? `${primary} ` : '';
+          throw new CliRefusal(
+            'stack_unsupported',
+            `Found ${total} ${label}test commands, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${hintForTechnology(primary, sample)}`,
+          );
+        }
+      }
+    }
+    // Without any other test, tailor the guidance to the recognized technology rather than another language.
+    if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown') throw error;
+    if (observed.length > 0) {
+      const places = observed.map(({ project }) => placeOf(project)).join(', ');
+      const withoutTests = observed.flatMap(({ project, answer }) =>
+        typeof answer === 'string'
+          ? []
+          : (answer.withoutTests ?? []).map((folder) => posix.join(project.folder, folder)),
+      );
+      const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
+      const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
+      const commandHint =
+        titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
+      const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
+      throw new CliRefusal(error.code, parts.join(' '));
+    }
+    if (notRun.length === 0) throw error;
+    throw new CliRefusal(error.code, [error.message, ...notRun.map(notRunText)].join(' '));
+  }
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -189,7 +486,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
   const withCommands = (
-    { commands, environment }: CommandSetup,
+    { commands, environment, withoutTests = [] }: CommandSetup,
     presetNotes: readonly string[] = [],
   ) => {
     checkCommitted(commands, committed);
@@ -200,22 +497,43 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: [], presetNotes };
+    return {
+      stack: COMMAND_STACK,
+      settings,
+      commands,
+      notCovered: withoutTests,
+      presetNotes,
+    };
   };
 
   const named = namedCommands(options, files);
-  if (named) return withCommands(named);
+  if (named) return { ...withCommands(named), files };
   const kept = ownCommands(root);
-  if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
-  const { setup, notCovered, notes: presetNotes } = recognizedCommands(root, paths, adapter);
+  if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
+  const { setup, notCovered, notes: presetNotes, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
-    readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp) return withCommands(setup, presetNotes);
-  if (committed && own === 'unknown') throw noProject();
-  return { ...standard, notCovered, presetNotes };
+    lines(readFileSync(file, 'utf8')) === lines(standard.settings);
+  if (setup && !isSetUp) {
+    const readFile = (relative: string) => {
+      const full = join(root, relative);
+      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(full, 'utf8')
+        : null;
+    };
+    return {
+      ...withCommands(setup, presetNotes),
+      profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
+      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      rustNote: nextestNote(setup.commands),
+      notRun,
+      files,
+    };
+  }
+  if (committed && own === 'unknown') throw unknownProject();
+  return { ...standard, notCovered, presetNotes, notRun, files };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -223,33 +541,107 @@ export async function init(argv: readonly string[], host: Host) {
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  const { stack, settings, commands, notCovered, presetNotes } = await stackSettings(
-    host,
-    root,
-    options,
-  );
+  const selected = await stackSettings(host, root, options);
+  const { stack, settings, commands, notCovered, presetNotes, files } = selected;
+  const profiles = 'profiles' in selected ? selected.profiles : [];
+  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
+  const rustNote = 'rustNote' in selected ? selected.rustNote : null;
+  const notRun = 'notRun' in selected ? selected.notRun : [];
+  const style = detectProjectStyle(host, root, files);
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
-    if (stack === 'unknown') throw noProject();
-    const checkout = await project(host, root);
-    await checkDefaultBranch(host, checkout);
+    if (stack === 'unknown') throw unknownProject();
+    let checkout;
+    try {
+      checkout = await project(host, root);
+    } catch (error) {
+      if (error instanceof CliRefusal && error.code === 'checkout_refused')
+        throw new CliRefusal(
+          'checkout_refused',
+          diagnoseCheckoutRefusal(host, root, error.message),
+        );
+      throw error;
+    }
+    try {
+      await checkDefaultBranch(host, checkout);
+    } catch (error) {
+      if (error instanceof CliRefusal && error.code === 'base_changed')
+        throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
+      throw error;
+    }
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepare(root, instructionFile(host.platform, root, 'AGENTS.md'), block, true);
+  const agents = prepareProcedure(
+    root,
+    instructionFile(host.platform, root, 'AGENTS.md'),
+    style.eol,
+    style.licenceHeader,
+  );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
-  const restrictions = prepareSettings(root);
-  const changes = [
-    prepare(root, 'temrax.config.json', settings),
+  const restrictions = prepareSettings(root, style.eol);
+  const claudeSkills = resolveClaudeSkillsFolder(host, root);
+  if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
+  const notInstalled: string[] = [];
+  const preparedSkills: PreparedChange[] = [];
+  for (const { name, text } of skillFiles) {
+    if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
+      if (claudeSkills.kind === 'skip') {
+        notInstalled.push(name);
+        continue;
+      }
+      if (claudeSkills.kind === 'follow') {
+        const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
+        continue;
+      }
+    }
+    preparedSkills.push(prepare(root, name, text, false, style.eol));
+  }
+  const planned = [
+    prepareConfiguration(root, settings, stack, style.eol),
     agents,
     // One text for all clients needs no import.
-    ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
+    ...(claude === agents.name
+      ? []
+      : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
     ...(restrictions ? [restrictions] : []),
-    ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
+    ...preparedSkills,
+    ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ].filter((change) => change.write);
-  const outdated = holds(agents.previous ?? '', earlier);
+  const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
+  const seen = new Set<string>();
+  const changes: PreparedChange[] = [];
+  for (const change of planned) {
+    const key = norm(change.name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    changes.push(change);
+  }
+
+  const dirty = uncommittedPaths(host, root);
+  if (dirty !== null && changes.length > 0) {
+    const dirtyTargets = changes
+      .filter(({ name, previous }) => {
+        const key = norm(name);
+        if (dirty.files.has(key)) return true;
+        if (previous !== undefined) {
+          for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
+        }
+        return false;
+      })
+      .map((change) => change.name);
+    if (dirtyTargets.length > 0)
+      throw new CliRefusal(
+        'init_conflict',
+        `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running temrax init.`,
+      );
+  }
+  const hasOtherUncommitted =
+    dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
+
   for (const { file, name, write, previous, stat, whole } of changes) {
     if (previous === undefined) {
       mkdirSync(dirname(file), { recursive: true });
@@ -284,8 +676,17 @@ export async function init(argv: readonly string[], host: Host) {
       closeSync(fd);
     }
   }
+  const changed = changes.map((c) => c.name);
+  const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  const otherChangesNote = hasOtherUncommitted
+    ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
+    : null;
+  const licenceGateNote =
+    style.hasLicenceOrFormatPlugin && created.length > 0
+      ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
+      : null;
   host.write(
     JSON.stringify({
       command: 'init',
@@ -293,24 +694,35 @@ export async function init(argv: readonly string[], host: Host) {
       stack,
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
+      ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
-      changed: changes.map((c) => c.name),
+      changed,
+      ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),
+      ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
-      ...(outdated ? { outdated: [agents.name] } : {}),
+      ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
     ...presetNotes,
-    ...(notCovered.length > 0
-      ? [
-          `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
-        ]
+    ...(stack === COMMAND_STACK
+      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      : notCovered.length > 0
+        ? [
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+          ]
+        : []),
+    ...notRun.map(notRunText),
+    ...(notInstalled.length > 0 && claudeSkills.kind === 'skip'
+      ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
       : []),
+    ...(externalNote ? [externalNote] : []),
+    ...(rustNote ? [rustNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
@@ -327,14 +739,16 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(outdated
+    ...(otherChangesNote ? [otherChangesNote] : []),
+    ...(licenceGateNote ? [licenceGateNote] : []),
+    ...(changes.length > 0
       ? [
-          `The Temrax section in ${agents.name} is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
+          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
         ]
       : []),
     changes.length
       ? 'Next, review the setup files with your client before committing them.'
-      : 'Next, open the project in your client and ask it to deliver a change.',
+      : 'Already set up. Next, open the project in your client and ask it to deliver a change.',
   ];
   host.terminal?.()?.show(notes.join('\n'));
   return EXIT.passed;

@@ -10,8 +10,16 @@ export interface PresetProject {
   readonly read: (path: string) => string | null;
 }
 
-/** A command relative to the project folder; `init` adds `cwd` and the folder of `wrapper`. */
-export type PresetCommand = Omit<TestCommandConfig, 'cwd'>;
+/** A command relative to the project folder; `init` adds `cwd` (or prefixes an existing one) and the folder of `wrapper`. */
+export type PresetCommand = TestCommandConfig;
+
+/** Tests a preset sees and its commands do not start, because the build of the project says so. */
+export interface NotRun {
+  readonly folder: string;
+  /** The build file that says so, and what it does, as the rest of a sentence. */
+  readonly file: string;
+  readonly reason: string;
+}
 
 /** The commands and the environment names they need, or a text that says why there are none. */
 export type PresetAnswer =
@@ -26,6 +34,9 @@ export type PresetAnswer =
       readonly keepAdapter?: boolean;
       /** Optional notes printed by `temrax init` without changing the written configuration. */
       readonly notes?: readonly string[];
+      /** Project-relative folders left out because they have no tests. */
+      readonly withoutTests?: readonly string[];
+      readonly notRun?: readonly NotRun[];
     }
   | string;
 

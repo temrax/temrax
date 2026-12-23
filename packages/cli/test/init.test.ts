@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -33,6 +34,19 @@ function project(t: TestContext) {
     read: (name: string) => readFileSync(path(name), 'utf8'),
     answer: () => JSON.parse(lines.at(-1)!),
     init: () => run(['init', '--repository', dir], host),
+    /** Runs a command of this project as its text says, in a client session at that time. */
+    type: (command: string, session: string, at: string) =>
+      run([...command.split(' ').slice(1), '--repository', dir], {
+        ...host,
+        environment: { ...host.environment, CLAUDE_CODE_SESSION_ID: session },
+        now: () => new Date(at),
+      }),
+    marks: () => {
+      const { sessionMarks } = placesOf(host.home);
+      return readdirSync(sessionMarks).map((name) =>
+        JSON.parse(readFileSync(join(sessionMarks, name), 'utf8')),
+      );
+    },
   };
 }
 
@@ -62,7 +76,7 @@ test('init preserves project text and writes the same single-user files only onc
   assert.ok(p.read('AGENTS.md').startsWith(own));
   assert.match(p.read('AGENTS.md'), /<!-- temrax:start -->[\s\S]+<!-- temrax:end -->/u);
   assert.ok(p.read('CLAUDE.md').startsWith(own));
-  assert.match(p.read('CLAUDE.md'), /^@AGENTS\.md$/mu);
+  assert.match(p.read('CLAUDE.md'), /^@AGENTS\.md\r?$/mu);
   const { deny } = JSON.parse(p.read('.claude/settings.json')).permissions;
   for (const rule of [
     'Read(**/.env*)',
@@ -101,6 +115,42 @@ test('the three commands are the same for every client and wait for the user', a
   for (const name of files) writeFileSync(p.path(name), p.read(name).replaceAll('\n', '\r\n'));
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, []);
+
+  // Each one names what its session works as. Planning has no command that shows its change, so it
+  // names the pull request before each place where it stops. The calls, typed as they stand there,
+  // leave that role and that pull request.
+  git(p.path('.'), ['init', '--quiet', '--initial-branch', 'main']);
+  git(p.path('.'), ['add', '--all']);
+  git(p.path('.'), ['commit', '--quiet', '-m', 'Set up Temrax']);
+  const session = '0a1b2c3d-0000-4000-8000-00000000000a';
+  const named = 'temrax observe session --role architect --pull-request <number>';
+  for (const [hour, [name, role, stops]] of (
+    [
+      ['temrax-spec', 'architect', ['Show the owner the']],
+      ['temrax-define', 'architect', ['Show the list.', 'Show the draft and stop.']],
+      ['temrax-ship', 'implementer', []],
+    ] as const
+  ).entries()) {
+    const text = p.read(`.agents/skills/${name}/SKILL.md`).replace(/\s+/gu, ' ');
+    const calls = [...text.matchAll(/temrax observe session [^`]+/gu)].map(([call]) => call);
+    assert.deepEqual(calls, [`temrax observe session --role ${role}`, ...stops.map(() => named)]);
+    for (const stop of stops)
+      assert.ok(
+        text.includes(
+          `\`${named}\` with its number, so that this work counts for it, and go on whatever it answers. ${stop}`,
+        ),
+        stop,
+      );
+    for (const [minute, call] of calls.entries()) {
+      const at = new Date(Date.UTC(2030, 0, 2, hour, minute)).toISOString();
+      assert.equal(await p.type(call.replace('<number>', '21'), session, at), EXIT.passed);
+      assert.equal(p.answer().session, 'marked');
+      assert.deepEqual(
+        p.marks().flatMap((mark) => (mark.at === at ? [[mark.role, mark.pullRequest]] : [])),
+        [[role, minute === 0 ? null : 21]],
+      );
+    }
+  }
 });
 
 test('setup accepts the same instructions before and after Markdown formatting', async (t) => {
@@ -403,32 +453,54 @@ for (const [index, digest] of [
   '0cb0d03abe4287e039a9f9172f24fd26c7bb4f71eb2036a80b157a3437b60501',
   '06d66917789eafc9c42e751b552e687be01fb8b1308a4576c9ed90913198f72a',
 ].entries()) {
-  test('setup preserves previous layout ' + index + ' but refuses an edit', async (t) => {
-    const p = project(t);
-    const block = readFileSync(
-      new URL('./support/procedure-' + index + '.txt', import.meta.url),
-      'utf8',
-    )
-      .replaceAll('\r\n', '\n')
-      .trimEnd();
-    assert.equal(createHash('sha256').update(block).digest('hex'), digest);
-    const original = '# Project\n\n' + block + '\n';
-    const path = p.path('AGENTS.md');
-    writeFileSync(path, original);
-    assert.equal(await p.init(), 0);
-    // An older project gets the commands. Its block stays, and setup says that it is older.
-    assert.deepEqual(
-      p.answer().changed,
-      files.filter((name) => name !== 'AGENTS.md'),
-    );
-    assert.deepEqual(p.answer().outdated, ['AGENTS.md']);
-    assert.equal(p.read('AGENTS.md'), original);
-    const changed = original.replace('Work on', 'Begin on');
-    writeFileSync(path, changed);
-    assert.equal(await p.init(), 3);
-    assert.equal(p.answer().refusal, 'init_conflict');
-    assert.equal(p.read('AGENTS.md'), changed);
-  });
+  test(
+    'setup renews untouched previous layout ' +
+      index +
+      ' in place (LF and CRLF) and refuses an edit',
+    async (t) => {
+      const block = readFileSync(
+        new URL('./support/procedure-' + index + '.txt', import.meta.url),
+        'utf8',
+      )
+        .replaceAll('\r\n', '\n')
+        .trimEnd();
+      assert.equal(createHash('sha256').update(block).digest('hex'), digest);
+      for (const eol of ['\n', '\r\n'] as const) {
+        const p = project(t);
+        const prefix = `# Project${eol}${eol}`;
+        const suffix = `${eol}${eol}## Local notes${eol}Keep this.${eol}`;
+        const original = prefix + block.replaceAll('\n', eol) + suffix;
+        const path = p.path('AGENTS.md');
+        writeFileSync(path, original);
+        assert.equal(await p.init(), EXIT.passed);
+        assert.deepEqual(p.answer().changed, files);
+        assert.deepEqual(p.answer().extended, ['AGENTS.md']);
+        assert.equal(p.answer().outdated, undefined);
+        const updated = p.read('AGENTS.md');
+        assert.ok(updated.startsWith(prefix), 'prefix preserved');
+        assert.ok(updated.endsWith(suffix), 'suffix preserved');
+        assert.ok(
+          updated.includes(`.agents/skills/temrax-spec/SKILL.md`),
+          'updated to current block',
+        );
+        assert.ok(updated.includes('`python3 -m venv`'), 'advises plain python3 -m venv');
+        assert.ok(!updated.includes('venv --copies'), 'drops broken venv --copies advice');
+        if (eol === '\r\n') assert.ok(updated.includes('\r\n## SHIP\r\n'), 'preserved CRLF');
+        // Second run is idempotent and reports already set up.
+        assert.equal(await p.init(), EXIT.passed);
+        assert.deepEqual(p.answer().changed, []);
+        assert.equal(p.answer().message, 'Already set up.');
+        assert.equal(p.read('AGENTS.md'), updated);
+        // Any edit inside the old block is refused without modifying the file.
+        const changed = original.replace('Work on', 'Begin on');
+        writeFileSync(path, changed);
+        assert.equal(await p.init(), EXIT.refused);
+        assert.equal(p.answer().refusal, 'init_conflict');
+        assert.match(p.answer().message, /AGENTS\.md/u);
+        assert.equal(p.read('AGENTS.md'), changed);
+      }
+    },
+  );
 }
 
 test('setup without command-line clients still serves desktop apps and npx users', async (t) => {
@@ -469,7 +541,9 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.equal(await run(setup, interactive), EXIT.passed);
   assert.equal(lines.length, 2);
   assert.deepEqual(JSON.parse(lines[1]!).changed, []);
+  assert.equal(JSON.parse(lines[1]!).message, 'Already set up.');
   assert.equal(hints.length, 1);
+  assert.match(hints[0]!, /^Already set up\./u);
   assert.match(hints[0]!, /open.*client/iu);
   writeFileSync(
     join(dir, 'AGENTS.md'),
@@ -478,4 +552,251 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.equal(await run(setup, interactive), EXIT.refused);
   assert.equal(JSON.parse(lines[2]!).refusal, 'init_conflict');
   assert.equal(hints.length, 1);
+});
+
+test('init follows a tracked .claude/skills link inside the repository and skips links elsewhere', async (t) => {
+  // 1. Link to a folder inside the repository: follow it and write Claude skills there.
+  {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, 'inside-link');
+    mkdirSync(join(dir, 'shared', 'skills'), { recursive: true });
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, 'shared', 'skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../shared/skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.claude/skills`]);
+      writeFileSync(join(dir, '.claude', 'skills'), '../shared/skills');
+      git(dir, ['add', 'package.json', 'shared/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track .claude/skills link']);
+    } else {
+      symlinkSync('../shared/skills', join(dir, '.claude', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.notInstalled, undefined);
+    for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
+      assert.ok(existsSync(join(dir, 'shared', 'skills', name, 'SKILL.md')));
+      assert.ok(answer.changed.includes(`shared/skills/${name}/SKILL.md`));
+      assert.ok(existsSync(join(dir, '.agents', 'skills', name, 'SKILL.md')));
+    }
+    // Second run is idempotent with zero changes.
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 2. Link pointing outside the repository, into .git, or to .agents/skills: go on and name what was skipped.
+  for (const [label, target, mode] of [
+    ['outside', '../../outside-skills', 'outside'],
+    ['dot-git', '../.git', 'dot-git'],
+    ['dot-git-sub', '../.git/hooks', 'dot-git'],
+    ['shared-agents', '../.agents/skills', 'agents'],
+  ] as const) {
+    const { root, host, lines } = makeHost(t);
+    const shown: string[] = [];
+    const client: Host = {
+      ...host,
+      terminal: () => ({
+        show: (text) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const dir = join(root, `skip-${label}`);
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    if (mode === 'outside') {
+      mkdirSync(join(root, 'outside-skills'), { recursive: true });
+    } else if (mode === 'agents') {
+      mkdirSync(join(dir, '.agents', 'skills'), { recursive: true });
+      writeFileSync(join(dir, '.agents', 'skills', '.gitkeep'), '');
+    } else if (process.platform !== 'win32') {
+      mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
+    }
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], target).trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.claude/skills`]);
+      writeFileSync(join(dir, '.claude', 'skills'), target);
+      git(dir, ['add', 'package.json']);
+      if (mode === 'agents') git(dir, ['add', '.agents/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', `Track ${label} link`]);
+    } else {
+      symlinkSync(target, join(dir, '.claude', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(answer.notInstalled, [
+      '.claude/skills/temrax-spec/SKILL.md',
+      '.claude/skills/temrax-define/SKILL.md',
+      '.claude/skills/temrax-ship/SKILL.md',
+    ]);
+    assert.ok(existsSync(join(dir, 'temrax.config.json')));
+    assert.ok(existsSync(join(dir, '.agents', 'skills', 'temrax-ship', 'SKILL.md')));
+    if (mode === 'outside') assert.equal(readdirSync(join(root, 'outside-skills')).length, 0);
+    if (mode === 'dot-git') {
+      assert.equal(existsSync(join(dir, '.git', 'temrax-ship')), false);
+      assert.equal(existsSync(join(dir, '.git', 'hooks', 'temrax-ship')), false);
+      assert.match(shown.join('\n'), /points into \.git/u);
+    }
+    assert.match(shown.join('\n'), /did not install \.claude\/skills\/temrax-spec\/SKILL\.md/u);
+  }
+});
+
+test('init handles uncommitted changes selectively and never lists a file twice', async (t) => {
+  const makeRepo = (name: string) => {
+    const { root, host, lines } = makeHost(t);
+    const shown: string[] = [];
+    const client: Host = {
+      ...host,
+      terminal: () => ({
+        show: (text) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const dir = join(root, name);
+    mkdirSync(dir);
+    git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+    writeFileSync(join(dir, 'package.json'), '{"name":"demo"}\n');
+    writeFileSync(join(dir, 'AGENTS.md'), '# Project rules\n');
+    git(dir, ['add', 'package.json', 'AGENTS.md']);
+    git(dir, ['commit', '-qm', 'Initial']);
+    return { dir, client, lines, shown };
+  };
+
+  // 1. Unrelated dirty + untracked files: proceed and warn in one sentence.
+  {
+    const { dir, client, lines, shown } = makeRepo('unrelated-dirty');
+    writeFileSync(join(dir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
+    writeFileSync(join(dir, 'wip.txt'), 'draft\n');
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(answer.changed, files);
+    assert.equal(new Set(answer.changed).size, answer.changed.length);
+    assert.match(
+      answer.note,
+      /^Other uncommitted changes are in this folder; commit only these setup files:/u,
+    );
+    assert.ok(shown.join('\n').includes(answer.note));
+    // Second run with unrelated edits still present: already set up, no refusal, no files touched.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    const second = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(second.changed, []);
+    assert.equal(second.message, 'Already set up.');
+    assert.equal(second.note, undefined);
+  }
+
+  // 2. Uncommitted edit in a file init wants to change (AGENTS.md): refuse before writing anything.
+  {
+    const { dir, client, lines } = makeRepo('target-dirty');
+    writeFileSync(join(dir, 'AGENTS.md'), '# Project rules\nUncommitted note.\n');
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.refused);
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.refusal, 'init_conflict');
+    assert.match(answer.message, /Uncommitted changes exist in AGENTS\.md\./u);
+    assert.equal(existsSync(join(dir, 'temrax.config.json')), false);
+    assert.equal(existsSync(join(dir, 'CLAUDE.md')), false);
+  }
+
+  // 3. Uncommitted edit outside an already-current Temrax block in AGENTS.md: init does not need
+  // to change AGENTS.md, so it does not refuse.
+  {
+    const { dir, client, lines } = makeRepo('target-already-current');
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-qm', 'Set up Temrax']);
+    const updated = readFileSync(join(dir, 'AGENTS.md'), 'utf8') + '\n# Uncommitted project note\n';
+    writeFileSync(join(dir, 'AGENTS.md'), updated);
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    const second = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(second.changed, []);
+    assert.equal(second.message, 'Already set up.');
+    assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), updated);
+  }
+});
+
+test('flag-free init explains no repository, no origin, non-GitHub origin, detached HEAD and wrong branch', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const program =
+    process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
+  const before = process.cwd();
+  const original = fs.realpathSync;
+  fs.realpathSync = new Proxy(original, {
+    apply(fn, self, args) {
+      if (args[0] === program) return process.execPath;
+      return Reflect.apply(fn, self, args);
+    },
+  });
+  const client: Host = {
+    ...host,
+    github: () => ({
+      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
+    }),
+  };
+  try {
+    syncBuiltinESMExports();
+
+    // 1. Not a Git repository
+    const plain = join(root, 'plain');
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'package.json'), '{}');
+    process.chdir(plain);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
+    assert.match(JSON.parse(lines.at(-1)!).message, /not a Git repository/u);
+
+    // 2. Git repository without origin
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+    writeFileSync(join(repo, 'package.json'), '{}');
+    git(repo, ['add', 'package.json']);
+    git(repo, ['commit', '-qm', 'Start']);
+    process.chdir(repo);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
+    assert.match(JSON.parse(lines.at(-1)!).message, /no "origin" remote.*git remote add origin/u);
+
+    // 3. Non-GitHub origin (must not echo credentials or URL)
+    const remoteCredential = ['user', 'secret'].join(':');
+    git(repo, [
+      'remote',
+      'add',
+      'origin',
+      `https://${remoteCredential}@gitlab.example/team/app.git`,
+    ]);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
+    assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
+    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /secret|gitlab\.example/u);
+
+    // 4. Detached HEAD with GitHub origin
+    git(repo, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
+    const head = git(repo, ['rev-parse', 'HEAD']).trim();
+    git(repo, ['checkout', '--quiet', '--detach', head]);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
+    assert.match(JSON.parse(lines.at(-1)!).message, /detached HEAD.*git switch main/u);
+
+    // 5. Branch other than default (names both git switch and git pull)
+    git(repo, ['checkout', '--quiet', '-b', 'feature/other']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'base_changed');
+    assert.match(
+      JSON.parse(lines.at(-1)!).message,
+      /branch "feature\/other".*"main".*git switch main.*git pull --ff-only/u,
+    );
+
+    // 6. On main, but local HEAD differs from GitHub main
+    git(repo, ['checkout', '--quiet', 'main']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'base_changed');
+    assert.match(JSON.parse(lines.at(-1)!).message, /git fetch origin.*git pull --ff-only/u);
+  } finally {
+    fs.realpathSync = original;
+    syncBuiltinESMExports();
+    process.chdir(before);
+  }
 });

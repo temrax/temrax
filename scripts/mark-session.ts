@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
-import { callingSession, keepSessionMark } from '../packages/telemetry/src/session-mark.ts';
+import { callingSession, keepMark } from '../packages/telemetry/src/session-mark.ts';
 import { hookWorktree } from '../packages/telemetry/src/worktree.ts';
 
 const [owner, facts] = process.argv.slice(2);
@@ -28,5 +28,5 @@ if (caller !== null && native(shared!) === native(join(owner!, '.git'))) {
     head: head!,
     at,
   } as const;
-  keepSessionMark(sessionMarks, mark);
+  keepMark(sessionMarks, mark);
 }

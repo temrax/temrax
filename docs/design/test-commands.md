@@ -93,7 +93,7 @@ If the summary disagrees with the cases, the report is unreadable.
 | `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
 | `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
 
-There are at most 32 commands. The schema accepts a format it does not know. Verification then
+There are at most 64 commands. The schema accepts a format it does not know. Verification then
 refuses to start, so a new format needs no new configuration version.
 
 On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds `mvnw.cmd`. Temrax
@@ -126,9 +126,12 @@ names what the user has to know, at most 20 entries of each kind:
 
 The output of a command is not kept. To see a compiler error, run the command in the checkout.
 
-A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
-first step of a run may have changed files in the checkout. When a later command writes there too,
-such as a second `target/`, the repeated delivery runs all commands again.
+When you repeat `deliver`, each test command may have written ignored files such as
+`target/` or `build/`. Temrax checks the whole passing run. Each command must have started
+with the files the previous command left, and the checkout must still match the last command's
+result. A later command may overwrite an earlier cache. Editing, adding or removing an ignored
+file after the run requires fresh tests. So does a gap in the recorded inputs. The tree, plan,
+contract, tools and environment must still match. This check applies only to local delivery.
 
 A step ends only when every process it started has ended. A compiler or build daemon therefore holds
 it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
@@ -210,7 +213,9 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 | `report_tracked`       | a tracked file lies where a report is expected                                                    |
 | `wrapper_changed`      | a wrapper file changed together with another file                                                 |
 
-A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+`temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
+your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
+Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
 
 ## Environment
 
@@ -237,6 +242,9 @@ Verification refuses these names, compared without case:
   whether a root adapter stays. When an earlier setup already uses the Node or Python adapter and
   another covered technology is present, setup keeps that adapter and lists the other technology
   under `notCovered`.
+- Tests a preset sees but its command does not start, because the build leaves them out, are listed
+  under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
+  left.
 - A project that already has test commands keeps them.
 - For everything else the caller names the command:
 

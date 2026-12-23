@@ -10,22 +10,27 @@ tests, and its reports.
 
 ## Setup
 
-Run `temrax init` in the project folder. It writes this command into `temrax.config.json`:
+Run `temrax init` in the project folder. It writes `.cmake/temrax-ctest.cmake` and this command
+into `temrax.config.json`:
 
 ```sh
-ctest --build-and-test . {reports}/build --build-generator "Unix Makefiles" \
-  --test-command ctest --output-on-failure --output-junit {reports}/ctest.xml
+cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix Makefiles" \
+  --test --output-on-failure --output-junit {reports}/ctest.xml
 ```
 
-One command configures, builds and tests. Keep `{reports}/build`: it is a new folder for each run,
-outside your checkout, and Temrax deletes it afterwards. If a build fails in a folder you use again,
-the old programs are still there, and CTest runs them and reports success.
+One command configures into `{reports}/build`, builds in parallel with `cmake --build --parallel`,
+and runs CTest. Keep `{reports}/build`: it is a new folder for each run, outside your checkout,
+and Temrax deletes it afterwards. If a build fails in a folder you use again, the old programs are
+still there, and CTest runs them and reports success. If an existing project still uses the earlier
+`ctest --build-and-test` command, remove `temrax.config.json` and run `temrax init` again to switch
+to the parallel build command.
 
 `temrax init` also reads the project:
 
 - **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
-  variables and test filter. The test preset must have the same name as its configure preset, or CTest
-  does not find it. If you only have configure presets, add a test preset:
+  variables, `buildPresets` / `testPresets.execution` job limits (`jobs`), and test filter. The test
+  preset must have the same name as its configure preset, or CTest does not find it. If you only
+  have configure presets, add a test preset:
 
   ```json
   "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
@@ -36,8 +41,11 @@ the old programs are still there, and CTest runs them and reports success.
   `temrax.config.json`.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
   test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
-  With several switches, or an option that only adds tests or cannot be read with certainty,
-  `temrax init` stops, names them and prints the lines to choose from.
+  When tests already run (for example `FMT_TEST` is on) and another option is off (such as
+  `FMT_CUDA_TEST`), setup configures the project and names the off option under `notRun`. Options for
+  GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
+  never as the main test switch. With several main switches, or when no test runs without an unclear
+  off option, `temrax init` stops, names them and prints the lines to choose from.
 - **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
   `conan install` before Temrax.
 
@@ -68,8 +76,10 @@ If you change the test preset later, change the filter in `temrax.config.json` t
 
 Every run builds from the start.
 
-- GNU Make builds one file after the other. Set `GNUMAKEFLAGS=-j8`, or install Ninja and change the
-  generator to `Ninja`. CTest ignores `MAKEFLAGS`.
+- `.cmake/temrax-ctest.cmake` passes an explicit job count to `cmake --build --parallel <N>`
+  (the host's logical core count unless overridden by `CMAKE_BUILD_PARALLEL_LEVEL` or `jobs` in
+  `CMakePresets.json` `buildPresets` / `testPresets.execution`), avoiding unbounded `make -j`
+  builds across Makefiles, Ninja, Visual Studio and Xcode.
 - To keep compiler output between runs, install ccache and set `CMAKE_C_COMPILER_LAUNCHER=ccache` and
   `CMAKE_CXX_COMPILER_LAUNCHER=ccache`. For builds with debug information also set
   `hash_dir = false` in the ccache configuration.
@@ -79,8 +89,9 @@ Every run builds from the start.
 ## Environment
 
 The build and the tests receive the variables above except `MAKEFLAGS`, and `CC`, `CXX`,
-`CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`, `VCPKG_ROOT`, `INCLUDE` and `LIB`. If your
-presets read others, add their names under `environment` in `temrax.config.json`.
+`CMAKE_BUILD_PARALLEL_LEVEL`, `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`,
+`VCPKG_ROOT`, `INCLUDE` and `LIB`. If your presets read others, add their names under `environment`
+in `temrax.config.json`.
 
 ## Limits
 

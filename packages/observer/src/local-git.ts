@@ -2,8 +2,9 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
 // talks to a remote.
-import { isAbsolute } from 'node:path';
+import { isAbsolute, parse } from 'node:path';
 import { execFile } from 'node:child_process';
+import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -21,7 +22,10 @@ export class GitReadFailure extends Error {
 
 /** The read-only forms, by name; each builds its own argv from checked parts. */
 export const gitReadForms: ReadonlySet<string> = new Set([
+  'branch-tips',
   'first-parent-log',
+  'off-main-graph',
+  'range-graph',
   'process-history',
   'reflog',
   'refs-containing',
@@ -31,9 +35,12 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'tree-files',
   'record-store',
   'record-blob',
+  'record-blobs',
   'record-additions',
   'known-commits',
+  'blobs-at',
   'origin',
+  'checked-out',
   'common-folder',
 ]);
 
@@ -59,11 +66,35 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(folder: string, form: string, args: readonly string[], timeout = 0, git = 'git') {
+function isGitPath(git: string): boolean {
+  return (
+    !git.includes('\0') &&
+    isAbsolute(git) &&
+    (process.platform !== 'win32' || parse(git).root.length > 1)
+  );
+}
+
+function run(
+  folder: string,
+  form: string,
+  args: readonly string[],
+  timeout = 0,
+  git?: string,
+  input?: string,
+) {
+  if (git !== undefined) checked(isGitPath(git));
   return new Promise<string>((resolve, reject) => {
-    execFile(
-      git,
-      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
+    const program = git ?? observerProgram(folder, 'git');
+    if (!program) throw new GitReadFailure(form, null);
+    const child = execFile(
+      program,
+      [
+        // Neither a watcher of files nor the program that checks signatures starts here.
+        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
+          (setting) => ['-c', setting],
+        ),
+        ...args,
+      ],
       {
         cwd: folder,
         env: environment(),
@@ -78,6 +109,42 @@ function run(folder: string, form: string, args: readonly string[], timeout = 0,
         else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
       },
     );
+    if (input === undefined) return;
+    // A Git that ends early closes its input. Its exit code says what happened.
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+function runBuffer(
+  folder: string,
+  form: string,
+  args: readonly string[],
+  timeout = 0,
+  git = 'git',
+  input?: string,
+) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const child = execFile(
+      git,
+      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
+      {
+        cwd: folder,
+        env: environment(),
+        windowsHide: true,
+        encoding: 'buffer',
+        maxBuffer: 256 * 1024 * 1024,
+        timeout,
+        killSignal: 'SIGKILL',
+      },
+      (error, stdout) => {
+        if (error === null) resolve(stdout);
+        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+      },
+    );
+    if (input === undefined) return;
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
   });
 }
 
@@ -109,7 +176,7 @@ function githubPath(address: string): string | null {
 }
 
 /** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
   const args = ['config', '--null', '--get-all', 'remote.origin.url'];
   const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
   const [address, ...others] = answer.split('\0');
@@ -120,9 +187,21 @@ export async function githubOrigin(repository: string, git = 'git'): Promise<str
 }
 
 /** The Git folder that all worktrees of the project share. */
-export async function commonGitFolder(repository: string, git = 'git'): Promise<string> {
+export async function commonGitFolder(repository: string, git?: string): Promise<string> {
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
+}
+
+/** The commit a checkout stands on. The caller names Git, so no file of the checkout is run. */
+export async function checkedOutCommit(
+  checkout: string,
+  git: string,
+  timeout: number,
+): Promise<string | null> {
+  checked(isGitPath(git));
+  const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
+  const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
+  return fullId.test(head.trim()) ? head.trim() : null;
 }
 
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
@@ -137,6 +216,105 @@ export function firstParentLog(repository: string, main: string): Promise<string
     main,
     '--',
   ]);
+}
+
+export interface CommitNode {
+  readonly commit: string;
+  readonly tree: string;
+  readonly committedAt: string;
+  readonly parents: readonly string[];
+}
+
+/**
+ * Every commit reachable from `tips` and not from `main`, with its tree, committer time and
+ * parents, in one batched read per 400 tips. A known tip absent from the returned map is an
+ * ancestor of `main`.
+ */
+export async function offMainGraph(
+  repository: string,
+  tips: readonly string[],
+  main: string,
+): Promise<ReadonlyMap<string, CommitNode>> {
+  checked(tips.every((tip) => fullId.test(tip)) && (refName.test(main) || fullId.test(main)));
+  const nodes = new Map<string, CommitNode>();
+  if (tips.length === 0) return nodes;
+  for (let start = 0; start < tips.length; start += 400) {
+    const part = tips.slice(start, start + 400);
+    const out = await run(repository, 'off-main-graph', [
+      'rev-list',
+      '--parents',
+      '--format=%H%x00%T%x00%cI%x00%P',
+      ...part,
+      '--not',
+      main,
+      '--',
+    ]);
+    for (const line of out.split('\n')) {
+      if (!line.includes('\0')) continue;
+      const [commit, tree, committedAt, parentsText] = line.split('\0');
+      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      if (nodes.has(commit)) continue;
+      const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
+      nodes.set(commit, { commit, tree, committedAt, parents });
+    }
+  }
+  return nodes;
+}
+
+/**
+ * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
+ * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ */
+export async function rangeGraph(
+  repository: string,
+  tip: string,
+  exclude: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
+  const args = [
+    'rev-list',
+    '--parents',
+    tip,
+    ...(exclude.length > 0 ? ['--not', ...exclude] : []),
+    '--',
+  ];
+  const out = await run(repository, 'range-graph', args);
+  const graph = new Map<string, readonly string[]>();
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    const [commit, ...parents] = line.split(' ');
+    if (commit && fullId.test(commit))
+      graph.set(
+        commit,
+        parents.filter((p) => fullId.test(p)),
+      );
+  }
+  return graph;
+}
+
+/** Whether `ancestor` is reachable from `descendant` by following parent edges in `graph`. */
+export function isDescendantInGraph(
+  graph: ReadonlyMap<string, readonly string[]>,
+  ancestor: string,
+  descendant: string,
+): boolean {
+  if (ancestor === descendant) return true;
+  if (!graph.has(descendant)) return false;
+  const seen = new Set<string>([descendant]);
+  const stack: string[] = [descendant];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const parents = graph.get(current);
+    if (!parents) continue;
+    for (const parent of parents) {
+      if (parent === ancestor) return true;
+      if (!seen.has(parent)) {
+        seen.add(parent);
+        if (graph.has(parent)) stack.push(parent);
+      }
+    }
+  }
+  return false;
 }
 
 /** First-parent changes after the baseline through the last reported landing. */
@@ -199,6 +377,19 @@ export function refsContaining(repository: string, commit: string): Promise<stri
   ]);
 }
 
+/** Unique tip object ids of all local and remote-tracking branches, in one call. */
+export async function branchTips(repository: string): Promise<readonly string[]> {
+  const out = await run(repository, 'branch-tips', [
+    'for-each-ref',
+    '--format=%(objectname)',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+  const tips = new Set<string>();
+  for (const line of out.split('\n')) if (fullId.test(line)) tips.add(line);
+  return [...tips];
+}
+
 /**
  * Whether a commit is an ancestor of (or equal to) another commit or the main line (Git's
  * `merge-base --is-ancestor`): exit code 0 is yes, 1 is no; anything else (an unknown commit) is no
@@ -230,10 +421,47 @@ export async function knownCommits(
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
     const args = ['rev-list', '--no-walk', '--ignore-missing', ...part, '--'];
-    for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
-      if (fullId.test(commit)) known.add(commit);
+    try {
+      for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
+        if (fullId.test(commit)) known.add(commit);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const id of part) {
+        try {
+          const out = await run(repository, 'known-commits', [
+            'rev-list',
+            '--no-walk',
+            '--ignore-missing',
+            id,
+            '--',
+          ]);
+          for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
   }
   return known;
+}
+
+/**
+ * The blob of a file at the top of the tree for each commit, in the order of the commits; `null`
+ * where Git has no such commit or file. One call answers for all of them.
+ */
+export async function blobsAt(
+  repository: string,
+  commits: readonly string[],
+  file: string,
+): Promise<readonly (string | null)[]> {
+  checked(
+    commits.every((commit) => fullId.test(commit)) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file),
+  );
+  if (commits.length === 0) return [];
+  const args = ['cat-file', '--batch-check=%(objecttype) %(objectname)'];
+  const input = commits.map((commit) => `${commit}:${file}\n`).join('');
+  const answers = (await run(repository, 'blobs-at', args, 0, undefined, input)).split('\n');
+  return commits.map((_, index) => /^blob ([0-9a-f]+)$/u.exec(answers[index] ?? '')?.[1] ?? null);
 }
 
 /**
@@ -285,10 +513,60 @@ export function recordBlob(repository: string, blob: string): Promise<string> {
   return run(repository, 'record-blob', ['cat-file', 'blob', blob]);
 }
 
+/**
+ * The bytes of many blobs of a record store as UTF-8 text, in the order asked, using one batched
+ * `git cat-file --batch` call. Missing or non-blob entries answer `null`.
+ */
+export async function recordBlobs(
+  repository: string,
+  blobs: readonly string[],
+): Promise<readonly (string | null)[]> {
+  checked(blobs.every((blob) => fullId.test(blob)));
+  if (blobs.length === 0) return [];
+  const results: (string | null)[] = [];
+  for (let start = 0; start < blobs.length; start += 500) {
+    const part = blobs.slice(start, start + 500);
+    const input = part.map((blob) => `${blob}\n`).join('');
+    const raw = await runBuffer(
+      repository,
+      'record-blobs',
+      ['cat-file', '--batch'],
+      0,
+      'git',
+      input,
+    );
+    let offset = 0;
+    for (const expected of part) {
+      const nl = raw.indexOf(10, offset);
+      if (nl === -1) throw new GitReadFailure('record-blobs', null);
+      const header = raw.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      if (header === `${expected} missing` || header.endsWith(' missing')) {
+        results.push(null);
+        continue;
+      }
+      const parts = header.split(' ');
+      const size = Number(parts[2]);
+      if (
+        parts.length !== 3 ||
+        parts[0] !== expected ||
+        !Number.isSafeInteger(size) ||
+        size < 0 ||
+        offset + size + 1 > raw.length
+      )
+        throw new GitReadFailure('record-blobs', null);
+      const body = raw.subarray(offset, offset + size);
+      offset += size + 1;
+      results.push(parts[1] === 'blob' ? body.toString('utf8') : null);
+    }
+  }
+  return results;
+}
+
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,
 // even when the ref has moved since.
 export function recordAdditions(repository: string, git: string, tip: string) {
-  checked(isAbsolute(git) && fullId.test(tip));
+  checked(isGitPath(git) && fullId.test(tip));
   return additions(repository, tip, git);
 }
 
