@@ -1257,9 +1257,13 @@ experimental.
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Without a browser** (`--no-open`, a remote shell, a service or another session without a desktop) the
-  command names the file and exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
-  `.temrax`. Copy the file to another folder then.
+- **Where the page is.** The command always names the file, since a browser that was started may still show
+  nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
+  without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
+  example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
+  Windows uses.
+- **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
+  your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
   opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
@@ -1270,5 +1274,6 @@ service, also where the host names a GitHub repository for `observe`. In a team 
 in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
 is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
 refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
-`command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
-an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).
+`command`, `exit`, `page` (the file), `opened` (whether a browser was started), `journal` (`collected`,
+`stored` when the page shows an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or
+`null`).

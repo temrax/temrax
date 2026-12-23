@@ -250,6 +250,7 @@
   border-radius: 4px;
   padding: 0 0.375rem;
   font: 600 0.75rem/1.5 var(--temrax-font-sans);
+  white-space: nowrap;
 }
 .tx .ui-no-effort {
   color: var(--temrax-muted);
@@ -282,6 +283,10 @@
 .tx :is(.ui-setups, .ui-speed) .ui-setup {
   font-size: 0.9375rem;
   font-weight: 600;
+}
+/* Without a width of its own this column gives way letter by letter while it holds only words. */
+.tx :is(.ui-setups, .ui-speed) :is(td, th):nth-child(2) {
+  min-width: 9rem;
 }
 .tx .ui-setups :is(td, th):nth-child(2) {
   width: 34%;
