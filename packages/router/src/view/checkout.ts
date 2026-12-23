@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { watch } from 'node:fs';
-import type { FSWatcher } from 'node:fs';
 import {
   chmod,
   lstat,
@@ -12,7 +10,9 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { watchFolder } from './folder-watch.ts';
+import type { FolderWatch, WatchSystem } from './folder-watch.ts';
 import { changesText } from './read-functions.ts';
 import { SIDES } from './view.ts';
 import type { ReviewView } from './view.ts';
@@ -116,54 +116,45 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
 }
 
-export async function openCheckout(view: ReviewView, parent: string): Promise<Checkout> {
+export async function openCheckout(
+  view: ReviewView,
+  parent: string,
+  system?: WatchSystem,
+): Promise<Checkout> {
   if (!isAbsolute(parent) || (await realpath(parent)) !== resolve(parent))
     throw new CheckoutRefusal('the checkout root must be an absolute canonical directory');
   const root = await mkdtemp(join(parent, 'view-'));
-  let watchers: FSWatcher[] = [];
+  let watching: FolderWatch | undefined;
   try {
     await writeView(view, root);
     await setModes(root, FILE_MODE, DIRECTORY_MODE);
     const expected = await fingerprint(root);
     const lineage = await ancestry(root);
+    const unchanged = async () =>
+      (await realpath(root)) === root &&
+      (await ancestry(root)) === lineage &&
+      (await fingerprint(root)) === expected;
     // A rename event (an entry added, removed or moved) marks the checkout as touched. Content and
     // mode changes move an entry's ctime, which the fingerprint holds; a plain read moves nothing
     // (some hosts report reads as change events, which are therefore not counted).
-    let touched = false;
-    const note = () => {
-      touched = true;
-    };
-    // Every link of the path the CLI resolves is watched: the checkout recursively, and each
-    // ancestor in its own parent, so a move or replacement of any of them during the call counts
-    // even when it is restored before the end.
-    const links: { folder: string; name: string }[] = [];
-    for (let current = root; dirname(current) !== current; current = dirname(current))
-      links.push({ folder: dirname(current), name: basename(current) });
-    watchers = [
-      watch(root, { recursive: true }, (event) => event === 'rename' && note()),
-      ...links.map(({ folder, name }) =>
-        watch(folder, { recursive: false }, (event, file) => {
-          if (event === 'rename' && (file === null || file === name)) note();
-        }),
-      ),
-    ];
-    for (const watcher of watchers) watcher.on('error', note);
+    const watched = await watchFolder(root, system);
+    watching = watched;
+    if (watched.start === 'no_sign')
+      throw new CheckoutRefusal('the system did not report a change made for this check');
+    // What the watch forgot could hide a change by somebody else, so the folder is compared again.
+    if (watched.start === 'forgot_earlier' && !(await unchanged()))
+      throw new CheckoutRefusal('the checkout changed before its use');
     let removed = false;
     const retain = () => {
       removed = true;
-      for (const watcher of watchers) watcher.close();
+      watched.close();
     };
     return {
       path: root,
       intact: async () => {
-        if (touched || removed) return false;
+        if (watched.touched() || removed) return false;
         try {
-          return (
-            (await realpath(root)) === root &&
-            (await ancestry(root)) === lineage &&
-            (await fingerprint(root)) === expected &&
-            !touched
-          );
+          return (await unchanged()) && !watched.touched();
         } catch {
           return false;
         }
@@ -176,7 +167,7 @@ export async function openCheckout(view: ReviewView, parent: string): Promise<Ch
       },
     };
   } catch (error) {
-    for (const watcher of watchers) watcher.close();
+    watching?.close();
     await setModes(root, 0o644, 0o755).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
     throw error instanceof CheckoutRefusal

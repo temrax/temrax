@@ -1,0 +1,106 @@
+import { randomUUID } from 'node:crypto';
+import { watch } from 'node:fs';
+import type { FSWatcher } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+
+/** What the watch needs from the system; a test brings its own. */
+export interface WatchSystem {
+  readonly platform: NodeJS.Platform;
+  readonly watch: (
+    folder: string,
+    options: { readonly recursive: boolean },
+    listener: (event: string, name: string | null) => void,
+  ) => Pick<FSWatcher, 'close' | 'on'>;
+  readonly signLimitMs: number;
+}
+
+/** macOS answered within 100 ms in every measurement; a busy computer may take far longer. */
+const SIGN_LIMIT_MS = 10_000;
+const thisSystem: WatchSystem = { platform: process.platform, watch, signLimitMs: SIGN_LIMIT_MS };
+
+export interface FolderWatch {
+  /**
+   * `at_once`: every event since the start counts. `forgot_earlier`: events up to the sign were
+   * dropped, so the caller compares the folder once more. `no_sign`: the system did not report the
+   * sign, so this watch proves nothing.
+   */
+  readonly start: 'at_once' | 'forgot_earlier' | 'no_sign';
+  /** Whether an entry was added, removed or moved in the folder, or a link of its path moved. */
+  touched(): boolean;
+  close(): void;
+}
+
+/**
+ * macOS reports a change late, also to a watch that starts after it, and in the order of the
+ * changes. So a file of our own beside the folder is a sign: when its event arrives, the events of
+ * everything written before have arrived as well.
+ */
+async function signArrived(folder: string, system: WatchSystem): Promise<boolean> {
+  const name = `sign-${randomUUID()}`;
+  const file = join(folder, name);
+  let answer: (arrived: boolean) => void = () => undefined;
+  const arrived = new Promise<boolean>((resolve) => (answer = resolve));
+  const watcher = system.watch(folder, { recursive: false }, (_event, changed) => {
+    if (changed === name) answer(true);
+  });
+  watcher.on('error', () => answer(false));
+  const limit = setTimeout(() => answer(false), system.signLimitMs);
+  try {
+    await writeFile(file, '', { flag: 'wx' });
+    if (!(await arrived)) return false;
+    // The same delivery may still hold calls for the watchers that started earlier.
+    await setImmediate();
+    return true;
+  } finally {
+    clearTimeout(limit);
+    watcher.close();
+    await rm(file, { force: true });
+  }
+}
+
+/**
+ * Watches a folder recursively and every link of the path that leads to it in its own parent, so a
+ * move or replacement of any of them counts even when it is taken back. Content and mode changes
+ * are the caller's to compare (some systems report a plain read as a change).
+ */
+export async function watchFolder(
+  root: string,
+  system: WatchSystem = thisSystem,
+): Promise<FolderWatch> {
+  let touched = false;
+  const note = () => {
+    touched = true;
+  };
+  let failed = false;
+  const watchers: Pick<FSWatcher, 'close' | 'on'>[] = [];
+  const close = () => {
+    for (const watcher of watchers) watcher.close();
+  };
+  try {
+    watchers.push(system.watch(root, { recursive: true }, (event) => event === 'rename' && note()));
+    for (let current = root; dirname(current) !== current; current = dirname(current)) {
+      const own = basename(current);
+      watchers.push(
+        system.watch(dirname(current), { recursive: false }, (event, name) => {
+          if (event === 'rename' && (name === null || name === own)) note();
+        }),
+      );
+    }
+    // A watcher that failed sees nothing any more. That is never forgotten.
+    for (const watcher of watchers)
+      watcher.on('error', () => {
+        failed = true;
+      });
+    let start: FolderWatch['start'] = 'at_once';
+    if (system.platform === 'darwin') {
+      start = (await signArrived(dirname(root), system)) ? 'forgot_earlier' : 'no_sign';
+      touched = false;
+    }
+    return { start, touched: () => touched || failed, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
