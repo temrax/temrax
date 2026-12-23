@@ -542,7 +542,7 @@ test('tests that setup cannot start are refused with their place, never left out
 });
 
 const pack = {
-  'tools/pack/CMakeLists.txt': `${TOP}${off('PACK_BUILD_TESTS')}enable_testing()\nadd_subdirectory(test)\n`,
+  'tools/pack/CMakeLists.txt': `${TOP}${off('PACK_BUILD_TESTS')}if(PACK_BUILD_TESTS)\nenable_testing()\nadd_subdirectory(test)\nendif()\n`,
   'tools/pack/test/CMakeLists.txt': 'add_test(NAME pack COMMAND pack)\n',
 };
 

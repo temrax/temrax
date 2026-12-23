@@ -292,6 +292,15 @@ test('a committed nextest configuration is used as it is or gets the two lines i
   assert.match(String(wrongPath), /Write path = 'junit\.xml' below its line/u);
 });
 
+test('a manifest for a nightly Cargo needs a tracked toolchain file', () => {
+  const nightly = { ...files, 'Cargo.toml': `cargo-features = ["panic-abort"]\n${pkg('shop')}` };
+  assert.match(String(setup(nightly)), /only a nightly Cargo reads.*rust-toolchain\.toml/u);
+  for (const name of ['rust-toolchain.toml', 'rust-toolchain'])
+    assert.equal(typeof setup({ ...nightly, [name]: 'nightly' }), 'object');
+  // Without a test there is nothing to start.
+  assert.equal(typeof setup({ ...nightly, 'src/lib.rs': '' }), 'object');
+});
+
 test('no printed Rust line holds a placeholder', () => {
   const refusals = [
     setup({ ...files, 'Cargo.toml': '' }),

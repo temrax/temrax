@@ -75,6 +75,9 @@ hold tests, setup names them under `notRun` with the reason. It does the same fo
 member whose files Git does not track, such as a submodule. When these projects hold
 more files with tests than the workspace, setup stops and names them.
 
+A workspace whose `Cargo.toml` asks for `cargo-features` needs a nightly Cargo. Setup
+stops there unless Git tracks a `rust-toolchain.toml` beside it.
+
 A configured package
 that later loses all its tests blocks verification. Review the commands after
 adding or moving members. For generated tests or other settings, select the

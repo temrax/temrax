@@ -381,6 +381,14 @@ function matchesFolder(folder: string, patterns: readonly string[]): boolean {
   return false;
 }
 
+/** `cargo-features` stops every Cargo that is no nightly one. */
+const needsNightly = (manifest: readonly string[] | null) =>
+  manifest?.some((line) => /^cargo-features\s*=/u.test(line)) ?? false;
+const toolchainFiles = ['rust-toolchain.toml', 'rust-toolchain'];
+const NAME_TOOLCHAIN =
+  'Cargo.toml asks for cargo-features, which only a nightly Cargo reads, and no rust-toolchain.toml beside it names one. ' +
+  'Commit that file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
+
 interface Workspace {
   readonly members: readonly string[];
   readonly exclude: readonly string[];
@@ -515,6 +523,8 @@ export function commands(project: PresetProject): PresetAnswer {
       leaves(folder, 'names it as a member, but Git tracks no Cargo.toml there (a submodule?)'),
     ),
   );
+  const hasToolchain = toolchainFiles.some((name) => tracked.has(name));
+  if (selectedNames.length > 0 && needsNightly(manifest) && !hasToolchain) return NAME_TOOLCHAIN;
   const configuration = tracked.has(profile) ? project.read(profile) : null;
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
   if (reporting === null && selectedNames.length > 0) return missingReport(configuration);
