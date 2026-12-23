@@ -3,7 +3,7 @@
 // it cannot count still says which model wrote.
 import { lstatSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileSession, readRecordFile, type SessionMark } from '@temrax/telemetry';
+import { fileSession, openRecordFile, readRecordFile, type SessionMark } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import {
   entriesBelow,
@@ -68,6 +68,16 @@ function namesIn(bytes: Uint8Array, models: (line: Line) => Models): string[] | 
 const isFolder = (path: string) =>
   lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
+/** The thread that started the one of this rollout. */
+function parentOf(root: string, path: string): string | null {
+  const record = openRecordFile(root, path);
+  try {
+    return rolloutStart(record).parent;
+  } finally {
+    record.close();
+  }
+}
+
 /** The files of a Codex thread and of the threads it started, which have names of their own. */
 function* rollouts(host: Host, session: string) {
   const files = ['sessions', 'archived_sessions']
@@ -88,7 +98,7 @@ function* rollouts(host: Host, session: string) {
       begun = true;
       yield { root, path };
     } else if (begun && id !== null) {
-      const { parent } = rolloutStart(readRecordFile(root, path, RECORD_BYTES).bytes);
+      const parent = parentOf(root, path);
       if (parent === null || !own.has(parent)) continue;
       own.add(id);
       yield { root, path };

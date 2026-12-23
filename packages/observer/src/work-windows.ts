@@ -13,6 +13,7 @@ import {
   type JournalEntry,
   type ObservationStream,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import { commitsOffMain, isAncestor, reflog, refsContaining, worktrees } from './local-git.ts';
 import { pseudonym } from './digest.ts';
@@ -419,11 +420,11 @@ export async function readCommitDeliveries(
 }
 
 // The window edge of a journal line, or `null` for any other line. The analysis counts a refused one.
-function edgeOf(line: string) {
+function edgeOf(line: string, readEntry: EntryReader) {
   if (!line.includes(ADAPTER)) return null;
   let entry: JournalEntry;
   try {
-    entry = readJournalEntry(line);
+    entry = readEntry(line);
   } catch (error) {
     if (!(error instanceof ObserverEventRefusal)) throw error;
     return null;
@@ -446,6 +447,7 @@ export function endAtLanding(
     readonly delivery: string;
     readonly merges: readonly Pick<DeliveryMerge, 'mergedAt'>[];
   }[],
+  readEntry: EntryReader = readJournalEntry,
 ): string[] {
   const landings = new Map<string, string>();
   for (const { delivery, merges } of deliveries)
@@ -454,7 +456,7 @@ export function endAtLanding(
       if (known === undefined || instant(known) < instant(mergedAt))
         landings.set(delivery, mergedAt);
     }
-  const edges = journalLines.map(edgeOf);
+  const edges = journalLines.map((line) => edgeOf(line, readEntry));
   // The latest end of each window: its landing, or its start when it began after the landing.
   const limits = new Map<string, string>();
   const ended = new Set<string>();

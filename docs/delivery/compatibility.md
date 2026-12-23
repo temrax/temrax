@@ -88,7 +88,7 @@ A supplied executable is never evidence of a passed probe.
 | `observe emit` | Journal + `--main --kind --name --size --delivery --cut --run --role --class --count --subject --edge --phase --span --wait-reason --format-version --at --no-spec` |
 | `observe hook` | `--client` |
 | `observe session` | `--role --pull-request --repository` |
-| `ui` | The options of `observe` without `--measurement-line` and `--report-version`, and `--no-open` |
+| `ui` | `--no-open` and the options of `observe` without `--ci --github-repository --github-pull-request --gh --measurement-line --report-version --fetch` |
 
 The plain `route` row covers review and role jobs. Work has its own set of options.
 Use `--` before the child command of `slot run`. Arguments after that separator

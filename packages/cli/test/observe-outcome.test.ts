@@ -171,7 +171,7 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
 });
 
 test('after a delivery the page asks for the fetch, then shows the change as verified', async (t) => {
-  for (const gate of ['tests', 'tests + review'] as const) {
+  for (const gate of ['tests', 'tests + review', 'red'] as const) {
     const { world, repository, result } = project(t, gate);
     put(
       join(placesOf(world.home).state, 'verify', 'results', 'one', 'verify-result.json'),
@@ -186,7 +186,9 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     const head = git(repository, null, 'rev-parse', main);
     git(repository, null, 'update-ref', main, `${head}~2`);
     const early = await cost();
-    assert.deepEqual([early.unfetched, early.outcomes], [1, []]);
+    // A change that the gate blocked will not come with a fetch.
+    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    if (gate === 'red') continue;
     git(repository, null, 'update-ref', main, head);
 
     const { unfetched, outcomes } = await cost();
@@ -198,6 +200,8 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
       outcome?.evidence.gate.map((item) => item.decision),
       ['merge'],
     );
+    assert.ok(outcome?.evidence.gate[0]?.at);
+    assert.equal(outcome?.direct, true);
     assert.equal(outcome?.evidence.verification.length, 1);
     // The review took place, but its result was not collected. Its cost is unknown and not zero.
     const reviewed = gate === 'tests + review';
@@ -873,6 +877,20 @@ for (const inside of [false, true])
     const again = await observe();
     assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
   });
+
+test('a session counts however large its file is', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const file = sessionElsewhere(world, { '02:50': 100_000 });
+  const picture = JSON.stringify({ type: 'example-picture', data: 'x'.repeat(1024 * 1024) });
+  writeFileSync(file, `${picture}\n`.repeat(65) + readFileSync(file, 'utf8'));
+  const { sentence } = await typed(t, world, repository);
+  assert.match(sentence!, /0\.05/u);
+});
 
 test('a session names its role, and the answer says when no client session called', async (t) => {
   const { world, repository } = project(t, 'tests', false);

@@ -1489,7 +1489,8 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      trailing separator, `.`), no link at its own name or among its parents.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
-   holds is not appended again.
+   holds is not appended again, and where the comparison before the inbox shows it, it does not go
+   through the inbox either.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
@@ -1503,7 +1504,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
-collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
+collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
@@ -1549,9 +1550,11 @@ only some runs of a role have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
 amount recorded and says for how many outcomes the cost is unknown or partly unknown. An outcome is
-fully measured when its implementer, QA engineer and reviewers each have a cost or are known as not used. A
-figure of its own covers these outcomes alone. Nothing records yet whether an architect, an advisor or a
-helper worked, so these roles do not count here.
+fully measured when its implementer, QA engineer and reviewers each have a cost or are known as not used. An
+outcome with a review also needs a verdict that was stored before it landed, since an earlier review can
+have left no record. A figure of its own covers these outcomes alone. Whether an architect, an advisor or
+a helper worked is known only where the sessions of the outcome show it, so these roles do not count
+here.
 
 A median or an average needs three known values. Below that the page says "too few". The command is
 experimental.
@@ -1562,16 +1565,19 @@ experimental.
   `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
-- **Work counts by its folder and its time.** A session's usage counts for the outcome whose commits its
-  worktree held, up to the landing. What the session does there afterwards belongs to no outcome. Work
-  in a second worktree that the session did not start in or move to is not placed there: it stays at the
-  outcome of the first worktree or without one.
+- **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
+  outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
+  names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
 - **Without a browser** (`--no-open`, a remote shell, no desktop) the command names the file and
-  exits 0.
+  exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
+  `.temrax`. Copy the file to another folder then.
 - **The file is private.** It names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
-The options that name the data are those of `observe`. Standard output holds one JSON line:
+The options that name the project and its records are those of `observe`. The command asks no network
+service, also where the host names a GitHub repository for `observe`. A project that stores its journal
+in Git (`git-ref`) gets the collected records there, as with `observe`. A configuration that Temrax
+refuses gives a page that names the reason. Standard output holds one JSON line:
 `command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
 an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).

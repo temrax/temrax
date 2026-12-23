@@ -173,7 +173,7 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
-    background: startAlone(MAIN),
     showPage: (file) => showPage(file, process.platform, process.env),
+    background: startAlone(MAIN),
   };
 }

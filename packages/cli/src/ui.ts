@@ -5,26 +5,15 @@ import { realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { githubOrigin } from '@temrax/observer';
 import type { Host } from './host.ts';
-import {
-  NotSetUp,
-  OBSERVE_OPTIONS,
-  observedProject,
-  rootState,
-  type JournalView,
-} from './observe.ts';
+import { NotSetUp, observedProject, SOURCE_OPTIONS, type JournalView } from './observe.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
-import { costModel } from './ui/cost-model.ts';
+import { createOwnFolder, placesOf } from './places.ts';
+import { configHistory } from './ui/config-history.ts';
+import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 
-// Where the data stands is named as for `observe`. Its line and its report version are its own.
-const {
-  '--measurement-line': _line,
-  '--report-version': _version,
-  ...SOURCE_OPTIONS
-} = OBSERVE_OPTIONS;
 const UI_OPTIONS = { ...SOURCE_OPTIONS, '--no-open': 'flag' } as const;
 
 /** Refusals that say something about the project and nothing about the command line. */
@@ -71,10 +60,13 @@ async function readJournalOf(
 
 /** Replaces the project's page in one step, readable by the user only. */
 function writePage(host: Host, name: string, html: string): string {
-  const folder = join(placesOf(realpathSync.native(host.home)).state, 'ui');
-  createPrivateFolder(folder, host.platform, host.environment);
-  if (rootState(host.platform, folder) !== 'folder')
-    throw new CliRefusal('source_refused', 'The folder of the page is a link.');
+  const { root, state } = placesOf(realpathSync.native(host.home));
+  const folder = join(state, 'ui');
+  try {
+    createOwnFolder(root, folder, host.platform, host.environment);
+  } catch {
+    throw new CliRefusal('source_refused', `The page needs its own folder, and no link: ${folder}`);
+  }
   const file = join(folder, `${name}.html`);
   const draft = join(folder, `${name}.${randomUUID()}.tmp`);
   try {
@@ -91,6 +83,10 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const project = await observedProject(host, options);
   const github = await githubOrigin(project.repository);
   const { view, journal } = await readJournalOf(project);
+  // Settings named on the command line say nothing about what the project had earlier.
+  const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
+  const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
+  const history = await configHistory(project.repository, bases);
   const page = writePage(
     host,
     project.folder,
@@ -99,7 +95,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
       generatedAt: (host.now?.() ?? new Date()).toISOString(),
       project: { name: github ?? project.name, github },
       journal,
-      cost: view === null ? null : costModel(view),
+      cost: view === null ? null : costModel(view, history),
     }),
   );
   const opened = !options.flag('--no-open') && ((await host.showPage?.(page)) ?? false);

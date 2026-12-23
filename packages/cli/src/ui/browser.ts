@@ -1,7 +1,7 @@
 // Starts the user's browser on one local file. Whatever goes wrong only means that no browser came
 // up: the command then names the file instead.
 import { execFileSync, spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -17,19 +17,20 @@ export function browserFor(
 ): Program | null {
   // The screen of a remote shell is not the one the user looks at.
   if (environment.SSH_CONNECTION || environment.SSH_TTY) return null;
+  // An address holds no space and no quote, so Windows cannot split it.
+  const onWindows = (path: string) => [
+    'url.dll,FileProtocolHandler',
+    pathToFileURL(path, { windows: true }).href,
+  ];
   if (platform === 'win32') {
     const system = environment.SystemRoot ?? environment.SYSTEMROOT;
-    if (!system) return null;
-    const url = pathToFileURL(file, { windows: true }).href;
-    return [join(system, 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url]];
+    return system ? [win32.join(system, 'System32', 'rundll32.exe'), onWindows(file)] : null;
   }
   if (platform === 'darwin') return ['/usr/bin/open', [file]];
   // Windows opens the page of a WSL distribution, unless its interop is switched off. WSL puts the
   // Windows programs on the search path.
   if (environment.WSL_DISTRO_NAME)
-    return environment.WSL_INTEROP
-      ? ['rundll32.exe', ['url.dll,FileProtocolHandler', windowsPath(file)]]
-      : null;
+    return environment.WSL_INTEROP ? ['rundll32.exe', onWindows(windowsPath(file))] : null;
   return environment.DISPLAY || environment.WAYLAND_DISPLAY ? ['xdg-open', [file]] : null;
 }
 

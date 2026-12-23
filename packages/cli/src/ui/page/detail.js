@@ -70,13 +70,13 @@ const GAPS = { unused: 'not used', cost: 'cost not recorded', unrecorded: 'not r
 /** Why nothing says whether a role worked. */
 const UNSURE = {
   architect:
-    'No session is known to have planned this change. Temrax recognizes an architect only by a session in the main checkout.',
+    'No session of this change says what it worked as, so nothing shows whether one of them planned it.',
   implementer:
-    'No session could be tied to this change. Temrax ties one by the commands it ran for the change or by the folder it began in. Antigravity reports no tokens.',
+    'No session could be tied to this change. Temrax ties one by the commands it ran for the change or by the folder it began in.',
   advisor:
-    'Temrax cannot read the calls to an advisor yet, so a message with such a call is missing in the cost.',
+    'Not every session of this change is known and completely read, so a call to an advisor may be missing.',
   helper:
-    'Temrax does not tell the helpers of a session apart yet. What they used stands with the role that called them.',
+    'Not every session of this change is known and completely read. Older versions of Temrax counted a helper with the implementer.',
   demanded: 'The gate asked for this role, and no run of it is recorded.',
   keyless:
     'A run of this kind is recorded without the key of its role, so it may have been this one.',
@@ -109,8 +109,9 @@ const PAYMENTS = { api: 'API', subscription: 'subscription' };
 function whyUnpaid({ client, cost }) {
   if (cost === null) return NO_RESULT;
   if (client === 'claude-code')
-    return 'The session file of Claude Code does not say what the session was paid by.';
-  if (client === 'codex') return 'Temrax does not read yet what a session of Codex was paid by.';
+    return 'The session file does not say it. Older versions of Claude Code do not write it, and no version writes it for a helper.';
+  if (client === 'codex') return 'The session file of Codex names no plan.';
+  if (client === 'antigravity') return 'Antigravity does not say what a conversation was paid by.';
   return 'The result of the run does not say what it was paid by.';
 }
 /** What the runs of a line were paid by. Its amount stays the API equivalent. */
@@ -437,7 +438,13 @@ const OF_ROLES = ['turn', 'review', 'qa'];
 /** The rows of the roles with their times, and why a time is missing. */
 function roleTimes(outcome, long, at) {
   const lines = linesOf(outcome, MATRIX);
-  const implementers = lines.filter(({ role, entry }) => role === 'implementer' && entry);
+  const firsts = new Map(
+    lines
+      .filter(({ entry }) => entry)
+      .toReversed()
+      .map((line) => [line.role, line]),
+  );
+  const several = (role) => lines.filter((line) => line.role === role && line.entry).length > 1;
   return lines.map((line) => {
     const { role, entry } = line;
     const head = lineHead(line);
@@ -448,20 +455,20 @@ function roleTimes(outcome, long, at) {
       return { cells: [...head, inside, at(entry.from), at(entry.to)], ...absent };
     }
     // A session's working time is recorded for all of its models together.
-    const whole = role === 'implementer';
-    const seconds = whole ? outcome.secondsByPhase.turn : entry.seconds;
+    const whole = isOfSession(role);
+    const seconds = whole ? outcome.sessionSeconds[role] : entry.seconds;
     const known = seconds !== null && seconds !== undefined;
     const partly = !whole && known && entry.timed < entry.runs;
     const why = known && !partly ? null : whole ? NO_SESSION_TIME : NO_JOB_TIME;
     const time = [
       long(seconds, why),
       partly ? knownFor(entry.timed, entry.runs) : null,
-      whole && known && implementers.length > 1 ? sub('all sessions together') : null,
+      whole && known && several(role) ? sub('all sessions together') : null,
     ];
     return {
       cells: [
         ...head,
-        whole && line !== implementers[0] ? '' : time,
+        whole && line !== firsts.get(role) ? '' : time,
         at(entry.from, why),
         at(entry.to, why),
       ],

@@ -199,6 +199,13 @@ test('options are an allow-list: positional, unknown and repeated options are re
     ['route', '--role=reviewer'],
     ['route', '--role', 'a', '--role', 'b'],
     ['doctor', '--claude'],
+    ['ui', 'extra'],
+    ['ui', '--shell', 'value'],
+    ['ui', '--no-open', '--no-open'],
+    // The page asks no service, and `observe` opens no page.
+    ['ui', '--github-repository', 'toy-org/toy-repo'],
+    ['ui', '--fetch'],
+    ['observe', '--no-open'],
   ]) {
     assert.equal(await run(argv, world.host), EXIT.refused);
     assert.equal(lastLine(world.lines).refusal, 'invalid_option');
