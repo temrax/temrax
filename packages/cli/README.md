@@ -1258,7 +1258,8 @@ experimental.
 The options that name the project and its records are those of `observe`. The command asks no network
 service, also where the host names a GitHub repository for `observe`. In a team project
 `--vcs github --gh <file>` asks GitHub for the account of the caller and for nothing else. A project that stores its journal
-in Git (`git-ref`) gets the collected records there, as with `observe`. A configuration that Temrax
-refuses gives a page that names the reason. Standard output holds one JSON line:
+in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
+is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
+refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
 `command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
 an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).

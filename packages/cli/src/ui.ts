@@ -11,20 +11,11 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createOwnFolder, placesOf, takeBack } from './places.ts';
-import { vcsChoice } from './pull-vcs.ts';
-import { gitExecutable } from './settings.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 
 const UI_OPTIONS = { ...SOURCE_OPTIONS, '--gh': 'value', '--no-open': 'flag' } as const;
-
-/** Refusals that say something about the project and nothing about the command line. */
-const UNREADABLE: ReadonlySet<string> = new Set([
-  'config_refused',
-  'predicate_unknown',
-  'repository_unreadable',
-]);
 
 interface Reading {
   readonly view: JournalView | null;
@@ -36,15 +27,16 @@ async function readJournalOf(
 ): Promise<Reading> {
   const none = { code: null, message: null, lastCollection: null };
   let opened;
+  let lastCollection;
   try {
     opened = await project.open();
+    lastCollection = opened.state().lastReport;
   } catch (error) {
-    if (!(error instanceof CliRefusal) || !UNREADABLE.has(error.code)) throw error;
     const state = error instanceof NotSetUp ? 'not_set_up' : 'unreadable';
-    const { code, message } = error;
+    const reason = error instanceof CliRefusal ? error : { code: 'failed', message: null };
+    const { code, message } = reason;
     return { view: null, journal: { ...none, state, code, message } };
   }
-  const lastCollection = opened.state().lastReport;
   let code = 'failed';
   let view: JournalView | null = null;
   try {
@@ -107,10 +99,9 @@ async function writePage(host: Host, name: string, html: string): Promise<string
 
 export async function ui(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
-  // Both are needed late and not always. A wrong one is refused all the same.
-  gitExecutable(host, options);
-  vcsChoice(host, options);
   const project = await observedProject(host, options);
+  // A wrong option is refused. Whatever goes wrong after this gives a page with the reason.
+  await project.check();
   const github = await githubOrigin(project.repository);
   const { view, journal } = await readJournalOf(project);
   // Settings named on the command line say nothing about what the project had earlier.
