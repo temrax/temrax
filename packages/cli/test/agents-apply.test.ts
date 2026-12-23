@@ -83,24 +83,38 @@ test('the commands of a first setup bring every file of init to the main branch'
   const git = (...args: string[]) =>
     execFileSync(gitPath(), ['-C', project.folder, ...args], { encoding: 'utf8' });
   rmSync(join(project.folder, 'temrax.config.json'));
-  writeFileSync(join(project.folder, 'package.json'), '{}');
+  // A preset whose test command needs a file of its own.
+  writeFileSync(
+    join(project.folder, 'CMakeLists.txt'),
+    'project(toy)\nenable_testing()\nadd_test(NAME toy COMMAND toy)\n',
+  );
   git('add', '--all');
-  git('-c', 'user.name=Example', '-c', 'user.email=e@example.invalid', 'commit', '-qm', 'without');
+  git('config', 'user.name', 'Example');
+  git('config', 'user.email', 'e@example.invalid');
+  git('commit', '-qm', 'without');
   const init = await project.run('init', '--repository', project.folder);
   assert.equal(init.exit, EXIT.passed, init.text);
   mkdirSync(join(project.folder, '.claude/skills/own'));
   writeFileSync(join(project.folder, '.claude/skills/own/SKILL.md'), 'A skill of the project.\n');
+  // Somebody has staged a file that is none of the setup's.
+  writeFileSync(join(project.folder, 'notes.txt'), 'Not ready.\n');
+  git('add', 'notes.txt');
 
   const text = await apply(project, '--setup', 'review', '--writers', 'claude');
   assert.doesNotMatch(text, /git switch/u);
-  const [, files] = / {2}git add (.*)\n {2}git commit -m "Set up Temrax"\n {2}git push/u.exec(
-    text,
-  )!;
+  const [, files, committed] =
+    / {2}git add (.*)\n {2}git commit -m "Set up Temrax" (.*)\n {2}git push/u.exec(text)!;
+  assert.equal(committed, files);
   git('add', ...files!.split(' '));
+  git('commit', '--quiet', '--message', 'Set up Temrax', ...committed!.split(' '));
   assert.equal(
-    git('status', '--porcelain', '--untracked-files=all').replace(/^A .*\n/gmu, ''),
-    '?? .claude/skills/own/SKILL.md\n',
+    git('status', '--porcelain', '--untracked-files=all'),
+    'A  notes.txt\n?? .claude/skills/own/SKILL.md\n',
   );
+  const { changed } = JSON.parse(init.text) as { changed: string[] };
+  const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
+  assert.ok(changed.includes('.cmake/temrax-ctest.cmake'), init.text);
+  assert.deepEqual(inCommit.toSorted(), changed.toSorted());
 });
 
 test('once the file is on the main branch the command says it is in effect', async (t) => {
@@ -133,7 +147,11 @@ test('a provider receives no more than its agent needs, and a narrower scope is 
   );
   assert.deepEqual(shares(), [openai, release('anthropic', ['qa'], ['base'])]);
 
-  const narrow = await apply(project, '--setup', 'review', '--scope', 'src/,docs/a.md');
+  mkdirSync(join(project.folder, 'docs'));
+  writeFileSync(join(project.folder, 'docs/a.md'), 'A\n');
+  const narrow = await apply(project, '--setup', 'review', '--scope', 'src,docs/a.md');
+  // A folder that comes later is covered from its first file on.
+  assert.match(narrow, /Check: The project has no src\/ yet\./u);
   assert.match(narrow, /Check: The QA plan turns off\./u);
   assert.match(
     narrow,
@@ -145,6 +163,20 @@ test('a provider receives no more than its agent needs, and a narrower scope is 
     'temrax.config.json',
   ]);
   assert.deepEqual(shares(), [openai]);
+
+  // Each of the two has its own paths, and keeps them.
+  const both = fileOf(project);
+  both.schemaVersion = 8;
+  await apply(project, '--setup', 'review-and-qa');
+  const wide = fileOf(project);
+  wide.qa.required[0].paths = 'repository';
+  project.write(wide);
+  assert.match(await apply(project, '--setup', 'review-and-qa'), /Nothing was written/u);
+  assert.equal(fileOf(project).qa.required[0].paths, 'repository');
+  assert.match(
+    await apply(project, '--setup', 'review-and-qa', '--scope', 'docs/a.md'),
+    /Check: Review turns off for src\/\.\n {2}Check: The QA plan turns off for every change outside docs\/a\.md, temrax/u,
+  );
 });
 
 test('a change can be reviewed again after its correction, unless the project says otherwise', async (t) => {
@@ -167,19 +199,16 @@ test('a change can be reviewed again after its correction, unless the project sa
   assert.deepEqual(fileOf(own).review, { rounds: 2 });
 });
 
-test('a short time limit is raised openly, and a model without a price keeps the budget stop', async (t) => {
+test('a short time limit is raised openly, and a model without a price reviews on the subscription only', async (t) => {
   const router = { timeoutMs: 300_000, maxBudgetUsd: 5 };
   const project = makeProject(t, { ...verifyOnly, router });
-  const text = await apply(
-    project,
-    ...['--setup', 'review', '--writers', 'claude', '--pay', 'api'],
-    ...['--reviewers', 'gpt-example:xhigh'],
-  );
+  const setup = ['--setup', 'review', '--writers', 'claude', '--reviewers', 'gpt-example:xhigh'];
+  const text = await apply(project, ...setup);
   assert.match(text, /A job may take 30 minutes instead of 5\./u);
   assert.match(text, /No price is known for gpt-example\. Its cost is unknown, not zero\./u);
   const file = fileOf(project);
   assert.deepEqual([file.router.timeoutMs, file.router.maxBudgetUsd], [1_800_000, 5]);
-  assert.deepEqual(file.credentials.names, [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }]);
+  assert.equal(file.credentials, undefined);
 });
 
 test('a review over an API key gets a budget, since without one it would never start', async (t) => {
@@ -197,6 +226,16 @@ test('a review over an API key gets a budget, since without one it would never s
   project.write({ ...verifyOnly, router: { maxBudgetUsd: 3 } });
   await apply(project, ...setup, '--pay', 'api');
   assert.equal(fileOf(project).router.maxBudgetUsd, 3);
+  assert.deepEqual(fileOf(project).credentials.names, [
+    { provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },
+  ]);
+  // Who changes from the subscription to a key reads what a review may cost now.
+  await apply(project, ...setup, '--pay', 'subscription');
+  assert.match(
+    await apply(project, ...setup, '--pay', 'api'),
+    /Check: Each job over an API key may cost up to 3 USD\./u,
+  );
+  assert.doesNotMatch(await apply(project, ...setup), /Check: Each job/u);
 
   const none = { ...verifyOnly, router: { maxBudgetUsd: 0 } };
   project.write(none);
@@ -296,6 +335,21 @@ test('a refusal names its code and writes nothing', async (t) => {
       ['--setup', 'review', '--writers', 'claude,codex', '--reviewers', 'gpt-6.1-sol:xhigh'],
     ],
     config_changed: [['--setup', 'review', '--writers', 'claude', '--expect', '000000000000']],
+    // Reviewers that never start would leave every change waiting.
+    unsupported_profile: [
+      ['--setup', 'review', '--writers', 'claude', '--reviewers', 'gemini-9-nova:high'],
+      // Also when only one of two writers would wait.
+      [
+        ...['--setup', 'review', '--writers', 'claude,codex'],
+        ...['--reviewers', 'gpt-6.1-sol:xhigh,gemini-9-nova:high'],
+      ],
+    ],
+    budget_exceeded: [
+      [
+        ...['--setup', 'review', '--writers', 'claude'],
+        ...['--reviewers', 'gpt-example:high', '--pay', 'api'],
+      ],
+    ],
   };
   for (const [code, calls] of Object.entries(refusals))
     for (const options of calls) {

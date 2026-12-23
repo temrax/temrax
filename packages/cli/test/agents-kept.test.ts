@@ -2,7 +2,7 @@
 // for a writer, end a review by hand, lay a file out anew, or print a command that cannot run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -62,27 +62,31 @@ test('a helper in a client is no writer, so a repeated setup brings no new provi
   assert.match(text, /Check: Anthropic may receive project data/u);
 });
 
-test('review turns off beside a review by hand, which keeps its writers, and takes the second along', async (t) => {
-  const file = example();
-  for (const [role, policy] of [
-    ['by-hand', 'other-family'],
-    ['second-review', 'other-model'],
-  ] as const) {
-    file.router.assignments.push({ role, profiles: ['openai-review'] });
-    file.review.familyPolicy.push({ role, policy });
-  }
-  const project = makeProject(t, file);
-  await apply(project, '--setup', 'verify');
-  const { router, review: left, models, security } = fileOf(project);
-  assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
-  assert.deepEqual(left, { familyPolicy: [{ role: 'by-hand', policy: 'other-family' }] });
-  assert.deepEqual(models.map(({ id }: { id: string }) => id).sort(), [
-    'claude-author',
-    'openai-review',
-  ]);
-  // The review by hand still sends the change.
-  assert.deepEqual(security.providerData, example().security.providerData);
-});
+for (const policyByHand of ['other-family', 'any'])
+  test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, async (t) => {
+    const file = example();
+    for (const [role, policy] of [
+      ['by-hand', policyByHand],
+      ['second-review', 'other-model'],
+    ] as const) {
+      file.router.assignments.push({ role, profiles: ['openai-review'] });
+      file.review.familyPolicy.push({ role, policy });
+    }
+    const project = makeProject(t, file);
+    await apply(project, '--setup', 'verify');
+    const { router, review: left, models, security } = fileOf(project);
+    assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
+    assert.deepEqual(left, {
+      familyPolicy: [{ role: 'by-hand', policy: policyByHand }],
+      rounds: 4,
+    });
+    assert.deepEqual(models.map(({ id }: { id: string }) => id).sort(), [
+      'claude-author',
+      'openai-review',
+    ]);
+    // The review by hand still sends the change.
+    assert.deepEqual(security.providerData, example().security.providerData);
+  });
 
 test('a setup ends the review within one family only when the reviewers are named', async (t) => {
   const file = example();
@@ -273,4 +277,77 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     again,
     /git switch -c temrax-agents-2\n[\s\S]*git push -u origin temrax-agents-2\n/u,
   );
+});
+
+const second = {
+  ...{ id: 'claude-second', provider: 'anthropic', family: 'claude' },
+  ...{ model: 'claude-fable-5-2', effort: 'high' },
+};
+
+test('an agent by hand keeps what it needs, and neither more nor the review of the others', async (t) => {
+  // It lacks a release of its own. That is no reason to keep the review.
+  const lacking = example();
+  lacking.models.push(second);
+  lacking.router.assignments.push({ role: 'by-hand', profiles: ['claude-second'] });
+  lacking.review.familyPolicy.push({ role: 'by-hand', policy: 'other-family' });
+  const project = makeProject(t, lacking);
+  assert.match(await apply(project, '--setup', 'verify'), /Check: Review turns off\./u);
+
+  // It reviews with the provider that also wrote the QA plans. The release for plans ends with them.
+  const planned = structuredClone(lacking);
+  planned.schemaVersion = 8;
+  planned.router.assignments.push({ role: 'qa-engineer', profiles: ['claude-second'] });
+  planned.review.familyPolicy.push({ role: 'qa-engineer', policy: 'any' });
+  planned.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+  const [openai] = planned.security.providerData;
+  planned.security.providerData.push({
+    ...openai,
+    provider: 'anthropic',
+    operations: ['qa', 'review'],
+  });
+  project.write(planned);
+  await apply(project, ...review);
+  assert.deepEqual(fileOf(project).security.providerData, [
+    openai,
+    { ...openai, provider: 'anthropic' },
+  ]);
+});
+
+test('what the reader of Temrax refuses is left as it is, and Git is asked before the write', async (t) => {
+  const project = makeProject(t, example());
+  const good = readFileSync(place(project));
+  const bytes = (...values: number[]) => Buffer.concat([Buffer.from(values), good]);
+  // In a pattern every text is valid, so only the bytes are wrong.
+  const secret = { ...example(), security: { ...example().security, exclude: ['priv\u00e9/**'] } };
+  const broken = Buffer.from(JSON.stringify(secret, null, 2), 'latin1');
+  for (const [what, content] of [
+    ['a byte order mark', bytes(0xef, 0xbb, 0xbf)],
+    ['bytes that are no UTF-8', broken],
+    ['a version before 7', Buffer.from(good.toString().replace(': 7,', ': 6,'))],
+  ] as const) {
+    writeFileSync(place(project), content);
+    const { exit, text } = await call(project, '--setup', 'verify');
+    assert.equal(exit, EXIT.refused, what);
+    assert.equal(JSON.parse(text).refusal, 'config_refused', what);
+    assert.ok(readFileSync(place(project)).equals(content), what);
+  }
+  writeFileSync(place(project), good);
+  linkSync(place(project), join(project.root, 'elsewhere.json'));
+  assert.equal((await refused(project, '--setup', 'verify')).refusal, 'config_refused');
+  rmSync(join(project.root, 'elsewhere.json'));
+
+  // The last commit holds a file that nobody can read. The present one is right.
+  const git = (...args: string[]) =>
+    execFileSync(
+      gitPath(),
+      [
+        ...['-C', project.folder, '-c', 'user.name=Example'],
+        ...['-c', 'user.email=e@example.invalid', ...args],
+      ],
+      { stdio: 'pipe' },
+    );
+  writeFileSync(place(project), Buffer.from([0x7b, 0xe9, 0x7d]));
+  git('commit', '--quiet', '--all', '--message', 'broken');
+  writeFileSync(place(project), good);
+  assert.match(await apply(project, '--setup', 'verify'), /Not in effect yet\. To bring the file/u);
 });

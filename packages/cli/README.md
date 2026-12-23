@@ -234,7 +234,8 @@ In effect on origin/main (6691591c68ae, as last fetched):
   working folder is shown beside it and changes nothing until it lands. The main branch is the one
   Git recorded for `origin`, whatever its name, as of the last `git fetch`.
 - **Cross-model review** shows who reviews whose work. **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
-  models of two families needs a reviewer of a third.
+  models of two families needs a reviewer of a third. It says `nobody` with the code also where the
+  file names a reviewer that Temrax never starts, for example with an effort its client does not have.
 - **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
@@ -300,19 +301,20 @@ experimental.
 - `--writers` names the clients that write here: `claude`, `codex`, `antigravity`, separated by
   commas. Each gets a profile in `models`, without which a review of its work is refused
   (`author_unknown`). Temrax never calls that profile.
-- `--reviewers` lists models in the order Temrax tries them. A model without a known price is
-  accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
+- `--reviewers` lists models in the order Temrax tries them. On your subscription a model without a
+  known price is accepted, and its cost is shown as unknown. Over an API key its jobs never start, so
+  it is refused (`budget_exceeded`).
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
-- `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
-  of these agents is reviewed too.
+- `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
+  of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
 - `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
   stops when the file has changed since then (`config_changed`).
 
-An option you leave out keeps what the file says. The writers are then those the file has a profile for
-that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
+The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
+the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
 on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
 QA plan comes from `claude-fable-5-2:high`.
 
@@ -324,7 +326,7 @@ What the project withholds from one provider (`exclude`) is withheld from a new 
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
-family (`no_eligible_profile`). Other sections stay as they are, each line as you wrote it.
+family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
 A file that asks for several review or QA agents is refused (`agents_unsupported`), and so is one that
 reviews within one family while `--reviewers` is not given. Turning the review off takes the second
 review along and leaves the agents that review by hand.

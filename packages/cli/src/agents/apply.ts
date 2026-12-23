@@ -5,8 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
+import { clientAgents, ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { enforcingCovers, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
@@ -16,10 +17,12 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { resolveClaudeSkillsFolder } from '../init.ts';
+import { cmakeScripts } from '../presets/cpp.ts';
+import { nextestProfiles } from '../presets/rust.ts';
 import { gitExecutable } from '../settings.ts';
-import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
+import { authorId, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
-import { authorsOf, describeAgents, effortsOf } from './matrix.ts';
+import { describeAgents, effortsOf, writingProfiles } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
 import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
 import { applyTemplate, exceedsSetups, OWN_FILE, SETUPS } from './template.ts';
@@ -39,11 +42,16 @@ const APPLY_OPTIONS = {
   '--git': 'value',
 } as const;
 
-/** What `temrax init` writes, beside the skills. */
+/** What `temrax init` writes in every project, beside the skills. */
 const INIT_FILES = [OWN_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
 
 /** What `temrax init` left here: what Git takes, and what it ignores. */
-function setupFilesIn(root: string, git: string, host: Host) {
+function setupFilesIn(
+  root: string,
+  git: string,
+  host: Host,
+  commands: readonly TestCommandConfig[],
+) {
   const claude = resolveClaudeSkillsFolder(host, root);
   const skills = [
     ...(claude.kind === 'default' ? ['.claude/skills'] : []),
@@ -51,7 +59,12 @@ function setupFilesIn(root: string, git: string, host: Host) {
     '.agents/skills',
   ];
   // Git reads the `*` itself, and skills of the project stay out.
-  const all = [...INIT_FILES, ...skills.map((folder) => `${folder}/temrax-*`)];
+  const all = [
+    ...INIT_FILES,
+    ...skills.map((folder) => `${folder}/temrax-*`),
+    // Some test commands need a file beside them.
+    ...[...nextestProfiles(commands, []), ...cmakeScripts(commands)].map(({ name }) => name),
+  ];
   const present = all
     .map((name) => ({ name, path: name.replace('*', 'ship') }))
     .filter(({ path }) => existsSync(join(root, path)));
@@ -82,6 +95,17 @@ function listOf(options: ParsedOptions, name: string, takes: string): string[] |
   return items;
 }
 
+/**
+ * Who writes here as the file says: the profiles made for writers, else those that no agent reads. A
+ * helper in a client is no sign that its family writes changes.
+ */
+function writersIn(config: EffectiveConfig): string[] {
+  const own = config.models.filter(({ id, family }) => id === authorId(family));
+  const helping = new Set(clientAgents(config).flatMap(({ profiles = [] }) => profiles));
+  const free = writingProfiles(config).filter(({ id }) => !helping.has(id));
+  return (own.length > 0 ? own : free).map(({ family }) => family);
+}
+
 function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
   const providers = Object.values(PROVIDERS);
   const takes = `one or more of ${providers.map(({ writer }) => writer).join(', ')}, separated by commas`;
@@ -90,11 +114,7 @@ function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
     if (!found) throw invalid('--writers', takes);
     return found.family;
   });
-  const writers =
-    given ??
-    authorsOf(config)
-      .filter(({ named }) => named)
-      .map(({ family }) => family);
+  const writers = given ?? writersIn(config);
   if (writers.length === 0)
     throw new CliRefusal('missing_option', `Name who writes here: --writers takes ${takes}.`);
   return [...new Set(writers)];
@@ -140,8 +160,9 @@ function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] 
       segments.some((segment) => ['', '.', '..'].includes(segment))
     )
       throw invalid('--scope', takes);
-    const isFolder = lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
-    return isFolder && !path.endsWith('/') ? `${path}/` : path;
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    // What is not there yet can become a folder. With the slash the path covers a file of the name, too.
+    return (stat === undefined || stat.isDirectory()) && !path.endsWith('/') ? `${path}/` : path;
   });
 }
 
@@ -189,7 +210,12 @@ function readOwnFile(file: string): string {
   // A link would lead the new file somewhere else.
   if (!stat.isFile() || stat.nlink !== 1)
     throw new CliRefusal('config_refused', `${OWN_FILE} is a link or no file.`);
-  return readFileSync(file, 'utf8');
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new CliRefusal('config_refused', `${OWN_FILE} is not in UTF-8. Nothing was written.`);
+  }
 }
 
 function accepted(text: string, otherwise: string): EffectiveConfig {
@@ -201,16 +227,22 @@ function accepted(text: string, otherwise: string): EffectiveConfig {
   }
 }
 
-/** Every named writer has a reviewer of another family, and nothing else stops the setup. */
-function checkSetup({ pairings, hints }: AgentMatrix, writers: readonly string[]) {
+/** Every named writer has a reviewer of another family that can start, and nothing else stops the setup. */
+function checkSetup({ pairings, hints }: AgentMatrix, { setup, writers }: Choice) {
+  // Without a review nothing has to start. What an agent by hand lacks was so before.
+  if (setup === 'verify') return;
   const unserved = pairings.find(
-    ({ author, reviewer }) =>
-      writers.includes(author.family) && (!reviewer || reviewer.family === author.family),
+    ({ author, reviewer, code }) =>
+      writers.includes(author.family) &&
+      (!reviewer || reviewer.family === author.family || code !== null),
   );
+  const fault = unserved?.reviewer && hints.find(({ code }) => code === unserved.code);
   if (unserved)
     throw new CliRefusal(
       unserved.code ?? 'no_eligible_profile',
-      `No reviewer of another family for work written by ${unserved.author.client ?? unserved.author.family}. Add one with --reviewers. Nothing was written.`,
+      fault
+        ? `${fault.cause} ${fault.next} Nothing was written.`
+        : `No reviewer of another family for work written by ${unserved.author.client ?? unserved.author.family}. Add one with --reviewers. Nothing was written.`,
     );
   const stop = hints.find(({ level }) => level === 'blocking');
   if (stop)
@@ -225,19 +257,28 @@ interface State {
   readonly matrix: AgentMatrix;
 }
 
-function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
-  const pathsOf = ({ config }: State) => reviewSettings(config).required[0]?.paths ?? null;
-  const [old, now] = [pathsOf(before), pathsOf(after)];
-  if (now === null || now === 'repository') return [];
+/** What a smaller scope no longer covers. */
+function lostScope(old: Scope, now: Scope): string | null {
+  if (old === null || now === null || now === 'repository') return null;
+  if (old === 'repository') return `every change outside ${now.join(', ')}`;
   const covers = (path: string) => now.some((prefix) => enforcingCovers(prefix, path));
-  const lost = old === 'repository' ? null : (old ?? []).filter((path) => !covers(path));
+  return old.filter((path) => !covers(path)).join(', ') || null;
+}
+type Scope = RequiredReview['paths'] | null;
+
+function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
+  const scopeIn = ({ matrix }: State, wanted: 'review' | 'qa') =>
+    matrix.agents.find(({ duty, required }) => duty === wanted && required !== null)?.required ??
+    null;
+  const parts = [
+    ['review', 'Review turns off'],
+    ['qa', 'The QA plan turns off'],
+  ] as const;
   return [
-    ...(old === 'repository'
-      ? [{ check: true, text: `Review turns off for every change outside ${now.join(', ')}.` }]
-      : []),
-    ...(lost && lost.length > 0
-      ? [{ check: true, text: `Review turns off for ${lost.join(', ')}.` }]
-      : []),
+    ...parts.flatMap(([part, off]) => {
+      const lost = lostScope(scopeIn(before, part), scopeIn(after, part));
+      return lost === null ? [] : [{ check: true, text: `${off} for ${lost}.` }];
+    }),
     ...(unknown.length > 0
       ? [{ check: true, text: `The project has no ${unknown.join(', ')} yet.` }]
       : []),
@@ -286,6 +327,9 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   const [oldLimit, limit] = [before, after].map(({ matrix }) => matrix.limits.timeoutMs / 60_000);
   const [oldRounds, rounds] = [before, after].map(({ config }) => reviewSettings(config).rounds);
   const [oldBudget, budget] = [before, after].map(({ matrix }) => matrix.limits.maxBudgetUsd);
+  const [paid, pays] = [before, after].map(({ matrix }) =>
+    matrix.agents.some(({ access }) => access.payments[0] === 'api'),
+  );
   return [
     ...turned(
       'review',
@@ -307,7 +351,7 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
             text: `A change may be reviewed ${rounds} times, corrections included. Set review.rounds for another number.`,
           },
         ]),
-    ...(oldBudget === budget
+    ...(oldBudget === budget && (paid || !pays)
       ? []
       : [
           {
@@ -386,19 +430,22 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
   const computer = readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer) };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
-  checkSetup(after.matrix, choice.writers);
-
-  if (changes.length > 0) replaceFile(root, text, edited);
+  checkSetup(after.matrix, choice);
   const { scope } = choice;
   const unknown =
     scope === undefined || scope === 'repository'
       ? []
       : scope.filter((path) => !existsSync(join(root, path)));
+  // Git is asked before the write, so a question it cannot answer leaves the file as it was.
   const main = await readMain(root, git);
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
-  const setup = isFirst ? setupFilesIn(root, git, host) : null;
+  const commands = next.evidence?.stack?.commands ?? [];
+  const setup = isFirst ? setupFilesIn(root, git, host, commands) : null;
   const left = setup?.ignored ?? [];
+  const branch = await freeBranch(root, git);
+
+  if (changes.length > 0) replaceFile(root, text, edited);
   host.write(
     appliedText({
       changes,
@@ -417,7 +464,7 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
       fingerprint: fingerprintOf(edited),
       main: main.branch,
       inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
-      branch: await freeBranch(root, git),
+      branch,
       setupFiles: setup?.taken ?? null,
     }),
   );

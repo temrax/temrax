@@ -172,21 +172,29 @@ function releasesOf(
     new Set(
       roles[operation].flatMap((role) => profilesOf(file, role)).map(({ provider }) => provider),
     );
-  // Roles for a review by hand. A worker needs another release.
+  // Roles that somebody starts by hand. A worker needs another release.
   const others = [...Object.values(roles).flat(), ...(after.work?.roles ?? [])];
-  const elsewhere = new Set(
-    (after.router?.assignments ?? [])
-      .filter(({ role }) => !others.includes(role))
-      .flatMap(({ role }) => profilesOf(after, role))
-      .map(({ provider }) => provider),
-  );
+  const byHand = (after.router?.assignments ?? []).filter(({ role }) => !others.includes(role));
+  // One that must be of another family or model reviews, so it is no reason to keep a release for plans.
+  const onlyReviews = (role: string) =>
+    after.review?.familyPolicy?.some((entry) => entry.role === role && entry.policy !== 'any');
+  const providersOf = (assignments: typeof byHand) =>
+    new Set(
+      assignments.flatMap(({ role }) => profilesOf(after, role)).map(({ provider }) => provider),
+    );
+  const elsewhere = {
+    review: providersOf(byHand),
+    qa: providersOf(byHand.filter(({ role }) => !onlyReviews(role))),
+  };
   const old = { review: providers(before, 'review'), qa: providers(before, 'qa') };
   const now = { review: providers(after, 'review'), qa: providers(after, 'qa') };
   const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
     const { provider } = release;
     const ended = (['review', 'qa'] as const).filter(
       (operation) =>
-        old[operation].has(provider) && !now[operation].has(provider) && !elsewhere.has(provider),
+        old[operation].has(provider) &&
+        !now[operation].has(provider) &&
+        !elsewhere[operation].has(provider),
     );
     const operations = release.operations.filter((name) => !ended.some((other) => other === name));
     if (operations.length === release.operations.length) return [release];
@@ -248,10 +256,8 @@ function withoutReview(file: ConfigFile): ConfigFile {
   if (required.length === 0) return file;
   // Without a first review there is no second one.
   const roles = [...required.map(({ role }) => role), secondRoleOf(file)];
-  const byHand = (file.review?.familyPolicy ?? []).some(
-    ({ role, policy }) => policy !== 'any' && !roles.includes(role),
-  );
-  // A review by hand still needs to know who writes.
+  const byHand = (file.review?.familyPolicy ?? []).some(({ role }) => !roles.includes(role));
+  // A review by hand still needs to know who writes, under every policy.
   const writers = (file.models ?? []).flatMap(({ id, family }) =>
     byHand && AUTHOR_IDS.has(id) ? [family] : [],
   );
@@ -271,7 +277,8 @@ function withoutReview(file: ConfigFile): ConfigFile {
     },
     review: {
       ...file.review,
-      rounds: file.review?.rounds === REVIEW_ROUNDS ? undefined : file.review?.rounds,
+      // A review by hand keeps the number, which may be the project's own.
+      rounds: file.review?.rounds === REVIEW_ROUNDS && !byHand ? undefined : file.review?.rounds,
       familyPolicy: policies,
       required: undefined,
     },
@@ -285,12 +292,14 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   const plans = choice.setup === 'review-and-qa';
   const isOn = (file.review?.required?.length ?? 0) > 0;
   // A later change of these agents must meet the review it could switch off.
-  const paths = Array.isArray(choice.scope)
+  const chosen = Array.isArray(choice.scope)
     ? [...new Set([...choice.scope, OWN_FILE])].sort()
-    : (choice.scope ??
-      file.review?.required?.[0]?.paths ??
-      file.qa?.required[0]?.paths ??
-      'repository');
+    : choice.scope;
+  const own = { review: file.review?.required?.[0]?.paths, qa: file.qa?.required[0]?.paths };
+  const paths = {
+    review: chosen ?? own.review ?? own.qa ?? 'repository',
+    qa: chosen ?? own.qa ?? own.review ?? 'repository',
+  };
   const units = reviewersFor(file, choice);
   const planner = choice.qa ?? profilesOf(file, roles.qa)[0] ?? FABLE;
   const next = withProfiles(
@@ -341,10 +350,10 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
         : file.qa
           ? withRole(reviewed, roles.qa, null)
           : reviewed,
-      required: [{ role: roles.review, paths }],
+      required: [{ role: roles.review, paths: paths.review }],
       rounds: file.review?.rounds ?? REVIEW_ROUNDS,
     },
-    qa: plans ? { required: [{ role: roles.qa, paths }] } : undefined,
+    qa: plans ? { required: [{ role: roles.qa, paths: paths.qa }] } : undefined,
     // Once review is on, the levels are the project's own decision.
     mergeGovernance: isOn
       ? file.mergeGovernance
