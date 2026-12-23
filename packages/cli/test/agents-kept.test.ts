@@ -150,6 +150,8 @@ test('every layout of a file stays as its author wrote it', async (t) => {
         textOf(project),
       );
     assert.equal(textOf(project).endsWith('\n'), text.endsWith('\n'), what);
+    if (what === 'four spaces')
+      assert.equal(textOf(project), JSON.stringify(fileOf(project), null, 4) + '\n');
   }
 });
 
