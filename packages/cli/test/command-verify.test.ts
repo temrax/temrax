@@ -169,19 +169,10 @@ test('only a command that did not pass leaves its output, in one private file', 
 test('a command that is stopped leaves what it had printed until then', async (t) => {
   const witness = join(makeHost(t).root, 'runs');
   const tool = { print: 'Compiling\n', complain: 'still waiting\n', witness, hang: true };
-  const world = commandWorld(t, plan(tool), own);
-  const stop = new AbortController();
-  const execution = (slot: string): Execution => {
-    const real = world.host.execution(slot);
-    // The supervisor ends the command as it does when the time is up.
-    return (request) =>
-      real(basename(slot) === 'adapter' ? request : { ...request, signal: stop.signal });
-  };
-  const ended = world.verify({}, { execution });
-  for (const end = Date.now() + 60_000; !existsSync(witness) && Date.now() < end;) await delay(50);
+  // The time that the base gives a command is up while it still works.
+  const limited = { ...own, execution: { slots: { runtimeLimitMs: 5000 } } };
+  const { exit, line } = await commandWorld(t, plan(tool), limited).verify();
   assert.ok(existsSync(witness));
-  stop.abort();
-  const { exit, line } = await ended;
   assert.equal(exit, EXIT.domainBlocked);
   assert.equal(line.outcome, 'blocked', JSON.stringify(line));
   const [{ output, ...answer }] = line.commands;
@@ -211,8 +202,10 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
     const verifying = join(world.home, '.temrax', 'state', 'verify');
     const execution = (slot: string): Execution => {
       const real = world.host.execution(slot);
-      if (!blocked || basename(slot) === 'adapter') return real;
+      if (!blocked || basename(slot) !== 'adapter') return real;
       return async (request) => {
+        // The report is read after the command ended and before anything of it is kept.
+        if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
         const [run] = readdirSync(join(verifying, 'journal', journal!)).filter((name) =>
           /^[0-9a-f]{32}/u.test(name),
