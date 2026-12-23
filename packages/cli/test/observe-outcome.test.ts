@@ -688,28 +688,65 @@ function sessionElsewhere(
   return file;
 }
 
+/** Changes that land on the main line, and sessions that leave marks while they work on them. */
+function changes(world: World, repository: string) {
+  const main = () => git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
+  const land = (worktree: string, at: string, pull: number, ...parents: string[]) => {
+    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
+    const before = [main(), ...parents].flatMap((parent) => ['-p', parent]);
+    const landed = git(repository, at, 'commit-tree', tree, ...before, '-m', `Land it (#${pull})`);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
+  };
+  return {
+    main,
+    mark(folder: string, minute: string, session = SESSION_CANARY) {
+      const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session };
+      const now = () => new Date(`2030-01-02T${minute}:30Z`);
+      return markCaller({ ...world.host, environment, now }, [
+        ...['verify', 'run', '--repository', folder],
+      ]);
+    },
+    change(name: string, at: string, from = 'main') {
+      const worktree = join(world.root, name);
+      git(repository, at, ...['worktree', 'add', '--quiet', '-b', name, worktree], from);
+      commit(worktree, at, `${name}.txt`, `Change ${name}`);
+      return worktree;
+    },
+    squash: (worktree: string, at: string, pull: number) => land(worktree, at, pull),
+    /** The branch lands as it is, below a merge commit. */
+    merge: (worktree: string, at: string, pull: number) =>
+      land(worktree, at, pull, git(worktree, null, 'rev-parse', 'HEAD')),
+  };
+}
+
+async function reported(t: TestContext, world: World, repository: string) {
+  const { exit, line } = await typed(t, world, repository);
+  assert.equal(exit, EXIT.passed);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const file = join(store, line.reportJson);
+  const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
+  return { line, report };
+}
+
+/** The author's cost and the architect's by change, and the cost that no change holds. */
+const costsOf = ({ deliveries, figures }: ObservationReport) => ({
+  ...Object.fromEntries(
+    deliveries.flatMap(({ delivery, cost, costByPart: { worker, architect } }) =>
+      cost.valued ? [[delivery, [Number(worker?.maxUsd), Number(architect?.maxUsd)]]] : [],
+    ),
+  ),
+  none: Number(figures.unattributed.maxUsd),
+});
+
+const OUTPUT = 100_000;
+/** The price of so many answers of that size, at 0.50 USD per million. */
+const priceOf = (answers: number) => (answers * OUTPUT * 0.5) / 1e6;
+
 for (const inside of [false, true])
   test(`a session with several changes is divided at its marks, begun ${inside ? 'in the first one' : 'elsewhere'}`, async (t) => {
     const { world, repository } = project(t, 'tests', false);
-    const mark = (folder: string, minute: string, session = SESSION_CANARY) => {
-      const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session };
-      const now = () => new Date(`2030-01-02T${minute}:30Z`);
-      const command = ['verify', 'run', '--repository', folder];
-      return markCaller({ ...world.host, environment, now }, command);
-    };
-    const change = (name: string, at: string) => {
-      const worktree = join(world.root, name);
-      git(repository, at, ...['worktree', 'add', '--quiet', '-b', name, worktree], 'main');
-      commit(worktree, at, `${name}.txt`, `Change ${name}`);
-      return worktree;
-    };
-    const squash = (worktree: string, at: string, pull: number) => {
-      const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
-      const main = git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
-      const message = `Land it (#${pull})`;
-      const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
-      git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
-    };
+    const { mark, change, squash } = changes(world, repository);
     // Main ends with a commit of no pull request. A session looks at it and makes nothing of it.
     git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
     commit(repository, '2030-01-02T09:50:00Z', 'note.txt', 'Write a note');
@@ -718,7 +755,7 @@ for (const inside of [false, true])
     await mark(repository, '09:55', looking);
 
     // Each answer costs a different power of two, so a sum names its answers.
-    const unit = 100_000;
+    const unit = OUTPUT;
     const answers = {
       '10:00': unit, // reading before the first change: first
       '10:03': 128 * unit, // before a check of the second, which lands later: second
@@ -734,31 +771,15 @@ for (const inside of [false, true])
       '10:09': 2 * unit, // before its command for the second one, though the first had landed
       '10:15': 4 * unit, // after its last word: no change
     };
-    // 100,000 output tokens at 0.50 USD per million.
-    const usd = (units: number) => (units * unit * 0.5) / 1e6;
+    const usd = priceOf;
     // The implementer's cost and the architect's.
     const expected = {
       21: [usd(1 + 2 + 4), usd(1)],
       22: [usd(128 + 8 + 32), usd(2)],
       none: usd(16 + 64 + 4 + 256),
     };
-    const observe = async () => {
-      const { exit, line } = await typed(t, world, repository);
-      assert.equal(exit, EXIT.passed);
-      const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
-      const store = join(placesOf(world.home).state, 'observation', place!);
-      const file = join(store, line.reportJson);
-      const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
-      return { line, report };
-    };
-    const costs = ({ deliveries, figures }: ObservationReport) => ({
-      ...Object.fromEntries(
-        deliveries.flatMap(({ delivery, cost, costByPart: { worker, architect } }) =>
-          cost.valued ? [[delivery, [Number(worker?.maxUsd), Number(architect?.maxUsd)]]] : [],
-        ),
-      ),
-      none: Number(figures.unattributed.maxUsd),
-    });
+    const observe = () => reported(t, world, repository);
+    const costs = costsOf;
     /** What both sessions have said by then. */
     const talk = (until = '24:00') => {
       const said = (all: Readonly<Record<string, number>>) =>
@@ -885,6 +906,154 @@ for (const inside of [false, true])
     rmSync(join(world.home, '.claude'), { recursive: true });
     const again = await observe();
     assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
+  });
+
+test('work before the branch of the first mark can have begun belongs to no change', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const { main, mark, change, squash, merge } = changes(world, repository);
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  const branch = (folder: string, minute: string, name: string) => {
+    git(folder, at(minute), 'checkout', '--quiet', '--no-track', '-b', name, main());
+    commit(folder, at(minute), `${name}.txt`, `Change ${name}`);
+  };
+  const rebase = (folder: string, minute: string) =>
+    git(folder, at(minute), '-c', 'commit.gpgSign=false', 'rebase', '--quiet', main());
+  const from = (name: string) => realpathSync.native(join(world.root, name));
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+
+  // Two sessions stay in their folder: one made another commit there first, one only this change.
+  const busy = change('busy', at('09:08'));
+  const rebased = join(world.root, 'rebased');
+  git(repository, at('09:04'), 'worktree', 'add', '--quiet', '-b', 'rebased', rebased, 'main');
+  // Somebody else lands a change, and main moves while all of them are at work.
+  squash(change('others', at('09:20')), at('09:30'), 30);
+  const late = change('late', at('09:40'), main());
+  const button = change('button', at('09:41'), main());
+  const moved = change('moved', at('09:50'), main());
+  branch(repository, '09:42', 'fresh');
+  branch(busy, '09:43', 'next');
+  commit(rebased, at('09:51'), 'rebased.txt', 'Change rebased');
+
+  const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000010${digit}`;
+  await mark(late, '10:00', session(1));
+  await mark(repository, '10:01', session(2));
+  await mark(busy, '10:02', session(3));
+  await mark(button, '10:03', session(4));
+  squash(late, at('10:05'), 31);
+  squash(repository, at('10:06'), 32);
+  squash(busy, at('10:07'), 33);
+  merge(button, at('10:08'), 34);
+  // Both were written before the landings above and put on top of them for their own.
+  rebase(moved, '10:20');
+  rebase(rebased, '10:21');
+  await mark(moved, '10:22', session(5));
+  await mark(rebased, '10:23', session(6));
+  squash(moved, at('10:25'), 35);
+  squash(rebased, at('10:26'), 36);
+
+  // Each answer costs a different power of two, so a sum names its answers.
+  const answer = (power: number) => 2 ** power * OUTPUT;
+  sessionElsewhere(world, { '09:00': answer(0), '09:35': answer(1) }, session(1));
+  sessionElsewhere(
+    world,
+    { '09:05': answer(2), '09:36': answer(3) },
+    session(2),
+    realpathSync.native(repository),
+  );
+  sessionElsewhere(world, { '09:07': answer(4), '09:37': answer(5) }, session(3), from('busy'));
+  git(
+    repository,
+    null,
+    'worktree',
+    'add',
+    '--quiet',
+    '-b',
+    'idle',
+    join(world.root, 'idle'),
+    'main',
+  );
+  sessionElsewhere(world, { '09:03': answer(6), '09:38': answer(7) }, session(4), from('idle'));
+  sessionElsewhere(
+    world,
+    { '09:01': answer(8), '09:45': answer(9), '10:12': answer(10) },
+    session(5),
+  );
+  sessionElsewhere(
+    world,
+    { '09:06': answer(11), '10:13': answer(12) },
+    session(6),
+    from('rebased'),
+  );
+
+  const usd = (...powers: number[]) => priceOf(powers.reduce((sum, power) => sum + 2 ** power, 0));
+  const { report } = await reported(t, world, repository);
+  assert.deepEqual(costsOf(report), {
+    31: [usd(1), 0],
+    // Nothing else is known of the session, so its reading before main moved counts, too.
+    32: [usd(2, 3), 0],
+    33: [usd(5), 0],
+    34: [usd(7), 0],
+    // The rebase moved the branch to 10:08. Its work began after the landing of 09:30.
+    35: [usd(9, 10), 0],
+    36: [usd(11, 12), 0],
+    none: usd(0, 4, 6, 8),
+  });
+});
+
+for (const recorded of [[], [42], [41, 42]])
+  test(`a branch does not get the work of the one below it, whose landing is ${recorded.includes(41) ? 'recorded' : 'unknown'}, ${recorded.length} decisions`, async (t) => {
+    const { world, repository } = project(t, 'tests', false);
+    const { main, mark, change, squash } = changes(world, repository);
+    const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+    const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000020${digit}`;
+    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+
+    // The upper branch starts on the lower one. Each has a commit that its session marked, and one above.
+    const lower = change('lower', at('10:00'));
+    await mark(lower, '10:01', session(1));
+    const head = commit(lower, at('10:02'), 'second.txt', 'More of the lower change');
+    const upper = change('upper', at('10:05'), 'lower');
+    await mark(upper, '10:06', session(2));
+    commit(upper, at('10:10'), 'more.txt', 'More of the upper change');
+    await mark(upper, '10:11', session(2));
+
+    // Two landings by hand. The second one is the lower branch, edited on the way.
+    squash(change('others', at('10:06')), at('10:07'), 40);
+    const edited = change('edited', at('10:07'), main());
+    commit(edited, at('10:07'), 'lower.txt', 'Change lower, with a suggestion');
+    commit(edited, at('10:07'), 'second.txt', 'More of the lower change');
+    squash(edited, at('10:08'), 41);
+    squash(upper, at('10:15'), 42);
+    const record = (pulls: readonly number[]) => {
+      if (pulls.length === 0) return;
+      // Both heads hold the lower commits, and only the upper one was marked itself.
+      const decided = (pullRequest: number, head: string) =>
+        decisionText('tests', {
+          ...{ repository: 'toy-org/toy-repo', pullRequest, base: main(), head },
+          tree: git(repository, null, 'rev-parse', `${head}^{tree}`),
+        });
+      const above = git(upper, null, 'rev-parse', 'HEAD');
+      const texts = pulls.map((pull) => decided(pull, pull === 41 ? head : above));
+      store(repository, 'decisions', texts, at('10:15'));
+    };
+    record(recorded);
+
+    sessionElsewhere(world, { '09:58': OUTPUT }, session(1));
+    sessionElsewhere(world, { '10:04': 2 * OUTPUT, '10:09': 4 * OUTPUT }, session(2));
+    /** The costs, and the work that the upper change does not get because of a doubt. */
+    const shown = async () => {
+      const { report } = await reported(t, world, repository);
+      const { coverage } = report.deliveries.find(({ delivery }) => delivery === '42')!;
+      return [costsOf(report), coverage.gapEvents['attribution/missing_source'] ?? 0];
+    };
+    const both = { 41: [priceOf(1), 0], 42: [priceOf(2 + 4), 0], none: 0 };
+    if (recorded.includes(41)) return assert.deepEqual(await shown(), [both, 0]);
+    // The amount can be too low, so the change says that a part of it may be missing.
+    const upperOnly = [{ 42: [priceOf(2 + 4), 0], none: priceOf(1) }, 1];
+    assert.deepEqual(await shown(), upperOnly);
+    assert.deepEqual(await shown(), upperOnly);
+    record([41, 42]);
+    assert.deepEqual(await shown(), [both, 0]);
   });
 
 test('a session counts however large its file is', async (t) => {

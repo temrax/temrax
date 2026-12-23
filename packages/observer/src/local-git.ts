@@ -38,6 +38,8 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blobs',
   'record-additions',
   'known-commits',
+  'commit-times',
+  'changed-files',
   'blobs-at',
   'origin',
   'checked-out',
@@ -252,6 +254,17 @@ export function firstParentLog(repository: string, main: string): Promise<string
   ]);
 }
 
+const LAST_SECOND = 253_402_300_799;
+/**
+ * A commit's time in UTC from the seconds that Git gives. Its text form holds the offset as somebody
+ * wrote it, and an offset such as +051800 makes that no time at all. Without a usable number the
+ * commit counts as the oldest there is.
+ */
+export function commitTime(seconds: string | undefined): string {
+  const unix = /^[0-9]{1,12}$/u.test(seconds ?? '') ? Number(seconds) : 0;
+  return new Date((unix > LAST_SECOND ? 0 : unix) * 1000).toISOString();
+}
+
 export interface CommitNode {
   readonly commit: string;
   readonly tree: string;
@@ -277,7 +290,7 @@ export async function offMainGraph(
     const out = await run(repository, 'off-main-graph', [
       'rev-list',
       '--parents',
-      '--format=%H%x00%T%x00%cI%x00%P',
+      '--format=%H%x00%T%x00%ct%x00%P',
       ...part,
       '--not',
       main,
@@ -285,11 +298,11 @@ export async function offMainGraph(
     ]);
     for (const line of out.split('\n')) {
       if (!line.includes('\0')) continue;
-      const [commit, tree, committedAt, parentsText] = line.split('\0');
-      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      const [commit, tree, seconds, parentsText] = line.split('\0');
+      if (!commit || !tree || !fullId.test(commit) || !fullId.test(tree)) continue;
       if (nodes.has(commit)) continue;
       const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
-      nodes.set(commit, { commit, tree, committedAt, parents });
+      nodes.set(commit, { commit, tree, committedAt: commitTime(seconds), parents });
     }
   }
   return nodes;
@@ -519,6 +532,52 @@ export async function knownCommits(
   return known;
 }
 
+/** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
+export async function commitTimes(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const times = new Map<string, { written: string; placed: string }>();
+  for (let start = 0; start < commits.length; start += 400) {
+    const part = commits.slice(start, start + 400);
+    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
+    for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
+      const [commit, written, placed] = line.split('\0');
+      if (commit && placed !== undefined)
+        times.set(commit, { written: commitTime(written), placed: commitTime(placed) });
+    }
+  }
+  return times;
+}
+
+/**
+ * The files that each commit changed, by the names Git writes. A merge commit has none of its own.
+ * A commit with an entry in `since` is compared with that one instead of its parents.
+ */
+export async function changedFiles(
+  repository: string,
+  commits: readonly string[],
+  since: ReadonlyMap<string, string> = new Map(),
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  checked([...commits, ...since.values()].every((commit) => fullId.test(commit)));
+  const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
+  if (commits.length === 0) return files;
+  // A renamed file counts with both names.
+  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const input = commits
+    .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
+    .join('');
+  const out = await run(repository, 'changed-files', args, 0, undefined, input);
+  let own: Set<string> | undefined;
+  for (const line of out.split('\n')) {
+    // A commit's own line comes before its files. A file of such a name would only add doubt.
+    if (files.has(line)) own = files.get(line);
+    else if (line) own?.add(line);
+  }
+  return files;
+}
+
 /**
  * The blob of a file at the top of the tree for each commit, in the order of the commits; `null`
  * where Git has no such commit or file. One call answers for all of them.
@@ -550,7 +609,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%cI',
+    '--format=%H%x00%T%x00%ct',
     ...tips,
     '--not',
     main,
