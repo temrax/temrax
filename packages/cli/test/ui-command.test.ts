@@ -273,6 +273,7 @@ test('each start of a project gets its page, and a folder without a project is r
       ['source_missing', '--root', missing],
       ['source_missing', '--router-results', missing],
       ['source_missing', '--codex-home', missing],
+      ['source_missing', '--antigravity-conversation', missing],
       ['source_missing', '--main', 'refs/heads/missing'],
       ['source_missing', '--config-dir', empty],
       ...more,
@@ -347,16 +348,38 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
     TEMRAX_OBS_OBSERVATION_ROUTER_RESULTS: missing,
   };
   await show({ environment }, 'source_missing');
+  const records = (name: string) => ({
+    ...world.host.environment,
+    TEMRAX_OBS_OBSERVATION_RECORD_REPOSITORY: name,
+  });
+  for (const name of ['', 'no name']) await show({ environment: records(name) }, 'invalid_option');
+  git(folder, null, 'remote', 'add', 'origin', 'https://github.com/toy-org/toy-repo.git');
   // Nothing on the search path is Git. The one that the call names reads the configuration only.
   const path = process.env.PATH;
   process.env.PATH = world.root;
   t.after(() => (process.env.PATH = path));
   await show({}, 'repository_unreadable');
-  assert.equal(await typed(t, world.host, folder, '--git', testGit), EXIT.passed);
-  assert.equal(lastLine(world).code, 'repository_unreadable');
+  for (const right of [[], ['--queue-runs', world.root], ['--main', MAIN]]) {
+    assert.equal(await typed(t, world.host, folder, '--git', testGit, ...right), EXIT.passed);
+    assert.equal(lastLine(world).code, 'repository_unreadable');
+  }
+  const absent = ['--git', testGit, '--main', 'refs/heads/missing'];
+  assert.equal(await typed(t, world.host, folder, ...absent), EXIT.refused);
   process.env.PATH = path;
+  // The main folder was moved, so Git cannot read its worktree any more. It keeps its page.
+  await show({ environment }, 'source_missing');
+  const page = (await typed(t, world.host, folder), lastLine(world).page);
+  const worktree = join(world.root, 'secret-branch');
+  git(folder, null, 'worktree', 'add', '--quiet', worktree);
+  renameSync(folder, `${folder}-moved`);
+  assert.equal(await typed(t, world.host, worktree), EXIT.passed);
+  assert.deepEqual([lastLine(world).code, lastLine(world).page], ['repository_unreadable', page]);
+  assert.ok(!pageOf(world).includes('secret-branch'));
+  assert.equal(await typed(t, world.host, worktree, '--stream', 'bogus'), EXIT.refused);
+  renameSync(`${folder}-moved`, folder);
   // The place of the records cannot be made.
   const place = join(placesOf(world.home).state, 'observation');
+  rmSync(place, { recursive: true, force: true });
   writeFileSync(place, 'A file in place of the folder');
   await show({}, 'failed');
   rmSync(place);
@@ -547,7 +570,7 @@ test('a browser is started only where the user can see it, and no shell reads th
       return answer;
     });
     assert.equal(program !== null, starts, answer);
-    assert.ok(asked.includes(platform === 'win32' ? 'IMAGENAME eq tasklist.exe' : 'managername'));
+    assert.ok(asked.includes(platform === 'win32' ? `PID eq ${process.pid}` : 'managername'));
   }
   // Without access to Windows, WSL names the file, also where Linux programs have a display.
   assert.equal(browserFor(posix, 'linux', { WSL_DISTRO_NAME: 'Toy', DISPLAY: ':0' }), null);

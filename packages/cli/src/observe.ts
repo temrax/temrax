@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
@@ -61,6 +61,7 @@ import {
   writeReport,
   createInbox,
   endAtLanding,
+  commonGitFolder,
   githubOrigin,
   GitReadFailure,
   type CollectResult,
@@ -326,6 +327,17 @@ async function projectName(host: Host, repository: string) {
     throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
   }
   return nameOf(host, main);
+}
+
+/** The main folder of a checkout where Git cannot tell it: a worktree has a file that names it. */
+function mainFolder(checkout: string): string {
+  try {
+    const text = readFileSync(join(checkout, '.git'), 'utf8');
+    const main = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/u.exec(text)?.[1];
+    return main === undefined ? checkout : resolve(checkout, main);
+  } catch {
+    return checkout;
+  }
 }
 
 function nameOf(host: Host, main: string) {
@@ -1517,39 +1529,67 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 
 /**
  * Refuses an option of `temrax ui` that is wrong or names something which is not there, whatever state
- * the project is in. `read`: Git could read the project.
+ * the project is in. What the host names is no option: a mistake in it is named on the page.
  */
 async function checkOptions(
   host: Host,
   options: ParsedOptions,
   base: ReturnType<typeof observeBase>,
-  read: boolean,
 ) {
   const { gh } = vcsChoice(host, options);
   if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
     throw new CliRefusal('source_missing', 'option --git names no Git');
   // Windows starts a program without the end of its name, too.
   const names = gh === null ? [] : host.platform === 'win32' ? [gh, `${gh}.exe`] : [gh];
-  if (gh !== null && !names.some((name) => statSync(name, { throwIfNoEntry: false })?.isFile()))
+  if (gh !== null && !names.some(isFile))
     throw new CliRefusal('source_missing', 'the program of option --gh does not exist');
-  // The settings of the host are no options. Only the one that can complete an option counts here.
-  const { variablePrefix } = observationNamespace(observationDefaults);
+  const settings = await observeSettings(host, options, base).catch((error: unknown) => {
+    if (error instanceof NotSetUp && base.configDir !== null)
+      throw new CliRefusal(
+        'source_missing',
+        'the folder of option --config-dir holds no configuration',
+      );
+    return null;
+  });
+  const git = await workingGit(host, options, base.repository);
+  // An option can need a repository name that the host gives, or an origin that only Git can read.
   const records = 'RECORD_REPOSITORY';
-  const own = { ...host, environment: { [records]: host.environment[variablePrefix + records] } };
+  const { variablePrefix } = observationNamespace(settings?.settings ?? observationDefaults);
+  const named =
+    git === null ||
+    host.environment[variablePrefix + records] !== undefined ||
+    (await githubOrigin(base.repository, git)) !== null;
+  const own = { ...host, environment: named ? { [records]: 'named/elsewhere' } : {} };
   await besideOwnRoot(own, options, base, '', folderOption(own, options, '--root', null, ''));
-  if (base.configDir !== null)
-    await observeSettings(host, options, base).catch((error: unknown) => {
-      if (error instanceof NotSetUp)
-        throw new CliRefusal(
-          'source_missing',
-          'the folder of option --config-dir holds no configuration',
-        );
-    });
-  if (options.value('--main') === undefined || !read) return;
-  const resolved = async () =>
-    resolveCommit({ repository: base.repository, git: gitExecutable(host, options) }, base.main);
-  if ((await resolved().catch(() => undefined)) === null)
+  for (const folder of options.values('--antigravity-conversation'))
+    if (rootState(host.platform, resolve(folder)) !== 'folder')
+      throw new CliRefusal(
+        'source_missing',
+        'the folder of option --antigravity-conversation does not exist',
+      );
+  if (options.value('--main') === undefined || git === null) return;
+  const target = { repository: base.repository, git };
+  if ((await resolveCommit(target, base.main).catch(() => undefined)) === null)
     throw new CliRefusal('source_missing', 'the ref of option --main does not exist');
+}
+
+/** The Git of this call, or `null` where there is none or it cannot read the project. */
+async function workingGit(host: Host, options: ParsedOptions, repository: string) {
+  try {
+    const git = gitExecutable(host, options);
+    await commonGitFolder(repository, git);
+    return git;
+  } catch {
+    return null;
+  }
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function isGit(program: string): boolean {
@@ -1574,24 +1614,27 @@ export async function observedProject(host: Host, options: ParsedOptions) {
   const name = await projectName(host, base.repository).catch((error: unknown) => {
     const checkout = checkoutOf(base.repository);
     if (!(error instanceof CliRefusal) || checkout === null) throw error;
-    // Without Git a worktree cannot name its main folder, so it goes by its own.
     read = false;
-    return nameOf(host, checkout);
+    return nameOf(host, mainFolder(checkout));
   });
   return {
     ...name,
     repository: base.repository,
     /** Refuses a wrong option. */
-    check: () => checkOptions(host, options, base, read),
+    check: () => checkOptions(host, options, base),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      const read = await readProject(host, options, base).catch((error: unknown) => {
-        if (!(error instanceof GitReadFailure)) throw error;
-        throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+      const unreadable = new CliRefusal(
+        'repository_unreadable',
+        'Git could not read the project folder.',
+      );
+      if (!read) throw unreadable;
+      const found = await readProject(host, options, base).catch((error: unknown) => {
+        throw error instanceof GitReadFailure ? unreadable : error;
       });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
-      const request = { ...read.request, github: null };
-      const project = { ...read, request };
+      const request = { ...found.request, github: null };
+      const project = { ...found, request };
       const account = project.team
         ? await observerAccount(host, options, request.repository)
         : undefined;
