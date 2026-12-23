@@ -7,7 +7,9 @@
 // names: head, tree, no foreign file, the environment and the tools. A run never turns green without
 // usable results or cases, never retries a helper, supervisor or slot failure, and stops at red
 // evidence or at any end it cannot confirm.
+import { createHash } from 'node:crypto';
 import {
+  createReadStream,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -16,8 +18,21 @@ import {
   realpathSync,
   rmSync,
   writeFileSync,
+  type BigIntStats,
 } from 'node:fs';
+import {
+  lstat,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  statfs,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { disposableFolder } from '@temrax/supervisor/host';
 import {
   readEvidence,
   type EvidenceStore,
@@ -60,7 +75,9 @@ import {
   isTreeIntact,
   isWorkingTreeClean,
   resolveCommit,
+  runBounded,
   trackedEntries,
+  TREE_WALK_CONCURRENCY,
   untrackedEntries,
   type CommitIndex,
   type GitRepository,
@@ -362,78 +379,557 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
   return true;
 }
 
-/**
- * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth, the name
- * compared without regard to case or Unicode form (a case-insensitive file system opens `.GITIGNORE`
- * as the folder's `.gitignore`). A folder too large to walk counts as holding one (fail closed).
- */
-function holdsIgnoreFile(checkout: string, entry: string): boolean {
-  const name = entry.replace(/\/$/u, '');
-  if (!entry.endsWith('/')) return folded(name.split('/').at(-1)!) === '.gitignore';
-  let budget = 100000;
-  const walk = (folder: string): boolean => {
-    let names: string[];
+const RACY_WINDOW_NS = 2_000_000_000n;
+const NANOSECONDS_PER_SECOND = 1_000_000_000n;
+const STREAM_HASH_THRESHOLD = 4 * 1024 * 1024;
+const IGNORE_WALK_BUDGET = 100_000;
+
+// Linux statfs magic numbers for local POSIX filesystems with kernel-maintained ctime and
+// nanosecond timestamps. Ext2/ext3 share 0xef53 with ext4 and are rejected by the per-file
+// sub-second ctime check (and live probe when tmpdir shares the device). Network mounts (NFS,
+// SMB/CIFS, 9p), FUSE/virtiofs and non-POSIX filesystems (FAT, exFAT, NTFS) are excluded so
+// they always read every file in full.
+const LINUX_LOCAL_POSIX_FS_MAGIC: ReadonlySet<number> = new Set([
+  0xef53, // ext4 (ext2/ext3 rejected by sub-second ctime guard)
+  0x58465342, // xfs
+  0x9123683e, // btrfs
+  0x01021994, // tmpfs
+  0x794c7630, // overlayfs
+  0xf2f52010, // f2fs
+  0x2fc12fc1, // zfs
+  0xca451a4e, // bcachefs
+]);
+
+/** One cached SHA-256 of an ignored regular file within a single verification run (memory only). */
+export interface CachedFileHash {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mode: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  /** Wall-clock scan start time (ns) captured before the file was hashed. */
+  readonly verifiedAtNs: bigint;
+  readonly digest: string;
+}
+
+/** Injectable hooks for deterministic tests of the per-run ignored-file hash cache. */
+export interface IgnoredHashCacheOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly clockNs?: () => bigint;
+  readonly lstatFile?: (path: string) => Promise<BigIntStats>;
+  readonly readFileDigest?: (path: string, size: bigint) => Promise<string>;
+  readonly checkDevice?: (dev: bigint, filePath: string, checkoutRoot: string) => Promise<boolean>;
+}
+
+/** Per-run in-memory cache of ignored regular-file digests (POSIX only; never persisted on disk). */
+export interface IgnoredHashCache {
+  readonly platform: NodeJS.Platform;
+  readonly clockNs: () => bigint;
+  readonly lstatFile: (path: string) => Promise<BigIntStats>;
+  readonly readFileDigest: (path: string, size: bigint) => Promise<string>;
+  readonly entries: Map<string, CachedFileHash>;
+  deviceSupportsStatCache(dev: bigint, filePath: string, checkoutRoot: string): Promise<boolean>;
+}
+
+async function hashFileBytes(filePath: string, size: bigint): Promise<string> {
+  if (size <= BigInt(STREAM_HASH_THRESHOLD)) return sha256(await readFile(filePath));
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function probeCtimeMovement(
+  checkoutRoot: string,
+  targetDev: bigint,
+): Promise<'verified' | 'other_device' | 'unsupported'> {
+  let homeReal: string;
+  try {
+    homeReal = realpathSync.native(homedir());
+  } catch {
+    return 'unsupported';
+  }
+  // Never create probe files inside the checkout (e.g. when HOME points inside it).
+  if (isInside(checkoutRoot, homeReal) || isInside(homeReal, checkoutRoot)) return 'other_device';
+  let probeDir: string | null = null;
+  try {
+    probeDir = disposableFolder('temrax-verify-index');
+    const dirStat = await lstat(probeDir, { bigint: true });
+    if (dirStat.dev !== targetDev) return 'other_device';
+    const probeFile = join(probeDir, 'probe');
+    await writeFile(probeFile, 'x');
+    const before = await lstat(probeFile, { bigint: true });
+    if (before.ino === 0n) return 'unsupported';
+    // Backdate mtime by 10 seconds: on a filesystem with kernel-maintained ctime,
+    // updating inode metadata moves ctime forward even while mtime moves backward.
+    const backdatedSeconds = Number(before.mtimeNs / NANOSECONDS_PER_SECOND) - 10;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 25));
+      await utimes(probeFile, backdatedSeconds, backdatedSeconds);
+      const after = await lstat(probeFile, { bigint: true });
+      const hasSubSecond =
+        before.ctimeNs % NANOSECONDS_PER_SECOND !== 0n ||
+        after.ctimeNs % NANOSECONDS_PER_SECOND !== 0n;
+      if (after.mtimeNs < before.mtimeNs && after.ctimeNs > before.ctimeNs && hasSubSecond)
+        return 'verified';
+    }
+    return 'unsupported';
+  } catch {
+    return 'unsupported';
+  } finally {
+    if (probeDir !== null) await rm(probeDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function defaultCheckDevice(
+  platform: NodeJS.Platform,
+  dev: bigint,
+  filePath: string,
+  checkoutRoot: string,
+): Promise<boolean> {
+  // Only Linux and macOS may use the in-run stat cache; Windows (forgeable NTFS ChangeTime) and
+  // unknown operating systems always hash every byte in full.
+  if (platform !== 'linux' && platform !== 'darwin') return false;
+  if (platform === 'linux') {
+    let fsType: number;
     try {
-      names = readdirSync(folder);
+      fsType = Number((await statfs(filePath)).type);
     } catch {
-      return true;
+      return false;
     }
-    for (const child of names) {
-      if ((budget -= 1) < 0) return true;
-      if (folded(child) === '.gitignore') return true;
-      const path = join(folder, child);
-      try {
-        const status = lstatSync(path);
-        if (status.isDirectory() && walk(path)) return true;
-      } catch {
-        return true;
-      }
-    }
+    if (!LINUX_LOCAL_POSIX_FS_MAGIC.has(fsType)) return false;
+    const probe = await probeCtimeMovement(checkoutRoot, dev);
+    return probe !== 'unsupported';
+  }
+  // On macOS, statfs.type is not a fixed magic constant; reject external/network mounts under
+  // /Volumes/ (including via symlinks) and require a live ctime-movement + sub-second probe in a
+  // private disposable folder outside the checkout on the same device.
+  try {
+    if (realpathSync.native(filePath).startsWith('/Volumes/')) return false;
+  } catch {
     return false;
+  }
+  return (await probeCtimeMovement(checkoutRoot, dev)) === 'verified';
+}
+
+export function createIgnoredHashCache(options: IgnoredHashCacheOptions = {}): IgnoredHashCache {
+  const platform = options.platform ?? process.platform;
+  const clockNs = options.clockNs ?? (() => BigInt(Date.now()) * 1_000_000n);
+  const lstatFile = options.lstatFile ?? ((path: string) => lstat(path, { bigint: true }));
+  const readFileDigest = options.readFileDigest ?? hashFileBytes;
+  const checkDevice =
+    options.checkDevice ??
+    ((dev: bigint, filePath: string, checkoutRoot: string) =>
+      defaultCheckDevice(platform, dev, filePath, checkoutRoot));
+  const devices = new Map<bigint, Promise<boolean>>();
+  return {
+    platform,
+    clockNs,
+    lstatFile,
+    readFileDigest,
+    entries: new Map(),
+    deviceSupportsStatCache(dev: bigint, filePath: string, checkoutRoot: string) {
+      if (platform !== 'linux' && platform !== 'darwin') return Promise.resolve(false);
+      let cached = devices.get(dev);
+      if (cached === undefined) {
+        cached = checkDevice(dev, filePath, checkoutRoot).catch(() => false);
+        devices.set(dev, cached);
+      }
+      return cached;
+    },
   };
-  return walk(local(checkout, name));
+}
+
+function isCacheableStat(stat: BigIntStats, scanStartNs: bigint): boolean {
+  if (!stat.isFile()) return false;
+  if (stat.ino === 0n) return false;
+  // Require sub-second ctime resolution and a ctime that has not lagged behind mtime.
+  if (stat.ctimeNs % NANOSECONDS_PER_SECOND === 0n) return false;
+  if (stat.ctimeNs < stat.mtimeNs) return false;
+  const cutoff = scanStartNs - RACY_WINDOW_NS;
+  return stat.mtimeNs < cutoff && stat.ctimeNs < cutoff;
+}
+
+function sameStat(cached: CachedFileHash, stat: BigIntStats): boolean {
+  return (
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.mode === stat.mode &&
+    cached.size === stat.size &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs
+  );
+}
+
+function isUncacheablePath(
+  relPath: string,
+  nonIgnored: ReadonlySet<string>,
+  writtenFolded: readonly string[],
+  reportsFolded: readonly string[],
+): boolean {
+  if (nonIgnored.has(relPath)) return true;
+  const base = folded(relPath.split('/').at(-1)!);
+  if (base === '.gitignore' || base === '.gitattributes') return true;
+  const key = folded(relPath);
+  for (const path of writtenFolded) {
+    if (key === path || key.startsWith(path + '/')) return true;
+  }
+  for (const path of reportsFolded) {
+    if (key === path || key.startsWith(path + '/')) return true;
+  }
+  return false;
+}
+
+async function drainQueue<T>(
+  queue: T[],
+  limit: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  let active = 0;
+  let failed = false;
+  let failure: unknown = null;
+  await new Promise<void>((resolve, reject) => {
+    const pump = () => {
+      if (failed) {
+        if (active === 0) reject(failure);
+        return;
+      }
+      while (active < limit && queue.length > 0) {
+        const item = queue.pop()!;
+        active += 1;
+        work(item).then(
+          () => {
+            active -= 1;
+            pump();
+          },
+          (error) => {
+            active -= 1;
+            if (!failed) {
+              failed = true;
+              failure = error;
+            }
+            pump();
+          },
+        );
+      }
+      if (active === 0 && queue.length === 0) resolve();
+    };
+    pump();
+  });
 }
 
 /**
- * The digest of every untracked file in the checkout, ignored or not (dependency folders, caches,
- * build outputs, the outputs and reports of steps that ran before, a stale report of one that has not
- * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
- * outputs and report: what a step writes as its result is not its input. A report taken over is put
- * back on disk from the store, so later steps find and bind what its original left there.
- * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
- * unbound). `entries` is the list of every untracked entry (`CommitIndex.untrackedEntries`) read
- * right before, with nothing written in between; the files themselves are read here.
+ * Whether an untracked folder holds a `.gitignore` file at any depth, compared without regard to
+ * case or Unicode form (a case-insensitive file system opens `.GITIGNORE` as `.gitignore`). A
+ * folder too large to walk or unreadable counts as holding one (fail closed).
  */
-function untrackedState(
+async function holdsIgnoreFileFolder(checkout: string, entry: string): Promise<boolean> {
+  const name = entry.replace(/\/$/u, '');
+  const root = local(checkout, name);
+  let remaining = IGNORE_WALK_BUDGET;
+  let found = false;
+  const queue: string[] = [root];
+  await drainQueue(queue, TREE_WALK_CONCURRENCY, async (folder) => {
+    if (found) return;
+    let dirents;
+    try {
+      dirents = await readdir(folder, { withFileTypes: true });
+    } catch {
+      found = true;
+      return;
+    }
+    for (const child of dirents) {
+      if (found) return;
+      if ((remaining -= 1) < 0) {
+        found = true;
+        return;
+      }
+      if (folded(child.name) === '.gitignore') {
+        found = true;
+        return;
+      }
+      const path = join(folder, child.name);
+      if (child.isDirectory()) {
+        queue.push(path);
+      } else if (!child.isFile() && !child.isSymbolicLink()) {
+        try {
+          if ((await lstat(path)).isDirectory()) queue.push(path);
+        } catch {
+          found = true;
+          return;
+        }
+      }
+    }
+  });
+  return found;
+}
+
+export interface UntrackedScanOptions {
+  readonly cache?: IgnoredHashCache | null;
+  /** Exact non-ignored untracked file paths from `CommitIndex.untrackedFiles()`; `null` disables caching. */
+  readonly nonIgnored?: ReadonlySet<string> | null;
+  readonly written?: ReadonlySet<string>;
+  readonly reports?: readonly string[];
+  /** New untracked folder entries (ending in `/`) whose contents must be checked for `.gitignore`. */
+  readonly ignoreCheckFolders?: ReadonlySet<string>;
+  /** Per-folder entry budget for `ignoreCheckFolders` (defaults to `100_000`; fail closed above). */
+  readonly ignoreWalkBudget?: number;
+  /** When true, aborting a failing ignore-checked subtree reports `ignoreFileFound` without throwing. */
+  readonly stopOnIgnoreFile?: boolean;
+}
+
+export interface UntrackedScanResult {
+  readonly digest: string;
+  readonly unbound: boolean;
+  readonly ignoreFileFound: boolean;
+}
+
+/**
+ * Computes the digest of every untracked file in the checkout (ignored or not) except the step's
+ * own outputs and report (`own`), while optionally folding `holdsIgnoreFile` checks for new
+ * unignored folders into the same bounded async walk. On Linux and macOS, settled ignored regular
+ * files on verified local POSIX filesystems may reuse their in-run cached SHA-256 when all six
+ * stat fields `(dev, ino, mode, size, mtimeNs, ctimeNs)` match outside the 2-second racy window;
+ * on Windows every byte is always read and hashed concurrently.
+ */
+export async function scanUntracked(
   checkout: GitRepository,
   own: readonly string[],
   entries: readonly string[],
-): { readonly digest: string; readonly unbound: boolean } {
+  options: UntrackedScanOptions = {},
+): Promise<UntrackedScanResult> {
+  const cache = options.cache ?? null;
+  const nonIgnored = options.nonIgnored ?? null;
+  const canCache =
+    cache !== null &&
+    (cache.platform === 'linux' || cache.platform === 'darwin') &&
+    nonIgnored !== null;
+  const lstatFile = cache?.lstatFile ?? ((path: string) => lstat(path, { bigint: true }));
+  const readFileDigest = cache?.readFileDigest ?? hashFileBytes;
+  const scanStartNs = canCache ? cache.clockNs() : 0n;
+  const writtenFolded = options.written ? [...options.written].map(folded) : [];
+  const reportsFolded = options.reports ? options.reports.map(folded) : [];
+  const ignoreCheckFolders = options.ignoreCheckFolders ?? new Set<string>();
+  const ignoreWalkBudget = options.ignoreWalkBudget ?? IGNORE_WALK_BUDGET;
+  const stopOnIgnoreFile = options.stopOnIgnoreFile ?? false;
+
   const items: [string, string][] = [];
+  const seenCachePaths = new Set<string>();
   let unbound = false;
+  let ignoreFileFound = false;
   const skipped = (path: string) =>
     own.some((mine) => path === mine || path.startsWith(mine + '/'));
   const root = realpathSync.native(checkout.repository);
-  const visit = (path: string) => {
-    if (skipped(path)) return;
-    const file = local(checkout.repository, path);
-    const status = lstatSync(file);
+
+  interface IgnoreBudget {
+    remaining: number;
+  }
+  interface DirTask {
+    readonly relPath: string;
+    readonly fullPath: string;
+    readonly skipHash: boolean;
+    readonly ignoreBudget: IgnoreBudget | null;
+  }
+  interface LeafTask {
+    readonly relPath: string;
+    readonly fullPath: string;
+    readonly stat?: BigIntStats;
+  }
+
+  const dirQueue: DirTask[] = [];
+  const leafWork: LeafTask[] = [];
+
+  await runBounded(entries, TREE_WALK_CONCURRENCY, async (entry) => {
+    const relPath = entry.replace(/\/$/u, '');
+    const ignoreBudget = ignoreCheckFolders.has(entry) ? { remaining: ignoreWalkBudget } : null;
+    const skipHash = skipped(relPath);
+    if (skipHash && ignoreBudget === null) return;
+    const fullPath = local(checkout.repository, relPath);
+    let status: BigIntStats;
+    try {
+      status = await lstatFile(fullPath);
+    } catch (error) {
+      if (ignoreBudget !== null) {
+        ignoreFileFound = true;
+        if (skipHash || stopOnIgnoreFile) return;
+      }
+      throw error;
+    }
+    if (status.isDirectory()) {
+      dirQueue.push({ relPath, fullPath, skipHash, ignoreBudget });
+    } else if (!skipHash) {
+      leafWork.push({ relPath, fullPath, stat: status });
+    }
+  });
+
+  await drainQueue(dirQueue, TREE_WALK_CONCURRENCY, async (dir) => {
+    if (stopOnIgnoreFile && ignoreFileFound) return;
+    if (dir.skipHash && (dir.ignoreBudget === null || ignoreFileFound)) return;
+    let dirents;
+    try {
+      dirents = await readdir(dir.fullPath, { withFileTypes: true });
+    } catch (error) {
+      if (dir.ignoreBudget !== null) {
+        ignoreFileFound = true;
+        if (dir.skipHash || stopOnIgnoreFile) return;
+      }
+      throw error;
+    }
+    for (const child of dirents) {
+      if (dir.ignoreBudget !== null && !ignoreFileFound) {
+        dir.ignoreBudget.remaining -= 1;
+        if (dir.ignoreBudget.remaining < 0 || folded(child.name) === '.gitignore') {
+          ignoreFileFound = true;
+          if (stopOnIgnoreFile) return;
+        }
+      }
+      const childRel = dir.relPath + '/' + child.name;
+      const childFull = join(dir.fullPath, child.name);
+      const childSkipHash = dir.skipHash || skipped(childRel);
+      if (childSkipHash && (dir.ignoreBudget === null || ignoreFileFound)) continue;
+      if (child.isDirectory()) {
+        dirQueue.push({
+          relPath: childRel,
+          fullPath: childFull,
+          skipHash: childSkipHash,
+          ignoreBudget: dir.ignoreBudget,
+        });
+      } else if (child.isSymbolicLink() || child.isFile()) {
+        if (!childSkipHash) leafWork.push({ relPath: childRel, fullPath: childFull });
+      } else {
+        // DT_UNKNOWN or special entry: inspect with lstat without following symlinks.
+        let status: BigIntStats;
+        try {
+          status = await lstatFile(childFull);
+        } catch (error) {
+          if (dir.ignoreBudget !== null) {
+            ignoreFileFound = true;
+            if (childSkipHash || stopOnIgnoreFile) continue;
+          }
+          throw error;
+        }
+        if (status.isDirectory()) {
+          dirQueue.push({
+            relPath: childRel,
+            fullPath: childFull,
+            skipHash: childSkipHash,
+            ignoreBudget: dir.ignoreBudget,
+          });
+        } else if (!childSkipHash) {
+          leafWork.push({ relPath: childRel, fullPath: childFull, stat: status });
+        }
+      }
+    }
+  });
+
+  if (stopOnIgnoreFile && ignoreFileFound) {
+    return { digest: '', unbound: false, ignoreFileFound: true };
+  }
+
+  const processLeaf = async (leaf: LeafTask): Promise<void> => {
+    const status = leaf.stat ?? (await lstatFile(leaf.fullPath));
     if (status.isSymbolicLink()) {
-      items.push([path, 'link:' + readlinkSync(file)]);
+      cache?.entries.delete(leaf.relPath);
+      items.push([leaf.relPath, 'link:' + (await readlink(leaf.fullPath))]);
       // A link out of the checkout leads to files nothing here binds: such inputs are unbound.
       try {
-        if (!isInside(root, realpathSync.native(file))) unbound = true;
+        if (!isInside(root, realpathSync.native(leaf.fullPath))) unbound = true;
       } catch {
         unbound = true;
       }
-    } else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
-    else if (status.isDirectory())
-      for (const name of readdirSync(file).sort()) visit(path + '/' + name);
-    else items.push([path, 'special']);
+      return;
+    }
+    if (status.isFile()) {
+      if (
+        canCache &&
+        !isUncacheablePath(leaf.relPath, nonIgnored, writtenFolded, reportsFolded) &&
+        isCacheableStat(status, scanStartNs) &&
+        (await cache.deviceSupportsStatCache(status.dev, leaf.fullPath, root))
+      ) {
+        const prev = cache.entries.get(leaf.relPath);
+        const settledAtRead =
+          prev !== undefined &&
+          prev.mtimeNs < prev.verifiedAtNs - RACY_WINDOW_NS &&
+          prev.ctimeNs < prev.verifiedAtNs - RACY_WINDOW_NS;
+        if (prev !== undefined && settledAtRead && sameStat(prev, status)) {
+          items.push([leaf.relPath, prev.digest]);
+          seenCachePaths.add(leaf.relPath);
+          return;
+        }
+        const digest = await readFileDigest(leaf.fullPath, status.size);
+        items.push([leaf.relPath, digest]);
+        cache.entries.set(leaf.relPath, {
+          dev: status.dev,
+          ino: status.ino,
+          mode: status.mode,
+          size: status.size,
+          mtimeNs: status.mtimeNs,
+          ctimeNs: status.ctimeNs,
+          verifiedAtNs: scanStartNs,
+          digest,
+        });
+        seenCachePaths.add(leaf.relPath);
+        return;
+      }
+      cache?.entries.delete(leaf.relPath);
+      items.push([leaf.relPath, await readFileDigest(leaf.fullPath, status.size)]);
+      return;
+    }
+    if (status.isDirectory()) {
+      // Rare race if an entry became a directory between readdir and lstat: walk it synchronously-safe.
+      const extraDirs: DirTask[] = [
+        { relPath: leaf.relPath, fullPath: leaf.fullPath, skipHash: false, ignoreBudget: null },
+      ];
+      const extraLeaves: LeafTask[] = [];
+      await drainQueue(extraDirs, TREE_WALK_CONCURRENCY, async (dir) => {
+        for (const child of await readdir(dir.fullPath, { withFileTypes: true })) {
+          const childRel = dir.relPath + '/' + child.name;
+          if (skipped(childRel)) continue;
+          const childFull = join(dir.fullPath, child.name);
+          if (child.isDirectory()) {
+            extraDirs.push({
+              relPath: childRel,
+              fullPath: childFull,
+              skipHash: false,
+              ignoreBudget: null,
+            });
+          } else {
+            extraLeaves.push({ relPath: childRel, fullPath: childFull });
+          }
+        }
+      });
+      await runBounded(extraLeaves, TREE_WALK_CONCURRENCY, processLeaf);
+      return;
+    }
+    cache?.entries.delete(leaf.relPath);
+    items.push([leaf.relPath, 'special']);
   };
-  for (const entry of entries) visit(entry.replace(/\/$/u, ''));
+
+  await runBounded(leafWork, TREE_WALK_CONCURRENCY, processLeaf);
+
+  if (canCache) {
+    // Drop entries for files that disappeared or became tracked so recycled inodes never hit.
+    for (const path of cache.entries.keys()) {
+      if (!seenCachePaths.has(path)) cache.entries.delete(path);
+    }
+  }
+
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
-  return { digest: sha256(canonicalJson(items)), unbound };
+  return { digest: sha256(canonicalJson(items)), unbound, ignoreFileFound };
+}
+
+async function untrackedState(
+  checkout: GitRepository,
+  own: readonly string[],
+  entries: readonly string[],
+  options?: UntrackedScanOptions,
+): Promise<{ readonly digest: string; readonly unbound: boolean }> {
+  const result = await scanUntracked(checkout, own, entries, options);
+  return { digest: result.digest, unbound: result.unbound };
 }
 
 /** Removes stale outputs and the report, and creates the report's folder. */
@@ -671,6 +1167,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     index: [],
     runDispatches: [],
     fresh: [],
+    ignoredCache: createIgnoredHashCache(),
   };
   // Before anything starts: the working tree exactly clean, as at admission.
   const start = await boundState(context, 'start');
@@ -755,22 +1252,34 @@ interface RunContext {
   /** The fresh dispatches of this run so far, for the overlap rule of reuse. */
   readonly runDispatches: RunDispatch[];
   readonly fresh: { readonly step: string; readonly reason: ReuseRefusal }[];
+  /** Per-run in-memory stat cache for settled ignored regular files (POSIX only). */
+  readonly ignoredCache: IgnoredHashCache;
 }
 
 /**
  * One moment of the binding check, right before or right after a dispatch. One index of the bound
  * commit serves every untracked listing of the moment, each listing reading the working tree anew;
- * `entries` keeps the check's own list of every untracked entry once it was read.
+ * `entries` keeps the check's own list of every untracked entry once it was read, `nonIgnored`
+ * names the untracked files Git does not ignore, and `ignoreCheckFolders` names new unignored
+ * folder entries whose contents must be checked for `.gitignore` in the subsequent walk.
  */
 interface Moment {
   readonly when: 'before' | 'after';
   readonly index: CommitIndex;
   entries: readonly string[] | null;
+  nonIgnored: ReadonlySet<string> | null;
+  ignoreCheckFolders: ReadonlySet<string>;
 }
 
 /** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
 function openMoment(context: RunContext, when: Moment['when']): Moment {
-  return { when, index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+  return {
+    when,
+    index: commitIndex(context.input.checkout, context.binding.head),
+    entries: null,
+    nonIgnored: null,
+    ignoreCheckFolders: new Set(),
+  };
 }
 
 /**
@@ -818,11 +1327,17 @@ async function boundState(
   // untracked entries it does not ignore): its own ignore file hides nothing more.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
+  at.nonIgnored = new Set(files);
+  const checkFolders = new Set<string>();
   for (const entry of at.entries) {
-    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
-    if (!entry.endsWith('/')) return 'tree_changed';
-    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+    if (context.baseline.has(entry)) continue;
+    if (!entry.endsWith('/')) {
+      if (folded(entry.split('/').at(-1)!) === '.gitignore') return 'tree_changed';
+      continue;
+    }
+    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) checkFolders.add(entry);
   }
+  at.ignoreCheckFolders = checkFolders;
   return null;
 }
 
@@ -1039,22 +1554,59 @@ async function dispatchOnce(
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
   const checkBefore = openMoment(context, 'before');
   let entriesBefore: readonly string[];
-  try {
-    const before = await boundState(context, checkBefore);
-    if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
-    // Every path the step may write is checked right before anything is removed, on every attempt:
-    // an earlier attempt may have left a link on the way.
+  let inputsBefore: { readonly digest: string; readonly unbound: boolean };
+  if (writable.length === 0) {
+    // External reports (or no outputs): prepareOutputs never touches the checkout, so the moment's
+    // index can close before one unified walk checks ignore files and hashes untracked inputs.
+    try {
+      const before = await boundState(context, checkBefore);
+      if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
+      entriesBefore = checkBefore.entries!;
+    } finally {
+      await checkBefore.index.close();
+    }
+    const scanBefore = await scanUntracked(context.input.checkout, writable, entriesBefore, {
+      cache: context.ignoredCache,
+      nonIgnored: checkBefore.nonIgnored,
+      written: context.written,
+      reports: context.reports,
+      ignoreCheckFolders: checkBefore.ignoreCheckFolders,
+      stopOnIgnoreFile: true,
+    });
+    if (scanBefore.ignoreFileFound)
+      return { kind: 'blocked', attempt: null, reason: 'tree_changed', stop: true };
     if (!args || !safe())
       return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
     prepareOutputs(root, step.outputs, report?.path ?? null);
-    for (const path of writable) context.written.add(path);
-    // Stale outputs were removed after the check listed the untracked entries: listed again.
-    entriesBefore = await checkBefore.index.untrackedEntries();
-  } finally {
-    await checkBefore.index.close();
+    inputsBefore = { digest: scanBefore.digest, unbound: scanBefore.unbound };
+  } else {
+    try {
+      const before = await boundState(context, checkBefore);
+      if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
+      // Check any new unignored folder for `.gitignore` before prepareOutputs can remove stale outputs.
+      for (const folder of checkBefore.ignoreCheckFolders) {
+        if (await holdsIgnoreFileFolder(checkout, folder))
+          return { kind: 'blocked', attempt: null, reason: 'tree_changed', stop: true };
+      }
+      // Every path the step may write is checked right before anything is removed, on every attempt:
+      // an earlier attempt may have left a link on the way.
+      if (!args || !safe())
+        return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
+      prepareOutputs(root, step.outputs, report?.path ?? null);
+      for (const path of writable) context.written.add(path);
+      // Stale outputs were removed after the check listed the untracked entries: listed again.
+      entriesBefore = await checkBefore.index.untrackedEntries();
+    } finally {
+      await checkBefore.index.close();
+    }
+    // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
+    inputsBefore = await untrackedState(context.input.checkout, writable, entriesBefore, {
+      cache: context.ignoredCache,
+      nonIgnored: checkBefore.nonIgnored,
+      written: context.written,
+      reports: context.reports,
+    });
   }
-  // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
-  const inputsBefore = untrackedState(context.input.checkout, writable, entriesBefore);
   const series = commandSeries(input);
 
   const environment = { ...hold.environment, ...input.environment };
@@ -1142,9 +1694,21 @@ async function dispatchOnce(
     await checkAfter.index.close();
   }
   // The inputs right after the command, beside those right before it: an original whose inputs
-  // moved while it ran is never taken over. The files are read once the moment's index is gone.
+  // moved while it ran is never taken over. The files are read once the moment's index is gone,
+  // with any new unignored folder's ignore-file check folded into the same walk.
+  const afterScan =
+    entriesAfter === null
+      ? null
+      : await scanUntracked(context.input.checkout, writable, entriesAfter, {
+          cache: context.ignoredCache,
+          nonIgnored: tree === 'intact' ? checkAfter.nonIgnored : null,
+          written: context.written,
+          reports: context.reports,
+          ignoreCheckFolders: tree === 'intact' ? checkAfter.ignoreCheckFolders : undefined,
+        });
+  if (tree === 'intact' && afterScan?.ignoreFileFound) tree = 'changed';
   const after =
-    entriesAfter === null ? null : untrackedState(context.input.checkout, writable, entriesAfter);
+    afterScan === null ? null : { digest: afterScan.digest, unbound: afterScan.unbound };
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
@@ -1329,19 +1893,33 @@ async function reuseOriginal(
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   if (!args || (external && !safe())) return fresh('outputs_changed');
   const check = openMoment(context, 'before');
-  let index: Awaited<ReturnType<typeof indexJournals>>;
+  let bound: 'tree_changed' | 'profile_changed' | null;
   let entries: readonly string[];
   try {
-    if ((await boundState(context, check)) !== null) return null;
-    // The journal folder is read again for every decision: another run may have added to it.
-    index = await indexJournals(input.journal, input.run, input.store, context.records!.approvals);
-    if (index === null) return fresh('journal_unreadable');
-    entries = await check.index.untrackedEntries();
+    bound = await boundState(context, check);
+    entries = check.entries ?? [];
   } finally {
     await check.index.close();
   }
-  // The files are read once the moment's index is gone, as before a dispatch.
-  const state = untrackedState(context.input.checkout, writable, entries);
+  if (bound !== null) return null;
+  // The files are read once the moment's index is gone, folding the ignore-file check into the walk.
+  const state = await scanUntracked(context.input.checkout, writable, entries, {
+    cache: context.ignoredCache,
+    nonIgnored: check.nonIgnored,
+    written: context.written,
+    reports: context.reports,
+    ignoreCheckFolders: check.ignoreCheckFolders,
+    stopOnIgnoreFile: true,
+  });
+  if (state.ignoreFileFound) return null;
+  // The journal folder is read again for every decision: another run may have added to it.
+  const index = await indexJournals(
+    input.journal,
+    input.run,
+    input.store,
+    context.records!.approvals,
+  );
+  if (index === null) return fresh('journal_unreadable');
   if (state.unbound) return fresh('inputs_unbound');
   const outputs =
     step.outputs.length === 0 ? null : outputManifest(root, step.outputs, report?.path ?? null);
@@ -1582,7 +2160,7 @@ export async function currentReceipts(
     if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
     if (series) commands.push(original);
     else {
-      const state = untrackedState(checkout, paths, entries);
+      const state = await untrackedState(checkout, paths, entries);
       if (
         state.unbound ||
         !leftInputs(index, original, inputsDigest(binding.tree, step, tracked, state.digest))
@@ -1599,7 +2177,7 @@ export async function currentReceipts(
     if (newerFailure(original, step, index)) return false;
   }
   if (series) {
-    const state = untrackedState(checkout, [], entries);
+    const state = await untrackedState(checkout, [], entries);
     if (state.unbound) return false;
     return continuousInputs(
       index,
