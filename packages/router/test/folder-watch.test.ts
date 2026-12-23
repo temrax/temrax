@@ -34,9 +34,11 @@ function system(played: {
   const errors: (() => void)[] = [];
   let open = 0;
   let signs = 0;
+  let forSignOnly: Listener | undefined;
   const watch: WatchSystem['watch'] = (folder, { recursive }, listener) => {
     open += 1;
     const root = listeners[0]?.folder;
+    let look: NodeJS.Timeout | undefined;
     // The watch for the sign is the second one over the parent of the checkout.
     const forSign =
       root !== undefined &&
@@ -44,25 +46,35 @@ function system(played: {
       listeners.some((entry) => entry.folder === folder);
     if (forSign) {
       signs += 1;
+      forSignOnly = listener;
       played.onSignWatch?.(folder);
       let held = played.hold !== undefined;
       void played.hold?.then(() => (held = false));
-      const look = setInterval(() => {
+      const of = (wanted: string, deep: boolean) =>
+        listeners.find((entry) => entry.folder === wanted && entry.recursive === deep)!.listener;
+      let first = true;
+      look = setInterval(() => {
         if (held || !existsSync(folder)) return;
-        const name = readdirSync(folder).find((entry) => entry.startsWith('sign-'));
-        if (name === undefined) return;
-        clearInterval(look);
-        const of = (wanted: string, deep: boolean) =>
-          listeners.find((entry) => entry.folder === wanted && entry.recursive === deep)!.listener;
-        played.beforeSign?.(root, of(root, true), of(folder, false));
+        const signsThere = readdirSync(folder).filter((entry) => entry.startsWith('sign-'));
+        if (signsThere.length === 0) return;
+        if (first)
+          try {
+            played.beforeSign?.(root, of(root, true), of(folder, false));
+          } catch (error) {
+            // Windows moves no folder while the sign in it is still being closed.
+            if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+            throw error;
+          }
+        first = false;
         if (played.sign === 'fails') errors.at(-1)!();
-        else if (played.sign !== 'silent') listener('rename', name);
+        // Like the system, it reports every sign in the folder, a neighbour's as well.
+        else if (played.sign !== 'silent') for (const name of signsThere) listener('rename', name);
       }, 1);
-      if (played.sign === 'silent' || played.onSignWatch) setTimeout(() => clearInterval(look), 40);
     } else listeners.push({ folder, recursive, listener });
     return {
       close: () => {
         open -= 1;
+        clearInterval(look);
       },
       on(event: string, heard: () => void) {
         if (event === 'error') errors.push(heard);
@@ -70,7 +82,7 @@ function system(played: {
       },
     } as ReturnType<WatchSystem['watch']>;
   };
-  const signLimitMs = played.hold === undefined ? 50 : 60_000;
+  const signLimitMs = played.sign === 'silent' ? 50 : 10_000;
   return {
     watch: { platform: played.platform ?? 'darwin', watch, signLimitMs } satisfies WatchSystem,
     inside: (name: string, event = 'rename') => listeners[0]!.listener(event, name),
@@ -79,6 +91,8 @@ function system(played: {
     ancestor: (root: string) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener('rename', basename(root)),
     fail: () => errors[0]!(),
+    whileWaiting: (name: string) => forSignOnly?.('rename', name),
+    waits: () => forSignOnly !== undefined,
     open: () => open,
     signs: () => signs,
   };
@@ -207,7 +221,11 @@ test('the checkout opens only with its own sign, also beside another one', async
   const second = openCheckout(view, parent, waiting.watch).finally(() => (opened = true));
   const first = await openCheckout(view, parent, system({}).watch);
   t.after(() => first.remove());
-  assert.equal(opened, false, 'the sign of the first one opens the first one only');
+  while (!waiting.waits()) await delay(1);
+  waiting.whileWaiting('sign-of-the-neighbour');
+  waiting.whileWaiting(basename(first.path));
+  await delay(20);
+  assert.equal(opened, false, 'only its own sign opens a checkout');
   report();
   const checkout = await second;
   t.after(() => checkout.remove());
