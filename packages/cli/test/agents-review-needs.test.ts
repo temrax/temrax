@@ -214,17 +214,31 @@ test('a project that reviews within one family takes a list of another family an
   const file = fileOf(project);
   file.review.familyMode = 'single-family';
   project.write(file);
-  const { refusal } = await refused(
-    project,
-    'review',
-    ...ANTHROPIC,
-    '--by',
-    'claude-fable-5-2:high',
-  );
+  // The mode itself would allow another model of the family.
+  const own = ['--written-by', 'claude-opus-5-5', '--by', 'claude-fable-5-2:high'];
+  const { refusal, message } = await refused(project, 'review', ...own);
   assert.equal(refusal, 'no_eligible_profile');
+  assert.match(message, /^No reviewer of another family for work written by Anthropic\./u);
   const text = await written(project, 'review', ...ANTHROPIC, '--by', 'google');
   assert.match(text, /\n {2}Work of claude-opus-5-5 is reviewed by gemini-4-neon:high\.\n/u);
   assert.equal(fileOf(project).review.familyMode, 'single-family');
+});
+
+test('a vendor stands for the first of its models in the list that is written', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const listed = 'gpt-6.3-astra:high,gpt-6.1-sol:xhigh,claude-fable-5-2:high';
+  const setup = ['--setup', 'review', '--writers', 'claude,codex', '--reviewers', listed];
+  await written(project, 'apply', ...setup);
+  const chosen = (role: string, family: string) =>
+    describe(fileOf(project)).pairings.find(
+      ({ agent, author }) => agent === role && author.family === family,
+    )?.reviewer?.model;
+  await written(project, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'gpt-6.1-sol:xhigh');
+  await written(project, 'review', ...OPENAI, '--by', 'anthropic', '--second', 'openai');
+  assert.equal(chosen('review', 'claude'), 'gpt-6.3-astra');
+  assert.equal(chosen('review', 'gpt'), 'claude-fable-5-2');
+  // The lists of the second review come first for a second reviewer.
+  assert.equal(chosen('second-review', 'gpt'), 'gpt-6.1-sol');
 });
 
 test('a misspelt model is said again when its list changes, and --json shows each list', async (t) => {
