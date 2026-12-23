@@ -224,7 +224,13 @@ test('a project on another server is told so by every command that works from a 
     return c.last();
   };
   c.commit({ 'package.json': '{"scripts":{"test":"node --test"}}' });
-  const commands = [['init'], ['qa'], ['deliver'], ['review', 'run'], ['review', 'status']];
+  const commands = [['qa'], ['deliver'], ['review', 'run'], ['review', 'status']];
+  // Setup explains each state of a checkout in its own words.
+  const setup = async () => {
+    const { refusal, message } = await invoke('init');
+    assert.equal(refusal, 'checkout_refused');
+    assert.match(message, /^The "origin" remote is not a GitHub repository\./u);
+  };
   const account = ['toy-user', 'toy-word'].join(':');
   const address = `https://${account}@git.example.invalid/example-org/example-repo.git`;
   c.local('remote', 'set-url', 'origin', address);
@@ -236,11 +242,13 @@ test('a project on another server is told so by every command that works from a 
       'Temrax works with repositories on github.com. This one is on git.example.invalid.',
     );
   }
+  await setup();
   assert.equal(c.github.calls, 0);
   // Whatever is no other server keeps the general text.
   c.local('remote', 'set-url', 'origin', 'git@work:example-org/example-repo.git');
   for (const argv of commands)
     assert.match((await invoke(...argv)).message, /^Use the root of a trusted GitHub checkout/u);
+  await setup();
 });
 
 test('the text of the pull request is the order and cannot pass for the task or the answer', async (t) => {
