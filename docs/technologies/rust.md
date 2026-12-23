@@ -4,11 +4,9 @@ The preset runs unit and integration tests with `cargo nextest` (one process per
 test). **Doctests are excluded** and named under `notRun` during `temrax init`
 because they write no report; run `cargo test --workspace --doc` separately for
 documentation examples. If a project is green with `cargo test` and red here
-because tests share process-wide state or temp names, pass `--test-threads 1`:
-
-```sh
-temrax init --test-command "cargo nextest run --profile ci --test-threads 1 --package example" --test-reports "target/nextest/ci/junit.xml"
-```
+because tests share process-wide state or temp names, add
+`"--test-threads", "1"` to the `args` of that package's command in
+`temrax.config.json`.
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
 alongside stable Cargo on PATH. Cargo's [JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages)
@@ -17,13 +15,15 @@ describe the build. Temrax reads individual test outcomes from
 
 Run `temrax init` at the checkout root. For each Rust workspace it
 configures, setup creates a missing `.config/nextest.toml` with these lines.
-Setup preserves an existing file. If it lacks the required report, add the
-settings yourself and commit the file before running setup again.
 
 ```toml
 [profile.ci.junit]
 path = "junit.xml"
 ```
+
+Setup never changes a file you committed. It uses the report of an existing file
+as it is: the one of the profile `ci`, or the one of `default`, which every
+profile inherits. If the file has none, setup stops and names the two lines to add.
 
 Commit the configuration and manifests. Ignore `target/` in Git. Setup reads
 tracked files without starting Cargo or running build scripts. Before verification,
@@ -67,8 +67,15 @@ Use ordinary `[package]` tables with literal names, one workspace root, standard
 target and report directories, and packages in the checkout. Setup looks for
 test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
 It lists packages without detected tests in `notCovered`, as well as standalone
-manifests beside the root crate that are not members of its workspace (such as
-`fuzz/Cargo.toml`). A configured package
+manifests without tests that are not members of the workspace (such as
+`fuzz/Cargo.toml`).
+
+Folders under `exclude` and other projects outside the workspace stay out. If they
+hold tests, setup names them under `notRun` with the reason. It does the same for a
+member whose files Git does not track, such as a submodule. When these projects hold
+more files with tests than the workspace, setup stops and names them.
+
+A configured package
 that later loses all its tests blocks verification. Review the commands after
 adding or moving members. For generated tests or other settings, select the
 packages yourself. Repeat both options for each
