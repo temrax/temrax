@@ -55,6 +55,7 @@ test('delivery retries use the original result only for the matching contract', 
     assert.ok(original);
     assert.deepEqual(results.sort(), [other, original].sort());
   }
+  row.base = base;
   // Another commit in the pull request is not the main branch.
   const { head } = row;
   onRead(() => {
@@ -66,7 +67,6 @@ test('delivery retries use the original result only for the matching contract', 
   });
   row.head = head;
   onRead(() => {});
-  row.base = base;
   assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
   assert.equal(world.last().outcome, 'merged');
   assert.equal(listings(), 2);

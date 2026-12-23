@@ -745,22 +745,15 @@ async function decide(
     ...source,
     qaOrder: orderReader(host, source.adapter, source.name, vcs),
   };
-  if (
-    expected &&
-    pull.state === 'ready' &&
-    pull.head === expected.head &&
-    pull.base !== expected.base
-  )
-    throw new CliRefusal(
-      'pull_changed',
-      'The main branch moved. Run "git fetch origin", "git merge origin/main" and "git push", then start temrax deliver again.',
-    );
-  if (expected && (pull.state !== 'ready' || pull.head !== expected.head))
-    throw new CliRefusal(
-      'pull_changed',
-      'The verified pull request changed. Start delivery again.',
-    );
   if (expected) {
+    const same = pull.state === 'ready' && pull.head === expected.head;
+    if (!same || pull.base !== expected.base)
+      throw new CliRefusal(
+        'pull_changed',
+        same
+          ? 'The main branch moved. Run "git fetch origin", "git merge origin/main" and "git push", then start temrax deliver again.'
+          : 'The verified pull request changed. Start delivery again.',
+      );
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
     if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
