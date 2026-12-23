@@ -26,9 +26,21 @@ import {
  * A project that is neither Node nor Python: a tool of its own writes a report for each of two
  * commands. Every start of a command leaves a line in a file outside the checkout.
  */
-const commandProject = (failing = false): Files => ({
-  '.gitignore': '.temrax/\n',
-  'tool.mjs': TOOL,
+const commandProject = (failing = false, caches = false): Files => ({
+  '.gitignore': caches ? '.temrax/\ntarget/\nbuild/\n' : '.temrax/\n',
+  'tool.mjs': caches
+    ? TOOL +
+      `
+import { existsSync } from 'node:fs';
+const previous = existsSync('target/shared') ? readFileSync('target/shared', 'utf8') : 'empty';
+appendFileSync('../observed', file + ' saw ' + previous + '\\n');
+mkdirSync('target', { recursive: true });
+mkdirSync('build', { recursive: true });
+writeFileSync(file === 'unit.json' ? 'target/unit' : 'build/slow', 'one');
+writeFileSync('target/shared', file);
+if (existsSync('build/bad')) process.exitCode = 1;
+`
+    : TOOL,
   ...Object.fromEntries(
     ['unit', 'slow'].map((name) => [
       `${name}.json`,
@@ -62,6 +74,7 @@ export async function setup(
     | 'pass'
     | 'python'
     | 'command'
+    | 'cached-command'
     | 'failing-command'
     | 'red'
     | 'unread'
@@ -74,7 +87,7 @@ export async function setup(
   main = 'main',
   given?: { configText: string; files: Files },
 ) {
-  const own = mode === 'command' || mode === 'failing-command';
+  const own = mode === 'command' || mode === 'failing-command' || mode === 'cached-command';
   const world = await gateWorld(t, {
     ...(given
       ? { configText: given.configText }
@@ -102,7 +115,7 @@ export async function setup(
     files: given
       ? given.files
       : own
-        ? commandProject(mode === 'failing-command')
+        ? commandProject(mode === 'failing-command', mode === 'cached-command')
         : mode === 'python'
           ? {
               '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
