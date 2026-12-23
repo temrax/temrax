@@ -4,7 +4,7 @@
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
 import { standaloneFolders, type CMakeFile } from './cmake-folders.ts';
 import { testOptions } from './cmake-options.ts';
-import type { PresetAnswer, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
 export const markers = ['CMakeLists.txt', 'meson.build'];
@@ -122,13 +122,16 @@ function chooseBuild(
   { paths, read }: PresetProject,
   own: readonly CMakeFile[],
   registered: readonly CMakeFile[],
-): TestBuild | string {
+): { readonly build: TestBuild; readonly notRun: readonly NotRun[] } | string {
   const presets = readPresets(read, COMMON_GENERATOR);
   if (typeof presets === 'string')
     return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
   const { usable, misnamed, untested } = presets;
   const [preset] = usable;
-  if (preset) return usable.length + misnamed.length > 1 ? choosePreset(presets) : preset;
+  if (preset)
+    return usable.length + misnamed.length > 1
+      ? choosePreset(presets)
+      : { build: preset, notRun: [] };
   if (misnamed.length + untested.length > 0)
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
   if (paths.some((path) => /^conanfile\.(?:txt|py)$/u.test(path)))
@@ -137,7 +140,7 @@ function chooseBuild(
       `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
-  const { deciding, other } = testOptions(own, registered);
+  const { deciding, other, notRun } = testOptions(own, registered);
   const on = (names: readonly string[]) => commonBuild(...names.map((name) => `-D${name}=ON`));
   const build = on(deciding);
   if (other.length > 0)
@@ -151,7 +154,7 @@ function chooseBuild(
       `The tests are switched off by the options ${deciding.join(', ')}. ` +
       `Run ${setupLine([build])} without those that do not belong to it. ${LINE_HELP}`
     );
-  return build;
+  return { build, notRun };
 }
 
 const nothingToTest: PresetAnswer = { commands: [], environment: [] };
@@ -179,8 +182,9 @@ export function commands(project: PresetProject): PresetAnswer {
   const folders = standaloneFolders(own, registered);
   if (folders.length === 0)
     return `Found tests in ${registered[0]!.path}, but no CMakeLists.txt with a project() call above them. ${NAME_IT}`;
-  const build = chooseBuild(project, own, registered);
-  if (typeof build === 'string') return build;
+  const chosen = chooseBuild(project, own, registered);
+  if (typeof chosen === 'string') return chosen;
+  const { build, notRun } = chosen;
   if (folders.length > 1 || folders[0] !== '.') {
     const builds = folders.map((folder) => (folder === '.' ? build : commonBuild()));
     return (
@@ -199,5 +203,6 @@ export function commands(project: PresetProject): PresetAnswer {
       },
     ],
     environment,
+    ...(notRun.length > 0 ? { notRun } : {}),
   };
 }
