@@ -36,8 +36,8 @@ function project(t: TestContext) {
     read: (name: string) => readFileSync(path(name), 'utf8'),
     answer: () => JSON.parse(lines.at(-1)!),
     init: () => run(['init', '--repository', dir], host),
-    /** Runs a command of this project as its text says, in a client session at that time. */
-    type: (command: string, session: string, at: string) =>
+    /** Runs a command of this project as its text says, in a client session at that time if one is given. */
+    type: (command: string, session?: string, at = '2030-01-01T00:00:00Z') =>
       run([...command.split(' ').slice(1), '--repository', dir], {
         ...host,
         environment: { ...host.environment, CLAUDE_CODE_SESSION_ID: session },
@@ -96,6 +96,29 @@ test('the three commands are the same for every client and wait for the user', a
   const p = project(t);
   assert.equal(await p.init(), EXIT.passed);
   assert.deepEqual(p.answer().changed, files);
+  // Each one names what its session works as, with a call that this project accepts. Planning has
+  // no command that shows its change, so it names the pull request before each place where it stops.
+  const named = 'temrax observe session --role architect --pull-request <number>';
+  for (const [name, role, stops] of [
+    ['temrax-spec', 'architect', ['Show the owner the']],
+    ['temrax-define', 'architect', ['Show the list.', 'Show the draft and stop.']],
+    ['temrax-ship', 'implementer', []],
+  ] as const) {
+    const text = p.read(`.agents/skills/${name}/SKILL.md`).replace(/\s+/gu, ' ');
+    const calls = [...text.matchAll(/temrax observe session [^`]+/gu)].map(([call]) => call);
+    assert.deepEqual(calls, [`temrax observe session --role ${role}`, ...stops.map(() => named)]);
+    for (const stop of stops)
+      assert.ok(
+        text.includes(
+          `\`${named}\` with its number, so that this work counts for it, and go on whatever it answers. ${stop}`,
+        ),
+        stop,
+      );
+    for (const call of calls) {
+      assert.equal(await p.type(call.replace('<number>', '21')), EXIT.passed);
+      assert.equal(p.answer().session, 'no_session');
+    }
+  }
   const guard = 'disable-model-invocation: true\n';
   for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
     const claude = p.read(`.claude/skills/${name}/SKILL.md`);
