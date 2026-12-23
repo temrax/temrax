@@ -5,7 +5,7 @@
 // checkout in verify-run-checkout.test.ts, the shared fixtures in support/verify.ts. No network, no
 // port; every name and value is invented.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
@@ -221,4 +221,43 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
   );
   assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
   assert.equal(ran.counts.fresh, 0);
+});
+
+test('verify run removes newly created empty untracked folders, logs them, and passes a second run', async (t) => {
+  const testCode =
+    "import { mkdirSync } from 'node:fs';\n" +
+    "import test from 'node:test';\n" +
+    "test('creates empty tmp dir', () => {\n" +
+    "  mkdirSync('leftover/nested', { recursive: true });\n" +
+    '});\n';
+  const world = verifyWorld(t, { schemaVersion: 4 }, { ...PROJECT, 'test/a.test.mjs': testCode });
+  assert.equal(await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host), 0);
+  const approval = world.line().approval;
+  const stderr: string[] = [];
+  const captureHost = {
+    ...world.host,
+    output(stream: 'stdout' | 'stderr', chunk: Uint8Array) {
+      if (stream === 'stderr') stderr.push(Buffer.from(chunk).toString('utf8'));
+      world.host.output(stream, chunk);
+    },
+  };
+  assert.equal(
+    await run(['verify', 'run', ...world.shared(), '--approval', approval], captureHost),
+    EXIT.passed,
+  );
+  const first = world.line();
+  assert.equal(first.outcome, 'passed');
+  assert.deepEqual(first.removedEmptyFolders, ['leftover/nested', 'leftover']);
+  assert.equal(existsSync(join(world.repository, 'leftover')), false);
+  assert.match(
+    stderr.join(''),
+    /Removed empty folders left by the run: leftover\/nested, leftover/u,
+  );
+  // A second run immediately after passes cleanly without dirty_tree.
+  assert.equal(
+    await run(['verify', 'run', ...world.shared(), '--approval', approval], captureHost),
+    EXIT.passed,
+  );
+  assert.equal(world.line().outcome, 'passed');
+  assert.equal(existsSync(join(world.repository, 'leftover')), false);
 });

@@ -504,7 +504,10 @@ The result names each obligation's outcome (`passed`, `failed`, `blocked` with a
 its attempts with the digests of their records, and the run's verdict in the reasons of the verify
 result format: `passed` only when every obligation passed and at least one case passed, `failed`
 with `red_evidence`, else `blocked` (`runner_unqualified`, `window_missing`, `no_results`,
-`interrupted`, `stale_plan`).
+`interrupted`, `stale_plan`). When all jobs have confirmed ended, untracked folders that appeared
+during the run and are empty at its end are removed deepest-first with `rmdir` only (never through
+a link, and never touching baseline, tracked or non-empty folders) and named in
+`removedEmptyFolders` and `<journal>/<run>/removed-empty-folders`.
 
 ### Journal
 
@@ -567,7 +570,19 @@ taken:
   output or report, a stale report of an obligation that has not run yet), each by path with the
   SHA-256 of its bytes and a link by its target, except the step's own outputs and report. A link
   among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
-  (`inputs_unbound`).
+  (`inputs_unbound`). Within a single run (in memory only, never persisted on disk), Linux and macOS
+  may reuse an ignored regular file's SHA-256 when all six `lstat` fields (`dev`, `ino`, `mode`,
+  `size`, `mtimeNs`, `ctimeNs`) match and both timestamps are strictly older than two seconds before
+  both the scan that hashed the file and the current scan; links, non-ignored files, declared
+  outputs, reports, `.gitignore` and `.gitattributes` are always read in full, as is every file on
+  Windows (where files are hashed concurrently without trusting `ChangeTime`), on unknown operating
+  systems, on network or non-local filesystems (Linux checks `statfs` against a local POSIX
+  allowlist and probes live `ctime` movement when the private temporary folder shares the device;
+  macOS rejects `/Volumes/` mounts and requires a live `utimes` `ctime`-movement and sub-second
+  probe in a private disposable folder outside the checkout on the same device), or whenever a file
+  has `ino === 0`, zero sub-second `ctime`, or `ctime < mtime`. The
+  digest of the inputs is byte-for-byte identical to hashing every file fresh, and ignore-file
+  checks for new unignored folders run in the same bounded async walk.
 
 The inputs are bound right before and right after the command (execution record version 2). A change
 that is undone while the command runs is not seen: protection against a concurrent process of the
