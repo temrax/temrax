@@ -42,7 +42,7 @@ export function recordGap(
   adapter: string,
   telemetry: TelemetryContext,
   identity: string,
-  reason: 'missing_source' | 'invalid_record',
+  reason: 'missing_source' | 'invalid_record' | 'unknown_format_version',
   dimension: 'source' | 'attribution' = 'source',
 ) {
   return gapLine(
