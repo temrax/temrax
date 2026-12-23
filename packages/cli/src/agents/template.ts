@@ -283,10 +283,19 @@ function withProfiles(
     );
     changed = withRole(changed, role, entry && { role, profiles: [...new Set(ids)] });
   }
+  // A new reviewer can make the author of a list known, too. Then a dropped writer leaves after all.
+  const isNeeded = (profile: ModelProfile) =>
+    written.some(
+      (entry) =>
+        isAuthorOf(entry, profile) &&
+        !models.some((other) => other !== profile && isAuthorOf(entry, other)),
+    );
+  const isDropped = (profile: ModelProfile) =>
+    AUTHOR_IDS.has(profile.id) && !writers.includes(profile.family) && !others.has(profile.id);
   const next: ConfigFile = {
     ...file,
     router: { ...file.router, assignments: changed },
-    models,
+    models: models.filter((profile) => !isDropped(profile) || isNeeded(profile)),
     review: { ...file.review, writtenBy: written.length > 0 ? written : undefined },
   };
   // A later call without --writers has to read the same ones.

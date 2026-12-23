@@ -97,6 +97,19 @@ test('a named writer stays one, whoever else has a profile of the family', async
   assert.equal(await refused(own, 'apply', ...only), 'no_eligible_profile');
 });
 
+test('a dropped writer leaves the file, unless only its profile makes the author of a list known', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  await apply(project, 'review', '--writers', 'claude,antigravity');
+  await reviewed(project, '--written-by', 'google', '--by', 'openai');
+  await apply(project, 'review', '--writers', 'claude');
+  assert.ok(ids(project).includes('gemini-author'));
+  assert.match(await apply(project, 'review'), /Nothing was written/u);
+  // A reviewer of the family does that as well.
+  const reviewers = ['--reviewers', 'gpt-6.1-sol:xhigh,gemini-4-neon:xhigh'];
+  await apply(project, 'review', '--writers', 'claude', ...reviewers);
+  assert.deepEqual(ids(project), ['claude-author', 'google-review', 'openai-review']);
+});
+
 test('the profile of a writer never becomes that of a reviewer, and stays without a review', async (t) => {
   const project = projectWith(t, (file) => {
     file.models = [file.models[0], opus];
