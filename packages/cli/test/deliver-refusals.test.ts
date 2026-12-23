@@ -55,14 +55,14 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
 }
 
 test('a protected main without a merge queue is named before the tests, with what to do', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t);
+  const [{ world, service, target, row, hostFor }, twin] = [await setup(t), await setup(t)];
   const open = '"branchProtectionRule":null';
   const closed = '"branchProtectionRule":{"id":"rule"}';
   /** GitHub with a main that is protected at the first look or right before the landing. */
-  const github = (first: string, landing: string): Host => {
-    const host = hostFor([row]);
+  const github = (first: string, landing: string, at = { hostFor, row }): Host => {
+    const host = at.hostFor([at.row]);
     const runner = host.github!(target.gh);
-    const main = landingAnswer(row.base, row.head).data.repository.defaultBranchRef;
+    const main = landingAnswer(at.row.base, at.row.head).data.repository.defaultBranchRef;
     const repository = { viewerPermission: 'ADMIN', mergeQueue: null, defaultBranchRef: main };
     const look = JSON.stringify({ data: { repository } });
     return {
@@ -99,8 +99,9 @@ test('a protected main without a merge queue is named before the tests, with wha
   const late = world.last();
   assert.deepEqual([late.merge.refused, late.hint], ['queue_required', cures.queueRequired]);
   assert.deepEqual(service.advances(), []);
-  assert.equal(await deliverProject(github(open, open), target), EXIT.passed);
-  assert.equal(service.advances().length, 1);
+  // An open main is delivered as before.
+  assert.equal(await deliverProject(github(open, open, twin), twin.target), EXIT.passed);
+  assert.equal(twin.service.advances().length, 1);
 });
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
