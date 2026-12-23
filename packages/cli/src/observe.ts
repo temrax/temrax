@@ -1254,13 +1254,14 @@ function readJobRecords(
 // what a decision to merge counted. The gate counts a verdict only for a review the base requires.
 const readDecision: DecisionReader = (text) => {
   try {
-    const { subject, decision, inputs } = parseGovernanceRecord(text, 'gate-decision');
+    const { subject, decision, inputs, reasons } = parseGovernanceRecord(text, 'gate-decision');
     const { pullRequest, head, base, tree } = subject;
     const merge =
       decision === 'merge' && inputs.verify !== null
         ? { base, tree, verify: inputs.verify, reviewed: inputs.verdicts.length > 0 }
         : null;
-    return { pullRequest, head, merge };
+    const said = { decision, reasons: reasons.map(({ code }) => code) };
+    return { pullRequest, head, merge, said };
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return null;
     throw error;

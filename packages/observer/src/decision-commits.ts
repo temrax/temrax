@@ -35,6 +35,8 @@ export interface GateDecisionFacts {
   readonly head: string;
   /** `null`: the gate only observed, or it blocked. */
   readonly merge: MergeProof | null;
+  /** What the gate said and the codes of its reasons, for a caller that shows them. */
+  readonly said?: { readonly decision: string; readonly reasons: readonly string[] };
 }
 
 /**

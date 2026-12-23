@@ -719,6 +719,26 @@ test('the decision that let a change land stands last, whatever order the record
     ['block', 'merge'],
   );
   assert.deepEqual(landed.demanded, []);
+  // The store of this computer also holds what the gate said about an earlier commit. A decision on
+  // another pull request, or one that the journal has already, adds nothing.
+  const stored = (digest: string, pullRequest: number, decidedAt: string | null) => ({
+    ...{ digest, pullRequest, decidedAt, head: 'c'.repeat(40), merge: null },
+    said: { decision: 'block', reasons: ['record_stale'] },
+  });
+  const decisions = [
+    stored('d'.repeat(64), 11, '2026-01-09T10:00:00Z'),
+    stored('e'.repeat(64), 12, '2026-01-09T10:00:00Z'),
+    stored(sha256('toy-block'), 11, '2026-01-09T11:00:00Z'),
+  ];
+  const all = costModel({ ...rest, lines: [...lines, ...records], decisions }).outcomes[0]!;
+  assert.deepEqual(
+    all.evidence.gate.map(({ digest, reasons }) => [digest, reasons]),
+    [
+      ['d'.repeat(64), ['record_stale']],
+      [sha256('toy-block'), ['assignment_missing']],
+      [sha256('toy-merge'), []],
+    ],
+  );
   // Where no decision let it through, the page names the review that the gate asked for.
   const context = { delivery: 'TOY.3' };
   const asked = [blocked, reason].map((item) =>

@@ -557,6 +557,28 @@ function decisionsOf(
   return byTime(timed).toSorted((a, b) => Number(a.passed) - Number(b.passed));
 }
 
+/**
+ * Every decision on a change. The journal holds those on the landed head, and the store of this
+ * computer the ones on earlier heads of the same pull request as well.
+ */
+function allDecisions(
+  landing: Evidence['gate'],
+  landed: JournalView['deliveries'][number]['merges'],
+  stored: ReadonlyMap<number, JournalView['decisions']>,
+): Evidence['gate'] {
+  const known = new Set(landing.map(({ digest }) => digest));
+  const numbers = new Set(landed.flatMap(({ pullRequest }) => pullRequest ?? []));
+  const earlier = [...numbers]
+    .flatMap((number) => stored.get(number) ?? [])
+    .flatMap(({ said, digest, decidedAt }) =>
+      said && !known.has(digest) ? [{ ...said, digest, at: decidedAt }] : [],
+    );
+  const last = landing.at(-1);
+  return byTime([...earlier, ...landing]).toSorted(
+    (a, b) => Number(a === last) - Number(b === last),
+  );
+}
+
 // Without collected governance records, the decision store of this computer shows what let it land.
 function gateOf(
   events: readonly ObserverEvent[],
@@ -862,6 +884,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
   const recordsAt = absenceOf(view.runs, landings, routed, duties);
   const decisionTimes = new Map(view.decisions.map((item) => [item.digest, item.decidedAt]));
   const decisionsByHeadVerify = new Map<string, JournalView['decisions'][number]>();
+  const decisionsByPull = Map.groupBy(view.decisions, ({ pullRequest }) => pullRequest);
   for (const item of view.decisions) {
     if (item.merge === null) continue;
     const key = `${item.head}\0${item.merge.verify}`;
@@ -927,7 +950,11 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       evidence: {
         verification: verificationOf(own),
         reviews,
-        gate: gateOf(own, judged, landed, decisionsByHeadVerify),
+        gate: allDecisions(
+          gateOf(own, judged, landed, decisionsByHeadVerify),
+          landed,
+          decisionsByPull,
+        ),
         merges: landed.map((merge) => ({
           commit: merge.commit,
           base: merge.base ?? null,
