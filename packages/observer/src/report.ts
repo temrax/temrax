@@ -22,6 +22,7 @@ import {
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import type {
   Analysis,
   CostFigure,
@@ -298,6 +299,7 @@ const usd = (nano: bigint | null) => (nano === null ? null : formatUsd(nano));
 export function selectStream(
   journalLines: readonly string[],
   stream: ObservationStream,
+  readEntry: EntryReader = readJournalEntry,
 ): { readonly lines: readonly string[]; readonly otherStream: number } {
   if (stream !== 'operational' && stream !== 'evaluation')
     throw new TypeError('stream must be operational or evaluation');
@@ -306,7 +308,7 @@ export function selectStream(
   for (const line of readJournalLines(journalLines, 'journalLines')) {
     let event: ObserverEvent;
     try {
-      event = readJournalEntry(line).event;
+      event = readEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       lines.push(line);
@@ -379,32 +381,58 @@ function figureOf(
 
 const runName = (run: string) => `run-${sha256(`temrax-report-run\n${run}`).slice(0, 12)}`;
 
-// A delivery sees its own operations and the operations of its cut. A sibling delivery on
-// the same cut never supplies a missing intervention, amendment or edge.
-function reportedOperations(item: DeliveryAnalysis, operations: readonly ObserverEvent[]) {
-  const seen = new Set<string>();
-  for (const event of operations) {
+function operationName(event: ObserverEvent): string | null {
+  switch (event.kind) {
+    case 'intervention':
+    case 'delivery_cut':
+    case 'amendment':
+      return event.kind;
+    case 'time_span':
+    case 'spec_run':
+      return `${event.kind}.${event.payload.edge}`;
+    default:
+      return null;
+  }
+}
+
+interface OperationIndex {
+  readonly byDelivery: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly byCut: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+function indexOperations(events: readonly ObserverEvent[]): OperationIndex {
+  const byDelivery = new Map<string, Set<string>>();
+  const byCut = new Map<string, Set<string>>();
+  for (const event of events) {
+    if (event.source.adapter !== OPERATION_SOURCE) continue;
+    const name = operationName(event);
+    if (name === null) continue;
     if (event.context.delivery !== undefined) {
-      if (event.context.delivery !== item.delivery) continue;
-    } else if (event.context.cut !== item.origin.cut) continue;
-    switch (event.kind) {
-      case 'intervention':
-      case 'delivery_cut':
-      case 'amendment':
-        seen.add(event.kind);
-        break;
-      case 'time_span':
-      case 'spec_run':
-        seen.add(`${event.kind}.${event.payload.edge}`);
-        break;
+      let set = byDelivery.get(event.context.delivery);
+      if (set === undefined) byDelivery.set(event.context.delivery, (set = new Set()));
+      set.add(name);
+    } else if (event.context.cut !== undefined) {
+      let set = byCut.get(event.context.cut);
+      if (set === undefined) byCut.set(event.context.cut, (set = new Set()));
+      set.add(name);
     }
   }
+  return { byDelivery, byCut };
+}
+
+// A delivery sees its own operations and the operations of its cut. A sibling delivery on
+// the same cut never supplies a missing intervention, amendment or edge.
+function reportedOperations(item: DeliveryAnalysis, operations: OperationIndex) {
+  const seen = new Set<string>();
+  for (const name of operations.byDelivery.get(item.delivery) ?? []) seen.add(name);
+  if (item.origin.cut !== null)
+    for (const name of operations.byCut.get(item.origin.cut) ?? []) seen.add(name);
   return [...seen].sort();
 }
 
 function deliveryOf(
   item: DeliveryAnalysis,
-  operations: readonly ObserverEvent[],
+  operations: OperationIndex,
   gateAgreement: GateAgreement,
   process: ProcessView,
 ): DeliveryView {
@@ -484,13 +512,13 @@ function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
 }
 
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
-export function buildReport(given: ReportInput): ObservationReport {
+export function buildReport(given: ReportInput, readEntry?: EntryReader): ObservationReport {
   // Every value below comes from the checked snapshot, never from the caller's object again.
   const input = readReportInput(given);
   const { analysis, stream, run } = input;
   const lines = input.journalLines;
-  const { events } = analysisEvents(lines);
-  const operations = events.filter((event) => event.source.adapter === OPERATION_SOURCE);
+  const { events } = analysisEvents(lines, undefined, undefined, readEntry);
+  const operations = indexOperations(events);
   const { sizes, boundaries } = processEvents(events, stream);
   const agreement = gateComparisons(events, stream);
   const byDelivery = new Map<string, ObserverEvent[]>();

@@ -2,6 +2,7 @@ import {
   ObserverEventRefusal,
   readJournalEntry,
   type EventContext,
+  type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
 
@@ -41,7 +42,9 @@ const unitOf = (context: EventContext): WorkUnit =>
     unitKeys.flatMap((key) => (context[key] === undefined ? [] : [[key, context[key]]])),
   );
 // A context that names any part of a work unit is attributed already; its attribution is kept.
-const namesUnit = (context: EventContext) => unitKeys.some((key) => context[key] !== undefined);
+// A role alone names nobody's change: a helper or an advisor works for the change of its session.
+const namesUnit = ({ delivery, cut, run }: EventContext) =>
+  [delivery, cut, run].some((part) => part !== undefined);
 const sameUnit = (a: WorkUnit, b: WorkUnit) => unitKeys.every((key) => a[key] === b[key]);
 
 // Timestamps of schema version 1 compare by instant; the fraction has up to nine digits.
@@ -108,14 +111,18 @@ function holdingUnit(windows: readonly Window[]): WorkUnit | null {
  * the one window of that session holding their time (REQ-SPEC-013). Windows are
  * the time spans of the session whose context names a work unit; a window without its end stays
  * open. A usage without time, without a holding window, or held by windows of different work units
- * is never guessed. Reads journal lines through `readJournalEntry` only.
+ * is never guessed. Reads journal lines through `readJournalEntry` only, or through a reader that
+ * keeps its answers.
  */
-export function attributeUsage(journalLines: readonly string[]): AttributionResult {
+export function attributeUsage(
+  journalLines: readonly string[],
+  readEntry: (line: string) => JournalEntry = readJournalEntry,
+): AttributionResult {
   const events: ObserverEvent[] = [];
   let refusedEntries = 0;
   for (const line of journalLines)
     try {
-      events.push(readJournalEntry(line).event);
+      events.push(readEntry(line).event);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refusedEntries++;
@@ -124,9 +131,13 @@ export function attributeUsage(journalLines: readonly string[]): AttributionResu
   const attributed: Attribution[] = [];
   const unattributed: string[] = [];
   const ambiguous: string[] = [];
+  // A fuller reading of a usage can stand behind the first one, with the same session and time.
+  const seen = new Set<string>();
   for (const event of events) {
     if (event.kind !== 'usage' || event.context.session === undefined || namesUnit(event.context))
       continue;
+    if (seen.has(event.eventId)) continue;
+    seen.add(event.eventId);
     const at = event.occurredAt === null ? null : instant(event.occurredAt);
     const holding =
       at === null

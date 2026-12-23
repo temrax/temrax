@@ -86,6 +86,7 @@ import {
 import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
+import { recordingOf } from './recorded.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
@@ -123,6 +124,8 @@ export interface Check {
 
 export interface DoctorReport {
   readonly procedure: ReturnType<typeof procedureState> | 'unreadable';
+  /** What the observer cannot record of each client's work, and why. */
+  readonly recording: ReturnType<typeof recordingOf>;
   readonly command: 'doctor';
   readonly exit: ExitCode;
   readonly host: { readonly platform: string; readonly arch: string; readonly node: string };
@@ -958,6 +961,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       environmentProbes,
       supportMatrix,
       operatorSteps: steps,
+      recording: recordingOf(host.home),
       jobRecord,
     };
     host.write(JSON.stringify(report));

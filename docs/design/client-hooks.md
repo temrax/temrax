@@ -72,6 +72,8 @@ session that began here and left no other mark. A mark without a project, such a
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
 the next mark. This is an estimate, because such a session often works on several changes at once.
+`temrax-spec` and `temrax-define` name theirs before they stop, because planning may start none of the
+commands that leave a mark by themselves.
 
 **A worker that `temrax route` starts** leaves no such mark, because the result of its job counts the session
 already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does not hold the configured
@@ -96,8 +98,8 @@ from their usual installation places. The run does not start when the home of th
 the account, or when Windows stands elsewhere.
 
 So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
-the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
-up, since it runs with the whole environment of the user.
+the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` or
+`temrax ui` catches up, since it runs with the whole environment of the user.
 
 Its fetch reads GitHub over HTTPS, also when the origin has an SSH address. It asks under a name of its own,
 so no section for a remote in `.git/config` leads it elsewhere, and the GitHub CLI answers with
@@ -111,6 +113,22 @@ These windows replace every other placement of the session from the first mark o
 change either. The landings that the session served before keep theirs. Git needs neither the worktree nor
 its reflog, except for a commit that was amended. A session is read by its mark also when its file lies with another project.
 The threads that a Codex session starts have names and files of their own and are placed as before.
+
+## Times from the client's own files
+
+Without a hook the same two times come from the session files. A Claude Code turn runs from its
+prompt to the first answer that ends one (`stop_reason` `end_turn` or `stop_sequence`). A further
+prompt sent into a running turn belongs to it. The wait for the user lasts from there to the next
+prompt that somebody typed. A turn that the client started itself, for a finished task or another
+session, was not awaited. A turn that was broken off has no end and no length. The text of a prompt
+is never looked at, and a prompt line with an unknown member is a counted gap (`time/invalid_record`).
+Codex records the start and the end of each turn. There the wait lasts to the next start.
+
+A hook sees more, so from the first turn it marked in a session only hooks count. The file times what
+lies before. Nothing is counted twice. Antigravity names neither, so its working time stays unknown.
+
+A change starts with the first answer or prompt recorded for it. What the user did before is no wait
+for that change. Tests that start after the landing do not count for it.
 
 ## Two boundaries
 

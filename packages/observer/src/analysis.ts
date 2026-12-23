@@ -21,19 +21,35 @@ import {
   type ObserverEvent,
   type WaitReason,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import {
   checkFacts,
+  defaultPredicate,
+  mergedWithRouterApprovalPredicate,
   type DeliveryFacts,
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
-import { hookActivity, turnSeconds, waitSeconds, type HookActivity } from './hook-time.ts';
+import {
+  firstWork,
+  hookActivity,
+  turnSeconds,
+  turnSecondsByRole,
+  waitSeconds,
+  type HookActivity,
+} from './hook-time.ts';
 import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { withQueueDecisions } from './queue-decisions.ts';
 import { WINDOW_SOURCE } from './work-windows.ts';
-import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
+import {
+  gitFacts,
+  indexHistory,
+  observedHistory,
+  roleRuns,
+  type ProcessFacts,
+} from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
 import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
@@ -86,6 +102,8 @@ export interface DeliveryAnalysis {
   readonly costShares: Readonly<Record<CostPart, Share>>;
   /** Seconds of closed spans by phase; `delivery` is the work windows. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
+  /** The working time of its sessions by the role they named, `''` for none. No report holds it. */
+  readonly turnSecondsByRole: Readonly<Record<string, number>>;
   readonly waitSecondsByReason: Readonly<Partial<Record<WaitReason, number>>>;
   readonly timeShares: Readonly<Record<SharedPart, Share>>;
   /** Spans that started and did not end. */
@@ -491,8 +509,9 @@ export function analysisEvents(
   journalLines: readonly string[],
   excludeAdapter?: string,
   singleUserFacts: readonly DeliveryFacts[] = [],
+  readEntry?: EntryReader,
 ) {
-  const read = readEvents(journalLines, undefined, excludeAdapter);
+  const read = readEvents(journalLines, undefined, excludeAdapter, readEntry);
   const replaced = supersededProbeGates(read.events);
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
@@ -757,7 +776,9 @@ function specRuns(events: readonly Of<'spec_run'>[]) {
   for (const event of events) {
     if (event.occurredAt === null) continue;
     const key = event.context.run ?? '';
-    byRun.set(key, [...(byRun.get(key) ?? []), event]);
+    let list = byRun.get(key);
+    if (list === undefined) byRun.set(key, (list = []));
+    list.push(event);
   }
   let closed = 0;
   let open = 0;
@@ -790,15 +811,8 @@ const SUBJECTS: readonly AmendmentPayload['subject'][] = ['amendment', 'late_que
 const CLASSES: readonly AmendmentPayload['class'][] = ['avoidable', 'unavoidable', 'unknown'];
 
 // The origin a delivery's `delivery_cut` events record; none is unknown, disagreement conflicting.
-function originOf(delivery: string, events: readonly ObserverEvent[]): Origin {
-  const links = new Set(
-    events.flatMap((event) =>
-      event.kind === 'delivery_cut' && event.payload.delivery === delivery
-        ? [event.payload.link === 'cut' ? `cut:${event.payload.cut}` : 'no_spec']
-        : [],
-    ),
-  );
-  if (links.size === 0) return { link: 'unknown', cut: null };
+function originFromLinks(links: ReadonlySet<string> | undefined): Origin {
+  if (links === undefined || links.size === 0) return { link: 'unknown', cut: null };
   if (links.size > 1) return { link: 'conflicting', cut: null };
   const [link] = [...links];
   return link === 'no_spec'
@@ -815,10 +829,25 @@ function add(map: Map<string, number>, key: string, by: number): void {
 const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
 
 function spansOf(
-  delivery: string,
-  own: readonly ObserverEvent[],
+  { delivery, merges }: DeliveryFacts,
+  all: readonly ObserverEvent[],
   activity: HookActivity | undefined,
 ) {
+  // Tests that ran on after the landing decided nothing about it.
+  const landing = merges.reduce((at, merge) => Math.max(at, Date.parse(merge.mergedAt)), -Infinity);
+  const late = new Set(
+    all.flatMap((event) =>
+      event.kind === 'time_span' &&
+      event.payload.phase === 'verification' &&
+      event.payload.edge === 'start' &&
+      event.occurredAt !== null &&
+      merges.length > 0 &&
+      Date.parse(event.occurredAt) > landing
+        ? [event.payload.span]
+        : [],
+    ),
+  );
+  const own = all.filter((event) => event.kind !== 'time_span' || !late.has(event.payload.span));
   const events = own.filter((event): event is Of<'time_span'> => event.kind === 'time_span');
   const { closed, open } = closedSpans(events);
   const intervals = events.some(timedSource) ? privateTime(delivery, own).intervals : [];
@@ -828,6 +857,9 @@ function spansOf(
     open: open.length,
   };
 }
+
+/** The roles that a session calls inside its own work. */
+const CALLED: ReadonlySet<string> = new Set(['advisor', 'helper']);
 
 export interface UsageMeasurement {
   readonly delivery?: string;
@@ -858,6 +890,7 @@ export interface UsageMeasurement {
 export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
+  readEntry?: EntryReader,
 ): Analysis {
   const given = readList(
     input.deliveries,
@@ -870,6 +903,7 @@ export function analyze(
     input.journalLines,
     undefined,
     input.singleUser === true ? given : [],
+    readEntry,
   );
   const facts = withQueueDecisions(given, events);
   const units = new Map(attributedUnits(input.attribution));
@@ -917,7 +951,7 @@ export function analyze(
       !session ||
       delivery ||
       run ||
-      role ||
+      (role && !CALLED.has(role)) ||
       cut ||
       units.has(event.eventId) ||
       ambiguous.has(event.eventId) ||
@@ -953,7 +987,9 @@ export function analyze(
           recordedUsd: attempt.recordedUsd,
         }),
       );
-    operations.set(run, new Set([...(operations.get(run) ?? []), attempt.operation]));
+    let set = operations.get(run);
+    if (set === undefined) operations.set(run, (set = new Set()));
+    set.add(attempt.operation);
   }
   const coveredByWork = workCoverage(windows, attempts, workValues);
   const partOf = (operation: RouterAttempt['operation'] | undefined): SharedPart | null =>
@@ -991,7 +1027,9 @@ export function analyze(
       }
       valuation = valueResponse(input.catalog, event.payload);
       const known = run === undefined ? undefined : operations.get(run);
-      const role = event.context.role ?? units.get(event.eventId)?.role;
+      // Whoever a session calls works for its part of the change.
+      const caller = units.get(event.eventId)?.role;
+      const role = CALLED.has(event.context.role ?? '') ? caller : (event.context.role ?? caller);
       if (known !== undefined && known.size === 1) part = partOf([...known][0]);
       if (!part && (!known || (known.size === 1 && known.has('work')))) {
         if (role === 'architect') part = 'architect';
@@ -1029,7 +1067,11 @@ export function analyze(
       continue;
     }
     const cut = cutOf(event);
-    if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
+    if (cut !== undefined) {
+      let cutList = valuedByCut.get(cut);
+      if (cutList === undefined) valuedByCut.set(cut, (cutList = []));
+      cutList.push(valuation);
+    }
     const delivery = deliveryOf(event);
     measurements?.set(event.eventId, {
       delivery,
@@ -1046,14 +1088,49 @@ export function analyze(
       unattributed.push(valuation);
       continue;
     }
-    valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+    let deliveryList = valuedBy.get(delivery);
+    if (deliveryList === undefined) valuedBy.set(delivery, (deliveryList = []));
+    deliveryList.push({ valuation, part });
   }
   // The sessions of a delivery: every session that an event the delivery holds names, whether or
   // not that event was valued (usage, work windows, gaps, outcomes).
+  const ownByDelivery = new Map<string, ObserverEvent[]>();
+  const heldByDelivery = new Map<string, ObserverEvent[]>();
+  const sessionGapsBySession = new Map<string, Of<'gap'>[]>();
+  const originLinksByDelivery = new Map<string, Set<string>>();
   for (const event of events) {
+    const ownId = event.context.delivery;
+    if (ownId !== undefined) {
+      let ownList = ownByDelivery.get(ownId);
+      if (ownList === undefined) ownByDelivery.set(ownId, (ownList = []));
+      ownList.push(event);
+    }
     const delivery = deliveryOf(event);
-    if (delivery === undefined || event.context.session === undefined) continue;
-    sessionsBy.set(delivery, new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]));
+    if (delivery !== undefined) {
+      let heldList = heldByDelivery.get(delivery);
+      if (heldList === undefined) heldByDelivery.set(delivery, (heldList = []));
+      heldList.push(event);
+      if (event.context.session !== undefined) {
+        let sessionSet = sessionsBy.get(delivery);
+        if (sessionSet === undefined) sessionsBy.set(delivery, (sessionSet = new Set()));
+        sessionSet.add(event.context.session);
+      }
+    }
+    if (
+      event.kind === 'gap' &&
+      event.context.delivery === undefined &&
+      event.context.session !== undefined
+    ) {
+      let gaps = sessionGapsBySession.get(event.context.session);
+      if (gaps === undefined) sessionGapsBySession.set(event.context.session, (gaps = []));
+      gaps.push(event);
+    }
+    if (event.kind === 'delivery_cut') {
+      let links = originLinksByDelivery.get(event.payload.delivery);
+      if (links === undefined)
+        originLinksByDelivery.set(event.payload.delivery, (links = new Set()));
+      links.add(event.payload.link === 'cut' ? `cut:${event.payload.cut}` : 'no_spec');
+    }
   }
   // An operation can be the only evidence of a delivery stopped before any usage or merge.
   const known = new Set(facts.map((item) => item.delivery));
@@ -1070,14 +1147,20 @@ export function analyze(
   ];
   for (const { delivery, part } of openCosts(events)) {
     const valuation = { status: 'gap', reason: 'missing_usage' } as const;
-    valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+    let deliveryList = valuedBy.get(delivery);
+    if (deliveryList === undefined) valuedBy.set(delivery, (deliveryList = []));
+    deliveryList.push({ valuation, part });
   }
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
   const hooks = hookActivity(events);
+  const worked = firstWork(events);
+  const historyIndex = indexHistory(history);
+  const scopedPredicate =
+    predicate === defaultPredicate || predicate === mergedWithRouterApprovalPredicate;
   const analyses = allFacts.map((delivery): DeliveryAnalysis => {
     const id = delivery.delivery;
-    const own = events.filter((event) => event.context.delivery === id);
-    const held = events.filter((event) => deliveryOf(event) === id);
+    const own = ownByDelivery.get(id) ?? [];
+    const held = heldByDelivery.get(id) ?? [];
     const valued = valuedBy.get(id) ?? [];
     const cost = sumValuations(valued.map((item) => item.valuation));
     const costByPart = Object.fromEntries(
@@ -1090,7 +1173,7 @@ export function analyze(
             ),
       ]),
     ) as Record<CostPart, ValuationTotal | null>;
-    const spans = spansOf(id, own, hooks.get(id));
+    const spans = spansOf(delivery, own, hooks.get(id));
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',
     );
@@ -1104,18 +1187,14 @@ export function analyze(
         gapEventIds.push(event.eventId);
       }
     // Gaps of the delivery's sessions that name no delivery: not given to it, but they mark it.
-    const sessions = sessionsBy.get(id) ?? new Set<string>();
+    const sessions = sessionsBy.get(id);
     const sessionGapEvents = new Map<string, number>();
-    for (const event of events)
-      if (
-        event.kind === 'gap' &&
-        event.context.delivery === undefined &&
-        event.context.session !== undefined &&
-        sessions.has(event.context.session)
-      ) {
-        add(sessionGapEvents, gapKey(event), event.payload.records);
-        gapEventIds.push(event.eventId);
-      }
+    if (sessions !== undefined)
+      for (const session of sessions)
+        for (const event of sessionGapsBySession.get(session) ?? []) {
+          add(sessionGapEvents, gapKey(event), event.payload.records);
+          gapEventIds.push(event.eventId);
+        }
     const runs = new Map<string, { adapters: string[]; gapEvents: Map<string, number> }>();
     for (const event of held) {
       const run = runOf(event);
@@ -1126,26 +1205,27 @@ export function analyze(
       if (event.kind === 'gap') add(entry.gapEvents, gapKey(event), event.payload.records);
     }
     const adapters = new Set(held.map((event) => event.source.adapter));
-    if (hooks.has(id)) adapters.add('claude-hook');
+    if (hooks.get(id)?.hooked) adapters.add('claude-hook');
     const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
       delivery: id,
       processFacts: {
-        ...gitFacts(delivery, own, history),
+        ...gitFacts(delivery, own, history, worked, historyIndex),
         roles: roleRuns(
           held,
           (event) => units.get(event.eventId)?.role,
           (event) => attempts.get(event.eventId)?.result,
         ),
       },
-      judgement: predicate.judge(delivery, events),
+      judgement: predicate.judge(delivery, scopedPredicate ? own : events),
       cost,
       costByPart,
       costShares: Object.fromEntries(
         COST_PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
       ) as Record<CostPart, Share>,
       secondsByPhase: spans.secondsByPhase,
+      turnSecondsByRole: turnSecondsByRole(hooks.get(id)),
       waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
         Record<WaitReason, number>
       >,
@@ -1156,7 +1236,7 @@ export function analyze(
         [...counts.values()].some((count) => !Number.isSafeInteger(count))
           ? null
           : (recordOf(counts) as Partial<Record<InterventionClass, number>>),
-      origin: originOf(id, events),
+      origin: originFromLinks(originLinksByDelivery.get(id)),
       coverage: {
         sources: present,
         gapEvents: recordOf(gapEvents),
@@ -1218,20 +1298,37 @@ function analyzeCuts(
   gapKey: (event: Of<'gap'>) => string,
 ): CutAnalysis[] {
   const named = new Set<string>(valuedByCut.keys());
+  const specRunsByCut = new Map<string, Of<'spec_run'>[]>();
+  const spansByCut = new Map<string, Of<'time_span'>[]>();
+  const amendmentsByCut = new Map<string, Of<'amendment'>[]>();
+  const gapsByCut = new Map<string, Of<'gap'>[]>();
+  const deliveriesByCut = new Map<string, string[]>();
+  const push = <T>(map: Map<string, T[]>, key: string, item: T) => {
+    let list = map.get(key);
+    if (list === undefined) map.set(key, (list = []));
+    list.push(item);
+  };
   for (const event of events) {
-    if (event.context.cut !== undefined) named.add(event.context.cut);
-    if (event.kind === 'spec_run' || event.kind === 'amendment') named.add(event.payload.cut);
+    if (event.context.cut !== undefined) {
+      named.add(event.context.cut);
+      if (event.kind === 'time_span') push(spansByCut, event.context.cut, event);
+      if (event.kind === 'gap') push(gapsByCut, event.context.cut, event);
+    }
+    if (event.kind === 'spec_run') {
+      named.add(event.payload.cut);
+      push(specRunsByCut, event.payload.cut, event);
+    }
+    if (event.kind === 'amendment') {
+      named.add(event.payload.cut);
+      push(amendmentsByCut, event.payload.cut, event);
+    }
     if (event.kind === 'delivery_cut' && event.payload.link === 'cut') named.add(event.payload.cut);
   }
+  for (const item of deliveries)
+    if (item.origin.link === 'cut') push(deliveriesByCut, item.origin.cut, item.delivery);
   return [...named].sort().map((cut): CutAnalysis => {
-    const runs = specRuns(
-      events.filter(
-        (event): event is Of<'spec_run'> => event.kind === 'spec_run' && event.payload.cut === cut,
-      ),
-    );
-    const cutSpans = events.filter(
-      (event): event is Of<'time_span'> => event.kind === 'time_span' && event.context.cut === cut,
-    );
+    const runs = specRuns(specRunsByCut.get(cut) ?? []);
+    const cutSpans = spansByCut.get(cut) ?? [];
     const spans = closedSpans(cutSpans);
     const untimedSpanEdges = cutSpans.filter((event) => event.occurredAt === null).length;
     const secondsByRole = new Map<string, number>();
@@ -1244,13 +1341,11 @@ function analyzeCuts(
     const amendments = Object.fromEntries(
       SUBJECTS.map((subject) => [subject, Object.fromEntries(CLASSES.map((name) => [name, 0]))]),
     ) as Record<AmendmentPayload['subject'], Record<AmendmentPayload['class'], number>>;
-    for (const event of events)
-      if (event.kind === 'amendment' && event.payload.cut === cut)
-        amendments[event.payload.subject][event.payload.class] += 1;
+    for (const event of amendmentsByCut.get(cut) ?? [])
+      amendments[event.payload.subject][event.payload.class] += 1;
     const gapEvents = new Map<string, number>();
-    for (const event of events)
-      if (event.kind === 'gap' && event.context.cut === cut)
-        add(gapEvents, gapKey(event), event.payload.records);
+    for (const event of gapsByCut.get(cut) ?? [])
+      add(gapEvents, gapKey(event), event.payload.records);
     const usage = sumValuations([...(valuedByCut.get(cut) ?? [])]);
     const valuationGaps = Object.values(usage.gaps).reduce((sum, value) => sum + value, 0);
     return {
@@ -1260,9 +1355,7 @@ function analyzeCuts(
       secondsWithoutRole,
       usage,
       amendments,
-      deliveries: deliveries
-        .filter((item) => item.origin.link === 'cut' && item.origin.cut === cut)
-        .map((item) => item.delivery),
+      deliveries: deliveriesByCut.get(cut) ?? [],
       coverage: {
         gapEvents: recordOf(gapEvents),
         openSpans: spans.open.length,

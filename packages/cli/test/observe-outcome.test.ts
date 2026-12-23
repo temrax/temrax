@@ -35,6 +35,7 @@ import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
 import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
+import { assertSameFigures, dataOf } from './support/page.ts';
 import {
   API_MODEL,
   git as gitIn,
@@ -167,6 +168,55 @@ test('a commit the gate blocked is no outcome, even on the main line', async (t)
   );
   assert.equal(report.figures.costPerCheckedDelivery.perDelivery, null);
   assert.ok(report.figures.unattributed.valued > 0);
+});
+
+test('after a delivery the page asks for the fetch, then shows the change as verified', async (t) => {
+  for (const gate of ['tests', 'tests + review', 'red'] as const) {
+    const { world, repository, result } = project(t, gate);
+    put(
+      join(placesOf(world.home).state, 'verify', 'results', 'one', 'verify-result.json'),
+      JSON.stringify(result),
+    );
+    let html = '';
+    const cost = async () => {
+      const exit = await run(['ui', '--no-open', '--repository', repository], world.host);
+      assert.equal(exit, EXIT.passed);
+      html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+      return dataOf(html).cost!;
+    };
+    const main = 'refs/remotes/origin/main';
+    const head = git(repository, null, 'rev-parse', main);
+    git(repository, null, 'update-ref', main, `${head}~2`);
+    const early = await cost();
+    // A change that the gate blocked will not come with a fetch.
+    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    if (gate === 'red') continue;
+    git(repository, null, 'update-ref', main, head);
+
+    const { unfetched, outcomes } = await cost();
+    assert.equal(unfetched, 0);
+    const [outcome, ...others] = outcomes;
+    assert.deepEqual(others, []);
+    assert.deepEqual([outcome?.id, outcome?.state, outcome?.level], ['3', 'verified', gate]);
+    assert.deepEqual(
+      outcome?.evidence.gate.map((item) => item.decision),
+      ['merge'],
+    );
+    assert.ok(outcome?.evidence.gate[0]?.at);
+    assert.equal(outcome?.direct, true);
+    assert.equal(outcome?.evidence.verification.length, 1);
+    // 400,000 tokens out at 0.50 USD per million, and less than a cent for the rest.
+    const usd = Number(outcome?.cost.max) / 1e9;
+    assert.ok(usd > 0.2 && usd < 0.21, String(usd));
+    const { line } = await typed(t, world, repository);
+    const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const file = join(placesOf(world.home).state, 'observation', store!, line.reportJson);
+    assertSameFigures(html, JSON.parse(readFileSync(file, 'utf8')));
+    // The review took place, but its result was not collected. Its cost is unknown and not zero.
+    const reviewed = gate === 'tests + review';
+    const unpaid = outcome?.work.filter((entry) => entry.cost === null).map((entry) => entry.role);
+    assert.deepEqual([unpaid, outcome?.complete], [reviewed ? ['review'] : [], !reviewed]);
+  }
 });
 
 /** Types `temrax observe` in a folder; the answer is the line for programs and the last sentence. */
@@ -593,20 +643,25 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
   }
 });
 
-/** A session that began in a folder and answered at these minutes with this much output. */
+/**
+ * A session that began in a folder and answered at these minutes with this much output. The
+ * user asked for each answer 20 seconds before.
+ */
 function sessionElsewhere(
   world: World,
   answers: Readonly<Record<string, number>>,
   session = SESSION_CANARY,
   folder = join(world.root, 'elsewhere'),
 ) {
-  const [line] = readFileSync(
+  const lines = readFileSync(
     new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
     'utf8',
-  )
-    .split('\n')
-    .filter((text) => text.includes('"assistant"'));
-  const lines = Object.entries(answers).map(([minute, tokens]) => {
+  ).split('\n');
+  const [question, line] = lines;
+  const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
+    const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
+    const from = { sessionId: session, cwd: folder, timestamp: asked };
+    const prompt = { ...JSON.parse(question!), ...from };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: session,
@@ -614,18 +669,23 @@ function sessionElsewhere(
       timestamp: `2030-01-02T${minute}:00.000Z`,
       requestId: `request-${minute}`,
     });
-    Object.assign(entry.message, { id: `message-${minute}`, model: MODEL });
+    Object.assign(entry.message, {
+      id: `message-${minute}`,
+      model: MODEL,
+      stop_reason: 'end_turn',
+    });
     // Only the output costs something.
-    return JSON.stringify(entry, (key, value) =>
+    const answer = JSON.stringify(entry, (key, value) =>
       typeof value === 'number' ? (key === 'output_tokens' ? tokens : 0) : value,
     );
+    return [JSON.stringify(prompt), answer];
   });
-  put(
+  return put(
     join(
       ...[world.home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-')],
       `${session}.jsonl`,
     ),
-    lines.join('\n') + '\n',
+    entries.join('\n') + '\n',
   );
 }
 
@@ -802,6 +862,24 @@ for (const inside of [false, true])
         ?.process.roles?.map((r) => r.role),
       ['architect', 'author'],
     );
+    // Seconds of work and of waiting for the user, and from the first question to the landing.
+    // Nobody waits for the user while either session works, so the first two add up to the third.
+    assert.deepEqual(
+      report.deliveries
+        .filter(({ delivery }) => delivery in expected)
+        .map(({ process: { secondsByPhase, waitSecondsByReason, startToMergeSeconds } }) => [
+          secondsByPhase?.turn,
+          waitSecondsByReason?.owner,
+          startToMergeSeconds,
+        ]),
+      [
+        // Three answers of the implementer and one of the architect, from 09:59:40 to 10:07:00.
+        [4 * 20, 440 - 4 * 20, 440],
+        // The same for the second, from 10:02:40 to 10:16:00. The architect waited for the user
+        // while the implementer went back to the first change.
+        [4 * 20, 800 - 4 * 20, 800],
+      ],
+    );
 
     // Nothing is needed any more: the folders and the session's own file are gone.
     git(repository, null, 'worktree', 'remove', '-f', first);
@@ -809,6 +887,20 @@ for (const inside of [false, true])
     const again = await observe();
     assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
   });
+
+test('a session counts however large its file is', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const file = sessionElsewhere(world, { '02:50': 100_000 });
+  const picture = JSON.stringify({ type: 'example-picture', data: 'x'.repeat(1024 * 1024) });
+  writeFileSync(file, `${picture}\n`.repeat(65) + readFileSync(file, 'utf8'));
+  const { sentence } = await typed(t, world, repository);
+  assert.match(sentence!, /0\.05/u);
+});
 
 test('a session names its role, and the answer says when no client session called', async (t) => {
   const { world, repository } = project(t, 'tests', false);
@@ -839,6 +931,100 @@ test('a session names its role, and the answer says when no client session calle
   assert.deepEqual(await name(caller, '--role', 'architect'), [EXIT.passed, 'not_marked']);
   markJob(world.host, randomUUID(), 'work-codex');
   assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
+});
+
+test('planning counts for the pull request it names, in a session of its own or before the building', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const on = (minute: string, session: string) => ({
+    ...world.host,
+    environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session },
+    now: () => new Date(`2030-01-02T${minute}:30Z`),
+  });
+  // The first line and the last line of a procedure, and a command that SHIP starts.
+  const name = async (minute: string, session: string, folder: string, ...words: string[]) => {
+    const argv = ['observe', 'session', '--repository', folder, '--role', ...words];
+    assert.equal(await run(argv, on(minute, session)), EXIT.passed);
+    assert.equal(JSON.parse(world.lines.at(-1)!).session, 'marked');
+  };
+  const check = (minute: string, session: string, folder: string) =>
+    markCaller(on(minute, session), ['verify', 'run', '--repository', folder]);
+  const draft = (branch: string, minute: string) => {
+    const at = `2030-01-02T${minute}:00Z`;
+    const folder = join(world.root, branch);
+    git(repository, at, 'worktree', 'add', '--quiet', '-b', branch, folder, main);
+    commit(folder, at, `${branch}.md`, `Describe ${branch}`);
+    return folder;
+  };
+  const land = (folder: string, minute: string, pull: number) => {
+    const tree = git(folder, null, 'rev-parse', 'HEAD^{tree}');
+    const message = `Land it (#${pull})`;
+    const at = `2030-01-02T${minute}:00Z`;
+    const landed = git(repository, at, 'commit-tree', tree, '-p', main, '-m', message);
+    git(repository, null, 'update-ref', main, landed);
+  };
+  const [spec, define, ship, both] = ['a', 'b', 'c', 'd'].map(
+    (digit) => `1f2e3d4c-0000-4000-8000-00000000000${digit}`,
+  ) as [string, string, string, string];
+
+  // SPEC opens the pull request of the plan, stops, and lands it after the owner's yes.
+  await name('10:00', spec, repository, 'architect');
+  const plan = draft('plan', '10:02');
+  await name('10:02', spec, plan, 'architect', '--pull-request', '21');
+  await check('10:04', spec, plan);
+  land(plan, '10:05', 21);
+  // DEFINE opens the draft of the first package in a second session, SHIP builds it in a third.
+  await name('10:06', define, repository, 'architect');
+  const first = draft('first', '10:08');
+  await name('10:08', define, first, 'architect', '--pull-request', '22');
+  await name('10:10', ship, first, 'implementer');
+  commit(first, '2030-01-02T10:12:00Z', 'first.txt', 'Build first');
+  await check('10:12', ship, first);
+  land(first, '10:14', 22);
+  // One session defines the second package and goes on to build it.
+  await name('10:15', both, repository, 'architect');
+  const second = draft('second', '10:17');
+  await name('10:17', both, second, 'architect', '--pull-request', '23');
+  await name('10:19', both, second, 'implementer');
+  commit(second, '2030-01-02T10:21:00Z', 'second.txt', 'Build second');
+  await check('10:21', both, second);
+  land(second, '10:23', 23);
+
+  // Each answer costs a different power of two, so a sum names its answers.
+  const unit = 100_000;
+  sessionElsewhere(world, { '10:01': unit, '10:04': 2 * unit }, spec);
+  sessionElsewhere(world, { '10:07': 4 * unit, '10:09': 8 * unit }, define);
+  sessionElsewhere(world, { '10:11': 16 * unit, '10:13': 32 * unit }, ship);
+  sessionElsewhere(
+    world,
+    { '10:16': 64 * unit, '10:18': 128 * unit, '10:20': 256 * unit, '10:22': 512 * unit },
+    both,
+  );
+  const { exit, line } = await typed(t, world, repository);
+  assert.equal(exit, EXIT.passed);
+  const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const { deliveries, figures }: ObservationReport = JSON.parse(
+    readFileSync(join(placesOf(world.home).state, 'observation', store!, line.reportJson), 'utf8'),
+  );
+  // 100,000 output tokens at 0.50 USD per million.
+  const usd = (units: number) => (units * unit * 0.5) / 1e6;
+  assert.deepEqual(
+    Object.fromEntries(
+      deliveries.flatMap(({ delivery, cost, costByPart: { architect, worker } }) =>
+        cost.valued
+          ? [[delivery, [cost, architect, worker].map((part) => Number(part?.maxUsd ?? 0))]]
+          : [],
+      ),
+    ),
+    {
+      // Everything, the planning and the building.
+      21: [usd(1 + 2), usd(1 + 2), 0],
+      22: [usd(4 + 16 + 32), usd(4), usd(16 + 32)],
+      23: [usd(64 + 128 + 256 + 512), usd(64 + 128), usd(256 + 512)],
+    },
+  );
+  // What DEFINE said after it had named the draft belongs to no change until it names one again.
+  assert.equal(Number(figures.unattributed.maxUsd), usd(8));
 });
 
 test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
@@ -1024,6 +1210,103 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     asked.filter((call) => !/number=3\b|pulls\/3\b/u.test(call)),
     [],
   );
+});
+
+test("an advisor's and a helper's cost belongs to the change, and a later reading adds facts once", async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const unit = 100_000;
+  const answers = { '02:50': unit, '02:52': 2 * unit, '02:54': 4 * unit };
+  const file = sessionElsewhere(world, answers);
+  const lines = readFileSync(file, 'utf8').trim().split('\n');
+  // The second answer is a helper's. The third asked the advisor, whose answer costs as much.
+  const helped = { ...JSON.parse(lines[3]!), isSidechain: true, agentId: 'example-agent' };
+  const advised = JSON.parse(lines[5]!);
+  const [own] = advised.message.usage.iterations;
+  advised.message.usage.iterations = [own, { ...own, type: 'advisor_message', model: MODEL }];
+  const text = [...lines.slice(0, 3), JSON.stringify(helped), lines[4], JSON.stringify(advised)];
+  writeFileSync(file, text.join('\n') + '\n');
+
+  const observe = async () => {
+    const { line } = await typed(t, world, repository);
+    const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const store = join(placesOf(world.home).state, 'observation', place!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(store, line.reportJson), 'utf8'),
+    );
+    const [delivery] = report.deliveries;
+    return { line, delivery: delivery!, report };
+  };
+  const first = await observe();
+  assert.equal(
+    Number(first.delivery.costByPart.worker?.maxUsd),
+    ((1 + 2 + 4 + 4) * unit * 0.5) / 1e6,
+  );
+  assert.deepEqual(
+    first.delivery.process.roles?.map(({ role }) => role),
+    ['advisor', 'author', 'helper'],
+  );
+  // The file now says how each answer was paid, as a newer client writes it.
+  const route = { type: 'api-request-route', provider: 'anthropic', credential: 'login' };
+  const paid = JSON.stringify({ ...route, sessionId: SESSION_CANARY });
+  writeFileSync(file, [paid, ...text].join('\n') + '\n');
+  const second = await observe();
+  assert.equal(second.line.appended, 4);
+  assert.deepEqual(second.delivery, first.delivery);
+  assert.deepEqual(second.report.gaps, first.report.gaps);
+  assert.equal((await observe()).line.appended, 0);
+});
+
+test('a Codex helper works for the change of the thread that started it', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const [caller, helper, foreign] = [1, 2, 3].map(
+    (digit) => `01a2c3d4-0000-7000-8000-00000000000${digit}`,
+  );
+  const environment = { ...world.host.environment, CODEX_THREAD_ID: caller };
+  const now = () => new Date('2030-01-02T02:00:20Z');
+  await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  // The threads worked an hour before the change landed.
+  const rollout = readFileSync(
+    new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const keep = (thread: string, parent: string | null) => {
+    const [meta, ...lines] = structuredClone(rollout);
+    Object.assign(meta.payload, { id: thread, session_id: thread, cwd: world.root });
+    if (parent !== null)
+      meta.payload.source = { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } };
+    const text = [meta, ...lines].map((line) => JSON.stringify(line)).join('\n');
+    put(
+      join(world.home, '.codex', 'sessions', `rollout-2030-01-02T04-00-00-${thread}.jsonl`),
+      text.replaceAll('example-model-b', MODEL).replaceAll('02T04:00', '02T02:00') + '\n',
+    );
+  };
+  keep(caller!, null);
+  keep(helper!, caller!);
+  // A helper of a thread that did not work here is not read at all.
+  keep(foreign!, foreign!.replace('3', '9'));
+  const { line } = await typed(t, world, repository);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const [delivery] = report.deliveries;
+  assert.deepEqual(
+    delivery?.process.roles?.map(({ role, client }) => [role, client]),
+    [
+      ['author', 'codex'],
+      ['helper', 'codex'],
+    ],
+  );
+  assert.equal(report.figures.unattributed.valued, 0);
+  const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
+  assert.equal(read?.read, 2);
 });
 
 test('a fetch asks no other remote for a missing object', async (t) => {

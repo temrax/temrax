@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -123,14 +124,18 @@ test('the CLI writes without a temporary directory and releases a stalled pipe',
     ...args,
     'claude-code',
   ];
-  const completed = spawnSync(process.execPath, command, {
-    env,
-    cwd: world.root,
-    input: JSON.stringify(input),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  assert.deepEqual([completed.status, completed.stdout, completed.stderr], [0, '', '']);
+  // The hook leaves the client alone after less than two seconds, its own start included. A busy
+  // computer needs longer for one start, and this case is not about speed.
+  for (let call = 0; call < 5 && !existsSync(hooks); call += 1) {
+    const completed = spawnSync(process.execPath, command, {
+      env,
+      cwd: world.root,
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.deepEqual([completed.status, completed.stdout, completed.stderr], [0, '', '']);
+  }
   const files = readdirSync(hooks);
   assert.equal(files.length, 1);
   assert.equal(
@@ -339,7 +344,8 @@ test('one worktree gives one window, and replay after staged input is gone is by
     first.windows.map((event) => event.context.delivery),
     ['TOY.1', 'TOY.1'],
   );
-  assert.equal(first.report.deliveries[0]!.time.secondsByPhase.turn, 4);
+  // Four seconds between the hooks, and nine in the file of the Codex session beside it.
+  assert.equal(first.report.deliveries[0]!.time.secondsByPhase.turn, 4 + 9);
   assert.deepEqual(readdirSync(hooks), []);
   assert.deepEqual((await collect()).lines, first.lines);
   for (const version of ['7.5.2', '8.3.1']) {
@@ -444,7 +450,7 @@ test('two worktrees bind to separate deliveries, including a late merge and a re
     ['TOY.1', 'TOY.2', 'TOY.1'],
   );
   assert.equal(new Set(starts.map((event) => event.eventId)).size, 3);
-  assert.equal(three.report.deliveries[0]!.time.secondsByPhase.turn, 20);
+  assert.equal(three.report.deliveries[0]!.time.secondsByPhase.turn, 20 + 9);
   assert.equal(three.report.deliveries[1]!.time.waitSecondsByReason.owner, 10);
   assert.deepEqual((await collect()).lines, three.lines);
 });
