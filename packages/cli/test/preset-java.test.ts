@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { requiredModules } from '../src/commands/patterns.ts';
-import { commands, markers } from '../src/presets/java.ts';
+import { checkCommands } from '../src/commands/setup.ts';
+import { commands, javaSetupNotes, markers } from '../src/presets/java.ts';
 
 const project = (files: Readonly<Record<string, string>>) => ({
   paths: Object.keys(files),
@@ -441,4 +442,168 @@ test('Gradle excludes modules omitted from static settings.gradle(.kts) and name
       reason: 'adds it with includeBuild, and check does not start the tests of an included build',
     },
   ]);
+});
+
+test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/chars (F2), parent-of-running-child (F3), dotted/setProjectDir/regex (F4), and capped notes (F7)', () => {
+  // F1: hiero-consensus-node (unknown settings plugin + unknown top-level block) and
+  // gradle-project-setup-howto (unknown settings plugin) stay dynamic and keep all modules required.
+  const hiero: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'plugins { id("org.hiero.gradle.build") }',
+      'javaModules { directory("hedera-node") { group = "com.hedera" } }',
+    ].join('\n'),
+    'hedera-node/app/src/test/java/AppTest.java': '@Test void ok() {}',
+    'platform-sdk/core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  const hieroAnswer = commands(project(hiero));
+  assert.ok(typeof hieroAnswer !== 'string');
+  assert.equal(hieroAnswer.commands.length, 1);
+  assert.equal(hieroAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(hiero), [['hedera-node/app', 'platform-sdk/core'], []]);
+
+  const howto: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'pluginManagement { includeBuild("gradle/plugins") }',
+      'plugins { id("org.example.gradle.build") }',
+    ].join('\n'),
+    'engine/javarca-engine/src/test/java/EngineTest.java': '@Test void ok() {}',
+    'renderer/renderer-lwjgl/src/test/java/RenderTest.java': '@Test void ok() {}',
+  };
+  const howtoAnswer = commands(project(howto));
+  assert.ok(typeof howtoAnswer !== 'string');
+  assert.equal(howtoAnswer.commands.length, 1);
+  assert.equal(howtoAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(howto), [['engine/javarca-engine', 'renderer/renderer-lwjgl'], []]);
+
+  // Safe settings plugin (foojay / develocity) still allows static exclusions.
+  const safePlugin: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "0.9.0" }',
+      'include(":core")',
+    ].join('\n'),
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'retired/src/test/java/RetiredTest.java': '@Test void ok() {}',
+  };
+  const safeAnswer = commands(project(safePlugin));
+  assert.ok(typeof safeAnswer !== 'string');
+  assert.deepEqual(requiredBy(safePlugin), [['core'], []]);
+  assert.deepEqual(safeAnswer.notRun, [
+    { folder: 'retired', file: 'settings.gradle.kts', reason: 'does not include this module' },
+  ]);
+
+  // F2: >60 omitted modules OR invalid schema chars (`[old]`, `a{b}`) stay required instead of
+  // failing config-v10 schema validation, and surface a capped note (F7: at most 5 + "and N more").
+  const seventy: Record<string, string> = {
+    'settings.gradle': "include 'core'",
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  for (let i = 1; i <= 70; i += 1) {
+    seventy[`demo/m${String(i).padStart(2, '0')}/src/test/java/DemoTest.java`] =
+      '@Test void ok() {}';
+  }
+  const seventyAnswer = commands(project(seventy));
+  assert.ok(typeof seventyAnswer !== 'string');
+  const seventyCmd = seventyAnswer.commands[0]!;
+  assert.ok(seventyCmd.reports !== 'stdout');
+  assert.ok((seventyCmd.reports[0]!.modules?.length ?? 0) <= 64);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: seventyAnswer.commands } },
+      }),
+    ),
+  );
+  const seventyNotes = javaSetupNotes(
+    seventyAnswer.commands,
+    Object.keys(seventy),
+    (p) => seventy[p] ?? null,
+  );
+  assert.equal(seventyNotes.length, 1);
+  assert.match(seventyNotes[0]!, /and 65 more/u);
+
+  const badChars: Readonly<Record<string, string>> = {
+    'settings.gradle': "include 'core'",
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'tools/[old]/src/test/java/OldTest.java': '@Test void ok() {}',
+    'tools/a{b}/src/test/java/BraceTest.java': '@Test void ok() {}',
+    'legacy/src/test/java/LegacyTest.java': '@Test void ok() {}',
+  };
+  const badCharsAnswer = commands(project(badChars));
+  assert.ok(typeof badCharsAnswer !== 'string');
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: badCharsAnswer.commands } },
+      }),
+    ),
+  );
+  assert.deepEqual(requiredBy(badChars), [['core', 'tools/[old]', 'tools/a{b}'], []]);
+  assert.deepEqual(badCharsAnswer.notRun, [
+    { folder: 'legacy', file: 'settings.gradle', reason: 'does not include this module' },
+  ]);
+  const badNotes = javaSetupNotes(
+    badCharsAnswer.commands,
+    Object.keys(badChars),
+    (p) => badChars[p] ?? null,
+  );
+  assert.equal(badNotes.length, 1);
+  assert.match(badNotes[0]!, /tools\/\[old\].*tools\/a\{b\}/u);
+
+  // F3: `"!x"` is never emitted when an included child `x/y` runs below it.
+  const parentChild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include ':y'\nproject(':y').projectDir = file('x/y')",
+    'x/src/test/java/ParentTest.java': '@Test void ok() {}',
+    'x/y/src/test/java/ChildTest.java': '@Test void ok() {}',
+  };
+  const pcAnswer = commands(project(parentChild));
+  assert.ok(typeof pcAnswer !== 'string');
+  assert.deepEqual(requiredBy(parentChild), [['x', 'x/y'], []]);
+
+  // F4: `setProjectDir`, dotted `include`, `apply plugin:`, implicit-parent `projectDir`, and
+  // unclosed regex parens in `if (...)` all fall back safely to dynamic.
+  for (const [label, script] of [
+    ['setProjectDir', "include(':a')\nproject(':a').setProjectDir(file('x'))"],
+    ['this.include', "this.include(':a')"],
+    ['getSettings().include', "getSettings().include(':a')"],
+    ['apply plugin', 'apply plugin: MySettingsPlugin'],
+    ['implicit parent projectDir', "include(':a:b')\nproject(':a').projectDir = file('x')"],
+    ['slashy regex with unmatched paren', "if (name ==~ /a(b/) {}\ninclude(':a')"],
+  ] as const) {
+    const files: Readonly<Record<string, string>> = {
+      'settings.gradle': script,
+      'a/src/test/java/ATest.java': '@Test void ok() {}',
+      'x/src/test/java/XTest.java': '@Test void ok() {}',
+    };
+    const res = commands(project(files));
+    assert.ok(typeof res !== 'string', label);
+    assert.equal(res.notRun, undefined, label);
+    assert.deepEqual(requiredBy(files), [['a', 'x'], []], label);
+  }
+
+  // F4 implicit parent `:a` stays required when `:a:b` remaps projectDir to `mods/b`.
+  const remappedChild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include(':a:b')\nproject(':a:b').projectDir = file('mods/b')",
+    'a/src/test/java/ParentTest.java': '@Test void ok() {}',
+    'mods/b/src/test/java/ChildTest.java': '@Test void ok() {}',
+    'unused/src/test/java/UnusedTest.java': '@Test void ok() {}',
+  };
+  assert.deepEqual(requiredBy(remappedChild), [['a', 'mods/b'], []]);
+
+  // F7: dynamic note caps at 5 folders + "and N more".
+  const manyDynamic: Record<string, string> = {
+    'settings.gradle': 'plugins { id("org.hiero.gradle.build") }',
+  };
+  for (let i = 1; i <= 8; i += 1) {
+    manyDynamic[`mod-${i}/src/test/java/MTest.java`] = '@Test void ok() {}';
+  }
+  const dynCmd = commandOf(manyDynamic);
+  const dynNotes = javaSetupNotes(
+    [dynCmd],
+    Object.keys(manyDynamic),
+    (p) => manyDynamic[p] ?? null,
+  );
+  assert.equal(dynNotes.length, 1);
+  assert.match(dynNotes[0]!, /"mod-1", "mod-2", "mod-3", "mod-4", "mod-5" and 3 more/u);
 });

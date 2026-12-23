@@ -14,13 +14,26 @@ const IGNORED_BLOCKS = new Set([
   'pluginManagement',
   'dependencyResolutionManagement',
   'buildCache',
-  'plugins',
   'toolchainManagement',
   'buildscript',
   'gradleEnterprise',
   'develocity',
   'sourceControl',
 ]);
+
+const SAFE_SETTINGS_PLUGINS = new Set([
+  'com.gradle.develocity',
+  'com.gradle.enterprise',
+  'com.gradle.common-custom-user-data-gradle-plugin',
+  'org.gradle.toolchains.foojay-resolver',
+  'org.gradle.toolchains.foojay-resolver-convention',
+]);
+
+// Schema `modulePattern` caps `modules` at 64 items (Gradle uses 4 base patterns, leaving 60)
+// and forbids control characters, backslashes, wildcards-like chars and brackets in folder names.
+const MAX_GRADLE_EXCLUSIONS = 60;
+const VALID_EXCLUSION_FOLDER =
+  /^(?=.{1,511}$)(?:\.|(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+(?:\/(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+)*)$/u;
 
 const CONDITIONAL_KEYWORDS = new Set(['if', 'else', 'when', 'switch', 'try', 'catch']);
 const LOOP_KEYWORDS = new Set([
@@ -155,13 +168,15 @@ function normalizeRelativeDir(raw: string): string | null {
   return normalized;
 }
 
-function skipBalanced(
+function skipBalancedResult(
   tokens: readonly Token[],
   start: number,
   open: string,
   close: string,
-): number {
-  if (tokens[start]?.kind !== 'punct' || tokens[start]?.value !== open) return start;
+): { readonly next: number; readonly closed: boolean } {
+  if (tokens[start]?.kind !== 'punct' || tokens[start]?.value !== open) {
+    return { next: start, closed: true };
+  }
   let depth = 1;
   let index = start + 1;
   while (index < tokens.length && depth > 0) {
@@ -172,7 +187,16 @@ function skipBalanced(
     }
     index += 1;
   }
-  return index;
+  return { next: index, closed: depth === 0 };
+}
+
+function skipBalanced(
+  tokens: readonly Token[],
+  start: number,
+  open: string,
+  close: string,
+): number {
+  return skipBalancedResult(tokens, start, open, close).next;
 }
 
 function parseProjectDirAssignment(
@@ -268,7 +292,7 @@ export interface GradleSettingsSummary {
   readonly includedBuilds: ReadonlySet<string>;
 }
 
-type BlockKind = 'ignored' | 'conditional' | 'loop' | 'fileFilter' | 'other';
+type BlockKind = 'ignored' | 'plugins' | 'conditional' | 'loop' | 'fileFilter' | 'other';
 
 function addProjectDirs(
   projectPath: string,
@@ -276,15 +300,19 @@ function addProjectDirs(
   target: Set<string>,
 ): void {
   const mapped = projectDirs.get(projectPath);
+  const rawSegments = projectPath.slice(1).split(':');
   if (mapped !== undefined) {
     target.add(mapped);
-    return;
+  } else {
+    target.add(rawSegments.join('/'));
   }
-  const dir = projectPath.slice(1).replaceAll(':', '/');
-  target.add(dir);
-  // Gradle implicitly creates ancestor subprojects for nested paths such as `:platform:plugin`.
-  const parts = dir.split('/');
-  for (let i = 1; i < parts.length; i += 1) target.add(parts.slice(0, i).join('/'));
+  // Gradle implicitly creates ancestor subprojects for nested paths such as `:platform:plugin`,
+  // even when the child itself remaps `projectDir`.
+  for (let i = 1; i < rawSegments.length; i += 1) {
+    const ancestorPath = ':' + rawSegments.slice(0, i).join(':');
+    const ancestorMapped = projectDirs.get(ancestorPath);
+    target.add(ancestorMapped ?? rawSegments.slice(0, i).join('/'));
+  }
 }
 
 interface ParsedInclude {
@@ -300,7 +328,9 @@ function parseIncludeCall(tokens: readonly Token[], includeIndex: number): Parse
   if (next.kind === 'punct' && (next.value === '=' || next.value === ':')) return null;
 
   if (next.kind === 'punct' && next.value === '(') {
-    const close = skipBalanced(tokens, includeIndex + 1, '(', ')');
+    const balanced = skipBalancedResult(tokens, includeIndex + 1, '(', ')');
+    if (!balanced.closed) return { paths: [], dynamic: true, nextIndex: balanced.next };
+    const close = balanced.next;
     const inner = tokens.slice(includeIndex + 2, close - 1);
     const paths: string[] = [];
     let dynamic = false;
@@ -415,7 +445,11 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
 
     if (token.kind === 'punct') {
       if (token.value === '{') {
-        stack.push(nextBlockKind ?? (pendingControl ? pendingControl.kind : 'other'));
+        const blockKind = nextBlockKind ?? (pendingControl ? pendingControl.kind : 'other');
+        // An unknown top-level DSL block (such as `javaModules {`, `micronautBuild {`, `projects {`)
+        // can register modules through a convention plugin or script helper.
+        if (stack.length === 0 && blockKind === 'other') dynamic = true;
+        stack.push(blockKind);
         nextBlockKind = null;
         pendingControl = null;
         continue;
@@ -453,6 +487,25 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
 
     if (hasBlock('ignored')) continue;
 
+    // Inside top-level `plugins { ... }`, any plugin outside the short safe list (or any alias /
+    // dynamic plugin id) may register Gradle subprojects dynamically.
+    if (hasBlock('plugins')) {
+      if (token.value === 'id') {
+        const next = tokens[i + 1];
+        const arg = next?.kind === 'punct' && next.value === '(' ? tokens[i + 2] : next;
+        if (arg?.kind !== 'string' || arg.dynamic || !SAFE_SETTINGS_PLUGINS.has(arg.value)) {
+          dynamic = true;
+        }
+      } else if (token.value === 'alias') {
+        dynamic = true;
+      }
+      continue;
+    }
+
+    if (token.value === 'plugins' && stack.length === 0) {
+      nextBlockKind = 'plugins';
+      continue;
+    }
     if (IGNORED_BLOCKS.has(token.value)) {
       nextBlockKind = 'ignored';
       continue;
@@ -462,10 +515,12 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
       continue;
     }
     if (CONDITIONAL_KEYWORDS.has(token.value)) {
-      const after =
-        tokens[i + 1]?.kind === 'punct' && tokens[i + 1]?.value === '('
-          ? skipBalanced(tokens, i + 1, '(', ')')
-          : i + 1;
+      let after = i + 1;
+      if (tokens[i + 1]?.kind === 'punct' && tokens[i + 1]?.value === '(') {
+        const balanced = skipBalancedResult(tokens, i + 1, '(', ')');
+        if (!balanced.closed) dynamic = true;
+        after = balanced.next;
+      }
       if (tokens[after]?.kind === 'punct' && tokens[after]?.value === '{') {
         nextBlockKind = 'conditional';
         i = after - 1;
@@ -480,10 +535,12 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
       continue;
     }
     if (LOOP_KEYWORDS.has(token.value)) {
-      const after =
-        tokens[i + 1]?.kind === 'punct' && tokens[i + 1]?.value === '('
-          ? skipBalanced(tokens, i + 1, '(', ')')
-          : i + 1;
+      let after = i + 1;
+      if (tokens[i + 1]?.kind === 'punct' && tokens[i + 1]?.value === '(') {
+        const balanced = skipBalancedResult(tokens, i + 1, '(', ')');
+        if (!balanced.closed) dynamic = true;
+        after = balanced.next;
+      }
       if (tokens[after]?.kind === 'punct' && tokens[after]?.value === '{') {
         nextBlockKind = 'loop';
         i = after - 1;
@@ -496,15 +553,20 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
 
     if (token.value === 'apply') {
       const next = tokens[i + 1];
-      if (
-        (next?.kind === 'ident' && next.value === 'from' && next.line === token.line) ||
-        (next?.kind === 'punct' &&
-          next.value === '(' &&
-          tokens[i + 2]?.kind === 'ident' &&
-          tokens[i + 2]?.value === 'from')
-      ) {
+      const nextIdent =
+        next?.kind === 'ident'
+          ? next.value
+          : next?.kind === 'punct' && next.value === '(' && tokens[i + 2]?.kind === 'ident'
+            ? tokens[i + 2]!.value
+            : null;
+      if (nextIdent === 'from' || nextIdent === 'plugin') {
         dynamic = true;
       }
+      continue;
+    }
+
+    if (token.value === 'setProjectDir') {
+      dynamic = true;
       continue;
     }
 
@@ -529,8 +591,11 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
       const prev = tokens[i - 1];
       const prevPrev = tokens[i - 2];
       const dotted = prev?.kind === 'punct' && prev.value === '.';
-      if (dotted && !(prevPrev?.kind === 'ident' && prevPrev.value === 'settings')) continue;
       if (hasBlock('fileFilter')) continue;
+      if (dotted && !(prevPrev?.kind === 'ident' && prevPrev.value === 'settings')) {
+        dynamic = true;
+        continue;
+      }
       const parsed = parseIncludeCall(tokens, i);
       if (parsed === null) continue;
 
@@ -548,6 +613,13 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
       }
       i = parsed.nextIndex - 1;
       pendingControl = null;
+    }
+  }
+
+  for (const projectPath of projectDirs.keys()) {
+    if (!unconditionalProjects.has(projectPath) && !conditionalProjects.has(projectPath)) {
+      dynamic = true;
+      break;
     }
   }
 
@@ -598,52 +670,96 @@ export function gradleModuleCoverage(
     };
   }
 
-  const excludedModules: string[] = [];
+  const runningFolders: string[] = [];
+  const candidates: { readonly folder: string; readonly notRunEntry?: NotRun }[] = [];
   const notRun: NotRun[] = [];
   const unclearModules: string[] = [];
   let runs = false;
 
   for (const folder of testFolders) {
     if (folder === '.' || folder === 'buildSrc' || folder.startsWith('buildSrc/')) {
+      runningFolders.push(folder);
       runs = true;
       continue;
     }
     if (insideAnyFolder(folder, unaskedIncludedBuilds)) {
-      excludedModules.push(`!${folder}`);
+      candidates.push({ folder });
       continue;
     }
     if (insideAnyFolder(folder, summary.includedBuilds)) {
+      runningFolders.push(folder);
       runs = true;
       continue;
     }
     if (summary.unconditionalDirs.has(folder)) {
+      runningFolders.push(folder);
       runs = true;
       continue;
     }
     if (summary.conditionalDirs.has(folder)) {
-      excludedModules.push(`!${folder}`);
-      notRun.push({
+      candidates.push({
         folder,
-        file: summary.file,
-        reason: 'includes this module only conditionally, so it may not run',
+        notRunEntry: {
+          folder,
+          file: summary.file,
+          reason: 'includes this module only conditionally, so it may not run',
+        },
       });
       runs = true;
       continue;
     }
     if (!summary.dynamic) {
-      excludedModules.push(`!${folder}`);
-      notRun.push({
+      candidates.push({
         folder,
-        file: summary.file,
-        reason: 'does not include this module',
+        notRunEntry: {
+          folder,
+          file: summary.file,
+          reason: 'does not include this module',
+        },
       });
       continue;
     }
+    runningFolders.push(folder);
     unclearModules.push(folder);
     runs = true;
   }
 
-  return { excludedModules, notRun, unclearModules, runs };
+  // F3: never emit `"!folder"` when another running test folder lies below it, because
+  // `takesOut` also frees every descendant of `folder`.
+  // F2: keep folders required when their name fails schema `modulePattern` or when exclusions
+  // would exceed the schema limit of 60 entries.
+  const validCandidates: typeof candidates = [];
+  for (const candidate of candidates) {
+    const protectsRunningChild = runningFolders.some((child) =>
+      child.startsWith(`${candidate.folder}/`),
+    );
+    if (protectsRunningChild) {
+      unclearModules.push(candidate.folder);
+      runs = true;
+      continue;
+    }
+    validCandidates.push(candidate);
+  }
+
+  const excludedModules: string[] = [];
+  if (validCandidates.length > MAX_GRADLE_EXCLUSIONS) {
+    for (const candidate of validCandidates) {
+      unclearModules.push(candidate.folder);
+      runs = true;
+    }
+  } else {
+    for (const candidate of validCandidates) {
+      excludedModules.push(`!${candidate.folder}`);
+      if (candidate.notRunEntry) notRun.push(candidate.notRunEntry);
+    }
+  }
+
+  return {
+    excludedModules,
+    notRun,
+    unclearModules: [...new Set(unclearModules)].sort(),
+    runs,
+  };
 }
 
 const isMavenCommand = (command: TestCommandConfig) =>
@@ -797,17 +913,23 @@ export function javaSetupNotes(
       }
     }
 
-    if (summary !== null && summary.dynamic) {
+    if (summary !== null) {
       const coverage = gradleModuleCoverage({ paths: relPaths, read: readInGradle }, (path) =>
         gradleTestSource.test(path),
       );
       if (coverage.unclearModules.length > 0) {
         const file = gradleCwd === '.' ? summary.file : `${gradleCwd}/${summary.file}`;
-        const list = coverage.unclearModules
-          .map((folder) => `"${gradleCwd === '.' ? folder : `${gradleCwd}/${folder}`}"`)
-          .join(', ');
+        const quoted = coverage.unclearModules.map(
+          (folder) => `"${gradleCwd === '.' ? folder : `${gradleCwd}/${folder}`}"`,
+        );
+        const list =
+          quoted.length <= 5
+            ? quoted.join(', ')
+            : `${quoted.slice(0, 5).join(', ')} and ${quoted.length - 5} more`;
         notes.push(
-          `Gradle settings file "${file}" includes modules dynamically, so Temrax cannot verify statically whether ${list} ${coverage.unclearModules.length === 1 ? 'takes' : 'take'} part; if excluded at runtime, add "!<folder>" to "modules" in temrax.config.json.`,
+          summary.dynamic
+            ? `Gradle settings file "${file}" includes modules dynamically, so Temrax cannot verify statically whether ${list} ${coverage.unclearModules.length === 1 ? 'takes' : 'take'} part; if excluded at runtime, add "!<folder>" to "modules" in temrax.config.json.`
+            : `Gradle settings file "${file}" leaves out ${list}, which Temrax kept required in temrax.config.json; adjust "modules" in temrax.config.json if needed.`,
         );
       }
     }
