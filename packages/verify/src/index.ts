@@ -97,6 +97,7 @@ export {
   refTips,
   resolveCommit,
   runBounded,
+  symlinkSetting,
   trackedEntries,
   treeOf,
   treePaths,

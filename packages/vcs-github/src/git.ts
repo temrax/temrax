@@ -78,7 +78,13 @@ interface GitAnswer {
   readonly stdout: string;
 }
 
-function runGit(local: LocalRepository, args: readonly string[], input = ''): Promise<GitAnswer> {
+function runGit(
+  local: LocalRepository,
+  args: readonly string[],
+  input = '',
+  env: NodeJS.ProcessEnv = environment(),
+  extraSettings: readonly string[] = [],
+): Promise<GitAnswer> {
   if (!isAbsolute(local.git) || !isAbsolute(local.repository))
     return Promise.reject(new LocalGitFailure('Git and the repository need full paths'));
   return new Promise((resolve, reject) => {
@@ -99,11 +105,12 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
         'i18n.commitEncoding=UTF-8',
         ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
         ...mergeSettings.flatMap((setting) => ['-c', setting]),
+        ...extraSettings,
         '-C',
         local.repository,
         ...args,
       ],
-      { env: environment(), windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      { env, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
         if (error && (typeof error.code !== 'number' || error.signal)) {
           reject(new LocalGitFailure('Git could not run'));
@@ -213,6 +220,22 @@ export async function checkAdvance(
 }
 
 /**
+ * Reads effective `core.symlinks` from host + repository configuration (the same view verification
+ * reads when checking a checkout) so detached worktrees materialize links identically.
+ */
+async function symlinkSetting(local: LocalRepository): Promise<readonly string[]> {
+  const env = environment();
+  for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    if (process.env[key] === undefined) delete env[key];
+    else env[key] = process.env[key];
+  }
+  const answer = await runGit(local, ['config', '--type=bool', '--get', 'core.symlinks'], '', env);
+  if (answer.code !== 0) return [];
+  const value = answer.stdout.trim();
+  return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
+}
+
+/**
  * Adds a detached worktree of the repository at `commit` in `folder` (absent or empty), with no
  * hook run: the checkout a recheck of the merge commit reads.
  */
@@ -223,7 +246,14 @@ export async function addCheckout(
 ): Promise<void> {
   await requireCommits(local, commit);
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
-  const answer = await runGit(local, ['worktree', 'add', '--detach', '--quiet', folder, commit]);
+  const symlinks = await symlinkSetting(local);
+  const answer = await runGit(
+    local,
+    ['worktree', 'add', '--detach', '--quiet', folder, commit],
+    '',
+    environment(),
+    symlinks,
+  );
   if (answer.code !== 0) throw new LocalGitFailure('Git could not add the checkout');
 }
 

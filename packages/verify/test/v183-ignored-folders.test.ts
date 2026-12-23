@@ -4,7 +4,7 @@
 // and folders holding special files stay `dirty_tree`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { commitIndex, isWorkingTreeClean, workingTreeDifference } from '../src/git.ts';
@@ -88,27 +88,72 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
   const outside = temporaryFolder(t, 'v183-link-outside');
   writeFileSync(join(outside, 'secret.txt'), 'outside\n');
 
-  // 1. An uncommitted self-ignoring `.gitignore` inside an untracked folder cannot hide it.
-  mkdirSync(join(root, 'self-ign'));
-  writeFileSync(join(root, 'self-ign', '.gitignore'), '*\n');
-  writeFileSync(join(root, 'self-ign', 'payload.txt'), 'hidden\n');
+  // 1. An uncommitted self-ignoring `.gitignore` (lowercase or uppercase) or `.git` inside an
+  // untracked folder cannot hide it.
+  for (const name of ['.gitignore', '.GITIGNORE']) {
+    mkdirSync(join(root, 'self-ign'));
+    writeFileSync(join(root, 'self-ign', name), '*\n');
+    writeFileSync(join(root, 'self-ign', 'payload.txt'), 'hidden\n');
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', name);
+    rmSync(join(root, 'self-ign'), { recursive: true });
+  }
+  mkdirSync(join(root, 'nested-git', '.git'), { recursive: true });
+  writeFileSync(join(root, 'nested-git', 'a.pyc'), 'pyc');
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-  rmSync(join(root, 'self-ign'), { recursive: true });
+  rmSync(join(root, 'nested-git'), { recursive: true });
 
-  // 2. An unignored link inside an ignored-only folder refuses (junction on Windows, symlink on POSIX).
+  // 2. An unignored link/junction inside an ignored-only folder MUST refuse regardless of its
+  // target (empty folder, only ignored files, bare .git repo, missing/dangling, or file inside).
+  const outEmpty = temporaryFolder(t, 'v183-link-empty');
+  const outIgnored = temporaryFolder(t, 'v183-link-ignored');
+  writeFileSync(join(outIgnored, 'only.pyc'), 'pyc');
+  const outBareGit = temporaryFolder(t, 'v183-link-bare');
+  execFileSync(world.toy.git, ['init', '--bare', '--quiet', outBareGit], { stdio: 'pipe' });
+  const outMissing = join(temporaryFolder(t, 'v183-link-missing-parent'), 'absent');
+
   mkdirSync(join(root, 'cache'));
   writeFileSync(join(root, 'cache', 'a.pyc'), 'pyc');
   const linkKind = process.platform === 'win32' ? 'junction' : 'dir';
-  symlinkSync(outside, join(root, 'cache', 'escape'), linkKind);
-  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-  rmSync(join(root, 'cache', 'escape'));
+  for (const [label, target] of [
+    ['outside-unignored', outside],
+    ['outside-empty', outEmpty],
+    ['outside-ignored-only', outIgnored],
+    ['outside-bare-git', outBareGit],
+  ] as const) {
+    symlinkSync(target, join(root, 'cache', 'escape'), linkKind);
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', label);
+    rmSync(join(root, 'cache', 'escape'));
+  }
+  // Dangling junction/symlink target (create target, link, then remove target).
+  mkdirSync(outMissing);
+  symlinkSync(outMissing, join(root, 'cache', 'escape-missing'), linkKind);
+  rmSync(outMissing, { recursive: true, force: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'dangling-junction');
+  rmSync(join(root, 'cache', 'escape-missing'));
 
-  // 3. An ignored link (`*.pyc`) pointing outside is never followed and counts as ignored.
+  // A link matched only by `.git/info/exclude` (never read) or a negated `!keep.pyc` rule refuses.
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  symlinkSync(outEmpty, join(root, 'cache', 'from-exclude.excl'), linkKind);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'info-exclude');
+  rmSync(join(root, 'cache', 'from-exclude.excl'));
+
+  // 3. An ignored link (`*.pyc` in committed `.gitignore`) pointing outside is never followed and counts as ignored.
   symlinkSync(outside, join(root, 'cache', 'out.pyc'), linkKind);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
   rmSync(join(root, 'cache'), { recursive: true });
 
-  // 4. POSIX-only: dangling links, self-loop symlink, and a FIFO inside an ignored-only folder.
+  // 3b. A negated rule (`!keep.pyc`) in committed `.gitignore` refuses a link matching it.
+  const negWorld = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n!keep.pyc\n' },
+  });
+  mkdirSync(join(negWorld.toy.repository, 'cache'));
+  writeFileSync(join(negWorld.toy.repository, 'cache', 'a.pyc'), 'pyc');
+  symlinkSync(outEmpty, join(negWorld.toy.repository, 'cache', 'keep.pyc'), linkKind);
+  assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'dirty_tree', 'negated-gitignore');
+  rmSync(join(negWorld.toy.repository, 'cache', 'keep.pyc'));
+  assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'admitted');
+
+  // 4. POSIX-only: dangling links, self-loop symlink, overlong (>4000B) path, and a FIFO.
   if (process.platform !== 'win32') {
     mkdirSync(join(root, 'posix-links'));
     writeFileSync(join(root, 'posix-links', 'a.pyc'), 'pyc');
@@ -126,6 +171,19 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
     execFileSync('mkfifo', [join(root, 'posix-links', 'pipe')]);
     assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
     rmSync(join(root, 'posix-links'), { recursive: true });
+
+    // An ignored-only folder with a nested path approaching Git's 4096-byte PATH_MAX fails closed.
+    const segment = 'd'.repeat(180);
+    const deepSegments = Array.from({ length: 22 }, () => segment);
+    const deepDir = join(root, 'deep-ignored', ...deepSegments);
+    assert.ok(
+      Buffer.byteLength(deepDir, 'utf8') >= 3900 && Buffer.byteLength(deepDir, 'utf8') < 4080,
+    );
+    mkdirSync(deepDir, { recursive: true });
+    writeFileSync(join(deepDir, 'a.pyc'), 'pyc');
+    writeFileSync(join(root, 'deep-ignored', 'top.pyc'), 'pyc');
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'overlong-path');
+    rmSync(join(root, 'deep-ignored'), { recursive: true });
   }
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
 });

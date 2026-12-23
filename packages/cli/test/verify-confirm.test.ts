@@ -5,12 +5,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { ContractHead } from '@temrax/schema/verify';
-import { readApproval } from '@temrax/verify';
+import { addCheckout, removeCheckout } from '@temrax/vcs-github';
+import { isWorkingTreeClean, readApproval } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { confirm } from '../src/verify-confirm.ts';
@@ -396,4 +405,87 @@ test('confirmation: a store with a record the reader refuses is refused, never r
     git(world, 'update-ref', ref, tip);
   }
   assert.equal(await run(query, world.host), EXIT.passed);
+});
+
+test('confirm and addCheckout materialize tracked links matching user global core.symlinks so isWorkingTreeClean passes', async (t) => {
+  const world = teamWorld(t);
+  mkdirSync(join(world.repository, 'pkg', 'brew'), { recursive: true });
+  writeFileSync(join(world.repository, 'pkg', 'brew', 'formula.rb'), 'ok\n');
+  const blob = execFileSync(gitPath(), ['-C', world.repository, 'hash-object', '-w', '--stdin'], {
+    input: 'pkg/brew',
+    encoding: 'utf8',
+  }).trim();
+  git(world, 'add', 'pkg/brew/formula.rb');
+  git(world, 'update-index', '--add', '--cacheinfo', `120000,${blob},HomebrewFormula`);
+  git(world, ...author, 'commit', '--quiet', '-m', 'add tracked link');
+  const head = headOf(world);
+  // Ensure core.symlinks is absent from local `.git/config`.
+  try {
+    git(world, 'config', '--local', '--unset-all', 'core.symlinks');
+  } catch {
+    // Already unset locally.
+  }
+
+  const saved = {
+    GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+    GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM,
+    GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  delete process.env.GIT_CONFIG_SYSTEM;
+  const globalCfg = join(world.root, 'user-symlinks.gitconfig');
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+
+  let canMakeSymlink = process.platform !== 'win32';
+  if (!canMakeSymlink) {
+    const probe = join(world.root, 'sym-probe');
+    try {
+      symlinkSync(join(world.repository, 'pkg', 'brew'), probe, 'dir');
+      canMakeSymlink = true;
+      rmSync(probe);
+    } catch {
+      canMakeSymlink = false;
+    }
+  }
+
+  const modes: readonly ('false' | 'true')[] = canMakeSymlink ? ['false', 'true'] : ['false'];
+  for (const setting of modes) {
+    writeFileSync(globalCfg, `[core]\n\tsymlinks = ${setting}\n`);
+
+    // 1) `verify confirm` worktree passes `isWorkingTreeClean` and materializes link per user config.
+    let confirmClean = false;
+    let confirmIsLink = false;
+    const exit = await confirm(world.host, request(world, head), async (_host, checkout, merge) => {
+      confirmIsLink = lstatSync(join(checkout.repository, 'HomebrewFormula')).isSymbolicLink();
+      confirmClean = await isWorkingTreeClean(
+        { repository: checkout.repository, git: gitPath() },
+        merge.commit,
+      );
+      return EXIT.passed;
+    });
+    assert.equal(exit, EXIT.passed, `confirm setting=${setting}`);
+    assert.equal(confirmIsLink, setting === 'true', `confirm link kind setting=${setting}`);
+    assert.equal(confirmClean, true, `confirm clean setting=${setting}`);
+
+    // 2) `addCheckout` (used by `deliver` / gate) passes `isWorkingTreeClean` too.
+    const gateFolder = join(world.root, `gate-wt-${setting}`);
+    await addCheckout({ repository: world.repository, git: gitPath() }, head, gateFolder);
+    try {
+      const st = lstatSync(join(gateFolder, 'HomebrewFormula'));
+      assert.equal(st.isSymbolicLink(), setting === 'true', `addCheckout kind setting=${setting}`);
+      assert.equal(
+        await isWorkingTreeClean({ repository: gateFolder, git: gitPath() }, head),
+        true,
+        `addCheckout clean setting=${setting}`,
+      );
+    } finally {
+      await removeCheckout({ repository: world.repository, git: gitPath() }, gateFolder);
+    }
+  }
 });

@@ -31,6 +31,7 @@ const subcommands: ReadonlySet<string> = new Set([
   'read-tree',
   'diff-index',
   'ls-files',
+  'check-ignore',
   'merge-base',
   'merge-tree',
   'rev-list',
@@ -50,6 +51,8 @@ const moduleFile = fileURLToPath(import.meta.url);
 export const noHooksPath = join(moduleFile, 'no-hooks');
 /** A graft file that never exists: `info/grafts` cannot add parents to a commit. */
 export const noGraftsPath = join(moduleFile, 'no-grafts');
+/** An excludes file that never exists: `check-ignore` never reads user or system exclude files. */
+const noExcludesPath = join(moduleFile, 'no-excludes');
 // A fixed, visibly invented identity: an approval commit names no person.
 const identity = {
   GIT_AUTHOR_NAME: 'Temrax verify',
@@ -99,6 +102,9 @@ export const gitSettings: readonly string[] = [
   // other parents.
   '-c',
   'core.commitGraph=false',
+  // Never read an excludes file configured outside the repository's `.gitignore` files.
+  '-c',
+  `core.excludesFile=${noExcludesPath}`,
   // Temrax's own checkouts and inspections on Windows must handle paths beyond MAX_PATH without
   // editing the repository's or user's Git configuration.
   ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
@@ -296,14 +302,26 @@ async function lineSettings(target: GitRepository) {
   return Array.from(settings, ([key, value]) => ['-c', key + '=' + value]).flat();
 }
 
+/** Effective `core.symlinks` boolean from host + repository Git config, or `null` when unset/invalid. */
+async function effectiveSymlinks(target: GitRepository): Promise<'true' | 'false' | null> {
+  const answer = await hostConfig(target, ['config', '--type=bool', '--get', 'core.symlinks']);
+  if (answer.code === 1 && answer.stdout.length === 0) return null;
+  // An invalid boolean (exit 128) is not `false`; treat link stubs as dirty rather than crashing.
+  if (answer.code === 128) return null;
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const value = decodeText(answer.stdout).trim();
+  return value === 'true' || value === 'false' ? value : null;
+}
+
+/** Git `-c core.symlinks=<value>` option matching what `isWorkingTreeClean` reads for `target`. */
+export async function symlinkSetting(target: GitRepository): Promise<readonly string[]> {
+  const value = await effectiveSymlinks(target);
+  return value === null ? [] : ['-c', `core.symlinks=${value}`];
+}
+
 /** Whether effective Git configuration explicitly disables symbolic links (`core.symlinks=false`). */
 async function symlinksDisabled(target: GitRepository): Promise<boolean> {
-  const answer = await hostConfig(target, ['config', '--type=bool', '--get', 'core.symlinks']);
-  if (answer.code === 1 && answer.stdout.length === 0) return false;
-  // An invalid boolean (exit 128) is not `false`; treat link stubs as dirty rather than crashing.
-  if (answer.code === 128) return false;
-  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-  return decodeText(answer.stdout).trim() === 'false';
+  return (await effectiveSymlinks(target)) === 'false';
 }
 
 export const TREE_WALK_CONCURRENCY = 32;
@@ -586,23 +604,73 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
   return treeDifference(target, commit, entries);
 }
 
+// Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
+// beyond that length, so an unignored deep file must fail closed as dirty.
+const MAXIMUM_IGNORED_PATH_BYTES = 3900;
+
+function isRepoGitignoreSource(source: string): boolean {
+  return (
+    (source === '.gitignore' || source.endsWith('/.gitignore')) &&
+    !source.startsWith('.git/') &&
+    !source.includes('/.git/') &&
+    !isAbsolute(source)
+  );
+}
+
+/**
+ * Whether every repository-relative link/junction path in `links` is explicitly ignored by a
+ * `.gitignore` file in the checkout (never `.git/info/exclude` or global excludes, and never
+ * matching a negated `!` rule). Fails closed on any Git error.
+ */
+async function allLinksIgnoredByGitignore(
+  target: GitRepository,
+  links: readonly string[],
+): Promise<boolean> {
+  if (!isAbsolute(target.git) || !isAbsolute(target.repository))
+    throw new VerifyRefusal('unresolvable_source');
+  // `git check-ignore` treats paths literally and refuses `GIT_LITERAL_PATHSPECS=1`.
+  const env = gitEnvironment();
+  delete env.GIT_LITERAL_PATHSPECS;
+  const answer = await executeGit(
+    target,
+    ['check-ignore', '--no-index', '-v', '-z', '--stdin'],
+    env,
+    Buffer.from(links.map((link) => './' + link).join('\0') + '\0', 'utf8'),
+  );
+  if (answer.code === 1) return false;
+  if (answer.code !== 0) return false;
+  const parts = decodeText(answer.stdout).split('\0');
+  const ignored = new Set<string>();
+  for (let i = 0; i + 3 < parts.length; i += 4) {
+    const source = parts[i]!;
+    const pattern = parts[i + 2]!;
+    const path = parts[i + 3]!.replace(/^\.\//u, '');
+    if (isRepoGitignoreSource(source) && !pattern.startsWith('!')) ignored.add(path);
+  }
+  return links.every((link) => ignored.has(link));
+}
+
 /**
  * Whether an untracked folder that Git dropped under `--no-empty-directory` holds only ignored
- * files or links (no truly empty folder, no uncommitted `.gitignore`, no `.git`, and no special
- * file). Never follows symbolic links or NTFS junctions; fails closed on any error or budget limit.
+ * files or explicitly `.gitignore`-ignored links (no truly empty folder, no uncommitted
+ * `.gitignore`, no `.git`, no overlong path Git could miss, and no special file). Never follows
+ * symbolic links or NTFS junctions; fails closed on any error or budget limit.
  */
-async function isIgnoredOnlyFolder(repository: string, entry: string): Promise<boolean> {
-  const parts = entry.slice(0, -1).split('/');
+async function isIgnoredOnlyFolder(target: GitRepository, entry: string): Promise<boolean> {
+  const prefix = entry.slice(0, -1);
+  const parts = prefix.split('/');
   if (parts.length === 0 || parts.some((part) => part === '' || part === '.' || part === '..'))
     return false;
-  const root = join(repository, ...parts);
+  const root = join(target.repository, ...parts);
+  if (Buffer.byteLength(root, 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
   let budget = 100_000;
   try {
     if (!(await lstat(root)).isDirectory()) return false;
   } catch {
     return false;
   }
-  const walk = async (folder: string): Promise<boolean> => {
+  const links: string[] = [];
+  const walk = async (folder: string, relPrefix: string): Promise<boolean> => {
     let entries;
     try {
       entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
@@ -616,15 +684,24 @@ async function isIgnoredOnlyFolder(repository: string, entry: string): Promise<b
       const name = dirent.name.toString('utf8');
       const folded = name.normalize('NFC').toLowerCase();
       if (folded === '.gitignore' || folded === '.git') return false;
+      const relPath = relPrefix + '/' + name;
+      const childPath = join(folder, name);
+      if (Buffer.byteLength(childPath, 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
       if (dirent.isDirectory()) {
-        if (!(await walk(join(folder, name)))) return false;
-      } else if (!dirent.isFile() && !dirent.isSymbolicLink()) {
+        if (!(await walk(childPath, relPath))) return false;
+      } else if (dirent.isSymbolicLink()) {
+        // Never treat "Git did not list this link/junction" as ignored (on Windows Git walks
+        // through junctions and omits empty/ignored targets). Verify every link via check-ignore.
+        links.push(relPath);
+      } else if (!dirent.isFile()) {
         return false;
       }
     }
     return true;
   };
-  return walk(root);
+  if (!(await walk(root, prefix))) return false;
+  if (links.length === 0) return true;
+  return allLinksIgnoredByGitignore(target, links);
 }
 
 /**
@@ -700,7 +777,7 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
       );
       const ignoredOnly = new Set<string>();
       for (const entry of candidates) {
-        if (!nonEmpty.has(entry) && (await isIgnoredOnlyFolder(target.repository, entry)))
+        if (!nonEmpty.has(entry) && (await isIgnoredOnlyFolder(target, entry)))
           ignoredOnly.add(entry);
       }
       return ignoredOnly.size === 0 ? raw : raw.filter((entry) => !ignoredOnly.has(entry));
@@ -784,11 +861,13 @@ const inertKeys: ReadonlySet<string> = new Set([
   'lfs.repositoryformatversion',
 ]);
 const inertSections: ReadonlySet<string> = new Set(['user', 'extensions', 'init', 'gc', 'temrax']);
-// Ordinary clone keys on `remote.<name>.*` (including partial-clone settings) that start no
-// program or proxy; dangerous keys (`uploadpack`, `vcs`, `proxy`, ...) and URL/path remote names
-// remain untrusted.
+// Complete Git-documented sets for 2-part and 3-part `remote.*` and `branch.*` keys (checked
+// against `git help -c` in tests). Below a plain non-empty remote or branch name, unknown keys
+// (such as editor/extension metadata like `github-pr-remote`, `github-pr-owner-number`,
+// `gk-merge-base`) have no effect in Git and stay inert, while every Git key that can start a
+// program, select a helper/VCS, steer a proxy or pass fetch/merge options is refused.
 const inertRemoteTwoPartKeys: ReadonlySet<string> = new Set(['pushdefault']);
-const inertRemoteKeys: ReadonlySet<string> = new Set([
+export const documentedInertRemoteKeys: ReadonlySet<string> = new Set([
   'url',
   'pushurl',
   'fetch',
@@ -800,26 +879,31 @@ const inertRemoteKeys: ReadonlySet<string> = new Set([
   'skipfetchall',
   'skipdefaultupdate',
   'followremotehead',
-  'gh-resolved',
   'promisor',
   'partialclonefilter',
 ]);
-// `branch.<name>.mergeOptions` is excluded because `-s <strategy>` can start `git-merge-<strategy>`.
+export const refusedRemoteKeys: ReadonlySet<string> = new Set([
+  'uploadpack',
+  'receivepack',
+  'vcs',
+  'proxy',
+  'proxyauthmethod',
+  'serveroption',
+]);
 const inertBranchTwoPartKeys: ReadonlySet<string> = new Set([
   'autosetupmerge',
   'autosetuprebase',
   'sort',
 ]);
-const inertBranchKeys: ReadonlySet<string> = new Set([
+export const documentedInertBranchKeys: ReadonlySet<string> = new Set([
   'remote',
   'pushremote',
   'merge',
   'rebase',
   'description',
-  'vscode-merge-base',
-  'gh-merge-base',
-  'github-pr-base-branch',
 ]);
+// `branch.<name>.mergeOptions` can pass `-s <strategy>` to invoke `git-merge-<strategy>`.
+export const refusedBranchKeys: ReadonlySet<string> = new Set(['mergeoptions']);
 
 function isInertConfigurationKey(key: string): boolean {
   if (inertKeys.has(key.toLowerCase())) return true;
@@ -828,6 +912,7 @@ function isInertConfigurationKey(key: string): boolean {
   const lastDot = key.lastIndexOf('.');
   const section = key.slice(0, firstDot).toLowerCase();
   const variable = key.slice(lastDot + 1).toLowerCase();
+  if (variable.length === 0) return false;
   const subsection = lastDot > firstDot ? key.slice(firstDot + 1, lastDot) : null;
   if (section === 'remote') {
     if (subsection === null) return inertRemoteTwoPartKeys.has(variable);
@@ -839,12 +924,12 @@ function isInertConfigurationKey(key: string): boolean {
       /[\/\\:]/u.test(subsection)
     )
       return false;
-    return inertRemoteKeys.has(variable);
+    return !refusedRemoteKeys.has(variable);
   }
   if (section === 'branch') {
     if (subsection === null) return inertBranchTwoPartKeys.has(variable);
     if (subsection.length === 0) return false;
-    return inertBranchKeys.has(variable);
+    return !refusedBranchKeys.has(variable);
   }
   return inertSections.has(section);
 }
