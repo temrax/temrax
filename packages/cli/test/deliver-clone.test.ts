@@ -14,14 +14,14 @@ import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
-test('a project cloned anew at the same place delivers, and the worktrees of a clone share their runs', async (t) => {
+test('a project cloned anew at the same place delivers, and runs of an earlier version count as foreign once', async (t) => {
   const { world, hostFor, row, service } = await setup(t, 'counted');
   const { work } = world;
   const { root } = world.world;
   const host = hostFor([row]);
   const starts = () => readFileSync(join(root, 'starts'), 'utf8').length;
-  const deliver = async (folder = work) => {
-    const exit = await deliverProject(host, await project(host, folder, gitPath()));
+  const deliver = async () => {
+    const exit = await deliverProject(host, await project(host, work, gitPath()));
     assert.equal(exit, EXIT.passed, JSON.stringify(world.last()));
     return world.last().green;
   };
@@ -31,13 +31,8 @@ test('a project cloned anew at the same place delivers, and the worktrees of a c
 
   const first = await deliver();
   const journal = await journalOf(work);
-  // The same clone takes its own green run again, also in another worktree.
   assert.equal(await deliver(), first);
-  const tree = join(root, 'tree');
-  git(work, ['worktree', 'add', '--quiet', '--force', tree, 'feature/first']);
-  assert.equal(await deliver(tree), first);
   assert.equal(starts(), 1);
-  git(work, ['worktree', 'remove', '--force', tree]);
 
   // Earlier versions named the journal by the place and the ref alone. What lies there counts as the
   // runs of another clone, once.
@@ -68,5 +63,26 @@ test('a project cloned anew at the same place delivers, and the worktrees of a c
   assert.equal(await deliver(), anew);
   assert.equal(starts(), 4);
   assert.notEqual(await journalOf(work), journal);
-  assert.equal(service.advances().length, 8);
+  assert.equal(service.advances().length, 7);
+});
+
+test('a green run of one worktree is taken over in another one of the same clone', async (t) => {
+  const { world, hostFor, row } = await setup(t);
+  const host = hostFor([row]);
+  const deliver = async (folder: string) => {
+    assert.equal(
+      await deliverProject(host, await project(host, folder, gitPath())),
+      EXIT.passed,
+      JSON.stringify(world.last()),
+    );
+    return world.last().green;
+  };
+  const [one, other] = ['one', 'other'].map((name) => join(world.world.root, name));
+  const add = (folder: string) =>
+    git(world.work, ['worktree', 'add', '--quiet', '--force', folder, 'feature/first']);
+  add(one!);
+  const green = await deliver(one!);
+  git(world.work, ['worktree', 'remove', '--force', one!]);
+  add(other!);
+  assert.equal(await deliver(other!), green);
 });
