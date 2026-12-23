@@ -28,7 +28,7 @@ import {
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
-import { decodeText } from './git.ts';
+import { decodeText, gitText } from './git.ts';
 import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 export interface ApprovalStore extends DigestStore {
@@ -100,6 +100,17 @@ async function storePlan(
     ...(approval ? [checkedRecord(approval, 'plan-approval')] : []),
   ].map((record) => canonicalText(record));
   await addToStore(store, { texts, message: approvalStoreMessage, broken });
+}
+
+/**
+ * The first commit of the store, `null` before the first plan. Every later write stands on it, so it
+ * names this store for good: another clone that stored its own first plan has another one.
+ */
+export async function approvalStoreOrigin(store: ApprovalStore): Promise<string | null> {
+  await checkStoreRef(store, broken);
+  const tip = await readStoreTip(store, broken);
+  if (tip === null) return null;
+  return (await gitText(store, ['rev-list', '--max-parents=0', tip])).trim();
 }
 
 /**

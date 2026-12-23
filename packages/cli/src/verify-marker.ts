@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { identityProbe } from '@temrax/supervisor/host';
 import {
   aggregateStatus,
+  approvalStoreOrigin,
   commonDirectory,
   finishAggregate,
   gitMarkerStore,
@@ -75,18 +76,33 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 /** A pseudonym of this host: reuse refuses results of another host, a marker names its runner. */
 export const hostPseudonym = () => sha256(`temrax-verify-host\n${hostname()}`);
 
+const storePlace = async (candidate: GitRepository, approvalRef: string) =>
+  `${realpathSync.native(await commonDirectory(candidate))}\n${approvalRef}`;
+
 /**
- * The journal folder of one approval store (the repository's common Git directory and the base's
- * approval ref): green runs of another repository are no basis here and are never read as one.
+ * The journal folder of one approval store: the repository's common Git directory, the base's
+ * approval ref and the first commit of that store. Green runs of another repository are no basis here
+ * and are never read as one. A clone made anew at the same place starts a store of its own, so the
+ * runs of the old one, whose plans it does not have, are not its runs. The answer changes once, when
+ * the first plan is stored: ask after that.
  */
 export async function journalFolder(
   candidate: GitRepository,
   approvalRef: string,
   places: VerifyPlaces,
 ): Promise<string> {
-  const store = `${realpathSync.native(await commonDirectory(candidate))}\n${approvalRef}`;
-  return join(places.journal, sha256(store).slice(0, 32));
+  const origin = await approvalStoreOrigin({ ...candidate, ref: approvalRef });
+  const store = await storePlace(candidate, approvalRef);
+  return join(places.journal, sha256(`${store}\n${origin ?? ''}`).slice(0, 32));
 }
+
+/** The folder of the failures known on the base. A digest names its list, whoever wrote it here. */
+export const knownFailingFolder = async (
+  candidate: GitRepository,
+  approvalRef: string,
+  places: VerifyPlaces,
+) =>
+  join(places.root, 'known-failing', sha256(await storePlace(candidate, approvalRef)).slice(0, 32));
 
 const markerStore = (candidate: GitRepository, configuration: BaseConfiguration) =>
   gitMarkerStore({ ...candidate, ref: configuration.settings.git.markerRef });

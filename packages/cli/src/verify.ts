@@ -15,7 +15,7 @@ import {
   readSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
@@ -94,6 +94,7 @@ import {
   hostPseudonym,
   isMarkerOperation,
   journalFolder,
+  knownFailingFolder,
   MARKER_OPERATIONS,
   startWindow,
   verifyMarker,
@@ -1323,7 +1324,6 @@ async function operateIn(
     // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
     // there.
     layout ??= await layoutOf(planned);
-    mkdirSync(journal!, { recursive: true });
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
     bound = boundLaunchers(candidate.repository, planned.basePlan, profile.tools);
@@ -1334,7 +1334,9 @@ async function operateIn(
             aggregate: window !== null,
             digest: request.known,
             inventory,
-            store: localEvidenceStore(join(places.root, 'known-failing', basename(journal!))),
+            store: localEvidenceStore(
+              await knownFailingFolder(candidate, approvalStore(planned).ref, places),
+            ),
           };
     let approval = request.approval;
     // Queue runs already carry the planner's digest. Replacing it would accept a changed profile.
@@ -1345,12 +1347,15 @@ async function operateIn(
           basePlan: planned.basePlan,
           scaffold: scaffoldOf(planned, request, profileDigest, count),
         });
+        // The first plan of a clone starts its store, and with it the journal of this clone.
+        journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
           throw new CliRefusal('verify_refused', `the plan was not stored: ${error.code}`);
         throw error;
       }
     }
+    mkdirSync(journal!, { recursive: true });
     const input = {
       inventory,
       ...verificationWork(

@@ -30,6 +30,7 @@ export {
   type ApprovalVerdict,
 } from './approval.ts';
 export {
+  approvalStoreOrigin,
   readApproval,
   readStoredRecord,
   storeApproval,
