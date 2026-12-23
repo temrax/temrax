@@ -189,7 +189,7 @@ const hintLines = ({ level, code, cause, next }: Hint) => [
   `    Next: ${next}`,
 ];
 
-/** The budget counts only what an API key pays, so a file without such a agent does not show it. */
+/** The budget counts only what an API key pays, so a file without such an agent does not show it. */
 function limitsLine({ limits, agents }: AgentMatrix): string {
   const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
   const budget = agents.some(({ access }) => access.payments[0] === 'api')

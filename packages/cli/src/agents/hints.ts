@@ -51,7 +51,7 @@ function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' |
   }
 }
 
-// The code that explains why a agent reviews nobody's work, the most basic one first.
+// The code that explains why an agent reviews nobody's work, the most basic one first.
 const LEADING = [
   'role_without_policy',
   'role_unassigned',
