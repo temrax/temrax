@@ -1,66 +1,106 @@
-# JavaScript and TypeScript (Jest, Yarn and Bun)
+# JavaScript and TypeScript (Jest, Yarn, Bun and monorepos)
 
-`temrax init` configures JavaScript and TypeScript projects that use Jest, Yarn or Bun through
-[project test commands](../design/test-commands.md). Existing npm (`package-lock.json` v3) and
-pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or Playwright keep the
-[Node stack adapter](../../packages/stack-node/README.md) unchanged.
+`temrax init` configures JavaScript and TypeScript projects through
+[project test commands](../design/test-commands.md). Existing single-package npm
+(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or
+Playwright keep the [Node stack adapter](../../packages/stack-node/README.md) unchanged.
 
-## Supported setups
+## Running project scripts through the package manager
 
-| Tool or package manager                                       | Setup written by `temrax init`                                                                                                                                       | Report format                        |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| Jest (npm, pnpm, Yarn, Bun as PM)                             | `npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json`                                                                        | `jest-json` (built-in)               |
-| Yarn Classic (v1) and Yarn Berry (`nodeLinker: node-modules`) | Uses `npx --no-install` for Jest, Vitest or Playwright, and `node` for `node --test`                                                                                 | `jest-json` or `junit-xml`           |
-| Bun (`bun test`)                                              | `bun test --reporter=junit --reporter-outfile={reports}/bun.xml`                                                                                                     | `junit-xml` (built-in)               |
-| Jest alongside Playwright                                     | One command for Jest and one for `npx --no-install playwright test --reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/playwright` | `jest-json` and `junit-xml` (stdout) |
+When a `package.json` defines a test script, `temrax init` runs that script through the project's
+package manager and appends only the report flags for its test runner. The package manager's shell
+handles environment assignments (`TZ=UTC`, `cross-env`, `NODE_OPTIONS`), loaders (`dotenv -e`), and
+each workspace member's working directory.
 
-Workspaces (`package.json` `workspaces` array or `{ "packages": [...] }`, or `pnpm-workspace.yaml`)
-are supported:
+| Package manager                             | Root script invocation                 | Workspace member invocation                              | Notes                                                                                                             |
+| ------------------------------------------- | -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **npm**                                     | `npm --silent run <script> -- <flags>` | `npm --silent --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags                                                                     |
+| **pnpm**                                    | `pnpm --silent run <script> <flags>`   | `pnpm --silent --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent                                                           |
+| **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`) |
+| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                  |
+| **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                               |
 
-- With a root `jest.config.*` or `package.json#jest`, Jest runs once from the project root. When a
-  workspace member also has its own Jest configuration, the root configuration must declare
-  `projects`; otherwise `temrax init` refuses and names the member configuration.
-- Without a root Jest configuration, `temrax init` appends `--projects <member>...` for each
-  workspace member that configures or declares Jest.
-- When Vitest is configured only in workspace members, `temrax init` writes one Vitest command per
-  member (`--root <member> --config <config>`) with its own report file. When both root and member
-  have Vitest configurations, the root configuration must declare `projects` or `workspace`.
-- Playwright configurations at the root and in workspace members each receive their own command
-  with `--config=<member>/<config>`, a unique step name, and a dedicated `--output={reports}/<name>`
-  folder outside the checkout.
-- `bun test` discovers tests across all workspace packages from the project root.
-- Script arguments in `scripts.test` that select configurations, projects, folders, or files (such
-  as `--config`, `--selectProjects`, or test paths) are kept in the generated command; harmless
-  interactive or display flags (`--watch`, `--reporter`) are dropped, and conflicting gate flags
-  (such as `--coverageThreshold` or `--update-snapshots=all`) are refused.
-- Additional `test:*` / `test-*` / `test_*` scripts that invoke a test runner with a configuration
-  not already covered by the emitted commands, as well as workspace members containing test files
-  without a covering runner or script, are refused with their path.
+**Trust:** because `temrax` runs the project's script through its package manager, the script text
+comes from the change under test rather than the protected base, the same as Maven and Gradle build
+files; the exit code and at least one passed test in the report still gate every run.
+
+**Windows shell limit:** on Windows, a script with a POSIX environment prefix such as `TZ=UTC` fails
+in the shell of npm, pnpm, and Yarn Classic (the project's own shell limit); `temrax init` does not
+refuse it because the same configuration runs on Linux.
+
+**External prerequisites:** projects whose test scripts load an untracked `.env` file or expect a
+local database or services still set up cleanly and fail loudly until those prerequisites exist;
+`temrax init` prints a one-line note when it detects `dotenv` or Compose/Prisma/Drizzle files.
+
+### Runner flags and empirical fallbacks
+
+- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`.
+- **Vitest (`junit-xml`):** appends `--run` (when the script omits it), `--reporter=junit`, and
+  `--outputFile={reports}/<name>.xml`.
+- **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
+  and adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
+- **Bun (`junit-xml`):** appends `--reporter=junit --reporter-outfile={reports}/<name>.xml`.
+- **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
+  for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
+  or glob arguments, unwrapped `node --test <paths>` scripts keep direct `node` execution (and
+  wrapped ones refuse).
+
+## Config-only setups, workspaces, chains and task runners
+
+Setups without a `scripts.test` entry keep direct commands byte for byte:
+
+- **Jest:** `npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json`
+  (adding `--projects <member>...` when only workspace members configure Jest). If both root and a
+  member without its own script configure Jest, the root configuration must declare `projects`.
+- **Vitest:** `npx --no-install vitest run ...` at root or `--root <member> --config <config>` per
+  member. If both root and a member without its own script configure Vitest, the root configuration
+  must declare `projects` or `workspace`.
+- **Playwright:** `npx --no-install playwright test ...` at root and `--config=<member>/<config>`
+  per member.
+- **Bun:** `bun test --reporter=junit --reporter-outfile={reports}/bun.xml` across all workspace
+  packages from the project root.
+
+Workspaces (`pnpm-workspace.yaml` or `package.json#workspaces`, with `pnpm-workspace.yaml` taking
+precedence) support:
+
+- **Task runners (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` / `--recursive` /
+  `--filter`, and same-manifest `npm-run-all` / `run-s` / `run-p` are expanded statically into one
+  package-manager command per matching member script (plus Turbo `//#<task>` root tasks), up to 32
+  commands (more than 32 refuses with the exact count). Only plain package names and folder filters
+  are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+- **`&&` chains and hops:** unquoted `&&` chains and same-manifest script hops (`node --run`,
+  `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a known runner. A
+  build or check link (`tsc`, `eslint`, `pnpm run build`, `turbo run build`) or a test runner
+  followed by another command refuses by name.
+- **Secondary `test:*` scripts:** dev-only scripts (`--watch`, `--ui`, `-u`), `:local` duplicates,
+  and non-test check scripts (`test:typecheck`, `test:lint`) are skipped when the main suite covers
+  them; `test:coverage` replaces the base command when the runner config sets coverage thresholds;
+  uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as additional commands.
 
 ## Excluded setups (refused at `temrax init`)
 
-`temrax init` refuses unsupported setups early rather than writing a configuration that fails
-during delivery:
+`temrax init` refuses unsupported setups early with a copyable `--test-command` example:
 
+- **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `--outputFile`,
+  `--reporter`, `--test-reporter`, `--update-snapshots=all`).
+- **Unhandled orchestrators:** `nx`, `yarn workspace` / `yarn workspaces`, and `npm --workspaces`
+  (none of our reference monorepos required them; pass `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in
-  `.yarnrc.yml`, or pass `--test-command` and `--test-reports` explicitly.
-- **Competing lockfiles** (for example `yarn.lock` beside `package-lock.json`). Keep one lockfile.
-- **`bunfig.toml` with `[test.reporter] junit = "..."`**. Bun ignores `--reporter-outfile` when
-  `bunfig.toml` fixes a JUnit path and writes inside the checkout. Remove that entry or configure
-  `--test-command` and `--test-reports` explicitly.
-- **Other runners** (Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape, QUnit,
-  `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno), shell-chained
-  or unrecognized `scripts.test` commands, workspace member test scripts not run from the root, and
-  nested non-workspace `package.json` projects with tests. Pass `--test-command` and
-  `--test-reports` directly.
+  `.yarnrc.yml`.
+- **Competing lockfiles** at the root or inside workspace members.
+- **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.
+- **Other runners and syntax:** Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
+  QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
+  `||`/`;`/`|` shell operators, more than 32 commands, and nested non-workspace `package.json`
+  projects with tests.
 
 ## Discovery limits
 
 - Folders holding dependencies, examples, or test data (`node_modules/`, `vendor/`, `third_party/`,
   `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when looking for nested
   JavaScript projects.
-- If a repository tracks JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) without a
-  recognized runner or `scripts.test`, `temrax init` refuses instead of silently passing them over.
+- Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
+  member without a covering runner or script are refused instead of silently skipped.
 
 ## Report reading (`jest-json`)
 
@@ -82,8 +122,8 @@ package such as `jest-junit` is required.
   `bun test` keeps no test-result cache and starts no background daemon.
 - **Environment:** Jest, Vitest, `node --test` and Bun need no extra variables. When Playwright is
   included, `temrax init` adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
-- **Windows:** `temrax` resolves `npx` to `npx.cmd` (never `npx.ps1`, avoiding PowerShell script
-  policy refusals) and runs `bun.exe` directly. None of the preset arguments use characters refused
-  for Windows `.cmd` scripts.
+- **Windows:** `temrax` resolves `npm`, `pnpm`, `yarn`, and `npx` to their `.cmd` launchers (never
+  `.ps1`) and runs `bun.exe` directly. Script names, workspace package names, and appended arguments
+  are checked against Windows `.cmd` unsafe characters.
 - **Known limit:** Neither Jest nor `bun test` has a CLI flag equivalent to Playwright's
   `--forbid-only`. A committed `test.only` runs only the focused tests and can exit 0.
