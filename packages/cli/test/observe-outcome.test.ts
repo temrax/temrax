@@ -955,8 +955,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'config', '--unset', key);
   assert.equal(await collected(), 0);
   assert.ok(requests.length > length);
-  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section for
-  // that very address passes the check and leads nowhere else.
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section named
+  // like that address is now refused by `untrustedConfigurationKeys` (`fetchMain` never touches
+  // the network), and below that check `fetchBranch` still ignores it and leads nowhere else.
   for (const [key, value] of [
     ['url', origin],
     ['uploadpack', ask],
@@ -965,6 +966,12 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
   process.env.HTTPS_PROXY = address;
   t.after(() => delete process.env.HTTPS_PROXY);
+  assert.equal(await collected(), 0);
+  assert.deepEqual([...new Set(proxied)], []);
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  git(repository, null, 'config', '--remove-section', `remote.${GITHUB}toy-org/toy-repo.git`);
+  proxied.length = 0;
   assert.equal(await collected(), 0);
   delete process.env.HTTPS_PROXY;
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
@@ -978,7 +985,8 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'symbolic-ref', '--delete', main);
   git(repository, null, 'update-ref', main, known);
   git(repository, null, 'branch', '-D', 'side');
-  // Its hooks stay out as well, and so does the program that a remote names for a folder.
+  // Its hooks stay out as well, and so does the program that a remote names for a folder:
+  // `fetchMain` refuses while `remote.origin.uploadpack` is set, and `fetchBranch` ignores it.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
   for (const [name, value] of [
@@ -992,9 +1000,15 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
+  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
+  assert.equal(await collected(), 0);
+  assert.equal(git(repository, null, 'rev-parse', main), known);
+  await fetched();
+  assert.equal(git(repository, null, 'rev-parse', main), later);
+  git(repository, null, '-c', noHooks, 'update-ref', main, known);
+  git(repository, null, 'config', '--unset', 'remote.origin.uploadpack');
   assert.equal(await collected(), 2);
   // What a user set to clean up during a fetch by hand deletes nothing here.
-  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
   git(repository, null, '-c', noHooks, 'update-ref', main, known);
   for (const key of ['fetch.prune', 'fetch.pruneTags'])
     git(repository, null, 'config', key, 'true');
