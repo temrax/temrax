@@ -438,8 +438,21 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
     authors.map((author) => pairingOf(config, role, author)),
   );
   if (familyMode === 'single-family') return pairings;
-  // A model stands beside its family only for the agent that has a list for it.
-  return pairings.filter(({ author, chosenBy }) => author.model === null || chosenBy === 'model');
+  // A model stands beside its family where it has a list, or where its other first review leads to
+  // another second one.
+  const answerOf = ({ reviewer, fallback, code }: Pairing) =>
+    JSON.stringify([reviewer?.id, fallback?.id, code]);
+  return pairings.filter((pairing) => {
+    const { agent, author, chosenBy } = pairing;
+    if (author.model === null || chosenBy === 'model') return true;
+    const whole = pairings.find(
+      (other) =>
+        other.agent === agent &&
+        other.author.family === author.family &&
+        other.author.model === null,
+    );
+    return whole !== undefined && answerOf(whole) !== answerOf(pairing);
+  });
 }
 
 /**

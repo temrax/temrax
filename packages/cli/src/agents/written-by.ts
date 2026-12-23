@@ -9,7 +9,7 @@ import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
-import { authorLabel, providerOf, PROVIDERS } from './computer.ts';
+import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
 import type { Author, Pairing } from './matrix.ts';
 import { reviewerOf, reviewRoleOf, secondRoleOf, withReviewers } from './template.ts';
 import type { ConfigFile, Reviewers, Unit } from './template.ts';
@@ -73,10 +73,13 @@ function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config
 const nameOf = ({ author }: Pairing) => author.model ?? authorLabel(author);
 
 /** A list for a name that no work carries would never be used. */
-const unknownModel = (model: string | null, config: EffectiveConfig): Notice[] =>
+const unknownModel = ({ family, model }: Reviewers, config: EffectiveConfig): Notice[] =>
   model === null ||
   priceEntry(bundledCatalog, model) !== null ||
-  config.models.some((profile) => profile.model === model)
+  // The profile that an earlier call made for the same name proves nothing.
+  config.models.some(
+    (profile) => profile.model === model && !profile.id.startsWith(authorId(family)),
+  )
     ? []
     : [{ check: true, text: `Temrax does not know the model ${model}. Is its name right?` }];
 
@@ -109,12 +112,13 @@ function noticesOf(
       ({ agent, author }) => agent === review && isDeepStrictEqual(author, pairing.author),
     )?.reviewer;
     return pairing.agent === second &&
-      rowOf(pairing.author)?.second &&
-      first?.model === pairing.reviewer?.model
+      (rowOf(pairing.author) || pairing.author.named) &&
+      pairing.reviewer &&
+      first?.model === pairing.reviewer.model
       ? [
           {
             check: true,
-            text: `Both reviews of work of ${nameOf(pairing)} are by ${first!.model}. Name another model with --second.`,
+            text: `Both reviews of work of ${nameOf(pairing)} are by ${pairing.reviewer.model}. Name another model with --second.`,
           },
         ]
       : [];
@@ -154,7 +158,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       );
       throw new CliRefusal(
         'role_unassigned',
-        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup review --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
       );
     }
     if (length > 1)
@@ -177,7 +181,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       },
       option: '--by',
       notices: ({ pairings }) => [
-        ...rows.flatMap(({ model }) => unknownModel(model, config)),
+        ...rows.flatMap((row) => unknownModel(row, config)),
         ...noticesOf(file, rowOf, pairings),
       ],
     };

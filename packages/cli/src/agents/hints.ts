@@ -83,6 +83,8 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
   // While one agent still reviews, another one that cannot is no reason to stop.
   const level = noReviewRuns(matrix) ? 'blocking' : 'warning';
   const setup = matrix.setup.includes('qa') ? 'review-and-qa' : 'review';
+  const isRequired = (agent: string) =>
+    matrix.agents.some((entry) => entry.agent === agent && entry.required !== null);
   return [...Map.groupBy(judgedOf(matrix), ({ agent }) => agent)].flatMap(
     ([agent, rows]): Hint[] => {
       const stopped = rows.filter(({ code }) => code !== null);
@@ -90,8 +92,12 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
         const writer = writerNameOf(row);
         if (!writer) return null;
         // The list of an author wins over what a setup writes.
-        if (row.chosenBy !== null)
-          return `temrax agents review --written-by ${row.author.model ?? row.author.provider} --by <another vendor>`;
+        if (row.chosenBy !== null) {
+          const author = `temrax agents review --written-by ${row.author.model ?? row.author.provider}`;
+          return isRequired(agent)
+            ? `${author} --by <another vendor>`
+            : `${author} --by <vendor> --second <another vendor>`;
+        }
         const known = rows
           .filter(({ author }) => author.named)
           .flatMap((r) => writerNameOf(r) ?? []);

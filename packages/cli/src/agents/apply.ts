@@ -255,7 +255,8 @@ function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }
   const unserved = pairings.find(
     ({ agent, author, reviewer, code }) =>
       isAuthor(author, agent) &&
-      // Only a second review may use the family of the work.
+      // Only a second review may use the family of the work, and it can wait for the first one.
+      code !== 'first_review_missing' &&
       (!reviewer || code !== null || (agent === role && reviewer.family === author.family)),
   );
   const fault = unserved?.reviewer && hints.find(({ code }) => code === unserved.code);
@@ -264,7 +265,7 @@ function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }
       unserved.code ?? 'no_eligible_profile',
       fault
         ? `${fault.cause} ${fault.next} Nothing was written.`
-        : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${option}.`} Nothing was written.`,
+        : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${unserved.agent === role ? option : '--second'}.`} Nothing was written.`,
     );
   const stop = hints.find(({ level }) => level === 'blocking');
   if (stop)

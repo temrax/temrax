@@ -418,6 +418,9 @@ const DANGLING_ENTRIES: readonly EntryRow[] = [
 const USED = withEntries(ENTRY);
 const needing = (role: string) => ({ required: [{ role, paths: 'repository' }] });
 const reviewNeeding = (role: string) => ({ review: { ...USED.review, ...needing(role) } });
+const reviewSecondBy = (role: string) => ({
+  review: { ...USED.review, ...needing(OTHER_ROLE), second: { role } },
+});
 const withoutRole = <T extends { role: string }>(list: readonly T[]) =>
   list.filter(({ role }) => role !== ROLE);
 const noList = { router: { assignments: withoutRole(PROJECT.router.assignments) } };
@@ -433,6 +436,11 @@ const ROLE_ROWS: readonly (readonly [reason: string, refused: object, twin: obje
     'a role that only plans tests',
     { qa: needing(ROLE), ...reviewNeeding(OTHER_ROLE) },
     { qa: needing(ROLE), ...reviewNeeding(ROLE) },
+  ],
+  [
+    'a role that plans tests beside another second review',
+    { qa: needing(ROLE), ...reviewSecondBy(OTHER_ROLE) },
+    { qa: needing(ROLE), ...reviewSecondBy(ROLE) },
   ],
 ];
 
@@ -476,4 +484,6 @@ test('a per-run override cannot name the entries', () => {
   assert.equal(refusalOf(USED, override), 'accepted');
   const review = { writtenBy: [family('alpha', 'p-g2')] };
   assert.equal(refusalOf(USED, { ...override, review }), 'protected_override');
+  // Nor can it bring the general list that an entry needs in the project itself.
+  assert.equal(refusalOf({ ...USED, ...noList }, override), 'invalid_reference');
 });

@@ -54,6 +54,12 @@ const SUGGESTED: Readonly<Record<string, Unit>> = { ...AUTHORS, gpt: SOL };
 const AUTHOR_IDS: ReadonlySet<string> = new Set(
   Object.values(PROVIDERS).map(({ family }) => authorId(family)),
 );
+/** The names these commands give to profiles, with the number of a second one. */
+const GIVEN_IDS: ReadonlySet<string> = new Set([
+  ...AUTHOR_IDS,
+  ...Object.keys(PROVIDERS).flatMap((provider) => [`${provider}-review`, `${provider}-qa`]),
+]);
+const isGivenId = (id: string) => GIVEN_IDS.has(id.replace(/-\d+$/u, ''));
 
 export const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
 export const secondRoleOf = (file: ConfigFile) =>
@@ -74,6 +80,17 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
+/** The second review, if there is one: a review by hand may have its name. */
+function secondRolesOf(file: ConfigFile): readonly string[] {
+  const second = secondRoleOf(file);
+  const isSecond =
+    writtenByOf(file).some(({ role }) => role === second) ||
+    file.review?.familyPolicy?.some(
+      ({ role, policy }) => role === second && policy === 'other-model',
+    );
+  return isSecond ? [second] : [];
+}
+
 /** The profiles of all lists of a role: the general one and those for single authors. */
 const allProfilesOf = (file: ConfigFile, role: string): ModelProfile[] => [
   ...profilesOf(file, role),
@@ -82,6 +99,25 @@ const allProfilesOf = (file: ConfigFile, role: string): ModelProfile[] => [
     .flatMap(({ profiles }) => profiles)
     .map((id) => file.models!.find((profile) => profile.id === id)!),
 ];
+
+/** The same without those that the family policy skips for every work of their list. */
+function usableProfilesOf(file: ConfigFile, role: string): ModelProfile[] {
+  const isStrict =
+    file.review?.familyMode !== 'single-family' &&
+    file.review?.familyPolicy?.some(
+      (entry) => entry.role === role && entry.policy === 'other-family',
+    );
+  if (!isStrict) return allProfilesOf(file, role);
+  const own = writtenByOf(file)
+    .filter((entry) => entry.role === role)
+    .flatMap((entry) => {
+      const { family } = file.models!.find((profile) => isAuthorOf(entry, profile))!;
+      return entry.profiles
+        .map((id) => file.models!.find((profile) => profile.id === id)!)
+        .filter((profile) => profile.family !== family);
+    });
+  return [...profilesOf(file, role), ...own];
+}
 
 const sameUnit = (a: Unit, b: Unit) =>
   a.provider === b.provider &&
@@ -179,6 +215,8 @@ function withProfiles(
   const models = (file.models ?? []).filter((profile) => {
     if (others.has(profile.id)) return true;
     if (AUTHOR_IDS.has(profile.id)) return writers.includes(profile.family);
+    // It only made the author of a list known. Without the list it would look like that of a writer.
+    if (isGivenId(profile.id) && leaving.some((entry) => isAuthorOf(entry, profile))) return false;
     return !own.has(profile.id) || wanted.some((unit) => sameUnit(unit, profile));
   });
   keepAuthors(models, written, file);
@@ -212,10 +250,8 @@ function releasesOf(
   after: ConfigFile,
   roles: Readonly<Record<Operation, readonly string[]>>,
 ) {
-  const providers = (file: ConfigFile, operation: Operation) =>
-    new Set(
-      roles[operation].flatMap((role) => allProfilesOf(file, role)).map(({ provider }) => provider),
-    );
+  const providers = (file: ConfigFile, operation: Operation, listed = allProfilesOf) =>
+    new Set(roles[operation].flatMap((role) => listed(file, role)).map(({ provider }) => provider));
   // Roles that somebody starts by hand. A worker needs another release.
   const others = [...Object.values(roles).flat(), ...(after.work?.roles ?? [])];
   const byHand = (after.router?.assignments ?? []).filter(({ role }) => !others.includes(role));
@@ -231,7 +267,10 @@ function releasesOf(
     qa: providersOf(byHand.filter(({ role }) => !onlyReviews(role))),
   };
   const old = { review: providers(before, 'review'), qa: providers(before, 'qa') };
-  const now = { review: providers(after, 'review'), qa: providers(after, 'qa') };
+  const now = {
+    review: providers(after, 'review', usableProfilesOf),
+    qa: providers(after, 'qa'),
+  };
   const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
     const { provider } = release;
     const ended = (['review', 'qa'] as const).filter(
@@ -299,7 +338,8 @@ function withoutReview(file: ConfigFile): ConfigFile {
   const required = [...(file.review?.required ?? []), ...(file.qa?.required ?? [])];
   if (required.length === 0) return file;
   // Without a first review there is no second one.
-  const roles = [...required.map(({ role }) => role), secondRoleOf(file)];
+  const seconds = secondRolesOf(file);
+  const roles = [...required.map(({ role }) => role), ...seconds];
   const byHand = (file.review?.familyPolicy ?? []).some(({ role }) => !roles.includes(role));
   // A review by hand still needs to know who writes, under every policy.
   const writers = (file.models ?? []).flatMap(({ id, family }) =>
@@ -315,7 +355,7 @@ function withoutReview(file: ConfigFile): ConfigFile {
     security: {
       ...file.security,
       providerData: releasesOf(file, bare, {
-        review: [reviewRoleOf(file), secondRoleOf(file)],
+        review: [reviewRoleOf(file), ...seconds],
         qa: [qaRoleOf(file)],
       }),
     },
@@ -384,7 +424,10 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     ]),
     choice.writers,
   );
-  const jobs = [...allProfilesOf(next, roles.review), ...(plans ? profilesOf(next, roles.qa) : [])];
+  const jobs = [
+    ...[roles.review, ...secondRolesOf(next)].flatMap((role) => allProfilesOf(next, role)),
+    ...(plans ? profilesOf(next, roles.qa) : []),
+  ];
   const reviewed = withRole<FamilyPolicyEntry>(file.review?.familyPolicy, roles.review, {
     role: roles.review,
     policy: 'other-family',
