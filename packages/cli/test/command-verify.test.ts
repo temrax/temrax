@@ -208,11 +208,11 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
         if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
         const [run] = readdirSync(join(verifying, 'journal', journal!)).filter((name) =>
-          /^[0-9a-f]{32}/u.test(name),
+          /^[0-9a-f]{64}$/u.test(name),
         );
         // Folders stand where the two files have to be.
         for (const name of ['output-tests.log', 'report-tests-1.xml'])
-          mkdirSync(join(verifying, 'results', run!.slice(0, 32), name), { recursive: true });
+          mkdirSync(join(verifying, 'results', run!, name), { recursive: true });
         return real(request);
       };
     };
@@ -242,6 +242,7 @@ test(
       const world = commandWorld(t, tool, configuration([command({ reports })]));
       const { line } = await world.verify();
       chmodSync(join(world.repository, 'target/locked'), 0o755);
+      if (!line.commands) console.log('LINE', JSON.stringify(line));
       const [{ failed, problems }] = line.commands;
       assert.deepEqual([failed, problems.length], [[], 1], JSON.stringify(line));
       assert.match(problems[0], /"target\/locked" cannot be read/u);
