@@ -32,6 +32,7 @@ import {
   VerifyRefusal,
   type Admission,
 } from '../src/index.ts';
+import { isTreeIntact, workingTreeDifference } from '../src/git.ts';
 import type { StackAdapter } from '@temrax/core/evidence';
 import { addCheckout, removeCheckout } from '../../vcs-github/src/git.ts';
 import { toyWorld, type ToyWorld } from './support/approved.ts';
@@ -166,6 +167,24 @@ test('in-process Git blob digest matches real git hash-object for SHA-1 and SHA-
     assert.equal(actualSha256, vector.sha256, `sha256 vector: ${vector.label}`);
     assert.equal(actualSha256, gitSha256, `sha256 vs git: ${vector.label}`);
   }
+  // 4 KiB vector (D1) compared directly against real Git for SHA-1 and SHA-256.
+  const fourKib = Buffer.alloc(4096, 0x61);
+  assert.equal(
+    gitBlobDigest(fourKib, 40),
+    execFileSync(git, ['-C', sha1Repo, 'hash-object', '--no-filters', '--stdin'], {
+      input: fourKib,
+      encoding: 'utf8',
+    }).trim(),
+    'sha1 4 KiB',
+  );
+  assert.equal(
+    gitBlobDigest(fourKib, 64),
+    execFileSync(git, ['-C', sha256Repo, 'hash-object', '--no-filters', '--stdin'], {
+      input: fourKib,
+      encoding: 'utf8',
+    }).trim(),
+    'sha256 4 KiB',
+  );
   // Header injection must never collide with plain target, and bad OID lengths fail closed.
   assert.notEqual(
     gitBlobDigest(Buffer.from('blob 10\0target.txt'), 40),
@@ -226,84 +245,105 @@ test('in-process link hashing performs zero per-symlink git hash-object spawns',
 // --- Point 1: core.symlinks=false text-file symlinks + adversarial refusals ---
 
 test('core.symlinks=false accepts exact-blob text-file symlinks and refuses every nearest wrong case', async (t) => {
+  // Own global and system Git config across the entire link fixture (L1-L4).
+  const globalCfg = join(temporaryFolder(t, 'global-symlinks'), 'gitconfig');
+  writeFileSync(globalCfg, '');
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevSystem = process.env.GIT_CONFIG_SYSTEM;
+  const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+  delete process.env.GIT_CONFIG_SYSTEM;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  t.after(() => {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+    else process.env.GIT_CONFIG_SYSTEM = prevSystem;
+    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+  });
+
   const world = await toyWorld(t);
   world.toy.run('config', 'core.symlinks', 'false');
-  // 1-V1, 1-V2, 1-V3: plain, relative .., and multi-byte UTF-8 targets.
+  // L1 (1-V1, 1-V2, 1-V3): plain, relative .., and multi-byte UTF-8 targets.
   commitSymlink(world, 'docs/link.txt', 'target.txt');
   commitSymlink(world, 'packages/a/rel.md', '../b/README.md');
   commitSymlink(world, 'docs/uni.md', 'docs/über-café.md');
+  commitSymlink(world, 'docs/lf-link.txt', 'target.txt\n');
   // 1-V5: regular 100644 file containing literal `..` text.
   world.toy.commit({ 'src/rel.txt': '../../outside.txt' }, 'Regular file with dotdot');
+  const head = world.toy.run('rev-parse', 'HEAD');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
   assert.equal(reasonOf(await admitNow(world)), 'admitted');
 
-  // 1-R5: changed link target (1 byte / prefix / case).
+  // L2(a) (1-R5): changed link target (1 byte / prefix / case).
   for (const mutated of ['other.txt', './target.txt', 'TARGET.TXT', '../../outside.txt']) {
     world.toy.write({ 'docs/link.txt': mutated });
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', `mutated target: ${mutated}`);
+    assert.equal(
+      await workingTreeDifference(world.toy, head),
+      'dirty_tree',
+      `mutated target: ${mutated}`,
+    );
   }
   world.toy.write({ 'docs/link.txt': 'target.txt' });
-  assert.equal(reasonOf(await admitNow(world)), 'admitted');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 
-  // 1-R3: link turned into real file holding dereferenced content instead of target path.
+  // L2(b) (1-R3): link turned into real file holding dereferenced content instead of target path.
   world.toy.write({ 'packages/a/rel.md': '# Hello real README content\n' });
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   world.toy.write({ 'packages/a/rel.md': '../b/README.md' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 
-  // 1-R6: trailing LF / CRLF under core.autocrlf=true must stay dirty_tree (no EOL conversion for 120000).
+  // L2(c) (1-R6): under core.autocrlf=true, stub + LF, stub + CRLF, and committed LF target with CRLF stub.
   world.toy.run('config', 'core.autocrlf', 'true');
   for (const eol of ['target.txt\n', 'target.txt\r\n']) {
     world.toy.write({ 'docs/link.txt': eol });
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', `eol mutation`);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', 'eol mutation');
   }
   world.toy.write({ 'docs/link.txt': 'target.txt' });
+  world.toy.write({ 'docs/lf-link.txt': 'target.txt\r\n' });
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.write({ 'docs/lf-link.txt': 'target.txt\n' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
   world.toy.run('config', '--unset', 'core.autocrlf');
 
-  // 2-R1: NFC vs NFD mismatch must refuse.
+  // L2(d) (2-R1): NFC vs NFD mismatch must refuse.
   world.toy.write({ 'docs/uni.md': 'docs/u\u0308ber-cafe\u0301.md' });
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   world.toy.write({ 'docs/uni.md': 'docs/über-café.md' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 
-  // 1-R1: when core.symlinks=true, a regular file stub with exact target bytes MUST refuse.
-  world.toy.run('config', 'core.symlinks', 'true');
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  // L4(i): core.symlinks unset everywhere (empty global, nosystem, unset local) -> dirty_tree.
+  world.toy.run('config', '--unset', 'core.symlinks');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
 
-  // 1-V6 / 1-R2: global vs local precedence for core.symlinks.
-  const globalCfg = join(temporaryFolder(t, 'global-symlinks'), 'gitconfig');
+  // L4(ii) (1-V6 / 1-R2): global false + local true -> dirty_tree; global false + local unset -> null.
   writeFileSync(globalCfg, '[core]\n\tsymlinks = false\n');
-  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
-  const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
-  process.env.GIT_CONFIG_GLOBAL = globalCfg;
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-  try {
-    // Global false + local true -> local wins -> regular file stub must refuse.
-    world.toy.run('config', 'core.symlinks', 'true');
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
-    // Global false + local unset -> global false applies -> exact stub admits.
-    world.toy.run('config', '--unset', 'core.symlinks');
-    assert.equal(reasonOf(await admitNow(world)), 'admitted');
-    // Global true + local unset -> regular file stub must refuse.
-    writeFileSync(globalCfg, '[core]\n\tsymlinks = true\n');
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
-  } finally {
-    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
-    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
-  }
+  world.toy.run('config', 'core.symlinks', 'true');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.run('config', '--unset', 'core.symlinks');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  writeFileSync(globalCfg, '[core]\n\tsymlinks = true\n');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
 
-  // 1-R11: invalid core.symlinks boolean fails closed.
-  const headForBadBool = world.toy.run('rev-parse', 'HEAD');
+  // L4(iii) (1-R11): invalid boolean in global config (local unset) and local config fail closed.
+  writeFileSync(globalCfg, '[core]\n\tsymlinks = maybe\n');
+  await assert.rejects(
+    workingTreeDifference(world.toy, head),
+    (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
+  );
+  writeFileSync(globalCfg, '');
   world.toy.run('config', 'core.symlinks', 'notabool');
   await assert.rejects(
-    isWorkingTreeClean(world.toy, headForBadBool),
+    workingTreeDifference(world.toy, head),
     (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
   );
   world.toy.run('config', 'core.symlinks', 'false');
 
-  // 1-R9a: 120000 entry replaced by directory refuses.
+  // L3 (1-R9a): 120000 entry replaced by directory refuses.
   rmSync(join(world.toy.repository, 'docs', 'link.txt'));
   mkdirSync(join(world.toy.repository, 'docs', 'link.txt'));
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   rmSync(join(world.toy.repository, 'docs', 'link.txt'), { recursive: true });
   world.toy.write({ 'docs/link.txt': 'target.txt' });
 
@@ -312,7 +352,7 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
     join(world.toy.repository, 'docs', 'link.txt'),
     join(world.toy.repository, 'docs', 'Link.txt'),
   );
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   renameSync(
     join(world.toy.repository, 'docs', 'Link.txt'),
     join(world.toy.repository, 'docs', 'link.txt'),
@@ -321,9 +361,9 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   // 1-R4: staged mode change 120000 -> 100644 against HEAD refuses.
   const blob = world.toy.feed('target.txt', 'hash-object', '-w', '--stdin');
   world.toy.run('update-index', '--cacheinfo', `100644,${blob},docs/link.txt`);
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   world.toy.run('update-index', '--cacheinfo', `120000,${blob},docs/link.txt`);
-  assert.equal(reasonOf(await admitNow(world)), 'admitted');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 });
 
 test('POSIX real symlinks work, and regular file stub without core.symlinks=false refuses', async (t) => {
@@ -407,7 +447,38 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
   assert.deepEqual(await untrustedConfigurationKeys(world.toy), []);
   writeFileSync(cfgPath, origCfg);
 
-  // Nearest wrong keys: other lfs.*, prefix/suffix lookalikes, 3-part subsection trap, filter.lfs.*
+  // K2: All eleven unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the eleven keys in order.
+  const combinedUnsafe: readonly (readonly [string, string])[] = [
+    ['filter.lfs.clean', 'git-lfs clean -- %f'],
+    ['filter.lfs.process', 'git-lfs filter-process'],
+    ['filter.lfs.required', 'true'],
+    ['filter.lfs.smudge', 'git-lfs smudge -- %f'],
+    ['lfs.customtransfer.toy.path', '/bin/sh'],
+    ['lfs.fetchexclude', '*'],
+    ['lfs.https://example.invalid/toy.repositoryformatversion', '0'],
+    ['lfs.repositoryformat', '0'],
+    ['lfs.repositoryformatversion2', '0'],
+    ['lfs.storage', './lfs'],
+    ['lfs.url', 'https://example.invalid/lfs'],
+  ];
+  for (const [key, value] of combinedUnsafe) world.toy.run('config', key, value);
+  assert.deepEqual(await untrustedConfigurationKeys(world.toy), [
+    'filter.lfs.clean',
+    'filter.lfs.process',
+    'filter.lfs.required',
+    'filter.lfs.smudge',
+    'lfs.customtransfer.toy.path',
+    'lfs.fetchexclude',
+    'lfs.https://example.invalid/toy.repositoryformatversion',
+    'lfs.repositoryformat',
+    'lfs.repositoryformatversion2',
+    'lfs.storage',
+    'lfs.url',
+  ]);
+  for (const [key] of combinedUnsafe) world.toy.run('config', '--unset', key);
+  assert.deepEqual(await untrustedConfigurationKeys(world.toy), []);
+
+  // Nearest wrong keys individually through admitPlan:
   const unsafe: readonly (readonly [string, string])[] = [
     ['lfs.url', 'https://example.invalid/lfs'],
     ['lfs.storage', './lfs'],
@@ -489,11 +560,14 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
 // --- Point 5: core.longpaths=true on Temrax-created Windows checkouts without config leak ---
 
 test('Temrax scratch worktrees handle paths beyond 260 chars without touching repo config', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows MAX_PATH (260-char) core.longpaths check applies on win32 only');
+    return;
+  }
   const world = await toyWorld(t);
   world.toy.run('config', 'core.symlinks', 'false');
-  if (process.platform === 'win32') {
-    assert.ok(gitSettings.includes('core.longpaths=true'));
-  }
+  world.toy.run('config', '--unset', 'core.autocrlf');
+  assert.ok(gitSettings.includes('core.longpaths=true'));
   const seg = 'segment_with_forty_characters_1234567890';
   const deepFile = `${seg}/${seg}/${seg}/${seg}/${seg}/deep-target.txt`;
   const deepLink = `${seg}/${seg}/${seg}/${seg}/${seg}/deep-link.txt`;
@@ -514,82 +588,198 @@ test('Temrax scratch worktrees handle paths beyond 260 chars without touching re
 
   await addCheckout(world.toy, commit, scratchDir);
   try {
-    // Source repo .git/config must be byte-identical (no config leak).
+    // P2: file present with committed bytes, source repo .git/config byte-identical.
+    assert.equal(readFileSync(fullDeepPath, 'utf8'), 'deep content\n');
     assert.equal(sha256File(cfgPath), cfgBefore);
     const scratchRepo = { repository: scratchDir, git: world.toy.git };
-    assert.equal(await isWorkingTreeClean(scratchRepo, commit), true);
-    // 5-R2: 1-byte mutation at >260-char file or link must be caught as dirty.
-    writeFileSync(fullDeepPath, 'deep mutated\n');
-    assert.equal(await isWorkingTreeClean(scratchRepo, commit), false);
+    assert.equal(await workingTreeDifference(scratchRepo, commit), null);
+    // P1: under core.autocrlf=true, CRLF rewrite exercises scratch check-in on >260-char path.
+    const globalCfg = join(temporaryFolder(t, 'longpath-autocrlf'), 'gitconfig');
+    writeFileSync(globalCfg, '[core]\n\tautocrlf = true\n');
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = globalCfg;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    try {
+      writeFileSync(fullDeepPath, 'deep content\r\n');
+      assert.equal(await workingTreeDifference(scratchRepo, commit), null);
+      writeFileSync(fullDeepPath, 'deep mutated\r\n');
+      assert.equal(await workingTreeDifference(scratchRepo, commit), 'dirty_tree');
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+      if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+    }
     writeFileSync(fullDeepPath, 'deep content\n');
     writeFileSync(join(scratchDir, ...deepLink.split('/')), 'other-target.txt');
-    assert.equal(await isWorkingTreeClean(scratchRepo, commit), false);
+    assert.equal(await workingTreeDifference(scratchRepo, commit), 'dirty_tree');
   } finally {
     await removeCheckout(world.toy, scratchDir);
   }
   assert.equal(existsSync(scratchDir), false);
+  const listed = world.toy
+    .run('worktree', 'list', '--porcelain')
+    .split(/\r?\n/u)
+    .filter((line) => line.startsWith('worktree '));
+  assert.equal(listed.length, 1);
   assert.equal(sha256File(cfgPath), cfgBefore);
 });
 
-// --- Point 6: Bounded concurrency invariants + priority race + batch boundaries ---
+// --- Point 6: Bounded concurrency invariants + W2/W3 walk & pending call counts ---
 
-test('runBounded enforces concurrency limit and drains cleanly on error', async () => {
-  let active = 0;
-  let peak = 0;
-  const seen: number[] = [];
-  const items = Array.from({ length: 120 }, (_, i) => i);
-  await runBounded(items, 8, async (item) => {
-    active += 1;
-    peak = Math.max(peak, active);
-    await new Promise((resolve) => setTimeout(resolve, item % 3));
-    seen.push(item);
-    active -= 1;
-  });
-  assert.ok(peak > 1 && peak <= 8, `expected 1 < peak <= 8, got ${peak}`);
-  assert.equal(active, 0);
-  assert.deepEqual(
-    seen.sort((a, b) => a - b),
-    items,
-  );
+test('runBounded enforces concurrency limit deterministically and drains cleanly on error', async () => {
+  const limit = 4;
+  for (const n of [0, 1, limit - 1, limit, limit + 1, 2 * limit + 1]) {
+    const items = Array.from({ length: n }, (_, i) => i);
+    const pending: { index: number; resolve: () => void }[] = [];
+    const output: (number | undefined)[] = new Array(n);
+    const counts = new Array(n).fill(0);
+    let active = 0;
+    let peak = 0;
+    const done = runBounded(items, limit, async (item, index) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      assert.ok(active <= limit, `n=${n}: active ${active} > ${limit}`);
+      await new Promise<void>((resolve) => {
+        pending.push({ index, resolve });
+      });
+      counts[index] += 1;
+      output[index] = item * 10;
+      active -= 1;
+    });
+    let remaining = n;
+    while (remaining > 0) {
+      await Promise.resolve();
+      const expectedPending = Math.min(limit, remaining);
+      assert.equal(pending.length, expectedPending, `n=${n}, remaining=${remaining}`);
+      // Complete in reverse order to verify output position equals input position.
+      const batch = pending.splice(0, pending.length).reverse();
+      remaining -= batch.length;
+      for (const entry of batch) entry.resolve();
+      await Promise.resolve();
+    }
+    await done;
+    assert.equal(active, 0);
+    assert.equal(peak, Math.min(limit, n));
+    assert.deepEqual(counts, new Array(n).fill(1));
+    assert.deepEqual(
+      output,
+      items.map((item) => item * 10),
+    );
+  }
   assert.equal(TREE_WALK_CONCURRENCY, 32);
 
-  // Error draining: active workers finish without unhandled rejection and error propagates.
-  let unfinished = 0;
-  await assert.rejects(
-    runBounded(items, 4, async (item) => {
-      unfinished += 1;
-      await new Promise((resolve) => setTimeout(resolve, 2));
-      unfinished -= 1;
-      if (item === 5) throw new Error('boom');
-    }),
-    /boom/u,
-  );
-  assert.equal(unfinished, 0);
+  // Rejecting tasks (including two simultaneous failures): no unhandled rejection, 0 pending at settlement.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    let active = 0;
+    const gates: { index: number; resolve: () => void; reject: (err: Error) => void }[] = [];
+    const failing = runBounded([0, 1, 2, 3, 4, 5], 3, async (_item, index) => {
+      active += 1;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          gates.push({ index, resolve, reject });
+        });
+      } finally {
+        active -= 1;
+      }
+    });
+    await Promise.resolve();
+    assert.equal(gates.length, 3);
+    gates[0]!.reject(new Error('first-boom'));
+    gates[1]!.reject(new Error('second-boom'));
+    gates[2]!.resolve();
+    await assert.rejects(failing, /first-boom|second-boom/u);
+    assert.equal(active, 0);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });
 
-test('bounded concurrent tree walk catches tail-batch defects and preserves dirty_tree > line endings', async (t) => {
-  const world = await toyWorld(t);
-  const files: Record<string, string> = {};
-  for (let i = 0; i < 80; i++) {
-    const num = String(i).padStart(3, '0');
-    files[`batch/dir-${i % 8}/f-${num}.txt`] = `line-${num}\n`;
-  }
-  world.toy.commit(files, 'Add 80 files across batches');
-  assert.equal(reasonOf(await admitNow(world)), 'admitted');
-
-  // Batch boundary indices: 0, 31, 32, 79.
-  for (const idx of [0, 31, 32, 79]) {
-    const num = String(idx).padStart(3, '0');
-    const rel = `batch/dir-${idx % 8}/f-${num}.txt`;
-    world.toy.write({ [rel]: `mutated-${num}\n` });
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', `index ${idx}`);
-    world.toy.write({ [rel]: `line-${num}\n` });
-  }
-
-  // Priority race: early file has CRLF-only change while tail file has real content change.
-  world.toy.write({
-    'batch/dir-0/f-000.txt': 'line-000\r\n',
-    'batch/dir-7/f-079.txt': 'real-change\n',
+test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and preserves dirty_tree > line endings', async (t) => {
+  const globalCfg = join(temporaryFolder(t, 'walk-global'), 'gitconfig');
+  writeFileSync(globalCfg, '');
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  t.after(() => {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
   });
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+
+  const world = await toyWorld(t);
+  world.toy.run('config', 'core.symlinks', 'false');
+  world.toy.run('config', 'core.autocrlf', 'false');
+  // 35 folders x (2 regular files + 1 stub) = 70 regular files + 35 stubs (105 tracked files in 35 folders).
+  const stubBlob = world.toy.feed('file-a.txt', 'hash-object', '-w', '--stdin');
+  for (let i = 0; i < 35; i++) {
+    const dir = `walk/d-${String(i).padStart(2, '0')}`;
+    const fileA = `${dir}/file-a.txt`;
+    const fileB = `${dir}/file-b.txt`;
+    const linkPath = `${dir}/link.txt`;
+    const blobA = world.toy.feed(`line-a-${i}\n`, 'hash-object', '-w', '--stdin');
+    const blobB = world.toy.feed(`line-b-${i}\n`, 'hash-object', '-w', '--stdin');
+    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobA},${fileA}`);
+    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobB},${fileB}`);
+    world.toy.run('update-index', '--add', '--cacheinfo', `120000,${stubBlob},${linkPath}`);
+    world.toy.write({
+      [fileA]: `line-a-${i}\n`,
+      [fileB]: `line-b-${i}\n`,
+      [linkPath]: 'file-a.txt',
+    });
+  }
+  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 35 walk folders');
+  const head = world.toy.run('rev-parse', 'HEAD');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  assert.equal(await isTreeIntact(world.toy, head), true);
+
+  // W4: Last tracked file in tree order deleted, then restored -> dirty_tree, then null.
+  const lastFileB = join(world.toy.repository, 'walk', 'd-34', 'file-b.txt');
+  rmSync(lastFileB);
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  writeFileSync(lastFileB, 'line-b-34\n');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+
+  // W5: Last tracked folder listing defect via isTreeIntact (FIFO on POSIX, case-only rename on Windows).
+  const lastFileA = join(world.toy.repository, 'walk', 'd-34', 'file-a.txt');
+  const lastRenamedA = join(world.toy.repository, 'walk', 'd-34', 'File-a.txt');
+  if (process.platform !== 'win32') {
+    const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    assert.equal(await isTreeIntact(world.toy, head), false);
+    rmSync(fifo);
+    assert.equal(await isTreeIntact(world.toy, head), true);
+  } else {
+    renameSync(lastFileA, lastRenamedA);
+    assert.equal(await isTreeIntact(world.toy, head), false);
+    renameSync(lastRenamedA, lastFileA);
+    assert.equal(await isTreeIntact(world.toy, head), true);
+  }
+
+  // W6: CRLF-only -> dirty_tree_line_endings alone, then dirty_tree with stub change or W5 defect.
+  world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\r\n' });
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings');
+
+  world.toy.write({ 'walk/d-34/link.txt': 'other.txt' });
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.write({ 'walk/d-34/link.txt': 'file-a.txt' });
+
+  if (process.platform !== 'win32') {
+    const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+    rmSync(fifo);
+  } else {
+    renameSync(lastFileA, lastRenamedA);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+    renameSync(lastRenamedA, lastFileA);
+  }
 });

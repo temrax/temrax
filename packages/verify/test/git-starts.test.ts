@@ -6,14 +6,15 @@
 // and the claim 3 and 18 oracles).
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   canonicalText,
   executePlan,
   gitMarkerStore,
+  isWorkingTreeClean,
   readApproval,
   readStoredRecord,
   recordDigest,
@@ -168,4 +169,61 @@ test('a marker read starts 3 Git processes after the first (was 7)', async (t) =
     'ls-tree',
     'cat-file',
   ]);
+});
+
+test('tree check with 1 and 50 tracked links starts identical Git sequences and zero hash-object --stdin', async (t) => {
+  const hasStdinHash = (starts: readonly GitStart[]) =>
+    starts.some(
+      (start) =>
+        start.args[0] === 'hash-object' &&
+        start.args.includes('--stdin') &&
+        !start.args.includes('--stdin-paths'),
+    );
+
+  // Stubs under core.symlinks=false on every platform.
+  {
+    const world = await toyWorld(t);
+    world.toy.run('config', 'core.symlinks', 'false');
+    const blob = world.toy.feed('target.txt', 'hash-object', '-w', '--stdin');
+    const measure = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const name = `stubs/link-${i}.txt`;
+        world.toy.run('update-index', '--add', '--cacheinfo', `120000,${blob},${name}`);
+        world.toy.write({ [name]: 'target.txt' });
+      }
+      world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Stubs ${count}`);
+      const head = world.toy.run('rev-parse', 'HEAD');
+      const run = await countGitStarts(world.toy.git, () => isWorkingTreeClean(world.toy, head));
+      assert.equal(run.result, true);
+      assert.equal(hasStdinHash(run.starts), false);
+      return subcommands(run.starts);
+    };
+    const one = await measure(1);
+    const fifty = await measure(50);
+    assert.deepEqual(fifty, one);
+  }
+
+  // Real symbolic links additionally on POSIX.
+  if (process.platform !== 'win32') {
+    const world = await toyWorld(t);
+    mkdirSync(join(world.toy.repository, 'real-links'), { recursive: true });
+    let created = 0;
+    const measure = async (count: number) => {
+      for (let i = created; i < count; i++) {
+        const rel = `real-links/link-${i}.txt`;
+        symlinkSync('target.txt', join(world.toy.repository, rel));
+        world.toy.run('add', rel);
+      }
+      created = count;
+      world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Real ${count}`);
+      const head = world.toy.run('rev-parse', 'HEAD');
+      const run = await countGitStarts(world.toy.git, () => isWorkingTreeClean(world.toy, head));
+      assert.equal(run.result, true);
+      assert.equal(hasStdinHash(run.starts), false);
+      return subcommands(run.starts);
+    };
+    const one = await measure(1);
+    const fifty = await measure(50);
+    assert.deepEqual(fifty, one);
+  }
 });

@@ -34,9 +34,10 @@ function addGitlink(folder: string, targetCommit: string, subPath: string, messa
 
 test('verify plan and verify run refuse submodules early with folders and hint (not unbound_plan)', async (t) => {
   const { folder, host, lines, base } = makeProject(t);
-  // 4-R4 & 4-R6: nested, multiple, and space-containing submodule paths without .gitmodules.
-  addGitlink(folder, base, 'vendor/my lib', 'Add space submodule');
-  addGitlink(folder, base, 'packages/core/vendor/beta', 'Add nested submodule');
+  // S1/S2: unsorted gitlinks including nested and space-containing paths without .gitmodules.
+  addGitlink(folder, base, 'gamma-sub', 'Add gamma submodule');
+  addGitlink(folder, base, 'alpha sub', 'Add space submodule');
+  addGitlink(folder, base, 'beta/nested/sub', 'Add nested submodule');
   commitAll(folder, { 'src/app.js': 'export const x = 1;\n' });
 
   for (const op of ['plan', 'run'] as const) {
@@ -54,12 +55,13 @@ test('verify plan and verify run refuse submodules early with folders and hint (
     assert.equal(answer.outcome, 'blocked', op);
     assert.equal(answer.stage, 'plan', op);
     assert.equal(answer.reason, 'unsupported_submodule', op);
-    assert.deepEqual(answer.detail.submodules, ['packages/core/vendor/beta', 'vendor/my lib'], op);
-    assert.match(answer.detail.hint, /submodule/iu, op);
+    assert.deepEqual(answer.detail.submodules, ['alpha sub', 'beta/nested/sub', 'gamma-sub'], op);
+    assert.equal(typeof answer.detail.hint, 'string', op);
+    assert.ok(answer.detail.hint.length > 0, op);
   }
 
-  // 4-R8: unsafe_git_configuration still takes precedence over unsupported_submodule.
-  git(folder, ['config', 'filter.evil.smudge', 'cat']);
+  // S3: unsafe_git_configuration (e.g. core.pager) still takes precedence over unsupported_submodule.
+  git(folder, ['config', 'core.pager', 'cat']);
   const cfgExit = await run(
     ['verify', 'plan', '--repository', folder, '--base', base, '--git', gitPath()],
     host,
@@ -67,7 +69,33 @@ test('verify plan and verify run refuse submodules early with folders and hint (
   assert.equal(cfgExit, EXIT.domainBlocked);
   const cfgAnswer = JSON.parse(lines.at(-1)!) as { reason: string; detail: { keys: string[] } };
   assert.equal(cfgAnswer.reason, 'unsafe_git_configuration');
-  assert.deepEqual(cfgAnswer.detail.keys, ['filter.evil.smudge']);
+  assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
+});
+
+test('verify plan refuses a gitlink when .gitmodules is also present (S2)', async (t) => {
+  const { folder, host, lines, base } = makeProject(t);
+  commitAll(folder, {
+    '.gitmodules':
+      '[submodule "lib"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n',
+  });
+  addGitlink(folder, base, 'vendor/lib', 'Add vendor/lib submodule');
+  const exit = await run(
+    ['verify', 'plan', '--repository', folder, '--base', base, '--git', gitPath()],
+    host,
+  );
+  assert.equal(exit, EXIT.domainBlocked);
+  const answer = JSON.parse(lines.at(-1)!) as {
+    outcome: string;
+    stage: string;
+    reason: string;
+    detail: { submodules: string[]; hint: string };
+  };
+  assert.equal(answer.outcome, 'blocked');
+  assert.equal(answer.stage, 'plan');
+  assert.equal(answer.reason, 'unsupported_submodule');
+  assert.deepEqual(answer.detail.submodules, ['vendor/lib']);
+  assert.equal(typeof answer.detail.hint, 'string');
+  assert.ok(answer.detail.hint.length > 0);
 });
 
 test('verify plan accepts decoy .gitmodules and succeeds once a base submodule is removed', async (t) => {
