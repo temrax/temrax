@@ -76,15 +76,17 @@ project and target in the same setup, each with its own required report.
 
 With a .NET marker outside test folders, setup also finds projects under
 `test/` and `tests/` even without a solution file. This keeps test fixtures
-in other stacks from introducing a .NET requirement on their own. Setup also
-checks projects outside a solution's membership. It looks for test SDKs,
-test adapters or `IsTestProject` and literal
-`TargetFramework` or `TargetFrameworks` values, including declarations in nearby
-`Directory.Build.props` and `Directory.Build.targets`. A literal project
+in other stacks from introducing a .NET requirement on their own. When the
+project has a single `.sln` or `.slnx` solution file listing its projects,
+test projects outside that solution are named under `notRun` rather than run.
+Setup looks for test SDKs, test adapters or `IsTestProject`, and evaluates
+unconditional `TargetFramework` or `TargetFrameworks` values (including
+references such as `$(TargetFrameworks);net10.0` whose parts are declared in
+the project file and nearby `Directory.Build.props`). A literal project
 property overrides the corresponding default in `Directory.Build.props`.
 Setup follows a literal [parent props import](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
 with `GetPathOfFileAbove` and a parent path relative to `MSBuildThisFileDirectory`.
-It does not evaluate MSBuild expressions. If a test project needs a conditional
+It does not evaluate conditional properties or MSBuild functions. If a test project needs a conditional
 `IsTestProject`, setup names the file that defines it. A packable helper
 referencing only NUnit among the test packages needs an explicit
 `<IsTestProject>true</IsTestProject>` if it also hosts tests.
