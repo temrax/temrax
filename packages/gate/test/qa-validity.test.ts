@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { chmodSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { qaResults } from '../src/index.ts';
@@ -105,9 +107,13 @@ test('QA follows the order, role paths and selected profile, independent of othe
   const plan = original(repo.base);
   const order = plan.record.binding.request;
   const text = projectText(options);
+  const unrelatedRoleAndProfile = text
+    .replace('"xhigh"', '"high"')
+    .replace('"sol",\n          "fable"', '"fable",\n          "sol"');
   const cases = [
-    ['unrelated profile', text.replace('"xhigh"', '"high"'), 'effective'],
+    ['unrelated profile and role', unrelatedRoleAndProfile, 'effective'],
     ['same name, new effort', text.replace(/("id": "opus"[^}]+)"high"/u, '$1"low"'), 'stale'],
+    ['same name, new model', text.replace('claude-opus-5-5', 'claude-opus-5-6'), 'stale'],
     ['new assignment', text.replace('"opus"', '"fable"'), 'stale'],
     ['new paths', text.replace('"src/"', '"more/", "src/"'), 'stale'],
   ] as const;
@@ -129,4 +135,58 @@ test('QA follows the order, role paths and selected profile, independent of othe
     const [entry] = await qaResults(repo.git, repo, config, request, [record]);
     assert.equal(entry?.validity.status, expected);
   }
+});
+
+test('a plan written on an empty draft follows the later candidate diff (R7 and R8)', async (t) => {
+  const repo = gateRepository(t, {
+    config: options,
+    baseFiles: {
+      'src/judged.ts': 'export const j = 1;\n',
+      'src/neighbour.ts': 'export const n = 1;\n',
+    },
+    delivery: {},
+  });
+  const plan = original(repo.base);
+  const order = plan.record.binding.request;
+  const movedMain = repo.commitOn(repo.base, { 'src/neighbour.ts': 'export const n = 2;\n' });
+
+  // R7: candidate edits src/judged.ts after main edited src/neighbour.ts -> effective.
+  const r7Head = repo.mergeOf(
+    movedMain,
+    repo.commitOn(repo.base, { 'src/judged.ts': 'export const j = 2;\n' }),
+  );
+  const [r7] = await qaResults(repo.git, { base: movedMain, head: r7Head }, config, order, [plan]);
+  assert.equal(r7?.validity.status, 'effective');
+
+  // R8: candidate edits src/neighbour.ts after main edited src/neighbour.ts -> stale.
+  const r8Head = repo.commitOn(movedMain, { 'src/neighbour.ts': 'export const n = 3;\n' });
+  const [r8] = await qaResults(repo.git, { base: movedMain, head: r8Head }, config, order, [plan]);
+  assert.equal(r8?.validity.status, 'stale');
+});
+
+test('unreadable stored versions of a judged file yield unknown instead of effective (R10)', async (t) => {
+  const a = "import './d.ts';\nexport const value = 1;\n";
+  const repo = gateRepository(t, {
+    config: options,
+    baseFiles: { 'src/a.ts': a, 'src/d.ts': 'export const d = 1;\n' },
+    delivery: { 'src/a.ts': a.replace('1', '2') },
+  });
+  const plan = original(repo.base);
+  const order = plan.record.binding.request;
+  const base = repo.commitOn(repo.base, { 'src/d.ts': 'export const d = 2;\n' });
+  const head = repo.mergeOf(base, repo.head);
+
+  // Twin R3: intact blobs detect the direct import change as stale.
+  const [twin] = await qaResults(repo.git, { base, head }, config, order, [plan]);
+  assert.equal(twin?.validity.status, 'stale');
+
+  // Remove every loose blob object of src/a.ts so every stored version is unreadable.
+  for (const rev of [base, head]) {
+    const blob = repo.run('rev-parse', `${rev}:src/a.ts`);
+    const file = join(repo.git.repository, '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+    chmodSync(file, 0o666);
+    rmSync(file, { force: true });
+  }
+  const [entry] = await qaResults(repo.git, { base, head }, config, order, [plan]);
+  assert.equal(entry?.validity.status, 'unknown');
 });

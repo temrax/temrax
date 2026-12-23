@@ -597,5 +597,13 @@ test('only the latest applicable QA result satisfies a QA assignment', () => {
   check([laterBlock, pass], [['result_blocked', 'qa', null, laterBlock.digest]]);
   check([blocked, laterPass], []);
   check([pass, { ...laterBlock, validity: stale }], []);
+  const laterUnknown = received(roleResult({ round: 2, state: 'finished' }), {
+    validity: { status: 'unknown' },
+  });
+  const unknown = check(
+    [pass, laterUnknown],
+    [['validity_unknown', 'qa', null, laterUnknown.digest]],
+  );
+  assert.deepEqual(unknown.counted.results, []);
   check([received(roleResult({ operation: 'role' }))], [['assignment_missing', 'qa', null, null]]);
 });

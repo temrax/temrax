@@ -25,7 +25,16 @@ export async function qaInputs(git: GitRepository, base: string, head: string, p
     if (coveredPaths([...judged], moved).length) return true;
     // Resolve against the upstream delta so that deleted targets still count.
     const entries = new Set(moved);
-    sides ??= Promise.all([sources(git, base, judged), sources(git, head, judged)]);
+    sides ??= Promise.allSettled([sources(git, base, judged), sources(git, head, judged)]).then(
+      (settled) => {
+        const maps: Map<string, string>[] = [];
+        for (const item of settled) {
+          if (item.status === 'rejected') throw item.reason;
+          maps.push(item.value);
+        }
+        return maps;
+      },
+    );
     for (const files of await sides) {
       for (const path of judged) {
         const text = files.get(path);

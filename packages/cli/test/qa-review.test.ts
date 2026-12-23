@@ -82,18 +82,27 @@ test(
 for (const [status, reason] of [
   ['effective', null],
   ['stale', 'record_stale'],
+  ['stale-direct', 'record_stale'],
   ['unknown', 'validity_unknown'],
 ] as const)
   test(
-    'review status, gate and delivery agree on ' + status + ' QA after merging main',
+    'review status, review prompt, gate and delivery agree on ' + status + ' QA after merging main',
     compiledToyOptions(),
     async (t) => {
       const w = await setup(t);
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.row.base = w.commit('src/multi.ts', 'one\ntwo\nthree\nfour\nfive\n');
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '--no-edit', 'upstream');
+      w.row.head = w.commit('src/multi.ts', 'one\ntwo\nthree\nfour\nFIVE\n');
       await w.finish();
       w.row.draft = false;
       w.commit('src/new.ts', "import './direct.ts';");
-      w.local('switch', '-qc', 'upstream', w.row.base);
-      w.row.base = w.commit(status === 'stale' ? 'src/direct.ts' : 'src/other.ts', 'new');
+      w.local('switch', '-qC', 'upstream', w.row.base);
+      w.row.base =
+        status === 'stale'
+          ? w.commit('src/multi.ts', 'ONE\ntwo\nthree\nfour\nfive\n')
+          : w.commit(status === 'stale-direct' ? 'src/direct.ts' : 'src/other.ts', 'new');
       w.local('switch', '-q', 'feature');
       w.local('merge', '--no-edit', 'upstream');
       w.row.head = w.local('rev-parse', 'HEAD');
@@ -108,13 +117,28 @@ for (const [status, reason] of [
         };
         await w.store.add({ ...plan!, binding });
       }
+      const expectedStatus = status === 'stale-direct' ? 'stale' : status;
       const review = await w.invoke('review', 'status', ...w.common, '--role', 'code-review');
-      assert.deepEqual(review.line.qa, [{ role: 'qa', status }], JSON.stringify(review.line));
+      assert.deepEqual(
+        review.line.qa,
+        [{ role: 'qa', status: expectedStatus }],
+        JSON.stringify(review.line),
+      );
       await w.judge(...(reason ? [reason] : []));
+      const prompt = await w.review('Check the implementation.');
+      if (expectedStatus === 'effective') {
+        assert.ok(prompt.includes('PLAN-MARK'), prompt);
+        assert.ok(!prompt.includes('No current QA plan.'), prompt);
+      } else {
+        assert.ok(prompt.includes('No current QA plan.'), prompt);
+        assert.ok(!prompt.includes('PLAN-MARK'), prompt);
+      }
       const delivery = await w.invoke('deliver');
       if (reason) {
         assert.notEqual(delivery.exit, 0);
         assert.ok(JSON.stringify(delivery.line).includes(reason), JSON.stringify(delivery.line));
+        if (expectedStatus === 'stale')
+          assert.match(JSON.stringify(delivery.line), /temrax qa/u, JSON.stringify(delivery.line));
         assert.deepEqual(w.service.advances(), []);
       } else {
         assert.equal(delivery.exit, 0, JSON.stringify(delivery.line));

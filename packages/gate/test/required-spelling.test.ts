@@ -111,7 +111,7 @@ test('a base change in a QA path invalidates the plan even with different case',
     ['Tests-extra/a.ts', 'effective'],
   ] as const) {
     const base = repo.commitOn(repo.base, { [path]: 'test' });
-    const head = repo.commitOn(base, { 'Tests/a.ts': 'delivery' });
+    const head = repo.commitOn(base, { [path]: 'delivery' });
     const [result] = await qaResults(
       repo.git,
       { base, head },
