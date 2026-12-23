@@ -442,6 +442,7 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:timers/promises',
     'node:util',
     '@temrax/core',
+    '@temrax/core/project-files',
     '@temrax/pricing',
     '@temrax/schema',
     '@temrax/schema/config',
