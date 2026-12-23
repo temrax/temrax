@@ -358,6 +358,33 @@ async function convertedFiles(target: GitRepository, commit: string, files: read
   });
 }
 
+/**
+ * On Windows, Git stores symbolic links with POSIX slashes in the tree blob but creates NTFS
+ * symlinks with backslashes, so `readlink` returns backslashes for a clean checkout. Accept
+ * backslash-to-slash equivalence only on `win32` for plain relative UTF-8 targets (no `/`, no
+ * NUL, no leading `\`, no drive prefix), after exact raw bytes did not match.
+ */
+export function matchesWindowsSymlinkTarget(
+  bytes: Buffer,
+  entryObject: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return false;
+  if (bytes.length === 0 || !bytes.includes(0x5c) || !isUtf8(bytes)) return false;
+  if (bytes.includes(0x2f) || bytes.includes(0x00) || bytes[0] === 0x5c) return false;
+  if (
+    bytes.length >= 2 &&
+    bytes[1] === 0x3a &&
+    ((bytes[0]! >= 0x41 && bytes[0]! <= 0x5a) || (bytes[0]! >= 0x61 && bytes[0]! <= 0x7a))
+  )
+    return false;
+  const normalized = Buffer.from(bytes);
+  for (let i = 0; i < normalized.length; i++) {
+    if (normalized[i] === 0x5c) normalized[i] = 0x2f;
+  }
+  return gitBlobDigest(normalized, entryObject.length) === entryObject;
+}
+
 // Check raw bytes first. Only regular files with a mismatch are candidates for Git's
 // built-in check-in conversion. Links, modes and names always have to match exactly; with
 // `core.symlinks=false`, Git writes a `120000` link as a plain text file whose raw bytes equal
@@ -431,7 +458,11 @@ async function treeDifference(
       if (entry.mode === '120000') {
         if (status.isSymbolicLink()) {
           const bytes = await readlink(path, { encoding: 'buffer' });
-          if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;
+          if (
+            gitBlobDigest(bytes, entry.object.length) !== entry.object &&
+            !matchesWindowsSymlinkTarget(bytes, entry.object)
+          )
+            dirty = true;
         } else if (allowTextLinks && status.isFile()) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {

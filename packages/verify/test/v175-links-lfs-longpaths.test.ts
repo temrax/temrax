@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -33,7 +35,7 @@ import {
   VerifyRefusal,
   type Admission,
 } from '../src/index.ts';
-import { isTreeIntact, workingTreeDifference } from '../src/git.ts';
+import { isTreeIntact, matchesWindowsSymlinkTarget, workingTreeDifference } from '../src/git.ts';
 import type { StackAdapter } from '@temrax/core/evidence';
 import { addCheckout, removeCheckout } from '../../vcs-github/src/git.ts';
 import { toyWorld, type ToyWorld } from './support/approved.ts';
@@ -838,4 +840,210 @@ test('concurrent walk validates parent directories before reading any child link
   rmSync(trackedDir, { recursive: true, force: true });
   world.toy.write({ 'linked-dir/sub/stub.txt': 'target.txt' });
   assert.equal(await workingTreeDifference(world.toy, head), null);
+});
+
+// --- V1.95: Windows real symlinks with nested targets, core.symlinks=false clones, and 298-char paths ---
+
+test('matchesWindowsSymlinkTarget accepts plain relative backslash targets on win32 and refuses every unsafe spelling', () => {
+  const validPairs: readonly (readonly [string, string])[] = [
+    ['pkg\\brew', 'pkg/brew'],
+    ['..\\pkg\\file.txt', '../pkg/file.txt'],
+    ['pkg\\brew\\', 'pkg/brew/'],
+    ['docs\\über\\café.md', 'docs/über/café.md'],
+  ];
+  for (const [disk, committed] of validPairs) {
+    const raw = Buffer.from(disk, 'utf8');
+    const sha1 = gitBlobDigest(Buffer.from(committed, 'utf8'), 40);
+    const sha256 = gitBlobDigest(Buffer.from(committed, 'utf8'), 64);
+    assert.equal(matchesWindowsSymlinkTarget(raw, sha1, 'win32'), true, `win32 sha1: ${disk}`);
+    assert.equal(matchesWindowsSymlinkTarget(raw, sha256, 'win32'), true, `win32 sha256: ${disk}`);
+    assert.equal(matchesWindowsSymlinkTarget(raw, sha1, 'linux'), false, `linux: ${disk}`);
+    assert.equal(matchesWindowsSymlinkTarget(raw, sha1, 'darwin'), false, `darwin: ${disk}`);
+  }
+
+  // Changed targets (mismatch against committed pkg/brew and docs/über/café.md).
+  const brewSha1 = gitBlobDigest(Buffer.from('pkg/brew', 'utf8'), 40);
+  for (const changed of ['pkg\\other', 'pkg\\BREW', '.\\pkg\\brew', 'pkg\\brew\\sub', 'pkg/brew']) {
+    assert.equal(
+      matchesWindowsSymlinkTarget(Buffer.from(changed, 'utf8'), brewSha1, 'win32'),
+      false,
+      `changed: ${changed}`,
+    );
+  }
+  const uniSha1 = gitBlobDigest(Buffer.from('docs/über/café.md', 'utf8'), 40);
+  assert.equal(
+    matchesWindowsSymlinkTarget(
+      Buffer.from('docs\\u\u0308ber\\cafe\u0301.md', 'utf8'),
+      uniSha1,
+      'win32',
+    ),
+    false,
+    'NFD must not match NFC',
+  );
+
+  // Unsupported spellings must refuse even when the committed blob matches the slash form.
+  const unsupported: readonly (readonly [Buffer, Buffer])[] = [
+    [Buffer.from('pkg/brew\\sub', 'utf8'), Buffer.from('pkg/brew/sub', 'utf8')],
+    [Buffer.from('\\etc\\hosts', 'utf8'), Buffer.from('/etc/hosts', 'utf8')],
+    [Buffer.from('\\\\server\\share\\x', 'utf8'), Buffer.from('//server/share/x', 'utf8')],
+    [Buffer.from('\\\\?\\C:\\pkg\\brew', 'utf8'), Buffer.from('//?/C:/pkg/brew', 'utf8')],
+    [Buffer.from('C:\\pkg\\brew', 'utf8'), Buffer.from('C:/pkg/brew', 'utf8')],
+    [Buffer.from('c:\\pkg\\brew', 'utf8'), Buffer.from('c:/pkg/brew', 'utf8')],
+    [Buffer.from('pkg\\brew\0', 'utf8'), Buffer.from('pkg/brew\0', 'utf8')],
+    [Buffer.from([0x61, 0x5c, 0xff, 0x80]), Buffer.from([0x61, 0x2f, 0xff, 0x80])],
+    [Buffer.from('', 'utf8'), Buffer.from('', 'utf8')],
+  ];
+  for (const [disk, committed] of unsupported) {
+    const sha1 = gitBlobDigest(committed, 40);
+    assert.equal(
+      matchesWindowsSymlinkTarget(disk, sha1, 'win32'),
+      false,
+      `unsupported: ${disk.toString('hex')}`,
+    );
+  }
+});
+
+test('Windows nested real symlinks and core.symlinks=false clones verify cleanly and refuse changed or absolute targets', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows real-symlink clone check applies on win32 only');
+    return;
+  }
+  const git = gitExecutable;
+  const root = temporaryFolder(t, 'v195-win-links');
+  const src = join(root, 'src');
+  mkdirSync(join(src, 'pkg', 'brew'), { recursive: true });
+  mkdirSync(join(src, 'docs', 'über'), { recursive: true });
+  writeFileSync(join(src, 'pkg', 'brew', 'rg.rb'), 'class Rg; end\n');
+  writeFileSync(join(src, 'pkg', 'file.txt'), 'hello\n');
+  writeFileSync(join(src, 'pkg', 'other.txt'), 'other\n');
+  writeFileSync(join(src, 'docs', 'über', 'café.md'), 'hi\n');
+  const runSrc = (...args: string[]) =>
+    execFileSync(git, ['-C', src, ...args], { encoding: 'utf8' }).trim();
+  runSrc('init', '--quiet', '-b', 'main');
+  runSrc('add', '.');
+  const addLink = (name: string, target: string) => {
+    const blob = execFileSync(git, ['-C', src, 'hash-object', '-w', '--stdin'], {
+      input: target,
+      encoding: 'utf8',
+    }).trim();
+    runSrc('update-index', '--add', '--cacheinfo', `120000,${blob},${name}`);
+  };
+  addLink('HomebrewFormula', 'pkg/brew');
+  addLink('sub/file-link', '../pkg/file.txt');
+  addLink('dangling', 'a/b/c');
+  addLink('dir-slash', 'pkg/brew/');
+  addLink('uni', 'docs/über/café.md');
+  runSrc(
+    '-c',
+    'user.name=T',
+    '-c',
+    'user.email=t@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'Add nested links',
+  );
+
+  // 1. Real git clone -c core.symlinks=false writes plain text stubs that verify cleanly,
+  // while backslash rewriting in a text stub is still refused.
+  const stubClone = join(root, 'clone-false');
+  execFileSync(git, ['clone', '--quiet', '-c', 'core.symlinks=false', src, stubClone]);
+  const stubHead = execFileSync(git, ['-C', stubClone, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const stubRepo = { repository: stubClone, git };
+  assert.equal(lstatSync(join(stubClone, 'HomebrewFormula')).isFile(), true);
+  assert.equal(await workingTreeDifference(stubRepo, stubHead), null);
+  assert.equal(await isTreeIntact(stubRepo, stubHead), true);
+  writeFileSync(join(stubClone, 'HomebrewFormula'), 'pkg\\brew');
+  assert.equal(await workingTreeDifference(stubRepo, stubHead), 'dirty_tree');
+  writeFileSync(join(stubClone, 'HomebrewFormula'), 'pkg/brew');
+  assert.equal(await workingTreeDifference(stubRepo, stubHead), null);
+
+  // 2. Real git clone -c core.symlinks=true creates NTFS symlinks returning backslashes.
+  const realClone = join(root, 'clone-true');
+  execFileSync(git, ['clone', '--quiet', '-c', 'core.symlinks=true', src, realClone]);
+  const brewLink = join(realClone, 'HomebrewFormula');
+  if (!lstatSync(brewLink).isSymbolicLink()) {
+    t.skip('Windows host cannot create real NTFS symlinks (Developer Mode disabled)');
+    return;
+  }
+  const realHead = execFileSync(git, ['-C', realClone, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const realRepo = { repository: realClone, git };
+  assert.equal(readlinkSync(brewLink, 'buffer').toString('utf8'), 'pkg\\brew');
+  assert.equal(await workingTreeDifference(realRepo, realHead), null);
+  assert.equal(await isTreeIntact(realRepo, realHead), true);
+
+  // Changed directory symlink target refuses.
+  rmSync(brewLink);
+  symlinkSync('pkg\\other', brewLink, 'dir');
+  assert.equal(await workingTreeDifference(realRepo, realHead), 'dirty_tree');
+  rmSync(brewLink);
+  symlinkSync('pkg\\brew', brewLink, 'dir');
+  assert.equal(await workingTreeDifference(realRepo, realHead), null);
+
+  // Changed file symlink target refuses.
+  const fileLink = join(realClone, 'sub', 'file-link');
+  rmSync(fileLink);
+  symlinkSync('..\\pkg\\other.txt', fileLink, 'file');
+  assert.equal(await workingTreeDifference(realRepo, realHead), 'dirty_tree');
+  rmSync(fileLink);
+  symlinkSync('..\\pkg\\file.txt', fileLink, 'file');
+  assert.equal(await workingTreeDifference(realRepo, realHead), null);
+
+  // Replacing relative directory symlink with an NTFS junction (absolute target) refuses.
+  rmSync(brewLink);
+  symlinkSync(join(realClone, 'pkg', 'brew'), brewLink, 'junction');
+  assert.equal(await workingTreeDifference(realRepo, realHead), 'dirty_tree');
+  rmSync(brewLink);
+  symlinkSync('pkg\\brew', brewLink, 'dir');
+  assert.equal(await workingTreeDifference(realRepo, realHead), null);
+
+  // Replacing relative file symlink with a drive-qualified absolute symlink refuses.
+  rmSync(fileLink);
+  symlinkSync(join(realClone, 'pkg', 'file.txt'), fileLink, 'file');
+  assert.equal(await workingTreeDifference(realRepo, realHead), 'dirty_tree');
+  rmSync(fileLink);
+  symlinkSync('..\\pkg\\file.txt', fileLink, 'file');
+  assert.equal(await workingTreeDifference(realRepo, realHead), null);
+});
+
+test('Windows admits a repository with a 298-character tracked path under core.autocrlf=true', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows 298-char tracked-path admission check applies on win32 only');
+    return;
+  }
+  const world = await toyWorld(t);
+  world.toy.run('config', 'core.autocrlf', 'true');
+  const seg = 'cobra_segment_forty_characters_123456789';
+  const rel298 = `${seg}/${seg}/${seg}/${seg}/${seg}/${seg}/${seg}/long-path-file.txt`;
+  const fullPath = join(world.toy.repository, ...rel298.split('/'));
+  assert.ok(rel298.length >= 298, `expected repo-relative >= 298 chars, got ${rel298.length}`);
+  assert.ok(fullPath.length > 340, `expected full path > 340 chars, got ${fullPath.length}`);
+
+  const blob = world.toy.feed('line1\nline2\n', 'hash-object', '-w', '--stdin');
+  world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blob},${rel298}`);
+  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 298-char path');
+  world.toy.run('-c', 'core.longpaths=true', 'checkout', '--quiet', '--', '.');
+  const head = world.toy.run('rev-parse', 'HEAD');
+
+  // Works without core.longpaths in the repository config (via gitSettings + scratch config).
+  assert.deepEqual(await untrustedConfigurationKeys(world.toy), []);
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  assert.equal(reasonOf(await admitNow(world)), 'admitted');
+
+  // Also works when core.longpaths=true is set in the repository config and CRLF check-in runs.
+  world.toy.run('config', 'core.longpaths', 'true');
+  writeFileSync(fullPath, 'line1\r\nline2\r\n');
+  assert.deepEqual(await untrustedConfigurationKeys(world.toy), []);
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  assert.equal(reasonOf(await admitNow(world)), 'admitted');
+
+  // Content mutation on the 298-char path still refuses as dirty_tree.
+  writeFileSync(fullPath, 'mutated\r\n');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
 });

@@ -342,7 +342,9 @@ decides:
 4. `unsupported_submodule`: the head's tree holds a gitlink.
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
-   counts as changed), a link that is not a link to the same target (or, when effective
+   counts as changed), a link that is not a link to the same target (on Windows, a plain relative
+   UTF-8 NTFS link target whose `\` separators match the committed `/` target after raw-byte
+   comparison also matches; or, when effective
    `core.symlinks` is `false`, a regular file whose exact raw bytes match the link's blob without
    line-ending conversion), a file that is not a regular
    file whose bytes match its blob directly or after Git's built-in check-in conversion.
