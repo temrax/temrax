@@ -74,6 +74,7 @@ import {
 import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { parseAuthors, utf8File, pullRequestNumber, repositoryName } from './review-input.ts';
+import { gitCure, isGitFailure } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import { readContract, verifyMerge } from './verify.ts';
@@ -189,11 +190,14 @@ function readPull(host: Host, delivery: Delivery) {
 }
 
 /** A stop of the base checks as a refusal of the command line. */
-function stopped(error: unknown): never {
+function stopped(error: unknown, { git }: GitRepository): never {
   if (error instanceof PlanStopped)
     throw new CliRefusal(error.stop, `the base was refused: ${error.stop}`);
   if (error instanceof VerifyRefusal)
-    throw new CliRefusal('git_failed', `the repository could not be read: ${error.code}`);
+    throw new CliRefusal(
+      'git_failed',
+      `the repository could not be read: ${isGitFailure(error) ? gitCure(git) : error.code}`,
+    );
   throw error;
 }
 
@@ -222,7 +226,7 @@ async function baseForGate(repository: GitRepository, base: string): Promise<Bas
   try {
     return await checkedBase(repository, base);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, repository);
   }
 }
 
@@ -264,7 +268,7 @@ async function gateInput(
     journal = await journalFolder(checkout, configuration.settings.git.approvalRef, verifying);
     tree = await treeOf(checkout, merge);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, checkout);
   }
   // The stack adapter answers for the merge commit's tree: what lands when nothing is ahead.
   const adapter = installedAdapter(host, checkout, configuration, tree, {
@@ -569,7 +573,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
   try {
     configuration = await readBase(delivery.repository, pull.base);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   checkCi(delivery.ci, configuration.config);
   const queueGate = stageAtBase(configuration.config);
@@ -603,7 +607,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     try {
       fastForward = await isAncestor(repository, pull.base, pull.head);
     } catch (error) {
-      return stopped(error);
+      return stopped(error, repository);
     }
     if (!fastForward) return refusedWith('non_fast_forward');
     merge = pull.head;
@@ -821,7 +825,7 @@ async function decide(
         )
           return notLanding(out, 'non_fast_forward');
       } catch (error) {
-        return stopped(error);
+        return stopped(error, delivery.repository);
       }
       const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
       return decideOnPlatform(host, delivery, { vcs: direct, pull, green }, configuration, out);
@@ -834,7 +838,7 @@ async function decide(
   try {
     fastForward = await isAncestor(delivery.repository, pull.base, pull.head);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   // A local single-user merge or emulated queue lands the head itself.
   if (!fastForward) return notLanding(out, 'non_fast_forward');
@@ -905,7 +909,7 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
     tree = await treeOf(delivery.repository, pull.head);
     images = await surfaceImages(delivery.repository, pull.head, surfaces);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(

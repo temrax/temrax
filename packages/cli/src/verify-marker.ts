@@ -38,6 +38,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
@@ -251,8 +252,7 @@ export async function verifyMarker(
         reason: error.stop,
         detail: error.detail,
       });
-    if (error instanceof VerifyRefusal)
-      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
     throw error;
   }
   if (checkout === null)

@@ -38,6 +38,7 @@ import {
 import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
+import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
@@ -278,7 +279,8 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
   try {
     return await baseConfiguration(candidate, base);
   } catch (error) {
-    if (!isRefusal(error)) throw error;
+    // A failed call of Git says nothing about the configuration.
+    if (!isRefusal(error) || isGitFailure(error)) throw error;
     throw new PlanStopped('configuration_refused', {
       code: (error as ConfigRefusal | VerifyRefusal).code,
     });

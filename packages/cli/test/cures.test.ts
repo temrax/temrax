@@ -61,7 +61,6 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
   for (const [stop, detail, expected] of [
     ['configuration_refused', { code: 'source_unavailable' }, /has no temrax\.config\.json/u],
     ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)/u],
-    ['configuration_refused', { code: 'git_failed' }, /^Git could not read the base commit/u],
     ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
     ['format_unknown', {}, /does not know \(format_unknown\)/u],
     ['base_unresolved', {}, /no commit with the ID/u],

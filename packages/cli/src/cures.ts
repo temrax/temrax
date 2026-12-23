@@ -62,8 +62,6 @@ export const cures = {
 export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
   switch (stop) {
     case 'configuration_refused':
-      if (detail['code'] === 'git_failed')
-        return 'Git could not read the base commit. Run "git fsck" in this repository to see why.';
       return detail['code'] === 'source_unavailable'
         ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
         : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;

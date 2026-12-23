@@ -23,6 +23,7 @@ import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { baseCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { gitCure, isGitFailure } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -193,6 +194,7 @@ async function decide(
   const pull = await checkoutPull(host, target, 'deliver');
   let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -230,7 +232,11 @@ async function decide(
         'Include the current main configuration before delivery.',
       );
     const merged = await mergeTree(repo, pull.base, head).catch(() => null);
-    if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
+    if (!merged)
+      throw new CliRefusal(
+        'git_failed',
+        `Cannot determine the proposed merge tree. ${gitCure(repo.git)}`,
+      );
     if ('conflict' in merged) {
       host.write(
         JSON.stringify({
@@ -292,7 +298,7 @@ async function decide(
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
-            : (verification?.result.reason ?? reason ?? 'verification_failed'),
+            : (reason ?? verification?.result.reason ?? 'verification_failed'),
         // JSON leaves out what verification did not say.
         detail,
         hint,
