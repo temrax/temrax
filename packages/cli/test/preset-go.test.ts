@@ -311,3 +311,29 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
     },
   ]);
 });
+
+test('V1.114 N9: Bats (*.bats) and OPA Rego (*_test.rego) suites are named under notRun beside Go', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repo = makeRepository(root, {
+    'go.mod': 'module example.com/provider\ngo 1.24\n',
+    'pkg/provider_test.go': goTest,
+    '.github/scripts/tests/release.bats': '@test "ok" { true; }\n',
+    'tests/aws.bats': '@test "aws" { true; }\n',
+    'internal/opa/policy/policy_test.rego': 'package policy\ntest_allow { true }\n',
+  });
+  const exit = await run(['init', '--repository', repo], host);
+  const answer = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.notRun.map((e: { technology: string; folder: string; file: string }) => [
+      e.technology,
+      e.folder,
+      e.file,
+    ]),
+    [
+      ['Bats', '.github/scripts/tests', '.github/scripts/tests/release.bats'],
+      ['Bats', 'tests', 'tests/aws.bats'],
+      ['OPA Rego', 'internal/opa/policy', 'internal/opa/policy/policy_test.rego'],
+    ],
+  );
+});

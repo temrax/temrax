@@ -34,7 +34,41 @@ export const presets: readonly Preset[] = [
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:\.github|node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+
+const unconfiguredSuiteIgnored =
+  /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|samples?|docs)\//u;
+
+function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string): Preset {
+  return {
+    title,
+    markers: [],
+    commands: ({ paths }) => {
+      const seen = new Set<string>();
+      const notRun: NotRun[] = [];
+      for (const path of paths) {
+        if (unconfiguredSuiteIgnored.test(path) || !pattern.test(path)) continue;
+        const folder = posix.dirname(path);
+        if (seen.has(folder)) continue;
+        seen.add(folder);
+        notRun.push({ folder, file: path, reason });
+      }
+      return { commands: [], environment: [], ...(notRun.length > 0 ? { notRun } : {}) };
+    },
+  };
+}
+
+const BATS_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'Bats',
+  /\.bats$/u,
+  'has Bats shell tests (Temrax has no preset for Bats yet)',
+);
+
+const REGO_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'OPA Rego',
+  /_test\.rego$/u,
+  'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
+);
 
 export interface FoundProject {
   readonly preset: Preset;
@@ -79,7 +113,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
 export function findProjects(paths: readonly string[]): readonly FoundProject[] {
   const own = paths.filter((path) => !passedOver.test(path));
-  return presets.flatMap((preset) => {
+  const found: FoundProject[] = presets.flatMap((preset) => {
     const markers = preset.markers.map(
       (marker) =>
         new RegExp(
@@ -111,4 +145,11 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.bats$/u.test(path))) {
+    found.push({ folder: '.', preset: BATS_NOT_RUN_PRESET });
+  }
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /_test\.rego$/u.test(path))) {
+    found.push({ folder: '.', preset: REGO_NOT_RUN_PRESET });
+  }
+  return found;
 }

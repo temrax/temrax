@@ -122,7 +122,10 @@ test('Android project with productFlavors or custom buildTypes and variant test 
   };
   const flavorRefusal = refusalOf(flavored);
   assert.match(flavorRefusal, /product flavors \(demo, prod\)/u);
-  assert.match(flavorRefusal, /testDemoDebugUnitTest, testProdDebugUnitTest, test/u);
+  assert.match(
+    flavorRefusal,
+    /testDemoDebugUnitTest, testDemoReleaseUnitTest, testProdDebugUnitTest, testProdReleaseUnitTest, test/u,
+  );
   assert.match(
     flavorRefusal,
     /`temrax init --test-command 'gradle .* testDemoDebugUnitTest' --test-reports '\*\*\/build\/test-results\/testDemoDebugUnitTest\/TEST-\*\.xml'.*--test-environment ANDROID_HOME/u,
@@ -144,7 +147,7 @@ test('Android project with productFlavors or custom buildTypes and variant test 
   };
   const typeRefusal = refusalOf(customType);
   assert.match(typeRefusal, /custom build types \(benchmark\)/u);
-  assert.match(typeRefusal, /testDebugUnitTest, testBenchmarkUnitTest, test/u);
+  assert.match(typeRefusal, /testDebugUnitTest, testReleaseUnitTest, testBenchmarkUnitTest, test/u);
   assert.match(typeRefusal, /\.\/gradlew .* testDebugUnitTest/u);
   assert.match(typeRefusal, /--test-folder/u);
 });

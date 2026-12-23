@@ -406,14 +406,18 @@ function analyzeVariants(
     );
     blockingChoices.push(
       ...(sortedFlavors.length > 0
-        ? sortedFlavors.map((name) => `test${capitalize(name)}DebugUnitTest`)
-        : ['test<Flavor>DebugUnitTest']),
+        ? sortedFlavors.flatMap((name) => [
+            `test${capitalize(name)}DebugUnitTest`,
+            `test${capitalize(name)}ReleaseUnitTest`,
+          ])
+        : ['test<Flavor>DebugUnitTest', 'test<Flavor>ReleaseUnitTest']),
     );
   }
   if (sortedTypes.length > 0) {
     blockingReasons.push(`custom build types (${sortedTypes.join(', ')})`);
     blockingChoices.push(
       'testDebugUnitTest',
+      'testReleaseUnitTest',
       ...sortedTypes.map((name) => `test${capitalize(name)}UnitTest`),
     );
   }

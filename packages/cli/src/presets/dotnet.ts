@@ -474,6 +474,9 @@ const properties = new Set([
   'targetframework',
   'targetframeworks',
   'testingplatformdotnettestsupport',
+  'enablenunitrunner',
+  'enablemstestrunner',
+  'usemicrosofttestingplatformrunner',
   'usevstest',
   'enablemicrosofttestingextensionstrxreport',
   'testingextensionsprofile',
@@ -706,6 +709,13 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
   const vstest = flag('UseVSTest');
   if (!native && (flag('TestingPlatformDotnetTestSupport') || (mstest && !vstest)))
     throw new Unclear('TestingPlatformDotnetTestSupport or MSTest.Sdk runner');
+  if (
+    !native &&
+    (flag('EnableNUnitRunner') ||
+      flag('EnableMSTestRunner') ||
+      flag('UseMicrosoftTestingPlatformRunner'))
+  )
+    throw new Unclear('Microsoft.Testing.Platform runner property without global.json test.runner');
   if (native) {
     if (vstest) throw new Unclear('UseVSTest with global.json test.runner');
     const enabled = flag('EnableMicrosoftTestingExtensionsTrxReport');

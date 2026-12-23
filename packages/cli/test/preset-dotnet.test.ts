@@ -1218,4 +1218,31 @@ test('V1.114 C7: literal tracked MSBuild imports, TUnit under MTP, non-literal o
       reason: 'lies under templates/ and is not listed in a solution file',
     },
   ]);
+
+  // V1.114 N8 (CommunityToolkit/Maui.Markup shape): EnableNUnitRunner / EnableMSTestRunner /
+  // UseMicrosoftTestingPlatformRunner in Directory.Build.props or .csproj without global.json MTP
+  // refuses instead of emitting a broken VSTest `--logger trx` command.
+  for (const prop of [
+    'EnableNUnitRunner',
+    'EnableMSTestRunner',
+    'UseMicrosoftTestingPlatformRunner',
+  ]) {
+    const mauiShape = setup({
+      'Directory.Build.props': `<Project><PropertyGroup><${prop}>true</${prop}></PropertyGroup></Project>`,
+      'tests/UnitTests/UnitTests.csproj': project('nunit'),
+    });
+    assert.ok(
+      typeof mauiShape === 'string' && mauiShape.includes('Microsoft.Testing.Platform runner'),
+      `${prop}: ${String(mauiShape)}`,
+    );
+  }
+  const mauiWithGlobalJson = configured({
+    'global.json': '{"test":{"runner":"Microsoft.Testing.Platform"}}',
+    'Directory.Build.props':
+      '<Project><PropertyGroup><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup></Project>',
+    'tests/UnitTests/UnitTests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="NUnit" /><PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup></Project>',
+  });
+  assert.equal(mauiWithGlobalJson.commands[0]!.args?.[1], '--project');
 });
