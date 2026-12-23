@@ -239,6 +239,12 @@ test('the report state stands first or with its label directly below an opening 
     ['the choices with dashes', 'State: finished - owner_needed - blocked', null],
     ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
     ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
+    ['the choices with an and', '# P\n\nState: finished, owner_needed and blocked', null],
+    ['the choices with a last and', 'State: finished, owner_needed, and blocked', null],
+    ['another state in a heading', '# P\n\nState: finished\n\n## State: blocked', null],
+    ['a second heading first', '# P\n\n## Goals\n\nState: finished', null],
+    ['a question', '# P\n\nState: finished? No.', null],
+    ['a state taken back', '# P\n\nState: finished (not yet)', null],
     ['two states on one line', 'State: finished. State: blocked', null],
     [
       'another one behind the same',

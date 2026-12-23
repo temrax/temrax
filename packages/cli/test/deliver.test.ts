@@ -172,7 +172,7 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [
-    [other, /shows another commit .* wait a few seconds/u],
+    [other, /shows another commit .* Push your commit\. .* wait a few seconds/u],
     [{ ...other, draft: true }, /make exactly one .* ready/u],
   ] as const)
     await assert.rejects(deliverProject(hostFor([changed]), target), {
