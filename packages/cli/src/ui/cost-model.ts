@@ -138,8 +138,11 @@ export interface Outcome {
   readonly notYet: readonly string[];
   /** Roles by their keys that the last gate decision asked for and no run names. */
   readonly demanded: readonly (MatrixRole & { readonly name: string })[];
-  /** The setup with more than half of the known implementer cost. `null`: no implementer is recorded. */
-  readonly implementer: Setup | 'several' | null;
+  /**
+   * The setup with more than half of the known implementer cost. `unused`: the architect landed the
+   * change alone. `null`: no implementer is recorded.
+   */
+  readonly implementer: Setup | 'several' | 'unused' | null;
   readonly startToLandedSeconds: number | null;
   /** Closed spans of the phases that were recorded. Phases can lie inside one another. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
@@ -408,14 +411,29 @@ function workOf(
 // The upper end, or the lower one where that is all there is.
 const sizeOf = ({ min, max, lower }: Amount) => BigInt(lower > 0 ? min : max);
 
-function implementerOf(usages: readonly Usage[]): Outcome['implementer'] {
+/**
+ * Whether the session of the architect landed the change. The windows of a session end with its last
+ * word on a change. Only the command that lands it carries one on to the merge.
+ */
+function landedByArchitect(events: readonly ObserverEvent[], landedAt: string | null) {
+  return only(events, 'time_span').some(
+    ({ context, payload, occurredAt }) =>
+      context.role === 'architect' &&
+      payload.phase === 'delivery' &&
+      payload.edge === 'end' &&
+      Date.parse(occurredAt ?? '') === Date.parse(landedAt ?? ''),
+  );
+}
+
+function implementerOf(usages: readonly Usage[], alone: boolean): Outcome['implementer'] {
   const implementers = usages.filter((usage) => usage.role === 'implementer');
   const groups = [...Map.groupBy(implementers, ({ setup }) => keyOf(setup)).values()];
   const sizes = groups.map((group) => sizeOf(amountOfAll(group)));
   const whole = sizes.reduce((sum, size) => sum + size, 0n);
   const main = groups.length === 1 ? groups[0] : groups.find((_, i) => sizes[i]! * 2n > whole);
   if (main) return main[0]!.setup;
-  return groups.length === 0 ? null : 'several';
+  if (groups.length > 0) return 'several';
+  return alone ? 'unused' : null;
 }
 
 /**
@@ -854,7 +872,8 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       level === 'tests + review' && !recorded.some((entry) => entry.role === 'review')
         ? [...recorded, UNKNOWN_REVIEW]
         : recorded;
-    const implementer = implementerOf(usages);
+    const landedAt = latest(landed.map((merge) => merge.mergedAt));
+    const implementer = implementerOf(usages, landedByArchitect(own, landedAt));
     const pullRequest = landed.at(-1)?.pullRequest ?? null;
     const cost = amountOfAll(usages);
     const out = ruledOut(landed, history, duties);
@@ -870,7 +889,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       direct:
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
       reasons: [...reasons],
-      landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      landedAt,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,
       work,

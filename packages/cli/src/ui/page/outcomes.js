@@ -678,9 +678,10 @@ function each(row, amount) {
   if (row.verified < MINIMUM) return tooFew();
   return amount === null || amount.valued === 0 ? unknown() : money(amount);
 }
+const NO_SETUP = {
+  several: 'Several setups',
+  unused: 'Implementer not used',
+  null: 'Implementer not recorded',
+};
 const implementerName = ({ implementer }) =>
-  implementer === null
-    ? 'Implementer not recorded'
-    : implementer === 'several'
-      ? 'Several setups'
-      : setup(implementer);
+  isSetup(implementer) ? setup(implementer) : NO_SETUP[implementer];

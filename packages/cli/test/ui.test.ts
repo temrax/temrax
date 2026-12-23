@@ -64,7 +64,7 @@ interface PageFigures {
     readonly measured: { readonly count: number; readonly verified: number; readonly allIn: Total };
   };
   setupsOf(outcomes: readonly Outcome[]): readonly {
-    readonly implementer: Setup | 'several' | null;
+    readonly implementer: Outcome['implementer'];
     readonly landed: number;
     readonly verified: number;
     readonly total: Total;
@@ -791,6 +791,52 @@ test('an outcome without a usage of its implementer before the landing is partly
   const reviewed = outcomeWith(new Map(before));
   assert.deepEqual([reviewed.implementer, reviewed.complete], [null, false]);
   assert.ok(reviewed.cost.valued > 0);
+});
+
+test('a change that the architect landed had no implementer, one that it only planned lacks its own', () => {
+  const windowUntil = (at: string) =>
+    (['start', 'end'] as const).map((edge) =>
+      event(
+        'time_span',
+        { span: 'plan', edge, phase: 'delivery', activity: 'work', waitReason: null },
+        {
+          adapter: 'git-work-window',
+          at: edge === 'start' ? '2026-01-02T08:00:00Z' : at,
+          context: { delivery: 'TOY.1', role: 'architect', session: 'd'.repeat(64) },
+        },
+      ),
+    );
+  const seen = (at: string) => {
+    const { measurements, analysis, ...rest } = view(windowUntil(at));
+    const planned = [...measurements].map(
+      ([id, item]) =>
+        [
+          id,
+          item.delivery === 'TOY.1' && item.part === 'worker'
+            ? { ...item, part: 'architect' as const, role: 'architect' }
+            : item,
+        ] as const,
+    );
+    const complete = analysis.deliveries.map((item) => ({
+      ...item,
+      coverage: { ...item.coverage, complete: true },
+    }));
+    const outcome = costModel({
+      ...rest,
+      analysis: { ...analysis, deliveries: complete },
+      measurements: new Map(planned),
+    }).outcomes[0]!;
+    const matrix = [{ role: 'implementer', name: null }] as const;
+    const line = page.linesOf(outcome, matrix).find(({ role }) => role === 'implementer')!;
+    const [row] = page.setupsOf([outcome]);
+    return [
+      ...[outcome.complete, line.gap, line.why, page.openRoles(outcome).includes('implementer')],
+      row!.implementer,
+    ];
+  };
+  // It landed at 10:00:00. The architect who only plans has its last word before that.
+  assert.deepEqual(seen('2026-01-10T10:00:00Z'), [true, 'unused', null, false, 'unused']);
+  assert.deepEqual(seen('2026-01-10T09:59:59Z'), [false, 'unrecorded', 'implementer', true, null]);
 });
 
 test('speed and reviews count only what is known, and a change has the same time on both sides', () => {
