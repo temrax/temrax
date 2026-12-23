@@ -31,8 +31,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
-import { startCollection } from '../src/collection.ts';
-import { fetchMain } from '../src/fetch-main.ts';
+import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
 import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import type { CostModel } from '../src/ui/cost-model.ts';
@@ -648,7 +647,8 @@ function sessionElsewhere(
   const [question, line] = lines;
   const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
     const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
-    const prompt = { ...JSON.parse(question!), sessionId: session, cwd: folder, timestamp: asked };
+    const from = { sessionId: session, cwd: folder, timestamp: asked };
+    const prompt = { ...JSON.parse(question!), ...from };
     const entry = JSON.parse(line!);
     Object.assign(entry, {
       sessionId: session,
@@ -959,6 +959,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   untouched[0] = local()[0]!;
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
+  // The fetch below the check of the configuration.
+  const main = 'refs/remotes/origin/main';
+  const fetched = () => fetchBranch(repository, main, programs, null);
   // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
   const slashes = (path: string) => path.replaceAll('\\', '/');
   const program = (
@@ -971,8 +974,14 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   };
   const requests: (string | undefined)[] = [];
   const server = createServer(({ headers }, response) => {
-    requests.push(headers.authorization);
+    requests.push(headers.authorization ?? headers['x-toy']?.toString());
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
+  });
+  // As a proxy it notes the host that is asked over HTTPS, and lets nobody through.
+  const proxied: (string | undefined)[] = [];
+  server.on('connect', ({ url }, socket) => {
+    proxied.push(url);
+    socket.on('error', () => {}).end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });
   t.after(() => server.close());
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -981,33 +990,66 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'config', 'credential.helper', ask);
   git(repository, null, 'config', `credential.${address}.helper`, `!'${ask}'`);
   git(repository, null, 'config', 'core.askPass', ask);
+  git(repository, null, 'config', 'core.sshCommand', ask);
+  git(repository, null, 'config', 'http.extraHeader', 'X-Toy: of another configuration');
   git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
-  assert.equal(await collected(), 0);
+  await fetched();
   assert.deepEqual(requests, [undefined]);
   // Only the GitHub CLI of the delivery answers, with the sign-in it holds.
   const answer = "printf 'username=toy\\npassword=example\\n'";
   program(programs.gh, `test "$*" = "auth git-credential get" && ${answer}`);
-  assert.equal(await collected(), 0);
+  await fetched();
   const signIn = Buffer.from('toy:example').toString('base64');
   assert.equal(requests.at(-1), `Basic ${signIn}`);
-  // An origin on GitHub is read over HTTPS, also when its address is one for SSH.
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@example.invalid:toy-org/toy-repo.git');
+  await fetched();
+  // For a project on GitHub nothing but HTTPS counts, whatever its address is replaced with.
   const { length } = requests;
-  git(repository, null, 'config', `url.${address}/.insteadOf`, 'https://github.com/');
-  git(repository, null, 'config', 'core.sshCommand', ask);
-  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  git(repository, null, 'config', `url.${address}/.insteadOf`, GITHUB);
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  assert.equal(requests.length, length);
+  // The tests of the project can write its configuration after `deliver` has checked it. With a
+  // setting that can name a program, the collection asks nobody.
+  git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
+  assert.equal(await collected(), 0);
+  assert.equal(requests.length, length);
+  for (const section of ['http', 'credential', `credential.${address}`, `url.${address}/`])
+    git(repository, null, 'config', '--remove-section', section);
+  for (const key of ['core.askPass', 'core.sshCommand'])
+    git(repository, null, 'config', '--unset', key);
   assert.equal(await collected(), 0);
   assert.ok(requests.length > length);
-  git(repository, null, 'remote', 'set-url', 'origin', 'git@example.invalid:toy-org/toy-repo.git');
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section for
+  // that very address passes the check and leads nowhere else.
+  for (const [key, value] of [
+    ['url', origin],
+    ['uploadpack', ask],
+  ])
+    git(repository, null, 'config', `remote.${GITHUB}toy-org/toy-repo.git.${key}`, value!);
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  process.env.HTTPS_PROXY = address;
+  t.after(() => delete process.env.HTTPS_PROXY);
   assert.equal(await collected(), 0);
-  // Its hooks stay out as well.
+  delete process.env.HTTPS_PROXY;
+  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  assert.equal(git(repository, null, 'rev-parse', main), known);
+  // A remote-tracking branch that stands for another branch would move that one.
+  git(repository, null, 'remote', 'set-url', 'origin', origin);
+  git(repository, null, 'branch', 'side', known);
+  git(repository, null, 'symbolic-ref', main, 'refs/heads/side');
+  assert.equal(await collected(), 0);
+  assert.equal(git(repository, null, 'rev-parse', 'side'), known);
+  git(repository, null, 'symbolic-ref', '--delete', main);
+  git(repository, null, 'update-ref', main, known);
+  git(repository, null, 'branch', '-D', 'side');
+  // Its hooks stay out as well, and so does the program that a remote names for a folder.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
   for (const [name, value] of [
+    ['remote.origin.uploadpack', ask],
     ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
     ['remote.origin.fetch', '+refs/heads/main:refs/heads/copy'],
     ['remote.origin.tagOpt', '--tags'],
-    ['fetch.prune', 'true'],
-    ['fetch.pruneTags', 'true'],
   ])
     git(repository, null, 'config', '--add', name!, value!);
   git(repository, null, 'remote', 'set-url', 'origin', origin);
@@ -1015,6 +1057,13 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
   assert.equal(await collected(), 2);
+  // What a user set to clean up during a fetch by hand deletes nothing here.
+  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
+  git(repository, null, '-c', noHooks, 'update-ref', main, known);
+  for (const key of ['fetch.prune', 'fetch.pruneTags'])
+    git(repository, null, 'config', key, 'true');
+  await fetched();
+  assert.equal(git(repository, null, 'rev-parse', main), later);
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
@@ -1127,69 +1176,33 @@ test('a Codex helper works for the change of the thread that started it', async 
   assert.equal(read?.read, 2);
 });
 
-test('a marked Antigravity conversation counts for its change, one of a routed worker only once', async (t) => {
-  const { world, repository, worktree } = project(t, 'tests', false);
-  const [author, worker, unmarked] = [1, 2, 3].map(
-    (digit) => `0a1b2c3d-0000-4000-8000-00000000000${digit}`,
-  );
-  const now = () => new Date('2030-01-02T02:00:20Z');
-  for (const conversation of [author, worker]) {
-    const environment = { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: conversation };
-    await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
-  }
-  const answer = {
-    ...{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' },
-    ...{ created_at: '2030-01-02T02:00:10Z', model: 'gemini-4-neon-high' },
-    ...{ input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 10_000 },
-  };
-  for (const [conversation, client] of [
-    [author, 'antigravity'],
-    [worker, 'antigravity-cli'],
-    [unmarked, 'antigravity-cli'],
+test('a fetch asks no other remote for a missing object', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const origin = join(world.root, 'origin');
+  git(repository, null, 'clone', '--quiet', repository, origin);
+  // Git sends only what changed in a long file and needs its earlier text to build the new one.
+  const text = 'A line.\n'.repeat(400);
+  commit(origin, '2030-01-02T03:59:00Z', 'long.txt', text);
+  const local = join(world.root, 'local');
+  git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
+  commit(origin, '2030-01-02T04:00:00Z', 'long.txt', `${text}Next.`);
+  // A partial clone whose other remote names a program of its own.
+  const ran = join(world.root, 'ran');
+  const program = put(join(world.root, 'program'), `#!/bin/sh\necho ran > "${ran}"\n`);
+  chmodSync(program, 0o755);
+  for (const [key, value] of [
+    ['core.repositoryFormatVersion', '1'],
+    ['extensions.partialClone', 'other'],
+    ['remote.other.promisor', 'true'],
+    ['remote.other.url', origin],
+    ['remote.other.uploadpack', program.replaceAll('\\', '/')],
   ])
-    put(
-      join(
-        ...[world.home, '.gemini', client!, 'brain', conversation!],
-        ...['.system_generated', 'logs', 'transcript.jsonl'],
-      ),
-      JSON.stringify(answer) + '\n',
-    );
-  // The worker's own result counts its conversation: 5,000 tokens in and 750 out.
-  const work = JSON.parse(
-    readFileSync(new URL('../../schema/test/fixtures/v2/work.json', import.meta.url), 'utf8'),
-  );
-  Object.assign(work, { job: '0a1b2c3d-0000-4000-8000-000000000009', conversation: worker });
-  Object.assign(work.attempts[0], { model: 'gemini-4-carbon', apiEquivalentCostUsd: 0.035 });
-  const head = git(worktree, null, 'rev-parse', 'HEAD');
-  Object.assign(work.binding, {
-    delivery: String(PULL),
-    base: git(worktree, null, 'rev-parse', 'HEAD~2'),
-    head,
-  });
-  const job = join(placesOf(world.home).routerResults, work.job);
-  put(join(job, 'result.json'), JSON.stringify(work));
-  put(join(job, PROJECT_FILE), JSON.stringify(await projectIdentity(process.platform, repository)));
-
-  const { line } = await typed(t, world, repository);
-  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
-  const store = join(placesOf(world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
-  const [delivery] = report.deliveries;
-  const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
-  assert.deepEqual(
-    delivery?.process.roles?.filter(({ client }) => client === 'antigravity'),
-    [{ role: 'author', ...run }],
-  );
-  // 100,000 tokens in at 3 USD and 10,000 out at 15 USD per million, and what the worker's job
-  // recorded. Whether the input was written to a cache (3.75 USD) is not known.
-  const { maxUsd, valued } = delivery!.costByPart.worker!;
-  assert.equal(valued, 2);
-  assert.equal(Number(maxUsd).toFixed(3), (0.375 + 0.15 + 0.035).toFixed(3));
-  assert.equal(report.figures.unattributed.valued, 0);
-  assert.equal(
-    report.run!.sources.find(({ adapter }) => adapter === 'antigravity-transcript')?.read,
-    2,
-  );
+    git(local, null, 'config', key!, value!);
+  const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
+  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {

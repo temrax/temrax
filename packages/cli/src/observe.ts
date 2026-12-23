@@ -113,7 +113,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './fetch-main.ts';
+import { fetchMain } from './collection.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
@@ -1739,8 +1739,8 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
-      // All of them: a session that began here and marks only another project worked for that one.
       marks: [
+        // All of them: a session that began here and marks only another project worked for that one.
         ...marks,
         ...[...collected.helpers].flatMap(([session, caller]) =>
           marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
