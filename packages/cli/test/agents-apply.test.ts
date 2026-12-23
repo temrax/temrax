@@ -378,13 +378,25 @@ test('a refusal names its code and writes nothing', async (t) => {
 });
 
 test('a file with more agents than a setup knows is left to its owner', async (t) => {
-  const file = example();
-  file.review.second = { role: 'second-review', tags: ['security'] };
-  const project = makeProject(t, file);
-  const start = textOf(project);
-  const answer = await project.run(
-    ...['agents', 'apply', '--repository', project.folder, '--setup', 'verify'],
-  );
-  assert.equal(JSON.parse(answer.text).refusal, 'agents_unsupported');
-  assert.equal(textOf(project), start);
+  const project = makeProject(t, example());
+  const twice = (one: string, other: string) => ({
+    required: [one, other].map((role) => ({ role, paths: 'repository' })),
+  });
+  for (const more of [
+    { review: { second: { role: 'second-review', tags: ['security'] } } },
+    { review: twice('review', 'extra') },
+    { schemaVersion: 8, qa: twice('plan', 'extra') },
+  ]) {
+    const file = example();
+    file.router.assignments.push(
+      ...['extra', 'plan'].map((role) => ({ role, profiles: ['openai-review'] })),
+    );
+    project.write({ ...file, ...more, review: { ...file.review, ...more.review } });
+    const start = textOf(project);
+    const answer = await project.run(
+      ...['agents', 'apply', '--repository', project.folder, '--setup', 'verify'],
+    );
+    assert.equal(JSON.parse(answer.text).refusal, 'agents_unsupported', JSON.stringify(more));
+    assert.equal(textOf(project), start);
+  }
 });

@@ -57,6 +57,9 @@ test('a helper in a client is no writer, so a repeated setup brings no new provi
   file.models.push({ ...small, effort: 'low' });
   const project = makeProject(t, file);
   assert.match(await apply(project, ...review), /Nothing was written/u);
+  // The same where the project itself has named the profile of its writer.
+  project.write(JSON.parse(JSON.stringify(file).replaceAll('claude-author', 'who-writes')));
+  assert.match(await apply(project, ...review), /Nothing was written/u);
   // A writer that is named does bring one.
   const text = await apply(project, ...review, '--writers', 'claude,codex');
   assert.match(text, /Check: Anthropic may receive project data/u);
