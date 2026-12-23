@@ -333,7 +333,7 @@ function rowsOf(config: EffectiveConfig, routed: readonly AgentEntry[]): MatrixR
 }
 
 /** The profiles that no reviewing agent of Temrax reads, so their families write here. */
-export function writingProfiles(config: EffectiveConfig): readonly ModelProfile[] {
+function writingProfiles(config: EffectiveConfig): readonly ModelProfile[] {
   const workers = new Set(workSettings(config).roles);
   const lists = [...config.router.assignments, ...writtenByEntries(config)];
   const reading = new Set(

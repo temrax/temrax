@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { clientAgents, ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
+import { ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
@@ -20,12 +20,19 @@ import { resolveClaudeSkillsFolder } from '../init.ts';
 import { cmakeScripts } from '../presets/cpp.ts';
 import { nextestProfiles } from '../presets/rust.ts';
 import { gitExecutable } from '../settings.ts';
-import { authorId, authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
+import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
-import { describeAgents, effortsOf, writingProfiles } from './matrix.ts';
+import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix, Author } from './matrix.ts';
 import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
-import { applyTemplate, exceedsSetups, OWN_FILE, reviewRoleOf, SETUPS } from './template.ts';
+import {
+  applyTemplate,
+  exceedsSetups,
+  OWN_FILE,
+  reviewRoleOf,
+  SETUPS,
+  writersIn,
+} from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
 import type { Notice } from './text.ts';
@@ -102,18 +109,7 @@ function listOf(options: ParsedOptions, name: string, takes: string): string[] |
   return value === undefined ? undefined : itemsOf(value, name, takes);
 }
 
-/**
- * Who writes here as the file says: the profiles made for writers, else those that no agent reads. A
- * helper in a client is no sign that its family writes changes.
- */
-function writersIn(config: EffectiveConfig): string[] {
-  const own = config.models.filter(({ id, family }) => id === authorId(family));
-  const helping = new Set(clientAgents(config).flatMap(({ profiles = [] }) => profiles));
-  const free = writingProfiles(config).filter(({ id }) => !helping.has(id));
-  return (own.length > 0 ? own : free).map(({ family }) => family);
-}
-
-function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
+function writersOf(options: ParsedOptions, file: ConfigFile): string[] {
   const providers = Object.values(PROVIDERS);
   const takes = `one or more of ${providers.map(({ writer }) => writer).join(', ')}, separated by commas`;
   const given = listOf(options, '--writers', takes)?.map((name) => {
@@ -121,7 +117,7 @@ function writersOf(options: ParsedOptions, config: EffectiveConfig): string[] {
     if (!found) throw invalid('--writers', takes);
     return found.family;
   });
-  const writers = given ?? writersIn(config);
+  const writers = given ?? writersIn(file);
   if (writers.length === 0)
     throw new CliRefusal('missing_option', `Name who writes here: --writers takes ${takes}.`);
   return [...new Set(writers)];
@@ -173,7 +169,12 @@ function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] 
   });
 }
 
-function choiceOf(options: ParsedOptions, config: EffectiveConfig, root: string): Choice {
+function choiceOf(
+  options: ParsedOptions,
+  file: ConfigFile,
+  config: EffectiveConfig,
+  root: string,
+): Choice {
   requiredValue(options, '--setup');
   const setup = oneOf(options, '--setup', SETUPS, 'verify');
   const foreign = {
@@ -200,7 +201,7 @@ function choiceOf(options: ParsedOptions, config: EffectiveConfig, root: string)
     throw invalid('--qa', 'a model of Anthropic, because only those write a QA plan');
   return {
     setup,
-    writers: writersOf(options, config),
+    writers: writersOf(options, file),
     reviewers: listOf(options, '--reviewers', 'each <model>:<effort> once')?.map((item) =>
       unitOf('--reviewers', item, config, payment),
     ),
@@ -490,6 +491,13 @@ export async function changeAgents(
       main: main.branch,
       inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
       branch,
+      // Until the file is on the main branch the rules there decide, also about this change.
+      isReviewed:
+        main.file.state === 'read' &&
+        reviewSettings(main.file.config).required.some(
+          ({ paths }) =>
+            paths === 'repository' || paths.some((path) => enforcingCovers(path, OWN_FILE)),
+        ),
       setupFiles: setup?.taken ?? null,
     }),
   );
@@ -504,7 +512,7 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
         'agents_unsupported',
         'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
       );
-    const choice = choiceOf(options, config, root);
+    const choice = choiceOf(options, file, config, root);
     return {
       next: applyTemplate(file, choice),
       isAuthor: ({ family }, agent) =>

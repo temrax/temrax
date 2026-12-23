@@ -51,18 +51,23 @@ function authorOf(name: string, config: EffectiveConfig): Pick<Reviewers, 'famil
 
 function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config: EffectiveConfig) {
   const payment = config.router.route === 'api-first' ? 'api' : 'subscription';
-  const unitsOf = (value: string, option: '--by' | '--second'): Unit[] =>
-    itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`).map(
-      (item) =>
-        reviewerOf(file, item, option === '--second') ?? unitOf(option, item, config, payment),
+  type Work = Pick<Reviewers, 'family' | 'model'>;
+  const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
+    const items = itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
+    const unitFor = (item: string) => unitOf(option, item, config, payment);
+    const named = items.flatMap((item) => (providerOf(item) ? [] : unitFor(item)));
+    return items.map(
+      (item) => reviewerOf(file, item, author, option === '--second', named) ?? unitFor(item),
     );
+  };
   const rows = works.map((words): Reviewers => {
     const options = parseOptions(words, WORK_OPTIONS);
     const second = options.value('--second');
+    const author = authorOf(requiredValue(options, WORK), config);
     return {
-      ...authorOf(requiredValue(options, WORK), config),
-      by: unitsOf(requiredValue(options, '--by'), '--by'),
-      second: second === undefined ? null : unitsOf(second, '--second'),
+      ...author,
+      by: unitsOf(requiredValue(options, '--by'), '--by', author),
+      second: second === undefined ? null : unitsOf(second, '--second', author),
     };
   });
   const names = rows.map(({ family, model }) => model ?? family);
@@ -108,17 +113,20 @@ function noticesOf(
   const isAsked = (file.review?.second?.tags?.length ?? 0) > 0;
   const isNew = !file.router?.assignments?.some(({ role }) => role === second);
   const twice = pairings.flatMap((pairing): Notice[] => {
-    const first = pairings.find(
-      ({ agent, author }) => agent === review && isDeepStrictEqual(author, pairing.author),
-    )?.reviewer;
-    return pairing.agent === second &&
-      (rowOf(pairing.author) || pairing.author.named) &&
-      pairing.reviewer &&
-      first?.model === pairing.reviewer.model
+    const { agent, author, reviewer } = pairing;
+    const seconds = pairings.filter((other) => other.agent === second);
+    // A model without a line of its own has the second reviewer of its family.
+    const other =
+      seconds.find((entry) => isDeepStrictEqual(entry.author, author)) ??
+      seconds.find((entry) => entry.author.family === author.family && !entry.author.model);
+    return agent === review &&
+      (rowOf(author) || author.named) &&
+      reviewer &&
+      other?.reviewer?.model === reviewer.model
       ? [
           {
             check: true,
-            text: `Both reviews of work of ${nameOf(pairing)} are by ${pairing.reviewer.model}. Name another model with --second.`,
+            text: `Both reviews of work of ${nameOf(pairing)} are by ${reviewer.model}. Name another model with --second.`,
           },
         ]
       : [];

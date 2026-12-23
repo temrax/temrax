@@ -262,6 +262,8 @@ export interface Applied {
   readonly inEffect: boolean;
   /** The name of a new branch that is still free. */
   readonly branch: string;
+  /** Whether the main branch asks for a review of a change of this file. */
+  readonly isReviewed: boolean;
   /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
   readonly setupFiles: readonly string[] | null;
 }
@@ -285,22 +287,30 @@ const setup = (files: readonly string[]) => [
   'git push',
 ];
 
-function deliveryLines({ main, inEffect, branch, setupFiles }: Applied): string[] {
+function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
   return [
     setupFiles
-      ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch:`
-      : `Not in effect yet. To bring the file to ${place}:`,
+      ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
+      : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
     ...(setupFiles ? setup(setupFiles) : delivery(branch)).map((line) => `  ${line}`),
+    ...(isReviewed && !setupFiles
+      ? [
+          `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,
+        ]
+      : []),
   ];
 }
+
+const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
 
 export function appliedText(applied: Applied): string {
   const { changes, notices, matrix, fingerprint } = applied;
   if (changes.length === 0)
     return [
       'temrax.config.json has this setup already. Nothing was written.',
+      ...notices.map(noticeLine),
       '',
       ...matrixLines(matrix),
       '',
@@ -308,7 +318,7 @@ export function appliedText(applied: Applied): string {
     ].join('\n');
   return [
     `Written: temrax.config.json (${fingerprint})`,
-    ...notices.map(({ check, text }) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`),
+    ...notices.map(noticeLine),
     '',
     'Changed in the file:',
     ...changes.map((line) => `  ${line}`),

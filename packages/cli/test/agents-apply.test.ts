@@ -66,7 +66,10 @@ test('the command writes the file the manual shows, says what it means and leave
   assert.deepEqual(fileOf(project), example());
   assert.deepEqual(readdirSync(project.folder), names);
   assert.match(text, /Check: OpenAI may receive project data: review, base and candidate\./u);
-  assert.match(text, /Not in effect yet\. To bring the file to origin\/trunk:\n {2}git switch/u);
+  assert.match(
+    text,
+    /Not in effect yet\. To bring the file to origin\/trunk, in the top folder of the project:\n {2}git switch/u,
+  );
 
   // Repeated, the command keeps every choice and writes nothing.
   const written = textOf(project);
