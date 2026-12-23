@@ -43,6 +43,7 @@ function system(played: {
   const listeners: { folder: string; recursive: boolean; listener: Listener }[] = [];
   const errors: (() => void)[] = [];
   let open = 0;
+  let closed = 0;
   let signs = 0;
   let forSignOnly: Listener | undefined;
   // A clock of its own: no test waits for the ten seconds. It stands while the sign is held back.
@@ -65,11 +66,16 @@ function system(played: {
       const of = (wanted: string, deep: boolean) =>
         listeners.find((entry) => entry.folder === wanted && entry.recursive === deep)!.listener;
       let first = true;
+      // It stays with the watcher, and a sign may go away while it looks.
       look = setInterval(() => {
         if (held || clock < (played.reportedFrom ?? 0) || !existsSync(folder)) return;
         const signsThere = readdirSync(folder).filter((entry) => entry.startsWith('sign-'));
         if (signsThere.length === 0) return;
-        const written = Math.max(...signsThere.map((name) => statSync(join(folder, name)).size));
+        const written = Math.max(
+          ...signsThere.map(
+            (name) => statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0,
+          ),
+        );
         if (written <= (played.missed ?? 0)) return;
         if (first)
           try {
@@ -93,6 +99,7 @@ function system(played: {
     return {
       close: () => {
         open -= 1;
+        closed += 1;
         clearInterval(look);
       },
       on(event: string, heard: () => void) {
@@ -124,7 +131,10 @@ function system(played: {
       listeners.find(({ folder }) => folder === dirname(root))!.listener(event, name),
     ancestor: (root: string) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener('rename', basename(root)),
-    fail: () => errors[0]!(),
+    /** The watchers over the checkout and its path, without the one for the sign. */
+    folders: () => listeners.length,
+    fail: (watcher = 0) => errors[watcher]!(),
+    closed: () => closed,
     whileWaiting: (name: string) => forSignOnly?.('rename', name),
     waits: () => forSignOnly !== undefined,
     open: () => open,
@@ -174,6 +184,7 @@ test('late reports of our own writing do not count, and the sign leaves nothing 
   });
   const checkout = await openCheckout(await smallView(), parent, late.watch);
   assert.equal(await checkout.intact(), true);
+  assert.equal(late.closed(), 0, 'closing one watcher would start the others anew');
   await expectOnly([basename(checkout.path)], parent, late);
   // The system reports late that the sign is gone.
   late.beside(checkout.path, 'rename', sign);
@@ -243,11 +254,16 @@ test('after the sign a move in the checkout, of the checkout or a failed watch c
   }
 });
 
-test('a watch that failed before the sign is not forgotten', async (t) => {
-  const failing: ReturnType<typeof system> = system({ beforeSign: () => failing.fail() });
-  const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
-  t.after(() => checkout.remove());
-  assert.equal(await checkout.intact(), false);
+test('a watch that failed before the sign is not forgotten, whichever it is', async (t) => {
+  let folders = 1;
+  for (let watcher = 0; watcher < folders; watcher += 1) {
+    const failing: ReturnType<typeof system> = system({ beforeSign: () => failing.fail(watcher) });
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
+    t.after(() => checkout.remove());
+    assert.equal(await checkout.intact(), false, `watcher ${watcher}`);
+    folders = failing.folders();
+  }
+  assert.ok(folders > 2, 'the checkout, its parent and the folders above');
 });
 
 test('without a report of the sign the checkout is refused and nothing stays open', async (t) => {
@@ -259,6 +275,8 @@ test('without a report of the sign the checkout is refused and nothing stays ope
       /did not report a change made for this check/u,
     );
     assert.equal(mute.open(), 0);
+    // A watcher that failed is answered at once and not at the limit.
+    if (sign === 'fails') assert.ok(mute.clock() < 1_000, `refused at ${mute.clock()}`);
     await expectOnly([], parent, mute);
   }
 });
@@ -317,6 +335,7 @@ test('a sign that cannot be written refuses the checkout at once', async (t) => 
   const blocked = system({ onSignWatch: () => renameSync(parent, join(outer, 'gone')) });
   await assert.rejects(openCheckout(await smallView(), parent, blocked.watch), CheckoutRefusal);
   assert.equal(blocked.open(), 0);
+  assert.equal(blocked.clock(), 0);
 });
 
 for (const what of ['inside', 'ancestor'] as const)
@@ -350,12 +369,17 @@ test('the sign may take almost ten seconds, and not longer', async (t) => {
 
 test('a watcher that fails after the opening counts on every system', async (t) => {
   for (const platform of ['linux', 'win32', 'darwin'] as const) {
-    const failing = system({ platform });
-    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
-    t.after(() => checkout.remove());
-    assert.equal(await checkout.intact(), true);
-    failing.fail();
-    assert.equal(await checkout.intact(), false, platform);
+    let folders = 1;
+    for (let watcher = 0; watcher < folders; watcher += 1) {
+      const failing = system({ platform });
+      const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
+      t.after(() => checkout.remove());
+      assert.equal(await checkout.intact(), true);
+      failing.fail(watcher);
+      assert.equal(await checkout.intact(), false, `${platform}, watcher ${watcher}`);
+      folders = failing.folders();
+    }
+    assert.ok(folders > 2, 'the checkout, its parent and the folders above');
   }
 });
 

@@ -28,6 +28,8 @@ const thisSystem: WatchSystem = {
   pause: (ms) => delay(ms),
 };
 
+type Watcher = Pick<FSWatcher, 'close' | 'on'>;
+
 export interface FolderWatch {
   /**
    * `at_once`: every event since the start counts. `forgot_earlier`: events up to the sign were
@@ -46,12 +48,17 @@ export interface FolderWatch {
  * everything written before have arrived as well. A watch that has just started can miss a change,
  * so the file is written again until one of its events arrives.
  *
- * `arrived` is called with that event and not later, so everything after it counts. The watchers
- * that started earlier are told first.
+ * `arrived` is called with that event and not later, so every event reported after it counts. The
+ * watchers that started earlier are told first.
+ *
+ * The watcher of the sign joins `watchers` and stays open with them. Node gives all watchers of a
+ * process one stream on macOS, and closing one starts that stream anew: it would lose events, and
+ * the sign would have proved the old one.
  */
 async function signArrived(
   folder: string,
   system: WatchSystem,
+  watchers: Watcher[],
   arrived: () => void,
 ): Promise<boolean> {
   const name = `sign-${randomUUID()}`;
@@ -64,6 +71,7 @@ async function signArrived(
     answer = true;
     arrived();
   });
+  watchers.push(watcher);
   watcher.on('error', () => {
     answer = false;
   });
@@ -74,7 +82,6 @@ async function signArrived(
     }
     return answer === true;
   } finally {
-    watcher.close();
     await rm(file, { force: true });
   }
 }
@@ -93,7 +100,7 @@ export async function watchFolder(
     touched = true;
   };
   let failed = false;
-  const watchers: Pick<FSWatcher, 'close' | 'on'>[] = [];
+  const watchers: Watcher[] = [];
   const close = () => {
     for (const watcher of watchers) watcher.close();
   };
@@ -117,7 +124,8 @@ export async function watchFolder(
       const forget = () => {
         touched = false;
       };
-      start = (await signArrived(dirname(root), system, forget)) ? 'forgot_earlier' : 'no_sign';
+      const arrived = await signArrived(dirname(root), system, watchers, forget);
+      start = arrived ? 'forgot_earlier' : 'no_sign';
     }
     return { start, touched: () => touched || failed, close };
   } catch (error) {
