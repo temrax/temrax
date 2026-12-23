@@ -100,6 +100,7 @@ const NO_STEP_TIME = {
   verification: 'No test run with a start and an end is recorded on this computer.',
   gate: FROM_GITHUB,
   queue: FROM_GITHUB,
+  ready_to_merge: FROM_GITHUB,
   'wait-owner': 'No session of this change recorded a pause that waited for you.',
 };
 /** Why a line has no cost, or `null` when nothing is missing or its words say it already. */
@@ -435,7 +436,7 @@ function measurementOfRow(outcome) {
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */
-const STEPS = ['verification', 'gate', 'queue', 'wait-owner'];
+const STEPS = ['verification', 'gate', 'queue', 'ready_to_merge', 'wait-owner'];
 /** Phases that stand with the role that did them. */
 const OF_ROLES = ['turn', 'review', 'qa'];
 

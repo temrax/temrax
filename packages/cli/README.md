@@ -1060,11 +1060,13 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
   version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
-  `--github-pull-request`). Without an answer these times stay unknown.
+  `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
+  every program in the background, so there the procedure `temrax-ship` runs the same collection itself.
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
+  that did not land stays without an outcome. So do the closing answers of a session after the merge,
+  because a change ends when it lands. Claude Code, Codex and Antigravity name their session
   to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the

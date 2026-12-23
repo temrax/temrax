@@ -192,7 +192,12 @@ If the order is a package from \`docs/plan/\`, read its entry, its milestone, "F
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
 its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
-product behaves today, \`main\` is right.`;
+product behaves today, \`main\` is right.
+
+In Antigravity, run this after the merge, with the repository and the number of the pull request, and
+read its answer. Its sandbox ends the collection that \`temrax deliver\` starts in the background:
+\`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
+Then go on, whatever it answers.`;
 
 const runs = 'Runs only when the user calls it.';
 const commands = [
