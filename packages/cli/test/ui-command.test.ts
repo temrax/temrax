@@ -373,7 +373,8 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   git(folder, null, 'worktree', 'add', '--quiet', worktree);
   renameSync(folder, `${folder}-moved`);
   assert.equal(await typed(t, world.host, worktree), EXIT.passed);
-  assert.deepEqual([lastLine(world).code, lastLine(world).page], ['repository_unreadable', page]);
+  const { journal, code, page: shown } = lastLine(world);
+  assert.deepEqual([journal, code, shown], ['unreadable', 'repository_unreadable', page]);
   assert.ok(!pageOf(world).includes('secret-branch'));
   assert.equal(await typed(t, world.host, worktree, '--stream', 'bogus'), EXIT.refused);
   renameSync(`${folder}-moved`, folder);

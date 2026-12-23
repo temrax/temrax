@@ -1560,7 +1560,11 @@ async function checkOptions(
     host.environment[variablePrefix + records] !== undefined ||
     (await githubOrigin(base.repository, git)) !== null;
   const own = { ...host, environment: named ? { [records]: 'named/elsewhere' } : {} };
-  await besideOwnRoot(own, options, base, '', folderOption(own, options, '--root', null, ''));
+  const root = folderOption(own, options, '--root', null, '');
+  await besideOwnRoot(own, options, base, '', root).catch((error: unknown) => {
+    if (error instanceof CliRefusal) throw error;
+    throw new CliRefusal('source_refused', 'a folder that an option names cannot be read');
+  });
   for (const folder of options.values('--antigravity-conversation'))
     if (rootState(host.platform, resolve(folder)) !== 'folder')
       throw new CliRefusal(
@@ -1573,15 +1577,21 @@ async function checkOptions(
     throw new CliRefusal('source_missing', 'the ref of option --main does not exist');
 }
 
-/** The Git of this call, or `null` where there is none or it cannot read the project. */
+const canRead = (repository: string, git: string) =>
+  commonGitFolder(repository, git).then(
+    () => true,
+    () => false,
+  );
+
+/** A Git that can read the project: the one of this call, else the one on the search path. */
 async function workingGit(host: Host, options: ParsedOptions, repository: string) {
   try {
     const git = gitExecutable(host, options);
-    await commonGitFolder(repository, git);
-    return git;
+    if (await canRead(repository, git)) return git;
   } catch {
-    return null;
+    // Git is not at its usual place, and the call names none.
   }
+  return (await canRead(repository, 'git')) ? 'git' : null;
 }
 
 function isFile(path: string): boolean {
@@ -1628,7 +1638,9 @@ export async function observedProject(host: Host, options: ParsedOptions) {
         'repository_unreadable',
         'Git could not read the project folder.',
       );
-      if (!read) throw unreadable;
+      // The configuration is read with the Git of this call, everything else with the one on the path.
+      const own = base.configDir === null ? gitExecutable(host, options) : 'git';
+      if (!read || !(await canRead(base.repository, own))) throw unreadable;
       const found = await readProject(host, options, base).catch((error: unknown) => {
         throw error instanceof GitReadFailure ? unreadable : error;
       });
