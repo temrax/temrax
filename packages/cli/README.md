@@ -144,13 +144,15 @@ files; when an earlier setup keeps its root adapter alongside another covered te
 with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
-Run it again to check the installation or to add files that a newer version installs.
-Identical files stay unchanged. An instruction block from an earlier version stays as it is.
-The result then names `AGENTS.md` under `outdated`. To renew the block, delete it from
-`<!-- temrax:start -->` to `<!-- temrax:end -->` and run setup again. A different
-configuration, conflicting settings or an edited procedure block stops setup with
-`init_conflict` before any file changes. The same holds for a foreign file in the place of a
-command.
+Run it again to check the installation or to update files that a newer version installs.
+When everything is already current, setup changes nothing and reports `Already set up.`.
+An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+`<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
+renewed automatically while keeping every surrounding line. A different configuration, conflicting
+settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
+setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
+of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
+the listed setup files belong in the setup commit.
 
 ## `temrax deliver`
 
@@ -163,8 +165,9 @@ both verification and the gate.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
-files, must be unchanged since that run ended. An ignored cache that the run's first step
-rewrote is no obstacle, but a change by a later step prevents a match.
+files, must be unchanged since that run ended. Several [project test commands](../../docs/design/test-commands.md)
+may each write ignored files if every command starts with the files its predecessor left
+and passes on its first attempt. For other plans only the first step may change its inputs.
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
@@ -234,7 +237,9 @@ In effect on origin/main (6691591c68ae, as last fetched):
 - **Cross-model review** shows who reviews whose work, by vendor. **Reviewed by** is the profile
   `review run` chooses for a change by one author, and **If unavailable** the next one of the same
   vendor. A change written by models of two families needs a reviewer of a third. A model with
-  [reviewers of its own](#temrax-agents-review) stands below its vendor.
+  [reviewers of its own](#temrax-agents-review) stands below its vendor. The table says `nobody` with
+  the code also where the file names a reviewer that Temrax never starts, for example with an effort
+  its client does not have.
 - **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
@@ -300,19 +305,20 @@ experimental.
 - `--writers` names the clients that write here: `claude`, `codex`, `antigravity`, separated by
   commas. Each gets a profile in `models`, without which a review of its work is refused
   (`author_unknown`). Temrax never calls that profile.
-- `--reviewers` lists models in the order Temrax tries them. A model without a known price is
-  accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
+- `--reviewers` lists models in the order Temrax tries them. On your subscription a model without a
+  known price is accepted, and its cost is shown as unknown. Over an API key its jobs never start, so
+  it is refused (`budget_exceeded`).
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
-- `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
-  of these agents is reviewed too.
+- `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
+  of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
 - `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
   stops when the file has changed since then (`config_changed`).
 
-An option you leave out keeps what the file says. The writers are then those the file has a profile for
-that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
+The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
+the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
 on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
 QA plan comes from `claude-fable-5-2:high`.
 
@@ -324,7 +330,7 @@ What the project withholds from one provider (`exclude`) is withheld from a new 
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
-family (`no_eligible_profile`). Other sections stay as they are, each line as you wrote it.
+family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
 A file that asks for several review or QA agents is refused (`agents_unsupported`), and so is one that
 reviews within one family while `--reviewers` is not given. Turning the review off takes the second
 review along and leaves the agents that review by hand.
@@ -1254,7 +1260,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
+  that did not land stays without an outcome. So does work before a session's first call that is older
+  than the branch, when the session was elsewhere or made other commits by then. Claude Code, Codex and Antigravity name their session
   to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
@@ -1362,7 +1369,8 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      trailing separator, `.`), no link at its own name or among its parents.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
-   holds is not appended again.
+   holds is not appended again, and where the comparison before the inbox shows it, it does not go
+   through the inbox either.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
@@ -1376,7 +1384,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
-collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
+collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or

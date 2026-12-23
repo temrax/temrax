@@ -57,6 +57,9 @@ export type Recorded = 'implementer' | 'qa' | 'review' | 'other';
  */
 export type Absence = 'unused' | 'unread' | 'damaged' | 'open' | 'earlier';
 
+/** The roles that only a session can name. */
+export type SessionRole = 'architect' | 'advisor' | 'helper';
+
 export type Payment = 'api' | 'subscription';
 
 /** What does the work in a role: a model at an effort, both as recorded. */
@@ -125,7 +128,7 @@ export interface Outcome {
   readonly lastUsageAt: string | null;
   readonly cost: Amount;
   readonly work: readonly Work[];
-  readonly absence: Readonly<Record<Recorded, Absence>>;
+  readonly absence: Readonly<Record<Recorded, Absence> & Partial<Record<SessionRole, 'unused'>>>;
   /**
    * Whether the store already held a verdict when it landed. Before that a review can have run and
    * left nothing, so the ones that are known may not be all.
@@ -140,6 +143,8 @@ export interface Outcome {
   readonly startToLandedSeconds: number | null;
   /** Closed spans of the phases that were recorded. Phases can lie inside one another. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
+  /** The working time of the sessions that planned the change, and of those that made it. */
+  readonly sessionSeconds: Readonly<Partial<Record<'architect' | 'implementer', number>>>;
   /** Waiting time by its reason. */
   readonly secondsWaited: Readonly<Record<string, number>>;
   /** The first start and the last end of each phase and each reason to wait. */
@@ -258,6 +263,8 @@ interface Usage {
   /** The role as a record or a window names it. */
   readonly name: string | null;
   readonly caller: Work['caller'];
+  /** What the session of a call said it works as. */
+  readonly says: string | null;
   /** The digest of the review or QA result that this call belongs to. */
   readonly result: string | null;
   readonly valuation: Valuation;
@@ -523,9 +530,8 @@ function reviewsOf(
 function decisionsOf(
   events: readonly ObserverEvent[],
   verified: boolean,
-  decisions: JournalView['decisions'],
+  times: ReadonlyMap<string, string | null>,
 ) {
-  const times = new Map(decisions.map((item) => [item.digest, item.decidedAt]));
   const timed = only(events, 'gate_decision').map((event) => ({
     ...{ event, at: event.occurredAt ?? times.get(event.payload.digest) ?? null },
     passed: verified && /^(?:would-)?merge$/u.test(event.payload.decision),
@@ -538,13 +544,12 @@ function gateOf(
   events: readonly ObserverEvent[],
   collected: ReturnType<typeof decisionsOf>,
   landed: JournalView['deliveries'][number]['merges'],
-  decisions: JournalView['decisions'],
+  decisionsByHeadVerify: ReadonlyMap<string, JournalView['decisions'][number]>,
 ): Evidence['gate'] {
   if (collected.length === 0)
     return landed.flatMap(({ decision }) => {
-      const stored = decisions.find(
-        (item) => item.head === decision?.head && item.merge?.verify === decision.verify,
-      );
+      if (decision === undefined) return [];
+      const stored = decisionsByHeadVerify.get(`${decision.head}\0${decision.verify ?? ''}`);
       if (!stored) return [];
       return [{ decision: 'merge', reasons: [], digest: stored.digest, at: stored.decidedAt }];
     });
@@ -652,6 +657,47 @@ function demandedOf(
     );
 }
 
+/** The first version of each session reader that tells an advisor and a helper apart. */
+const TELLS_CALLED: Readonly<Record<string, number>> = {
+  'claude-transcript': 3,
+  'codex-rollout': 3,
+};
+const sessionKey = ({ source, context }: ObserverEvent) =>
+  context.session === undefined ? null : `${source.adapter}\n${context.session}`;
+/** The sessions that such a reader read without leaving out an answer. */
+function fullyRead(events: readonly ObserverEvent[]): ReadonlySet<string> {
+  const read = new Set<string>();
+  const partly = new Set<string>();
+  for (const event of events) {
+    const key = sessionKey(event);
+    const since = TELLS_CALLED[event.source.adapter];
+    if (key === null || since === undefined) continue;
+    if (event.source.adapterVersion >= since) read.add(key);
+    if (event.kind === 'gap' && event.payload.dimension === 'usage') partly.add(key);
+  }
+  return read.difference(partly);
+}
+/**
+ * The roles that no session of a change called or took, where its sessions prove it. An advisor and
+ * a helper are ruled out when every session was read by a reader that knows both. An architect is
+ * ruled out when a session said what it works as and none said architect. A session that said
+ * nothing goes as the author, which proves nothing.
+ */
+function ruledOutBySessions(
+  usages: readonly Usage[],
+  read: ReadonlySet<string>,
+): Partial<Record<SessionRole, 'unused'>> {
+  const own = usages.filter(({ event }) => event.context.client !== 'router');
+  const complete = own.length > 0 && own.every(({ event }) => read.has(sessionKey(event) ?? ''));
+  const named = own.some(({ says }) => says !== null && says !== 'author');
+  const has = (role: Role) => own.some((usage) => usage.role === role);
+  return {
+    ...(named && !has('architect') && { architect: 'unused' }),
+    ...(complete && !has('advisor') && { advisor: 'unused' }),
+    ...(complete && !has('helper') && { helper: 'unused' }),
+  };
+}
+
 /** Names of the journal that say what a role does and are no key of the project. */
 const PLAIN_NAMES = new Set(['author', ...CLIENT_ROLES]);
 /** Who made a call: the role, its key, and for an advisor or a helper of a session who called it. */
@@ -660,6 +706,7 @@ function whoOf(part: UsageMeasurement['part'], name: string | null) {
   const called = name === 'advisor' || name === 'helper';
   return {
     role: called ? name : role,
+    says: called ? null : name,
     name: name !== null && PLAIN_NAMES.has(name) ? null : name,
     caller: called && (role === 'architect' || role === 'implementer') ? role : null,
   };
@@ -667,7 +714,8 @@ function whoOf(part: UsageMeasurement['part'], name: string | null) {
 
 /**
  * What is missing for the API equivalent of a change. The page shows nothing else, so an unknown
- * amount paid is no gap here. `unpaid` holds the gaps that say only this.
+ * amount paid is no gap here. `unpaid` holds the gaps that say only this. A missing time is none
+ * either: it hides no usage, and the performance area says by itself which times are known.
  */
 function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) {
   const missing = new Map(Object.entries(coverage.gapEvents));
@@ -676,7 +724,7 @@ function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) 
   const key = 'cost/missing_cost';
   const ignored = coverage.gapEventIds.filter((id) => unpaid.has(id)).length;
   if (ignored > 0) missing.set(key, (missing.get(key) ?? 0) - ignored);
-  return new Map([...missing].filter(([, records]) => records > 0));
+  return new Map([...missing].filter(([gap, records]) => records > 0 && !gap.startsWith('time/')));
 }
 
 function processOf(process: ProcessView | undefined) {
@@ -684,6 +732,18 @@ function processOf(process: ProcessView | undefined) {
     startToLandedSeconds: process?.startToMergeSeconds ?? null,
     secondsByPhase: process?.secondsByPhase ?? {},
     secondsWaited: process?.waitSecondsByReason ?? {},
+  };
+}
+
+/** Two sessions of one role can work at the same time, and then their time counts once. */
+function sessionSecondsOf({ secondsByPhase, turnSecondsByRole }: DeliveryAnalysis) {
+  const { architect, ...others } = turnSecondsByRole;
+  const rest = Object.values(others);
+  const made = architect === undefined ? secondsByPhase.turn : rest.reduce((a, b) => a + b, 0);
+  return {
+    ...(architect !== undefined && { architect }),
+    ...(made !== undefined &&
+      (architect === undefined || rest.length > 0) && { implementer: made }),
   };
 }
 
@@ -713,7 +773,7 @@ const UNKNOWN_REVIEW: Work = {
 
 /** `history` holds the configuration at the base of each landing, where it is known. */
 export function costModel(view: JournalView, history: ConfigHistory = new Map()): CostModel {
-  const { events } = analysisEvents(view.lines);
+  const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
   const bound = new Map<string, Usage[]>();
   const unbound: Usage[] = [];
   const stored = view.runs?.events ?? [];
@@ -739,7 +799,11 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       ...whoOf(measured.part, name),
     };
     if (measured.delivery === undefined) unbound.push(usage);
-    else bound.set(measured.delivery, [...(bound.get(measured.delivery) ?? []), usage]);
+    else {
+      let own = bound.get(measured.delivery);
+      if (own === undefined) bound.set(measured.delivery, (own = []));
+      own.push(usage);
+    }
   }
   const unpaid = new Set(
     [...view.measurements.values()].flatMap(({ unknownPayment }) => unknownPayment ?? []),
@@ -754,6 +818,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
     ),
   );
   const duties = dutiesOf(view.config, jobs);
+  const read = fullyRead(events);
   const merges = new Map(view.deliveries.map((item) => [item.delivery, item.merges]));
   const queued = new Set(
     withQueueDecisions(view.deliveries, events)
@@ -776,6 +841,13 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       : [],
   );
   const recordsAt = absenceOf(view.runs, landings, routed, duties);
+  const decisionTimes = new Map(view.decisions.map((item) => [item.digest, item.decidedAt]));
+  const decisionsByHeadVerify = new Map<string, JournalView['decisions'][number]>();
+  for (const item of view.decisions) {
+    if (item.merge === null) continue;
+    const key = `${item.head}\0${item.merge.verify}`;
+    if (!decisionsByHeadVerify.has(key)) decisionsByHeadVerify.set(key, item);
+  }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
@@ -797,7 +869,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
     const missing = missingOf(item, unpaid);
-    const judged = decisionsOf(own, checked, view.decisions);
+    const judged = decisionsOf(own, checked, decisionTimes);
     return {
       id,
       pullRequest,
@@ -813,6 +885,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       work,
       absence: {
         ...absence,
+        ...ruledOutBySessions(usages, read),
         ...Object.fromEntries((out?.kinds ?? []).map((role) => [role, 'unused'])),
       },
       reviewsKept,
@@ -820,6 +893,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       demanded: demandedOf(own, judged.at(-1)?.event, work, duties),
       implementer,
       ...processOf(views.get(id)?.process),
+      sessionSeconds: sessionSecondsOf(item),
       findings: findingsOf(reviews),
       spans: spansOf(own),
       // Someone wrote every change. Without a usage of the implementer its cost is partly unknown.
@@ -833,7 +907,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       evidence: {
         verification: verificationOf(own),
         reviews,
-        gate: gateOf(own, judged, landed, view.decisions),
+        gate: gateOf(own, judged, landed, decisionsByHeadVerify),
         merges: landed.map((merge) => ({
           commit: merge.commit,
           base: merge.base ?? null,
@@ -850,9 +924,10 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       cost.valued + Object.keys(cost.gaps).length > 0 ||
       verification.length + reviews.length + gate.length > 0,
   );
+  const recordedSet = new Set(recorded);
   const first = Math.min(...recorded.map((item) => Date.parse(item.landedAt ?? '') || Infinity));
   const counted = outcomes.filter(
-    (item) => recorded.includes(item) || Date.parse(item.landedAt ?? '') >= first,
+    (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
   const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
   return {

@@ -168,7 +168,13 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       rows.find((row) => row.family === family && (row.model === model || (isWhole && !row.model)));
     return {
       next: withReviewers(file, rows),
-      isAuthor: (author) => rowOf(author) !== undefined,
+      // A second review is asked about only where this call names it.
+      isAuthor: (author, agent) => {
+        const row = rowOf(author);
+        return agent === reviewRoleOf(file)
+          ? row !== undefined
+          : agent === secondRoleOf(file) && !!row?.second;
+      },
       option: '--by',
       notices: ({ pairings }) => [
         ...rows.flatMap(({ model }) => unknownModel(model, config)),

@@ -36,8 +36,6 @@ test('a tracked lockfile selects frozen mode and an existing profile must supply
         '--no-tests',
         'fail',
         '--ignore-default-filter',
-        '--package',
-        'shop',
       ],
       format: 'junit-xml',
       reports: [{ files: 'target/nextest/ci/junit.xml' }],
@@ -78,7 +76,8 @@ test('multiline strings can neither invent tables nor hide the next declaration'
       'Cargo.toml': '[package]\n# ' + quote + '\n' + description + '\nname = "shop"\n',
     });
     if (typeof answer === 'string') assert.fail(answer);
-    assert.equal(answer.commands[0]!.args?.at(-1), 'shop');
+    assert.equal(answer.commands.length, 1);
+    assert.ok(!answer.commands[0]!.args!.includes('--package'));
     for (const text of [description, pkg('shop') + 'description = ' + quote + 'unfinished'])
       assert.match(String(setup({ ...files, 'Cargo.toml': text })), /Cargo\.toml/u);
     const fake = 'description = ' + quote + '\n' + profile + quote;
@@ -86,17 +85,67 @@ test('multiline strings can neither invent tables nor hide the next declaration'
   }
 });
 
-test('an independent fuzz workspace is named unless it contains tests, which need a command', () => {
-  const fuzz = {
+test('manifests outside the root crate or workspace are named in notCovered without refusal', async (t) => {
+  // Real-world serde-rs/json v1.0.157 shape: single root crate with standalone fuzz/Cargo.toml.
+  const serdeJson: Files = {
+    'Cargo.toml': pkg('serde_json'),
+    'src/lib.rs': '/// ```rust\n/// let x = 1;\n/// ```\npub fn parse() {}\n',
+    'tests/test.rs': '#[test] fn parses() {}',
+    'fuzz/Cargo.toml': pkg('serde_json-fuzz') + '[package.metadata]\ncargo-fuzz = true\n',
+    'fuzz/fuzz_targets/from_slice.rs': 'fn main() {}',
+  };
+  const serdeAnswer = setup(serdeJson);
+  if (typeof serdeAnswer === 'string') assert.fail(serdeAnswer);
+  assert.equal(serdeAnswer.commands.length, 1);
+  assert.ok(!serdeAnswer.commands[0]!.args!.includes('--package'));
+  assert.ok(!serdeAnswer.commands[0]!.args!.includes('--workspace'));
+  assert.deepEqual(serdeAnswer.withoutTests, ['fuzz']);
+  assert.equal(serdeAnswer.notRun?.length, 1);
+
+  const serdeInit = await init(t, serdeJson);
+  assert.deepEqual(serdeInit.answer.notCovered, [{ technology: 'Rust', folder: 'fuzz' }]);
+
+  // Any manifest beside a single root crate or outside [workspace].members gets notCovered.
+  const besideRoot = setup({
+    ...files,
+    'tools/Cargo.toml': pkg('other'),
+    'tools/src/lib.rs': '#[test] fn helper() {}',
+    'tools/sub/Cargo.toml': pkg('nested-helper'),
+  });
+  if (typeof besideRoot === 'string') assert.fail(besideRoot);
+  assert.equal(besideRoot.commands.length, 1);
+  assert.ok(!besideRoot.commands[0]!.args!.includes('--package'));
+  assert.deepEqual(besideRoot.withoutTests, ['tools']);
+
+  const outsideWorkspace = setup({
     ...workspace,
     'tax/fuzz/Cargo.toml': pkg('fuzz') + '[package.metadata]\ncargo-fuzz = true\n[workspace]\n',
-  };
-  const answer = setup(fuzz);
-  if (typeof answer === 'string') assert.fail(answer);
-  assert.deepEqual(answer.withoutTests, ['tax/fuzz']);
+    'tax/fuzz/src/lib.rs': '#[test] fn check() {}',
+    'xtask/Cargo.toml': pkg('xtask'),
+  });
+  if (typeof outsideWorkspace === 'string') assert.fail(outsideWorkspace);
+  assert.deepEqual(
+    outsideWorkspace.commands.map((c) => c.args?.slice(-3)),
+    [
+      ['--workspace', '-E', 'package(=orders)'],
+      ['--workspace', '-E', 'package(=tax-rate)'],
+    ],
+  );
+  assert.deepEqual(outsideWorkspace.withoutTests, ['tax/fuzz', 'xtask']);
+
+  // A refusal only when the root itself has no package (and no workspace members).
   assert.match(
-    String(setup({ ...fuzz, 'tax/fuzz/src/lib.rs': '#[test] fn check() {}' })),
-    /tax\/fuzz\/Cargo.toml/u,
+    String(setup({ 'Cargo.toml': '# no package here\n', 'tools/Cargo.toml': pkg('other') })),
+    /Cargo\.toml/u,
+  );
+  assert.match(
+    String(
+      setup({
+        'Cargo.toml': '[workspace]\nmembers = ["missing"]\n',
+        'tools/Cargo.toml': pkg('other'),
+      }),
+    ),
+    /Cargo\.toml/u,
   );
 });
 
@@ -108,8 +157,8 @@ test('each package needs its own result even if the workspace selects a smaller 
     const answer = setup({ ...workspace, 'Cargo.toml': root + workspace['Cargo.toml'] });
     if (typeof answer === 'string') assert.fail(answer);
     assert.deepEqual(
-      answer.commands.map((command) => command.args?.at(-1)),
-      expected,
+      answer.commands.map((command) => command.args?.slice(-3)),
+      expected.map((name) => ['--workspace', '-E', `package(=${name})`]),
     );
     assert.equal(new Set(answer.commands.map((command) => command.name)).size, expected.length);
   }
@@ -123,7 +172,6 @@ test('setup names ambiguous workspaces and refuses to guess a package name', () 
       String(setup({ ...workspace, 'Cargo.toml': '[workspace]\n' + members })),
       /workspace/u,
     );
-  assert.match(String(setup({ ...files, 'tools/Cargo.toml': pkg('other') })), /tools\/Cargo.toml/u);
 });
 
 async function init(t: TestContext, files: Files) {
@@ -187,12 +235,61 @@ test('a crate without a test is named while other packages keep their commands',
   });
   assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
   assert.equal(config.evidence.stack.commands.length, 1);
-  assert.equal(config.evidence.stack.commands[0].args.at(-1), 'tax-rate');
+  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-5), [
+    '--workspace',
+    '--exclude',
+    'orders',
+    '-E',
+    'package(=tax-rate)',
+  ]);
   assert.deepEqual(setup({ 'Cargo.toml': pkg('model'), 'src/lib.rs': 'pub struct Model;' }), {
     commands: [],
     environment: [],
     withoutTests: ['.'],
   });
+});
+
+test('untested workspace members are excluded while non-members stay out of --exclude, and >26 untested members fall back to --package', () => {
+  const mixed = setup({
+    ...workspace,
+    'orders/src/lib.rs': 'pub struct NoTests;',
+    'fuzz/Cargo.toml': pkg('fuzz-target'),
+    'fuzz/src/lib.rs': 'pub fn fuzz() {}',
+  });
+  if (typeof mixed === 'string') assert.fail(mixed);
+  assert.deepEqual(mixed.withoutTests, ['fuzz', 'orders']);
+  assert.deepEqual(mixed.commands[0]!.args?.slice(-5), [
+    '--workspace',
+    '--exclude',
+    'orders',
+    '-E',
+    'package(=tax-rate)',
+  ]);
+
+  // 27 untested workspace members would exceed schema args.maxItems (64) with --exclude; fall back to --package.
+  const many: Record<string, string> = {
+    'Cargo.toml': '[workspace]\nmembers = ["tested-a", "tested-b", "untested-*"]\n',
+    'tested-a/Cargo.toml': pkg('tested-a'),
+    'tested-a/src/lib.rs': '#[test] fn a() {}',
+    'tested-b/Cargo.toml': pkg('tested-b'),
+    'tested-b/src/lib.rs': '#[test] fn b() {}',
+  };
+  for (let i = 0; i < 27; i++) {
+    many[`untested-${i}/Cargo.toml`] = pkg(`untested-${i}`);
+    many[`untested-${i}/src/lib.rs`] = 'pub fn x() {}';
+  }
+  const fallback = setup(many);
+  if (typeof fallback === 'string') assert.fail(fallback);
+  assert.equal(fallback.commands.length, 2);
+  assert.ok((fallback.commands[0]!.args?.length ?? 0) <= 64);
+  assert.deepEqual(fallback.commands[0]!.args?.slice(-6), [
+    '--package',
+    'tested-a',
+    '--package',
+    'tested-b',
+    '-E',
+    'package(=tested-a)',
+  ]);
 });
 
 test('init keeps the report path relative to a workspace nested in the checkout', async (t) => {
@@ -216,4 +313,150 @@ test('a lockfile and a vendored crate leave a Node project alone', async (t) => 
   });
   assert.equal(config.schemaVersion, 7);
   assert.equal(config.evidence.stack, undefined);
+});
+
+test('library doc tests are named with notRun and init prints the cargo nextest --test-threads 1 note', async (t) => {
+  // Real-world BurntSushi/ripgrep shape: library crates with doc tests alongside a binary and
+  // non-Rust/ignored doc fences or doctest = false crates.
+  const ripgrepLike: Files = {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/globset", "crates/cli", "crates/nodoc"]\n',
+    'Cargo.lock': '',
+    'crates/globset/Cargo.toml': pkg('globset'),
+    'crates/globset/src/lib.rs': [
+      '//! ```no_run',
+      '//! let x = 1;',
+      '//! ```',
+      '#[test] fn set_works() {}',
+    ].join('\n'),
+    'crates/cli/Cargo.toml': pkg('rg-cli'),
+    'crates/cli/src/main.rs': '/// ```\n/// let bin_only = true;\n/// ```\n#[test] fn runs() {}\n',
+    'crates/nodoc/Cargo.toml': pkg('nodoc') + '[lib]\ndoctest = false\n',
+    'crates/nodoc/src/lib.rs': '/// ```rust\n/// assert!(true);\n/// ```\n#[test] fn ok() {}\n',
+  };
+  const answer = setup(ripgrepLike);
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: 'crates/globset',
+      file: 'crates/globset/Cargo.toml',
+      reason: 'has doc tests, which cargo nextest does not run because they write no report',
+    },
+  ]);
+
+  // Non-Rust and ignored code fences in a library do not produce a false doc-test warning.
+  const nonDocAnswer = setup({
+    'Cargo.toml': pkg('plain'),
+    'src/lib.rs': [
+      '/// ```text',
+      '/// not rust',
+      '/// ```',
+      '/// ```ignore',
+      '/// skipped()',
+      '/// ```',
+      '#[test] fn ok() {}',
+    ].join('\n'),
+  });
+  if (typeof nonDocAnswer === 'string') assert.fail(nonDocAnswer);
+  assert.equal(nonDocAnswer.notRun, undefined);
+
+  // Tilde fences, block doc comments without leading stars, and #![doc = include_str!(...)] also count.
+  for (const [label, extra] of [
+    [
+      'tilde fence',
+      { 'src/lib.rs': '/// ~~~rust\n/// assert!(true);\n/// ~~~\n#[test] fn ok() {}' },
+    ],
+    [
+      'block doc without stars',
+      { 'src/lib.rs': '/**\n```\nlet x = 1;\n```\n*/\n#[test] fn ok() {}' },
+    ],
+    [
+      'include_str readme doc test',
+      {
+        'README.md': '# Demo\n\n```rust\nlet x = 1;\n```\n',
+        'src/lib.rs': '#![doc = include_str!("../README.md")]\n#[test] fn ok() {}',
+      },
+    ],
+  ] as const) {
+    const found = setup({ 'Cargo.toml': pkg('demo'), ...extra });
+    if (typeof found === 'string') assert.fail(`${label}: ${found}`);
+    assert.equal(found.notRun?.length, 1, label);
+  }
+  const plainReadme = setup({
+    'Cargo.toml': pkg('demo'),
+    'README.md': '# Demo\n\n~~~text\nnot code\n~~~\n',
+    'src/lib.rs': '#![doc = include_str!("../README.md")]\n#[test] fn ok() {}',
+  });
+  if (typeof plainReadme === 'string') assert.fail(plainReadme);
+  assert.equal(plainReadme.notRun, undefined);
+
+  // `temrax init` reports notRun in JSON and prints both notRun and the --test-threads 1 note.
+  const shown: string[] = [];
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, ripgrepLike);
+  const exit = await run(['init', '--repository', repository], {
+    ...host,
+    terminal: () => ({
+      show: (text: string) => {
+        shown.push(text);
+      },
+      ask: async () => '',
+    }),
+  });
+  assert.equal(exit, EXIT.passed, lines.at(-1));
+  const json = JSON.parse(lines.at(-1)!);
+  assert.deepEqual(json.notRun, [
+    {
+      technology: 'Rust',
+      folder: 'crates/globset',
+      file: 'crates/globset/Cargo.toml',
+      reason: 'has doc tests, which cargo nextest does not run because they write no report',
+    },
+  ]);
+  const output = shown.join('\n');
+  assert.match(output, /cargo nextest.*--test-threads 1/u);
+  assert.match(output, /doc tests.*write no report/u);
+});
+
+test('a second init preserves existing Rust --package commands unchanged', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const legacyConfig = `${JSON.stringify(
+    {
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'rust-1',
+              tool: 'cargo',
+              args: [
+                'nextest',
+                'run',
+                '--frozen',
+                '--profile',
+                'ci',
+                '--no-fail-fast',
+                '--no-tests',
+                'fail',
+                '--ignore-default-filter',
+                '--package',
+                'orders',
+              ],
+              format: 'junit-xml',
+              reports: [{ files: 'target/nextest/ci/junit.xml' }],
+            },
+          ],
+          environment: ['CARGO_HOME', 'RUSTUP_HOME'],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    },
+    null,
+    2,
+  )}\n`;
+  const repository = makeRepository(root, { ...workspace, 'temrax.config.json': legacyConfig });
+  assert.equal(await run(['init', '--repository', repository], host), EXIT.passed, lines.at(-1));
+  assert.equal(readFileSync(join(repository, 'temrax.config.json'), 'utf8'), legacyConfig);
 });

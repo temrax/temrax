@@ -103,7 +103,7 @@ export async function isCommitted(repository: string, commit: string, git: strin
     await readConfigSource({ kind: 'base', repository, commit, gitExecutable: git });
     return true;
   } catch (error) {
-    if (error instanceof ConfigRefusal && error.code === 'source_unavailable') return false;
+    if (error instanceof ConfigRefusal) return error.code !== 'source_unavailable';
     throw error;
   }
 }

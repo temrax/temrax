@@ -1,6 +1,7 @@
 import type {
   OutsideReading,
   TelemetryContext,
+  TelemetryFile,
   TelemetryRecord,
   TelemetrySource,
 } from '@temrax/core/observation';
@@ -12,7 +13,7 @@ import {
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
 import { buildEventLine, CALLED_ROLES, eventId, type RecordFrame } from './event-line.ts';
-import { sha256 } from './record.ts';
+import { digestOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
 // The attribution the caller gave; an adapter may add its own client, and its record's own session
 // pseudonym where the caller named none, but never change these.
@@ -75,17 +76,24 @@ function snapshotOf(telemetry: TelemetryContext): TelemetryContext {
   });
 }
 
-function checkedFrame(source: TelemetrySource, recordDigest: string, telemetry: TelemetryContext) {
-  const frame: RecordFrame = {
-    adapter: source.adapter,
-    adapterVersion: source.adapterVersion,
-    formatVersion: null,
-    recordDigest,
-    telemetry,
+// Only a gap of the reader itself needs the digest, so a whole file is not read for it before.
+function checkedFrame(
+  source: TelemetrySource,
+  digest: () => string,
+  telemetry: TelemetryContext,
+): RecordFrame {
+  let known: string | undefined;
+  const { adapter, adapterVersion } = source;
+  const shared = { adapter, adapterVersion, formatVersion: null, telemetry };
+  const frame = {
+    ...shared,
+    get recordDigest() {
+      return (known ??= digest());
+    },
   };
   // The caller's adapter, stream, time and attribution must form a valid event before any read.
   const probe = parsed(
-    buildEventLine(frame, 'gap', 'probe', {
+    buildEventLine({ ...shared, recordDigest: sha256('') }, 'gap', 'probe', {
       dimension: 'source',
       reason: 'invalid_record',
       records: 1,
@@ -129,12 +137,12 @@ export interface ReadingContext extends TelemetryContext {
 // Only a complete, admitted reading may contribute evidence to another reading.
 export function readStructureEvents(
   source: Extract<TelemetrySource, { reading: 'structure' }>,
-  recordDigest: string,
+  digest: () => string,
   caller: ReadingContext,
   decode: (telemetry: ReadingContext, report: OutsideReading) => string[],
   outside?: OutsideReading,
 ) {
-  const frame = checkedFrame(source, recordDigest, snapshotOf(caller));
+  const frame = checkedFrame(source, digest, snapshotOf(caller));
   const readable = new Set<string>();
   const names: (readonly string[])[] = [];
   let result;
@@ -143,13 +151,18 @@ export function readStructureEvents(
       names.push(Array.isArray(members) ? members.filter((name) => typeof name === 'string') : []);
     });
     result = admitted(decoded, source, null, frame);
-  } catch {
+  } catch (error) {
+    // A file that is refused as a whole, in the middle of it, says nothing about its lines.
+    if (error instanceof TelemetryRecordRefusal) names.length = 0;
     result = { lines: [gapOf(frame, 'record')], accepted: false };
   }
   if (outside !== undefined) for (const members of names) outside(members);
   if (result.accepted) for (const id of readable) caller.readable?.add(id);
   return result;
 }
+
+const isFile = (record: TelemetryRecord | TelemetryFile): record is TelemetryFile =>
+  typeof (record as Partial<TelemetryFile> | null)?.pieces === 'function';
 
 /**
  * Reads one record through an adapter (REQ-OBS-005, REQ-OBS-018, REQ-CORE-011, claims 8 and 13).
@@ -162,12 +175,13 @@ export function readStructureEvents(
  */
 export function readTelemetryRecord(
   source: TelemetrySource,
-  record: TelemetryRecord,
+  record: TelemetryRecord | TelemetryFile,
   caller: ReadingContext,
   outside?: OutsideReading,
 ): readonly string[] {
-  if (!(record?.bytes instanceof Uint8Array)) throw new TypeError('invalid telemetry record');
-  const digest = sha256(record.bytes);
+  if (!isFile(record) && !(record?.bytes instanceof Uint8Array))
+    throw new TypeError('invalid telemetry record');
+  const digest = () => digestOf(record);
   if (source.reading === 'structure')
     return readStructureEvents(
       source,
@@ -176,6 +190,7 @@ export function readTelemetryRecord(
       (context, report) => source.decode(record, context, report),
       outside,
     ).lines;
+  if (isFile(record)) throw new TypeError('invalid telemetry record');
   const telemetry = snapshotOf(caller);
   const frame = checkedFrame(source, digest, telemetry);
   if (source.reading !== 'versioned') return [gapOf(frame, 'record')];

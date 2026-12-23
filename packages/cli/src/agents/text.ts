@@ -266,20 +266,22 @@ export interface Applied {
   readonly setupFiles: readonly string[] | null;
 }
 
-// The commands work in PowerShell and in a POSIX shell alike.
+// The commands work in PowerShell and in a POSIX shell alike. A commit names its files, so what somebody
+// has staged beside them stays out.
 const delivery = (branch: string) => [
   `git switch -c ${branch}`,
   'git add temrax.config.json',
-  'git commit -m "Set who reviews changes"',
+  'git commit -m "Set who reviews changes" temrax.config.json',
   `git push -u origin ${branch}`,
   'gh pr create --fill',
   'temrax deliver',
 ];
 
+const quoted = (path: string) => (/^[\w./*@+-]+$/u.test(path) ? path : `"${path}"`);
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
 const setup = (files: readonly string[]) => [
-  `git add ${files.join(' ')}`,
-  'git commit -m "Set up Temrax"',
+  `git add ${files.map(quoted).join(' ')}`,
+  `git commit -m "Set up Temrax" ${files.map(quoted).join(' ')}`,
   'git push',
 ];
 

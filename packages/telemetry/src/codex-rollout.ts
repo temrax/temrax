@@ -3,6 +3,7 @@ import type {
   OutsideReading,
   StructureTelemetrySource,
   TelemetryContext,
+  TelemetryFile,
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
@@ -17,6 +18,7 @@ import {
 } from './event-line.ts';
 import { readStructureEvents } from './read.ts';
 import {
+  digestOf,
   isCountToken,
   isPlainObject,
   isUtcTimestamp,
@@ -40,7 +42,6 @@ const adapterVersion = 3;
 // A rollout names the client version that wrote it in its first line; that version is an attribute
 // of every event read from the rollout and never decides what is read. The member names below are
 // the closed reading of the lines this adapter reads.
-const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
 const keys = (...names: string[]): ReadonlySet<string> => new Set(names);
 // The lines this adapter reads carry these members; other lines (messages, tool calls, which may
@@ -188,8 +189,8 @@ const hasOnlyKeys = (holder: Record<string, unknown>, allowed: ReadonlySet<strin
 const isExactCount = (json: JsonRecord, holder: Record<string, unknown>, key: string) =>
   typeof holder[key] === 'number' && isCountToken(json.numberToken(holder, key));
 
-function metaOf(lines: readonly JsonLine[]): Record<string, unknown> | null {
-  const first = lines[0]?.json?.document;
+function metaOf({ json }: JsonLine): Record<string, unknown> | null {
+  const first = json?.document;
   return first && first.type === 'session_meta' && isPlainObject(first.payload)
     ? first.payload
     : null;
@@ -614,15 +615,12 @@ const isCountFreeInterAgent = (document: Record<string, unknown>) =>
 
 // A rollout that cannot be read as one thread is one gap of the record, whose identity no client
 // version decides.
-function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): string[] {
-  const recordDigest = versionFreeIdentity(
-    lines.map((line) => line.json?.document ?? null),
-    (document) => {
-      if (document.type !== 'session_meta' || !isPlainObject(document.payload)) return document;
-      const { cli_version, ...payload } = document.payload;
-      return { ...document, payload };
-    },
-  );
+function recordGap(record: TelemetryRecord | TelemetryFile, telemetry: TelemetryContext): string[] {
+  const recordDigest = versionFreeIdentity(record, (document) => {
+    if (document.type !== 'session_meta' || !isPlainObject(document.payload)) return document;
+    const { cli_version, ...payload } = document.payload;
+    return { ...document, payload };
+  });
   const frame: RecordFrame = {
     schemaVersion: 2,
     adapter,
@@ -643,39 +641,37 @@ const rolloutFrame = (telemetry: TelemetryContext) => ({
   client: 'codex',
 });
 
-function decodeRollout(
-  record: TelemetryRecord,
+interface Start {
+  readonly reading: Reading;
+  readonly activity: ActivityReading;
+}
+
+/** What the first line says about the thread, or `null` when it names none. */
+function startOf(
+  line: JsonLine,
   telemetry: TelemetryContext,
   outside: OutsideReading,
   subagents: RolloutActivity,
-): string[] {
-  const { lines, incompleteTail } = readJsonLines(record, bounds);
-  for (const line of lines) {
-    const document = line.json?.document;
-    if (document === undefined) continue;
-    const names = outsideOf(document, line === lines[0]);
-    if (names !== null) outside(names);
-  }
-  const meta = metaOf(lines);
+): Start | null {
+  const meta = metaOf(line);
   const thread = textOf(meta, 'id');
+  const first = line.json;
   if (
+    first === null ||
     meta === null ||
     thread === null ||
     !isInside(meta, sessionMetaKeys, sessionMetaCountFree) ||
-    !isInside(lines[0]!.json!.document, lineKeys)
+    !isInside(first.document, lineKeys)
   )
-    return recordGap(lines, telemetry);
+    return null;
   const identity = threadId(thread);
-  const frame: RecordFrame = {
-    ...rolloutFrame(telemetry),
-    clientVersion: clientVersionOf(meta, 'cli_version'),
-    recordDigest: identity,
-    session: identity,
-  };
-  // A gap that stands for several lines names no client version.
-  const several = { ...frame, clientVersion: null };
   const reading: Reading = {
-    frame,
+    frame: {
+      ...rolloutFrame(telemetry),
+      clientVersion: clientVersionOf(meta, 'cli_version'),
+      recordDigest: identity,
+      session: identity,
+    },
     thread,
     out: [],
     model: null,
@@ -684,7 +680,6 @@ function decodeRollout(
     started: false,
     helper: false,
   };
-  const first = lines[0]!.json!;
   const parent = parentOf(meta, first);
   if (parent !== undefined) {
     if (parent === null || parent === thread || !identifier(thread))
@@ -700,19 +695,22 @@ function decodeRollout(
     fork: identifier(meta.forked_from_id) || identifier(parent),
     firstOrdinal: historyStart(first, meta),
   };
-  const invalid = lines.filter((line) => line.json === null).length + (incompleteTail ? 1 : 0);
-  if (invalid > 0)
-    reading.out.push(
-      gapLine(several, 'lines-invalid', {
-        dimension: 'source',
-        reason: 'invalid_record',
-        records: invalid,
-      }),
-    );
+  return { reading, activity };
+}
+
+function decodeRollout(
+  record: TelemetryRecord | TelemetryFile,
+  telemetry: TelemetryContext,
+  outside: OutsideReading,
+  subagents: RolloutActivity,
+): string[] {
+  let start = null as Start | null;
+  let lines = 0;
+  let invalid = 0;
   // Per-response records are covered by the next cumulative total; those after the last total are
   // covered by none.
   let uncoveredRecords = 0;
-  for (const line of lines.slice(1)) {
+  const readNext = ({ reading, activity }: Start, line: JsonLine) => {
     const document = line.json?.document;
     const payload = document && isPlainObject(document.payload) ? document.payload : null;
     // Only the lines read here are judged by their members; messages and tool calls are not read.
@@ -731,28 +729,50 @@ function decodeRollout(
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
     // of an unknown type or a type that is no string, an event whose payload or type cannot be
     // read, an inter-agent line in another shape) may have been a count.
-    else if (document?.type === interAgent && isCountFreeInterAgent(document)) continue;
+    else if (document?.type === interAgent && isCountFreeInterAgent(document)) return;
     // A helper's file repeats the head of the thread that started it, right after its own.
     else if (
       document?.type === 'session_meta' &&
       reading.helper &&
-      line === lines[1] &&
+      lines === 1 &&
       payload !== null &&
       isInside(payload, sessionMetaKeys, sessionMetaCountFree)
     )
-      continue;
+      return;
     else if (typeof document?.type !== 'string' || !countFree.has(document.type))
       breakChain(reading, `usage\n${line.index}`);
-  }
+  };
+  const incompleteTail = readJsonLines(record, (line) => {
+    const document = line.json?.document;
+    const names = document === undefined ? null : outsideOf(document, lines === 0);
+    if (names !== null) outside(names);
+    if (document === undefined) invalid++;
+    if (lines === 0) start = startOf(line, telemetry, outside, subagents);
+    else if (start !== null) readNext(start, line);
+    lines++;
+  });
+  if (start === null) return recordGap(record, telemetry);
+  const { frame, out } = start.reading;
+  // A gap that stands for several lines names no client version.
+  const several = { ...frame, clientVersion: null };
+  if (incompleteTail) invalid++;
+  if (invalid > 0)
+    out.unshift(
+      gapLine(several, 'lines-invalid', {
+        dimension: 'source',
+        reason: 'invalid_record',
+        records: invalid,
+      }),
+    );
   if (uncoveredRecords > 0)
-    reading.out.push(
+    out.push(
       gapLine(several, 'usage-records', {
         dimension: 'usage',
         reason: 'missing_usage',
         records: uncoveredRecords,
       }),
     );
-  return reading.out;
+  return out;
 }
 
 /**
@@ -763,7 +783,11 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
   reading: 'structure',
-  decode(record: TelemetryRecord, telemetry: TelemetryContext, outside: OutsideReading) {
+  decode(
+    record: TelemetryRecord | TelemetryFile,
+    telemetry: TelemetryContext,
+    outside: OutsideReading,
+  ) {
     const activity = new RolloutActivity();
     const lines = decodeRollout(record, telemetry, outside, activity);
     const subagents = new CodexSubagents();
@@ -779,11 +803,11 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
  */
 export function createCodexRolloutReading(telemetry: TelemetryContext) {
   const records: RolloutActivity[] = [];
-  function read(record: TelemetryRecord, outside?: OutsideReading) {
+  function read(record: TelemetryRecord | TelemetryFile, outside?: OutsideReading) {
     const activity = new RolloutActivity();
     const result = readStructureEvents(
       codexRolloutSource,
-      sha256(record.bytes),
+      () => digestOf(record),
       telemetry,
       (context, report) => decodeRollout(record, context, report, activity),
       outside,
@@ -794,7 +818,7 @@ export function createCodexRolloutReading(telemetry: TelemetryContext) {
   function subagentLines() {
     return readStructureEvents(
       codexRolloutSource,
-      pseudonym('codex-subagents'),
+      () => pseudonym('codex-subagents'),
       telemetry,
       (context) => {
         const subagents = new CodexSubagents();

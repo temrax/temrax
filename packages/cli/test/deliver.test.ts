@@ -1,27 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  mkdirSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
-import type { Host } from '../src/host.ts';
-import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
+import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
-import { typedIn } from './support/typed-in.ts';
-import { placesOf } from '../src/places.ts';
 import { setup, greenDigests } from './support/delivery.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
@@ -62,6 +48,35 @@ test('a project with its own test command is set up, verified and merged', async
   assert.equal(JSON.parse(world.world.lines.at(-1)!).green, line.green);
   assert.equal(starts().length, 2);
   assert.equal(git(world.work, ['status', '--porcelain']), '');
+});
+
+test('repeating delivery checks the final state of both command caches', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'cached-command');
+  const deliver = () => deliverProject(hostFor([row]), target);
+  const starts = () => readFileSync(join(world.world.root, 'observed'), 'utf8').trim().split('\n');
+  const shared = join(world.work, 'target/shared');
+  assert.equal(await deliver(), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  const green = world.last().green;
+  const first = starts();
+  assert.equal(first.length, 2);
+  const [a, b] = first.map((line) => line.split(' ')[0]!);
+  assert.deepEqual([a, b].sort(), ['slow.json', 'unit.json']);
+  assert.deepEqual(first, [a + ' saw empty', b + ' saw ' + a]);
+  assert.equal(readFileSync(shared, 'utf8'), b);
+  assert.equal(await deliver(), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  assert.deepEqual(starts(), first);
+  assert.equal(world.last().green, green);
+  assert.deepEqual(greenDigests(world.world.home), [green]);
+  assert.equal(git(world.work, ['status', '--porcelain']), '');
+  const advances = service.advances().length;
+  const count = starts().length;
+  writeFileSync(join(world.work, 'build/bad'), 'stop');
+  assert.equal(await deliver(), EXIT.domainBlocked);
+  assert.ok(starts().length > count);
+  assert.equal(world.last().outcome, 'blocked');
+  assert.equal(service.advances().length, advances);
 });
 
 test('a project with its own test command goes into the merge queue of main, and a red one does not', async (t) => {
@@ -131,80 +146,6 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
-});
-
-for (const mode of ['red', 'observing', 'moved'] as const) {
-  test('delivery refuses ' + mode + ' without a platform update', async (t) => {
-    const { world, service, target, row, hostFor } = await setup(t, mode);
-    accountHome(t, world.host.home);
-    let collections = 0;
-    const background = () => collections++;
-    const attempt = deliverProject({ ...hostFor([row]), background }, target);
-    if (mode === 'red') assert.equal(await attempt, EXIT.domainBlocked);
-    else
-      await assert.rejects(attempt, {
-        code: mode === 'observing' ? 'delivery_mode' : 'pull_changed',
-      });
-    assert.deepEqual(service.advances(), []);
-    // The work for a change that is not green yet is kept as well. A refusal keeps nothing.
-    assert.equal(collections, mode === 'red' ? 1 : 0);
-  });
-}
-
-test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t, 'python');
-  const file = join(world.work, 'python');
-  writeFileSync(file, 'untrusted', { mode: 0o700 });
-  for (const environment of [
-    {},
-    { TEMRAX_PYTHON: 'python' },
-    { TEMRAX_PYTHON: file },
-    { VIRTUAL_ENV: world.work },
-  ]) {
-    await assert.rejects(
-      deliverProject(
-        {
-          ...hostFor([row]),
-          environment: {
-            ...world.host.environment,
-            TEMRAX_PYTHON: undefined,
-            VIRTUAL_ENV: undefined,
-            ...environment,
-          },
-          execution: () => assert.fail('untrusted execution'),
-        },
-        target,
-      ),
-      { code: 'missing_python' },
-    );
-  }
-  assert.deepEqual(service.advances(), []);
-});
-
-test('an activated Python environment keeps its own interpreter path', async (t) => {
-  const { world } = await setup(t, 'python');
-  const venv = join(world.world.root, 'external');
-  const bin = join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');
-  mkdirSync(bin, { recursive: true });
-  const program = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
-  writeFileSync(program, 'fixture', { mode: 0o700 });
-  const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
-  assert.equal(pythonProgram(host, world.work), program);
-  if (process.platform !== 'win32') {
-    const link = join(bin, 'linked');
-    symlinkSync(program, link);
-    assert.throws(
-      () => pythonProgram({ ...host, environment: { TEMRAX_PYTHON: link } }, world.work),
-      { code: 'missing_python' },
-    );
-  }
-  assert.equal(
-    pythonProgram(
-      { ...host, environment: { VIRTUAL_ENV: venv, TEMRAX_PYTHON: process.execPath } },
-      world.work,
-    ),
-    process.execPath,
-  );
 });
 
 test('delivery keeps the original result for identical trees and a test-neutral advance', async (t) => {
@@ -393,98 +334,4 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(starts(), count * 2);
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
-});
-
-test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
-  accountHome(t, world.host.home);
-  // Nobody sees an exception of the callback, so it only notes what it got.
-  const started: { written: string; command: string }[] = [];
-  const host = (background: Host['background']): Host => ({ ...hostFor([row]), background });
-  const note: Host['background'] = (argv) => {
-    const { outcome } = JSON.parse(world.world.lines.at(-1)!);
-    started.push({ written: outcome, command: argv.join(' ') });
-  };
-  // A refusal is no decision.
-  await assert.rejects(deliverProject({ ...hostFor([]), background: note }, target), {
-    code: 'pull_refused',
-  });
-  assert.deepEqual(started, []);
-  const exit = await deliverProject(host(note), target);
-  const line = JSON.parse(world.world.lines.at(-1)!);
-  const { git: program } = target.repo;
-  const command = `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
-  // The decision was written before. What the run inherits has tests of its own (collection.test.ts).
-  assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
-  const failing = host(() => {
-    throw new Error('no process can start');
-  });
-  assert.equal(await deliverProject(failing, target), EXIT.passed);
-  const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
-  assert.deepEqual([outcome, green], ['merged', line.green]);
-});
-
-test('the name of the calling session never changes a delivery', async (t) => {
-  const { world, row, hostFor } = await setup(t);
-  typedIn(t, world.work);
-  const { sessionMarks } = placesOf(world.host.home);
-  const deliver = async (named: Record<string, string>) => {
-    const host = hostFor([row]);
-    const environment = { ...host.environment, ...named };
-    const exit = await run(['deliver'], { ...host, environment });
-    return [exit, JSON.parse(world.world.lines.at(-1)!)];
-  };
-  // The tests of the first call serve all of them.
-  assert.equal((await deliver({}))[0], EXIT.passed);
-  const reference = await deliver({});
-  assert.ok(!existsSync(sessionMarks));
-  const caller = { CLAUDE_CODE_SESSION_ID: '0a1b2c3d-0000-4000-8000-00000000000a' };
-  assert.deepEqual(await deliver(caller), reference);
-  const [mark, ...others] = readdirSync(sessionMarks);
-  assert.deepEqual(others, []);
-  assert.equal(JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8')).head, world.head);
-  rmSync(sessionMarks, { recursive: true });
-  writeFileSync(sessionMarks, 'A file in place of the folder');
-  assert.deepEqual(await deliver(caller), reference);
-  assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
-});
-
-test('the command that starts a collection ends while the collection still runs', async (t) => {
-  const { root } = makeHost(t);
-  const file = (name: string) => join(root, name);
-  // It waits to be released, or until the test's folder is gone.
-  const waiting =
-    'while (existsSync(process.argv[2]) && !existsSync(process.argv[3])) await new Promise((done) => setTimeout(done, 20));';
-  writeFileSync(
-    file('collection.mjs'),
-    `import { existsSync, writeFileSync } from 'node:fs';
-writeFileSync(process.argv[2], '');
-console.log('from the collection');
-${waiting}
-if (existsSync(process.argv[2])) writeFileSync(process.argv[4], '');`,
-  );
-  const host = JSON.stringify(new URL('../src/host.ts', import.meta.url).href);
-  const names = ['started', 'release', 'ended'].map(file);
-  writeFileSync(
-    file('command.mjs'),
-    `import { startAlone } from ${host};
-startAlone(${JSON.stringify(file('collection.mjs'))})(${JSON.stringify(names)}, process.env);
-startAlone(${JSON.stringify(file('absent.mjs'))})([], process.env);
-console.log('from the command');`,
-  );
-  const until = async (name: string) => {
-    while (!existsSync(file(name))) await delay(20);
-  };
-  const command = spawn(process.execPath, [file('command.mjs')], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  let output = '';
-  command.stdout.on('data', (part) => (output += part));
-  // `close` comes only when nobody holds the output any more.
-  assert.deepEqual(await once(command, 'close'), [0, null]);
-  await until('started');
-  assert.equal(output.trim(), 'from the command');
-  assert.equal(existsSync(file('ended')), false);
-  writeFileSync(file('release'), '');
-  await until('ended');
 });

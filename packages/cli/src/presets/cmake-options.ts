@@ -4,12 +4,21 @@
 // `include(CTest)` and the folders and files that hold them.
 import { posix } from 'node:path';
 import type { CMakeFile } from './cmake-folders.ts';
+import type { NotRun } from './types.ts';
 
 /** An option named after the tests that is off unless somebody asks for it. */
 const testsSwitchedOff =
   /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
 const aboutFramework = /(?:G|GOOGLE|DOC|C)TEST$/iu;
+/** Whole words identifying an optional addition (GPU, fuzzing, benchmarks), never the main test switch. */
+const additionWord =
+  /^(?:cuda|hip|sycl|gpu|gpus|opencl|vulkan|metal|rocm|fuzz|fuzzer|fuzzers|fuzzing|bench|benchmark|benchmarks|perf|stress|valgrind|sanitizer|sanitizers|[atum]san)$/u;
+const isAdditionOption = (name: string) =>
+  name
+    .split('_')
+    .flatMap((part) => part.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/u))
+    .some((word) => additionWord.test(word.toLowerCase()));
 /** A copy of a test framework inside the project. Its options are about its own tests. */
 const frameworkCopy = /\/(?:googletest|gtest|googlemock|gmock|doctest|catch2)[^/]*\//iu;
 
@@ -157,77 +166,363 @@ function read(calls: readonly Call[], option: string, isTest: (call: Call) => bo
   return { needs, blocks, used };
 }
 
+const variableAssignment = /^(?:set|option|cmake_dependent_option)$/u;
+const plainVariable = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
+const wordToken = /\w+/gu;
+const hyphenToken = /[A-Za-z_][A-Za-z0-9_-]*-[A-Za-z0-9_-]*/gu;
+const keywordToken =
+  /^(?:AND|OR|NOT|STREQUAL|EQUAL|LESS|GREATER|DEFINED|VERSION_LESS|VERSION_GREATER|VERSION_EQUAL|MATCHES|IN_LIST|EXISTS|IS_DIRECTORY|TARGET|POLICY|COMMAND|TRUE|FALSE|ON|OFF|YES|NO|CACHE|FORCE|PARENT_SCOPE|STRING|BOOL|FILEPATH|PATH|INTERNAL)$/iu;
+
+function identifiersIn(words: readonly string[]): string[] {
+  const found: string[] = [];
+  for (const word of words) {
+    for (const [token] of word.matchAll(wordToken)) {
+      if (!keywordToken.test(token)) found.push(token);
+    }
+    if (word.includes('-')) {
+      for (const [token] of word.matchAll(hyphenToken)) found.push(token);
+    }
+  }
+  return found;
+}
+
+function addEdge(map: Map<string, Set<string>>, from: string, to: string): void {
+  let set = map.get(from);
+  if (!set) {
+    set = new Set();
+    map.set(from, set);
+  }
+  set.add(to);
+}
+
+function addFileIndex(map: Map<string, Set<number>>, key: string, index: number): void {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(index);
+}
+
+interface CallIndex {
+  readonly derivedGraph: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly filesUsingVarInTests: ReadonlyMap<string, ReadonlySet<number>>;
+  readonly filesMentioningOption: ReadonlyMap<string, ReadonlySet<number>>;
+}
+
+function indexCalls(
+  parsed: readonly {
+    readonly path: string;
+    readonly calls: readonly Call[];
+    readonly isTest: (call: Call) => boolean;
+  }[],
+  options: ReadonlySet<string>,
+  switches: (call: Call) => boolean,
+): CallIndex {
+  const derivedGraph = new Map<string, Set<string>>();
+  const filesUsingVarInTests = new Map<string, Set<number>>();
+  const filesMentioningOption = new Map<string, Set<number>>();
+  for (const [fileIndex, { calls, isTest }] of parsed.entries()) {
+    const activeCounts = new Map<string, number>();
+    const addActive = (ids: Iterable<string>) => {
+      for (const id of ids) activeCounts.set(id, (activeCounts.get(id) ?? 0) + 1);
+    };
+    const removeActive = (ids: Iterable<string>) => {
+      for (const id of ids) {
+        const next = (activeCounts.get(id) ?? 0) - 1;
+        if (next <= 0) activeCounts.delete(id);
+        else activeCounts.set(id, next);
+      }
+    };
+    const levels: Set<string>[][] = [[new Set()]];
+    for (const call of calls) {
+      const { name, words } = call;
+      for (const id of identifiersIn(words)) {
+        if (options.has(id)) addFileIndex(filesMentioningOption, id, fileIndex);
+      }
+      if (opening.has(name)) {
+        const ids = name === 'if' ? new Set(identifiersIn(words)) : new Set<string>();
+        addActive(ids);
+        levels.push([ids]);
+        continue;
+      }
+      if (name === 'elseif') {
+        const block = levels.at(-1)![0]!;
+        for (const id of identifiersIn(words)) {
+          if (!block.has(id)) {
+            block.add(id);
+            activeCounts.set(id, (activeCounts.get(id) ?? 0) + 1);
+          }
+        }
+        continue;
+      }
+      if (name === 'else') continue;
+      if (/^end/u.test(name) && opening.has(name.slice(3))) {
+        if (levels.length > 1) {
+          for (const set of levels.pop()!) removeActive(set);
+        }
+        continue;
+      }
+      if (name === 'return' && levels.length > 1) {
+        const block = levels.at(-1)![0]!;
+        if (block.size > 0) {
+          const carried = new Set(block);
+          addActive(carried);
+          levels.at(-2)!.push(carried);
+        }
+        continue;
+      }
+      if (variableAssignment.test(name)) {
+        const target = words[0];
+        if (target && plainVariable.test(target)) {
+          for (const src of identifiersIn(words.slice(1))) {
+            if (src !== target) addEdge(derivedGraph, src, target);
+          }
+          for (const condVar of activeCounts.keys()) {
+            if (condVar !== target) addEdge(derivedGraph, condVar, target);
+          }
+        }
+      }
+      if (isTest(call)) {
+        for (const condVar of activeCounts.keys()) {
+          addFileIndex(filesUsingVarInTests, condVar, fileIndex);
+        }
+        for (const id of identifiersIn(words)) {
+          addFileIndex(filesUsingVarInTests, id, fileIndex);
+        }
+      }
+      if (switches(call)) {
+        addFileIndex(filesUsingVarInTests, 'BUILD_TESTING', fileIndex);
+      }
+    }
+  }
+  return { derivedGraph, filesUsingVarInTests, filesMentioningOption };
+}
+
+function relevantIndirectVariables(
+  option: string,
+  derivedGraph: ReadonlyMap<string, ReadonlySet<string>>,
+  filesUsingVarInTests: ReadonlyMap<string, ReadonlySet<number>>,
+): ReadonlySet<string> {
+  const visited = new Set<string>([option]);
+  const relevant = new Set<string>();
+  const queue = [option];
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head]!;
+    const nextVars = derivedGraph.get(current);
+    if (!nextVars) continue;
+    for (const next of nextVars) {
+      if (visited.has(next)) continue;
+      visited.add(next);
+      queue.push(next);
+      if (filesUsingVarInTests.has(next)) relevant.add(next);
+    }
+  }
+  return relevant;
+}
+
 /**
  * The options that are off and named after the tests. No test is registered without the `deciding`
- * ones. The `other` ones add tests to those that run without them, or their part cannot be read.
+ * ones. `other` holds options that block setup because no tests would be built without them.
+ * `notRun` names off options that only add tests beside a suite that already runs.
  */
 export function testOptions(
   files: readonly CMakeFile[],
   registered: readonly CMakeFile[],
-): { readonly deciding: readonly string[]; readonly other: readonly string[] } {
-  const names = new Set(
-    files
-      .filter(({ path }) => !frameworkCopy.test(path))
-      .flatMap(({ text }) => [...text.matchAll(testsSwitchedOff)].map(([, name]) => name!)),
-  );
-  if (names.size === 0) return { deciding: [], other: [] };
-  const below = (folder: string) => registered.some(({ path }) => path.startsWith(`${folder}/`));
+  onRead?: () => void,
+): {
+  readonly deciding: readonly string[];
+  readonly other: readonly string[];
+  readonly notRun: readonly NotRun[];
+} {
+  const optionFiles = new Map<string, string>();
+  for (const { path, text } of files) {
+    if (frameworkCopy.test(path)) continue;
+    for (const match of text.matchAll(testsSwitchedOff)) {
+      const name = match[1]!;
+      if (!optionFiles.has(name)) optionFiles.set(name, path);
+    }
+  }
+  const names = new Set(optionFiles.keys());
+  if (names.size === 0) return { deciding: [], other: [], notRun: [] };
+  const registeredAncestors = new Set<string>();
+  const registeredByBasename = new Map<string, string>();
+  for (const { path } of registered) {
+    const base = posix.basename(path);
+    if (!registeredByBasename.has(base)) registeredByBasename.set(base, path);
+    for (let dir = posix.dirname(path); dir !== '.' && dir !== '/'; dir = posix.dirname(dir)) {
+      if (registeredAncestors.has(dir)) break;
+      registeredAncestors.add(dir);
+    }
+  }
   /** The file or folder with tests that a call adds. */
   const addedBy = ({ name, words }: Call, path: string): string | null => {
     const first = words[0]?.replaceAll('"', '') ?? '';
     if (name === 'add_subdirectory') {
       const folder = posix.join(posix.dirname(path), first);
-      return first.includes('$') || below(folder) ? `${folder}/CMakeLists.txt` : null;
+      return first.includes('$') || registeredAncestors.has(folder)
+        ? `${folder}/CMakeLists.txt`
+        : null;
     }
     if (name !== 'include') return null;
     const file = `${posix.basename(first).replace(/\.cmake$/u, '')}.cmake`;
-    return registered.find((other) => posix.basename(other.path) === file)?.path ?? null;
+    return registeredByBasename.get(file) ?? null;
   };
   const switches = ({ name, words }: Call) =>
     name === 'enable_testing' || (name === 'include' && /^"?CTest"?$/iu.test(words[0] ?? ''));
 
-  const parsed = files.map(({ path, text }) => ({ path, calls: callsIn(text) }));
+  const parsed = files.map(({ path, text }) => {
+    const calls = callsIn(text);
+    const isTest = (call: Call) =>
+      registers(call) || switches(call) || addedBy(call, path) !== null;
+    return { path, calls, isTest };
+  });
   const own = testFunctions(parsed.map(({ calls }) => calls));
   const registers = ({ name }: Call) => registersTest.test(name) || own.has(name);
+  const { derivedGraph, filesUsingVarInTests, filesMentioningOption } = indexCalls(
+    parsed,
+    names,
+    switches,
+  );
+  const indirectByOption = new Map(
+    [...names].map(
+      (name) =>
+        [name, relevantIndirectVariables(name, derivedGraph, filesUsingVarInTests)] as const,
+    ),
+  );
+  const relevantIndirect = new Set<string>();
+  for (const vars of indirectByOption.values()) for (const v of vars) relevantIndirect.add(v);
+
+  const readFile = (calls: readonly Call[], variable: string, isTest: (call: Call) => boolean) => {
+    onRead?.();
+    return read(calls, variable, isTest);
+  };
   const sources = new Map(
-    parsed.map(({ path, calls }) => {
-      const isTest = (call: Call) =>
-        registers(call) || switches(call) || addedBy(call, path) !== null;
-      const readings = new Map(
-        [...names].map((name) => [name, read(calls, name, isTest)] as const),
-      );
-      return [path, { calls, readings }] as const;
+    parsed.map(({ path, calls, isTest }, fileIndex) => {
+      const readings = new Map<string, Reading>();
+      for (const name of names) {
+        if (filesMentioningOption.get(name)?.has(fileIndex)) {
+          readings.set(name, readFile(calls, name, isTest));
+        }
+      }
+      const indirectReadings = new Map<string, Reading>();
+      for (const v of relevantIndirect) {
+        if (filesUsingVarInTests.get(v)?.has(fileIndex)) {
+          indirectReadings.set(v, readFile(calls, v, isTest));
+        }
+      }
+      return [path, { calls, readings, indirectReadings, isTest }] as const;
     }),
   );
+  const variableReachesTests = (name: string): boolean => {
+    const vars = indirectByOption.get(name);
+    if (!vars || vars.size === 0) return false;
+    for (const v of vars) {
+      const mention = mentionOf(v);
+      const fileIndexes = filesUsingVarInTests.get(v);
+      if (!fileIndexes) continue;
+      for (const fileIndex of fileIndexes) {
+        const entry = sources.get(parsed[fileIndex]!.path)!;
+        const directNeeds = entry.readings.get(name)?.needs;
+        const indirectNeeds = entry.indirectReadings.get(v)!.needs;
+        for (const [at, call] of entry.calls.entries()) {
+          if (directNeeds?.[at]!.some((need) => need === 'on' || need === 'unclear')) continue;
+          if (entry.isTest(call)) {
+            if (indirectNeeds[at]!.length > 0) return true;
+            if (call.words.some((word) => mention.test(word))) return true;
+          }
+          if (v === 'BUILD_TESTING' && switches(call)) return true;
+        }
+      }
+    }
+    return false;
+  };
   /** Whether the file registers a test although every one of the options is off. */
-  const runsWithout = (path: string, seen: ReadonlySet<string>): boolean => {
+  const runsWithout = (path: string, seen: Set<string>): boolean => {
     const file = sources.get(path);
     // A name with a variable may mean any folder.
     if (!file) return path.includes('$');
     if (seen.has(path)) return false;
+    seen.add(path);
     let defines = false;
-    return file.calls.some((call, at) => {
+    const result = file.calls.some((call, at) => {
       if (/^(?:end)?(?:function|macro)$/u.test(call.name)) defines = definition.test(call.name);
       // The body of a function runs where it is called.
       if (defines) return false;
       const added = addedBy(call, path);
       if (!registers(call) && added === null) return false;
-      if ([...file.readings.values()].some(({ needs }) => needs[at]!.includes('on'))) return false;
-      return added === null || runsWithout(added, new Set([...seen, path]));
+      const blockedByDirect = [...file.readings.values()].some(({ needs }) =>
+        needs[at]!.some((need) => need === 'on' || need === 'unclear'),
+      );
+      const blockedByIndirect = [...file.indirectReadings.values()].some(({ needs }) =>
+        needs[at]!.some((need) => need === 'on' || need === 'unclear'),
+      );
+      if (blockedByDirect || blockedByIndirect) return false;
+      return added === null || runsWithout(added, seen);
     });
+    seen.delete(path);
+    return result;
   };
   const some = runsWithout('CMakeLists.txt', new Set());
-  const roleOf = (name: string) => {
-    const readings = [...sources.values()].map(({ readings }) => readings.get(name)!);
+  const toNotRun = (name: string): NotRun => {
+    const file = optionFiles.get(name)!;
+    return { folder: posix.dirname(file), file, reason: `leaves option ${name} off` };
+  };
+  const deciding: string[] = [];
+  const decidingAdditions: string[] = [];
+  const blockedViaVariable: string[] = [];
+  const other: string[] = [];
+  const otherAdditions: string[] = [];
+  const additions: string[] = [];
+  for (const name of names) {
+    const readings: Reading[] = [];
+    for (const fileIndex of filesMentioningOption.get(name) ?? []) {
+      const reading = sources.get(parsed[fileIndex]!.path)!.readings.get(name);
+      if (reading) readings.push(reading);
+    }
     const blocks = readings.flatMap((reading) => reading.blocks);
     const adds = blocks.some(({ tested }) => tested.has('on') && tested.size === 1);
-    if (adds) return some ? 'other' : 'deciding';
-    if (aboutFramework.test(name)) return null;
-    return readings.some(({ used }) => used) ||
-      blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))
-      ? 'other'
-      : null;
-  };
-  const roles = Map.groupBy(names, roleOf);
-  return { deciding: roles.get('deciding') ?? [], other: roles.get('other') ?? [] };
+    const viaVariable = !aboutFramework.test(name) && variableReachesTests(name);
+    const active =
+      adds ||
+      viaVariable ||
+      (!aboutFramework.test(name) &&
+        (readings.some(({ used }) => used) ||
+          blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
+    if (!active) continue;
+    if (viaVariable) {
+      blockedViaVariable.push(name);
+    } else if (some) {
+      additions.push(name);
+    } else if (adds) {
+      if (isAdditionOption(name)) decidingAdditions.push(name);
+      else deciding.push(name);
+    } else if (isAdditionOption(name)) {
+      otherAdditions.push(name);
+    } else {
+      other.push(name);
+    }
+  }
+  if (blockedViaVariable.length > 0) {
+    return { deciding: [], other: [...blockedViaVariable, ...other], notRun: [] };
+  }
+  if (some) return { deciding: [], other: [], notRun: additions.map(toNotRun) };
+  if (deciding.length === 1) {
+    return {
+      deciding,
+      other: [],
+      notRun: [...decidingAdditions, ...other, ...otherAdditions].map(toNotRun),
+    };
+  }
+  if (deciding.length === 0 && other.length === 0 && decidingAdditions.length === 1) {
+    return {
+      deciding: decidingAdditions,
+      other: [],
+      notRun: otherAdditions.map(toNotRun),
+    };
+  }
+  if (deciding.length > 1) return { deciding, other: [], notRun: [] };
+  const blocked =
+    other.length > 0 ? other : decidingAdditions.length > 0 ? decidingAdditions : otherAdditions;
+  return { deciding: [], other: blocked, notRun: [] };
 }

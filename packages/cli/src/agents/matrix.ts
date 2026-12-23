@@ -12,7 +12,7 @@ import {
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
-import { bundledCatalog, priceEntry } from '@temrax/pricing';
+import { bundledCatalog, modelProvider, priceEntry } from '@temrax/pricing';
 import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
 import {
   CLAUDE_EFFORTS,
@@ -24,7 +24,7 @@ import {
 } from '@temrax/router';
 import type { ModelProfile } from '@temrax/router';
 import { jobProfiles } from '../review.ts';
-import { authorId, providerOf, PROVIDERS } from './computer.ts';
+import { providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import { hintsOf } from './hints.ts';
 
@@ -72,7 +72,17 @@ export interface AgentEntry extends Profile {
   readonly priced: boolean;
   /** Whether the client accepts the effort; `null` when Temrax cannot tell. */
   readonly effortAccepted: boolean | null;
+  /** Why no job starts with this profile on any computer, or `null` when the file allows it. */
+  readonly refusal: FileRefusal | null;
 }
+
+/** The refusals of the router that follow from the configuration alone. */
+export type FileRefusal =
+  | 'provider_mismatch'
+  | 'route_unsupported'
+  | 'endpoint_mismatch'
+  | 'unsupported_profile'
+  | 'budget_exceeded';
 
 export interface Author {
   readonly family: string;
@@ -80,7 +90,7 @@ export interface Author {
   readonly provider: string | null;
   /** Named only where the reviewer depends on it: with a list of its own or in the single-family mode. */
   readonly model: string | null;
-  /** Whether the file says that this family writes: with the profile of a writer, or one of no agent. */
+  /** Whether the file says that this family writes: with a profile that no agent of Temrax reads. */
   readonly named: boolean;
 }
 
@@ -178,6 +188,45 @@ export function effortsOf(
   return entry?.provider === 'google' ? entry.thinkingLevels : null;
 }
 
+/** The one address the adapter of each provider sends to with a key. */
+export const ADDRESSES: Readonly<Record<string, string>> = {
+  anthropic: 'https://api.anthropic.com/',
+  google: 'https://generativelanguage.googleapis.com/v1beta',
+  openai: 'https://api.openai.com/v1',
+};
+function hasOtherAddress({ provider, endpoint }: ModelProfile): boolean {
+  if (endpoint === undefined) return false;
+  const plain = (address: string) => new URL(address).href.replace(/\/+$/u, '');
+  try {
+    return plain(endpoint) !== plain(ADDRESSES[provider]!);
+  } catch {
+    return true;
+  }
+}
+
+/** Why the router starts no job with a profile because of the file alone, in the order it checks. */
+function refusalOf(config: EffectiveConfig, profile: ModelProfile, duty: Duty): FileRefusal | null {
+  const { provider, model, effort } = profile;
+  const listed = modelProvider(bundledCatalog, model);
+  if (listed !== null && listed !== provider) return 'provider_mismatch';
+  if (providerOf(provider) === null) return 'route_unsupported';
+  const byKey = duty !== 'work' && config.router.route === 'api-first';
+  if (byKey && hasOtherAddress(profile)) return 'endpoint_mismatch';
+  if (!effortsOf(provider, model, byKey ? 'api' : 'subscription')?.includes(effort))
+    return 'unsupported_profile';
+  // Without a price the router cannot bound the cost, whatever the budget is.
+  const { maxBudgetUsd, budgetPolicy } = config.router;
+  const isPriced = priceEntry(bundledCatalog, model) !== null;
+  const isSpent = maxBudgetUsd <= 0 && budgetPolicy !== 'warn';
+  return byKey && (!isPriced || isSpent) ? 'budget_exceeded' : null;
+}
+// The router checks these for the fallback as well, before the first call.
+const CHECKED_AHEAD: ReadonlySet<string | null> = new Set([
+  'provider_mismatch',
+  'route_unsupported',
+  'endpoint_mismatch',
+]);
+
 // In the order the router checks: the subscription, the client, the key.
 function accessOf(
   config: EffectiveConfig,
@@ -237,6 +286,7 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         access,
         priced: priceEntry(bundledCatalog, profile.model) !== null,
         effortAccepted: efforts === null ? null : efforts.includes(profile.effort),
+        refusal: refusalOf(config, profile, duty),
       };
     });
   });
@@ -282,17 +332,21 @@ function rowsOf(config: EffectiveConfig, routed: readonly AgentEntry[]): MatrixR
     .sort((a, b) => placeOf(a.agent, dutyOf(a.agent)) - placeOf(b.agent, dutyOf(b.agent)));
 }
 
-// Every family the file knows, and the family of each client Temrax works with: a review of work
-// from a family without a profile is refused, and the reader should see that before it happens.
-export function authorsOf(config: EffectiveConfig): Author[] {
+/** The profiles that no reviewing agent of Temrax reads, so their families write here. */
+export function writingProfiles(config: EffectiveConfig): readonly ModelProfile[] {
   const workers = new Set(workSettings(config).roles);
   const lists = [...config.router.assignments, ...writtenByEntries(config)];
   const reading = new Set(
     lists.filter(({ role }) => !workers.has(role)).flatMap(({ profiles }) => profiles),
   );
+  return config.models.filter(({ id }) => !reading.has(id));
+}
+
+// Every family the file knows, and the family of each client Temrax works with: a review of work
+// from a family without a profile is refused, and the reader should see that before it happens.
+function authorsOf(config: EffectiveConfig): Author[] {
+  const writing = new Set(writingProfiles(config).map(({ family }) => family));
   const singled = new Set(writtenByEntries(config).flatMap(({ model }) => model ?? []));
-  // A helper in a client is no sign that its family writes changes.
-  const helping = new Set(clientAgents(config).flatMap(({ profiles = [] }) => profiles));
   const families = new Set([
     ...Object.values(PROVIDERS).map((vendor) => vendor.family),
     ...config.models.map((model) => model.family),
@@ -303,9 +357,7 @@ export function authorsOf(config: EffectiveConfig): Author[] {
       family,
       provider: vendorOf(family),
       model: null,
-      named: profiles.some(
-        ({ id }) => !reading.has(id) && (id === authorId(family) || !helping.has(id)),
-      ),
+      named: writing.has(family),
     };
     const models = [...new Set(profiles.map(({ model }) => model))].map((model) => ({
       ...author,
@@ -345,13 +397,16 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
   const [reviewer, fallback] = jobProfiles(eligible, null);
   if (!reviewer) return { ...refused('no_eligible_profile'), chosenBy };
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
+  const ahead = fallback ? refusalOf(config, fallback, 'review') : null;
+  const refusal =
+    refusalOf(config, reviewer, 'review') ?? (CHECKED_AHEAD.has(ahead) ? ahead : null);
   return {
     agent: role,
     author,
     reviewer: profileOf(reviewer),
     fallback: fallback ? profileOf(fallback) : null,
     chosenBy,
-    code: release.released ? null : release.refusal,
+    code: release.released ? refusal : release.refusal,
   };
 }
 

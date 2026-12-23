@@ -1,26 +1,35 @@
 // `temrax ui` always comes about, with or without a browser, and holds no private value. Every name and
 // value is invented.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { Server, Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, createInbox, type ObservationReport } from '@temrax/observer';
+import {
+  acquireLock,
+  createInbox,
+  observerProgram,
+  type ObservationReport,
+} from '@temrax/observer';
 import { observationDefaults } from '@temrax/core/observation';
 import { canaries } from '../../observer/test/support/canaries.ts';
 import { intervention } from '../../observer/test/support/world.ts';
@@ -34,6 +43,7 @@ import { browserFor } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
+import { store } from './support/timing-pull.ts';
 import { CONFIG, makeWorld, type World } from './support/world.ts';
 
 const lastLine = (world: World) => JSON.parse(world.lines.at(-1)!);
@@ -323,6 +333,93 @@ test('each start of a project gets its page, and a folder without a project is r
   );
 });
 
+// Keep a real Git available through a directory alias, but hide the usual installation places.
+function pathOnly(t: TestContext, root: string) {
+  const native = realpathSync.native;
+  const hidden = t.mock.method(realpathSync, 'native', (file: string, ...args: unknown[]) => {
+    if (typeof file === 'string' && !file.startsWith(root) && /[/\\](git|gh)(\.exe)?$/iu.test(file))
+      throw new Error('no standard installation');
+    return Reflect.apply(native, realpathSync, [file, ...args]);
+  });
+  const saved = new Map(
+    ['PATH', 'NoDefaultCurrentDirectoryInExePath'].map((key) => [key, process.env[key]]),
+  );
+  const restore = () => {
+    hidden.mock.restore();
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  t.after(restore);
+  delete process.env.NoDefaultCurrentDirectoryInExePath;
+  process.env.PATH = '';
+  return restore;
+}
+
+test('observe and ui select Git outside the checkout from absolute PATH entries', async (t) => {
+  const world = makeWorld(t);
+  const folder = fresh(world, 'project');
+  writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+  git(folder, null, 'add', '--all');
+  git(folder, '2030-01-01T00:00:00Z', 'commit', '-qm', 'Set up');
+  git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  // The records of a store are read in one go, by a call of its own.
+  store(folder, 'decisions', ['{}\n']);
+  const tools = join(world.root, 'tools');
+  const alias = join(world.root, 'alias');
+  symlinkSync(dirname(testGit), tools, 'junction');
+  symlinkSync(folder, alias, 'junction');
+  const windows = process.platform === 'win32';
+  const gitName = windows ? 'git.exe' : 'git';
+  const ghName = windows ? 'gh.exe' : 'gh';
+  const marker = join(folder, 'started');
+  for (const file of [gitName, ghName]) {
+    const path = join(folder, file);
+    if (windows) copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), path);
+    else writeFileSync(path, '#!/bin/sh\necho called > started\nexit 1\n', { mode: 0o755 });
+  }
+  pathOnly(t, world.root);
+  process.env.PATH = ['', '.', 'project', folder, alias].join(delimiter);
+  assert.equal(observerProgram(folder, 'git'), undefined);
+  assert.equal(observerProgram(folder, 'gh'), undefined);
+  const external = join(world.root, 'external');
+  mkdirSync(external);
+  const gh = join(external, ghName);
+  copyFileSync(join(folder, ghName), gh);
+  process.env.PATH += delimiter + external;
+  if (!windows) {
+    chmodSync(gh, 0o644);
+    assert.equal(observerProgram(folder, 'gh'), undefined);
+    chmodSync(gh, 0o755);
+  }
+  assert.equal(observerProgram(folder, 'gh'), gh);
+  process.env.PATH += delimiter + tools;
+  assert.equal(observerProgram(folder, 'git'), join(tools, gitName));
+  const starts = channel('child_process');
+  const children: ChildProcess[] = [];
+  const capture = (event: unknown) => children.push((event as { process: ChildProcess }).process);
+  starts.subscribe(capture);
+  t.after(() => {
+    starts.unsubscribe(capture);
+  });
+  assert.equal(await typed(t, world.host, folder), EXIT.passed);
+  assert.equal(lastLine(world).journal, 'collected');
+  assert.equal(await typed(t, world.host, folder, '--config-dir', folder), EXIT.passed);
+  assert.equal(lastLine(world).journal, 'collected');
+  assert.equal(
+    await run(['observe', '--repository', folder, '--main', MAIN], world.host),
+    EXIT.passed,
+  );
+  assert.equal(existsSync(marker), false);
+  const programs = children.map((child) => child.spawnfile);
+  assert.ok(programs.includes(join(tools, gitName)));
+  for (const program of programs) {
+    assert.doesNotMatch(program, /^(git|gh)(\.exe)?$/iu);
+    assert.notEqual(dirname(program), folder);
+  }
+});
+
 test('what keeps Temrax from reading a project is named on its page, and a wrong option still refused', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'fresh');
@@ -331,6 +428,8 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
     assert.equal(await typed(t, { ...world.host, ...host }, folder), EXIT.passed);
     const { journal, cost } = dataOf(pageOf(world));
     assert.deepEqual([journal.state, journal.code, cost], ['unreadable', code, null]);
+    if (code === 'repository_unreadable')
+      assert.equal(journal.message, 'Git could not read the project folder.');
     assert.equal(journal.message === null, code === 'failed');
     for (const wrong of [
       ['--stream', 'bogus'],
@@ -354,10 +453,8 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   });
   for (const name of ['', 'no name']) await show({ environment: records(name) }, 'invalid_option');
   git(folder, null, 'remote', 'add', 'origin', 'https://github.com/toy-org/toy-repo.git');
-  // Nothing on the search path is Git. The one that the call names reads the configuration only.
-  const path = process.env.PATH;
-  process.env.PATH = world.root;
-  t.after(() => (process.env.PATH = path));
+  // No installation at a usual place or on PATH for the independent journal readers.
+  const restore = pathOnly(t, world.root);
   await show({}, 'repository_unreadable');
   for (const right of [[], ['--queue-runs', world.root], ['--main', MAIN]]) {
     assert.equal(await typed(t, world.host, folder, '--git', testGit, ...right), EXIT.passed);
@@ -365,7 +462,7 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   }
   const absent = ['--git', testGit, '--main', 'refs/heads/missing'];
   assert.equal(await typed(t, world.host, folder, ...absent), EXIT.refused);
-  process.env.PATH = path;
+  restore();
   // The main folder was moved, so Git cannot read its worktree any more. It keeps its page.
   await show({ environment }, 'source_missing');
   const page = (await typed(t, world.host, folder), lastLine(world).page);
@@ -504,7 +601,7 @@ test('the page is private, replaced in one step and never shared by two projects
     assert.equal(await typed(t, world.host, first), EXIT.refused);
     assert.equal(lastLine(world).refusal, 'source_refused');
     assert.deepEqual(readdirSync(target), []);
-    rmSync(place);
+    unlinkSync(place);
     renameSync(`${place}-aside`, place);
   }
   assert.equal(await show(first, 5), page);
