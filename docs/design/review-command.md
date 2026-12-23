@@ -1,15 +1,14 @@
 # Design note: findings, rounds, results, the report and `temrax review`
 
-Scope: the review as a product on one seat. REQ-REVIEW-007 (the single-seat part), -008 (in part),
--009 (the part version 1 accepts in this milestone), -010, -013; REQ-CORE-005 for `review`;
-REQ-PROD-002 for `review`; REQ-CORE-012. It builds on the [review assignment](review-assignment.md)
+Scope: independent code review from the command line, covering findings, round budgets, stored
+verdicts and pull-request reports. It builds on the [review assignment](review-assignment.md)
 (who reviews), the [verdict record](verdict-record.md) (the verdict, its store and its validity) and
 the [governance records](governance-records.md) (the record schemas). Not here: the gate's required
 set and judgement, merging, the platform adapter, and the rendered review brief.
 
 ## Placement
 
-- `@temrax/review` (register row 7) holds pure functions and writes only through the store port of
+- `@temrax/review` holds pure functions and writes only through the store port of
   `@temrax/core/governance-store`: the outcome of a verdict, the round plan, `readProfileStanding`,
   `writeRoleResult` and `readRoleResults`, and the report text.
 - `@temrax/router` exports `findingLines(text)`; `countFindings` is derived from it and counts
@@ -34,8 +33,8 @@ The report lists the answer's finding lines by severity. Its labels come from a 
 English and German (the [glossary](../glossary.md) displays), chosen by `--locale` (`en` by default).
 The choice changes report labels. Stored verdicts, finding codes and domain states stay
 in English. [Report tests](../../packages/review/test/report.test.ts) exercise both displays.
-There is no project-wide owner language or configurable verdict pattern. REQ-CONFIG-007 and
-REQ-REVIEW-008 are partial. A project setting cannot redefine what counts as approval.
+There is no project-wide owner language or configurable verdict pattern. A project setting cannot
+redefine what counts as approval.
 
 ## Rounds and the delta review
 
@@ -329,9 +328,8 @@ another branch by cherry-pick or squash.
 ### Configuration and output
 
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
-commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
-models, review and merge governance sections, so a base whose version-5 file holds only those is
-enough (REQ-PROD-002).
+commit only, as for the assignment; there is no `--config-dir`. The command reads only the router, models, review and merge governance sections, so a base whose
+version-5 file holds only those is enough.
 
 `--probe-record` writes the probe record of the round's job with `route`'s own function, so both
 paths give one form: `schemaVersion` 1, the read confinement, the probes and the probes that threw.

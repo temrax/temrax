@@ -7,12 +7,18 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - **Other languages and tools.** Any project can name its own
   [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
-  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
-  including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
-  Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite then runs for every change. `temrax init` recognizes Java,
-  Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
-  refuse and ask for the command.
+  Automatic presets in `temrax init` cover [JavaScript and TypeScript](../technologies/javascript.md)
+  (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Playwright), [Python](../technologies/python.md)
+  (`uv`, Poetry, pip/venv), [Java, Kotlin and Android](../technologies/java.md) (Maven and Gradle),
+  [SDK-style .NET/C# projects](../technologies/dotnet.md) (TRX, including .NET Framework 4.6.2 through
+  4.8.1 with VSTest on Windows; classic .NET Framework projects need a rebuild and test wrapper),
+  [Go](../technologies/go.md), [Rust](../technologies/rust.md), [C and C++](../technologies/cpp.md),
+  [PHP](../technologies/php.md), [Ruby](../technologies/ruby.md), [Scala](../technologies/scala.md)
+  (sbt; Mill refuses with `--test-command`) and [Swift](../technologies/swift.md) (Swift Package Manager;
+  Xcode test targets go under `notRun`). [Dart and Flutter](../technologies/dart.md) and
+  [Elixir](../technologies/elixir.md) have no automatic setup preset: `temrax init` recognizes them and
+  names their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
+  Custom test commands run the whole suite for every change.
 - **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
   another server `init`, `qa`, `deliver` and `review` stop in the checkout and name it.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
@@ -29,13 +35,13 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Output of a red test command.** The answer names the failed cases and the file with what the
   command printed. It does not show the text itself, and Temrax never deletes that file.
 - Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
-- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
-  automatic preset setup for Jest, Yarn and Bun is still pending. See the
-  [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
-  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
-  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
-  checks, but no Yarn or Bun project is qualified yet.
+- **JavaScript and TypeScript limits.** Automatic setup covers Jest, Vitest, Playwright,
+  `bun test` and `node --test` across npm, pnpm, Yarn (`node-modules` linker) and Bun, including
+  workspaces expanded from `turbo`, `lage`, `pnpm -r` and `npm-run-all`. Yarn Berry Plug'n'Play
+  (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators (`nx`, `yarn workspaces`,
+  `npm --workspaces`), other runners (such as Mocha, AVA or Cypress) and setups exceeding 32
+  commands are refused with a `--test-command` example. See
+  [JavaScript and TypeScript](../technologies/javascript.md).
 
 ## Qualification
 
@@ -116,11 +122,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Owner display.** [Review labels](../design/review-command.md) support English
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no
-  project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
+  project-wide language setting for all owner messages.
 - **Turning review on.** Setup does not turn it on; [these
-  steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
-  user path used a Windows host that already had its personal-host mark and a
-  qualified reviewer client. A first-time setup is untested.
+  steps](../../packages/cli/README.md#turn-on-review) do. Turning review on was
+  exercised in fresh-project trials on Windows with subscription clients;
+  first-time macOS and native Linux review setups remain open.
 - **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
   Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
   also when the first one is unavailable.
@@ -203,10 +209,8 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
   checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
   `lfs.repositoryformatversion` into `.git/config`.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
-  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
-  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
-  windowed history collection lands.
+- **More than 32 test commands:** Automatic setup stops above 32 test
+  commands and asks for explicit `--test-command` / `--test-reports`.
 
 ## Command line
 
@@ -215,8 +219,8 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
 - `init` and `deliver` look for GitHub CLI only in its default Windows folder
   and, elsewhere, in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
   Another installation, such as one from MacPorts, is refused as `missing_gh`.
-- `temrax review status` needs the checkout, pull request number, repository name
-  and role. In a GitHub checkout it also needs `--vcs github` and the absolute
-  path of `gh`. Without `--profile` it does not check the reviewer's family.
-  Delivery does not need the command, because `temrax deliver` reads the required
-  reviews itself.
+- Inside a pull request's checkout, `temrax review status` runs without options. When targeting
+  another repository outside the current checkout, it requires `--repository`, `--pull-request`,
+  `--repository-name`, `--role`, and (on GitHub) `--vcs github` and the absolute path of `gh`.
+  Without `--profile` it does not check the reviewer's family. Delivery does not need the command,
+  because `temrax deliver` reads the required reviews itself.

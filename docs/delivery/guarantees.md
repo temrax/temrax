@@ -23,7 +23,7 @@ Read the [open gaps](gaps.md) before choosing a host, review profile or approval
 ## Guarantees and evidence
 
 **Mechanics** means the named control checks the condition when enabled and required.
-An observing stage reports what it would block. A **text rule** depends on the people
+In report-only mode (`observing`), the control reports what it would block. A **text rule** depends on the people
 and clients following it. A **measurement** or **trial** covers only the observed
 inputs. The [claim register](../requirements/claims.md) gives the full refusal cases,
 permitted counterparts, test levels and oracles. The links below open examples.
@@ -36,12 +36,12 @@ permitted counterparts, test levels and oracles. The links below open examples.
 | 3 | Mechanics | Reuse requires a bound original result with matching effective inputs. A similar file name or an earlier green alone is insufficient. A repeated `deliver` can skip the tests when nothing changed since the passing run ended. | [Input changes](../../packages/verify/test/claim-3-oracle.test.ts) |
 | 4 | Mechanics | Selection preserves mandatory checks. An unknown mapping cannot justify running nothing. | [Selection](../../packages/verify/test/claim-4-oracle.test.ts) |
 | 5 | Mechanics | The strict read profile limits file access to the released view and client runtime. Check [QA inputs](gaps.md#team-and-review) separately. Exclusions follow paths. Copying the same bytes to an allowed path can release them. | [Receiver](../../packages/router/test/claim-5-gegenprobe.test.ts) |
-| 6 | Mechanics | Review binds the candidate, view, authors, role and round. A required verdict must meet the family and read policy. See both weaker modes below. | [Eligibility](../../packages/review/test/assignment-gegenprobe.test.ts) |
+| 6 | Mechanics | Review binds the candidate, view, authors, review agent and round. A required verdict must meet the family and read policy. See both weaker modes below. | [Eligibility](../../packages/review/test/assignment-gegenprobe.test.ts) |
 | 7 | Mechanics | Observation failures leave gaps. Keep reports outside the verification checkout to avoid a dirty tree. | [Observation](../../packages/cli/test/claim-7-router.test.ts) |
 | 8 | Mechanics | Protective readers reject unknown versions and invalid records at the checked boundaries. Measurement readers report gaps. | [Boundary cases](../../packages/core/test/boundaries.test.ts) |
 | 9 | Mechanics | A job with an unconfirmed end blocks replacement. In verification it blocks its own checkout. A step also keeps its load slot. Cleanup following a helper crash has different evidence from normal exit. | [Platform mechanisms](#platform-evidence), [checkouts](../../packages/cli/test/checkout-owner.test.ts) |
-| 10 | Mechanics | Acquisitions through one slot store respect capacity and the exclusive window. A crashed holder needs recovery. This project's slot stage is observing. | [Capacity](../../packages/slots/test/claim-10-oracle.test.ts) |
-| 11 | Mechanics | The protected base selects policy and the pinned queue tool. Local verification trusts caller-selected executables. | [Provenance](../../packages/verify/test/claims-2-11-oracle-2.test.ts) |
+| 10 | Mechanics | Acquisitions through one slot store respect capacity and the exclusive window. A crashed holder needs recovery. In this project, slot enforcement runs in report-only mode (`observing`). | [Capacity](../../packages/slots/test/claim-10-oracle.test.ts) |
+| 11 | Mechanics | The protected base selects policy and the locked Temrax version configured on the base branch. Local verification trusts caller-selected executables. | [Provenance](../../packages/verify/test/claims-2-11-oracle-2.test.ts) |
 | 12 | Mechanics | Team verification uses the group tree. A changed binding prevents transfer of confirmations or verdicts. The replay exercises the rules offline. | [Concurrent deliveries](../../packages/bench/test/team-mechanics.test.ts) |
 | 13 | Measurement | Timing and cost cover recorded activity. Missing data remain gaps. An API equivalent cannot establish an invoice. | [Hand calculations](../../packages/observer/test/analysis.test.ts) |
 | 14 | Trial | Python and pytest exercise the shared core on a second stack. Other layouts need their own checks. | [Real runner](../../packages/runner-pytest/test/real-pytest.test.ts) |

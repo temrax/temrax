@@ -48,6 +48,7 @@ A supplied executable is never evidence of a passed probe.
 | Command | Groups and additional flags |
 | --- | --- |
 | `init` | `--repository --test-command --test-reports --test-folder --test-format --test-environment` |
+| `image check` | `--from-tests --image --expect --before --repository --base --route --git --codex --codex-home --launcher` |
 | `qa` | None |
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
@@ -61,6 +62,7 @@ A supplied executable is never evidence of a passed probe.
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
 | `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
@@ -179,6 +181,7 @@ report formats 2 and 3 with `--report-version`. Both omit timing details.
   the [public router exports](../../packages/router/package.json) and documented CLI exit codes.
   Changing a project policy or losing qualification can still change a verdict.
 - **Experimental** interfaces include human-readable diagnostics, local caches,
-  probe files and private working files between the pinned queue jobs. Keep the
-  jobs on one tool revision. Use the published record versions for exchanging results.
+  probe files and private working files between the merge-queue jobs on the locked Temrax version
+  configured on the base branch. Keep the jobs on one tool revision. Use the published record
+  versions for exchanging results.
   A client's own transcript format is outside Temrax's control.
