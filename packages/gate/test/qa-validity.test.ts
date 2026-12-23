@@ -190,3 +190,120 @@ test('unreadable stored versions of a judged file yield unknown instead of effec
   const [entry] = await qaResults(repo.git, { base, head }, config, order, [plan]);
   assert.equal(entry?.validity.status, 'unknown');
 });
+
+test('QA always compares .temrax/test-concept.md regardless of qa.required paths', async (t) => {
+  const repo = gateRepository(t, {
+    config: options,
+    baseFiles: {
+      'src/a.ts': 'export const a = 1;\n',
+      'docs/other.md': 'old\n',
+      '.temrax/test-concept.md': 'v1\n',
+    },
+    delivery: { 'src/a.ts': 'export const a = 2;\n' },
+  });
+  const plan = original(repo.base);
+  const order = plan.record.binding.request;
+  for (const [label, upstream, expected] of [
+    ['unrelated docs change', { 'docs/other.md': 'new\n' }, 'effective'],
+    ['concept edited', { '.temrax/test-concept.md': 'v2\n' }, 'stale'],
+    ['concept deleted', { '.temrax/test-concept.md': null }, 'stale'],
+    ['concept case variant', { '.TEMRAX/Test-Concept.md': 'v3\n' }, 'stale'],
+  ] as const) {
+    const base = repo.commitOn(repo.base, upstream);
+    const head = repo.mergeOf(base, repo.head);
+    const [entry] = await qaResults(repo.git, { base, head }, config, order, [plan]);
+    assert.equal(entry?.validity.status, expected, label);
+  }
+  // Adding a concept file when none existed at the plan base also invalidates the plan.
+  const withoutConcept = gateRepository(t, {
+    config: options,
+    baseFiles: { 'src/a.ts': 'export const a = 1;\n' },
+    delivery: { 'src/a.ts': 'export const a = 2;\n' },
+  });
+  const addedPlan = original(withoutConcept.base);
+  const addedBase = withoutConcept.commitOn(withoutConcept.base, {
+    '.temrax/test-concept.md': 'new concept\n',
+  });
+  const addedHead = withoutConcept.mergeOf(addedBase, withoutConcept.head);
+  const [addedEntry] = await qaResults(
+    withoutConcept.git,
+    { base: addedBase, head: addedHead },
+    config,
+    addedPlan.record.binding.request,
+    [addedPlan],
+  );
+  assert.equal(addedEntry?.validity.status, 'stale', 'concept added');
+});
+
+test('QA falls back to the base-path rule when judged imports cannot all be read, and folds import case', async (t) => {
+  // Case-folded direct JS/TS import: `import './D.ts'` still catches `src/d.ts` on main.
+  const foldedRepo = gateRepository(t, {
+    config: options,
+    baseFiles: {
+      'src/a.ts': "import './D.ts';\nimport 'node:fs';\nexport const a = 1;\n",
+      'src/d.ts': 'export const d = 1;\n',
+      'src/u.ts': 'export const u = 1;\n',
+    },
+    delivery: { 'src/a.ts': "import './D.ts';\nimport 'node:fs';\nexport const a = 2;\n" },
+  });
+  const foldedPlan = original(foldedRepo.base);
+  for (const [label, upstream, expected] of [
+    ['case-folded direct import', { 'src/d.ts': 'export const d = 2;\n' }, 'stale'],
+    [
+      'known relative + node builtin with unrelated neighbour',
+      { 'src/u.ts': 'export const u = 2;\n' },
+      'effective',
+    ],
+  ] as const) {
+    const base = foldedRepo.commitOn(foldedRepo.base, upstream);
+    const head = foldedRepo.mergeOf(base, foldedRepo.head);
+    const [entry] = await qaResults(
+      foldedRepo.git,
+      { base, head },
+      config,
+      foldedPlan.record.binding.request,
+      [foldedPlan],
+    );
+    assert.equal(entry?.validity.status, expected, label);
+  }
+
+  // Unsupported languages (Java, Rust) and unreadable TS aliases/workspace packages/dynamic imports
+  // fall back to the old rule: any change in qa.required paths (`src/`) invalidates, while docs/ stays valid.
+  for (const [label, file, content] of [
+    ['Java source', 'src/App.java', 'import demo.Price;\nclass App {}\n'],
+    ['Rust crate import', 'src/app.rs', 'use crate::price;\nfn main() {}\n'],
+    ['TS path alias', 'src/a.ts', "import { price } from '@/price';\nexport const x = price;\n"],
+    [
+      'third-party workspace package',
+      'src/a.ts',
+      "import { lib } from '@acme/lib';\nexport const x = lib;\n",
+    ],
+    ['dynamic JS import', 'src/a.ts', 'export const load = (name: string) => import(name);\n'],
+  ] as const) {
+    const repo = gateRepository(t, {
+      config: options,
+      baseFiles: {
+        [file]: content,
+        'src/price.ts': 'export const price = 1;\n',
+        'docs/readme.md': 'old\n',
+      },
+      delivery: { [file]: content + '// edit\n' },
+    });
+    const plan = original(repo.base);
+    for (const [changeLabel, upstream, expected] of [
+      ['in QA scope', { 'src/price.ts': 'export const price = 2;\n' }, 'stale'],
+      ['outside QA scope', { 'docs/readme.md': 'new\n' }, 'effective'],
+    ] as const) {
+      const base = repo.commitOn(repo.base, upstream);
+      const head = repo.mergeOf(base, repo.head);
+      const [entry] = await qaResults(
+        repo.git,
+        { base, head },
+        config,
+        plan.record.binding.request,
+        [plan],
+      );
+      assert.equal(entry?.validity.status, expected, `${label} (${changeLabel})`);
+    }
+  }
+});

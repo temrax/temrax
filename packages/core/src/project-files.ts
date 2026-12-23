@@ -5,7 +5,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path, { dirname, join, relative, sep } from 'node:path';
-export { directImports } from './direct-imports.ts';
+export { directImports, resolveDirectImports } from './direct-imports.ts';
+export type { DirectImportOptions, DirectImportResolution } from './direct-imports.ts';
 
 /**
  * Whether `target` lies strictly below `root` in the path syntax of `paths` (the platform's by

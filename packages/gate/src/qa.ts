@@ -4,9 +4,13 @@ import { readProfileStanding } from '@temrax/review';
 import type { RoleResult } from '@temrax/schema/governance';
 import { baseConfiguration, changedPaths, mergeBase, type GitRepository } from '@temrax/verify';
 import { qaInputs } from './qa-inputs.ts';
+import { coveredPaths } from './required.ts';
 import type { Received, GateValidity } from './types.ts';
 
 type Stored = Pick<Received<RoleResult>, 'digest' | 'record'>;
+
+// The planner always reads the repository's test concept alongside the protected paths.
+const QA_CONCEPT_PATH = '.temrax/test-concept.md';
 
 function qaRule(config: EffectiveConfig, role: string) {
   if (!fromVersion8(config)) return null;
@@ -15,6 +19,27 @@ function qaRule(config: EffectiveConfig, role: string) {
   // The planner uses the first assigned profile, even when the role has fallbacks.
   const id = config.router.assignments.find((entry) => entry.role === role)?.profiles[0];
   return { paths: rule.paths, profile: config.models.find((model) => model.id === id) };
+}
+
+/** Whether a new QA plan bound to `base` would already be stale against `subject.base`. */
+export async function qaBaseMoved(
+  git: GitRepository,
+  subject: { base: string; head: string },
+  base: string,
+  config: EffectiveConfig,
+): Promise<boolean> {
+  if (base === subject.base || !fromVersion8(config) || !config.qa?.required.length) return false;
+  const moved = await changedPaths(git, base, subject.base);
+  if (!moved.length) return false;
+  if (coveredPaths([QA_CONCEPT_PATH], moved).length) return true;
+  const bound = (await baseConfiguration(git, base)).config;
+  for (const { role } of config.qa.required) {
+    const rule = qaRule(config, role);
+    if (!rule || !isDeepStrictEqual(qaRule(bound, role), rule)) return true;
+    const affected = await qaInputs(git, base, subject.head, rule.paths);
+    if (await affected(moved)) return true;
+  }
+  return false;
 }
 
 /** Evaluate the same plan against the protected base for review and delivery. */
@@ -50,6 +75,7 @@ export async function qaResults(
       const { role } = binding.assignment;
       const rule = qaRule(config, role);
       if (!rule || !isDeepStrictEqual(qaRule(bound, role), rule)) return stale;
+      if (coveredPaths([QA_CONCEPT_PATH], paths).length) return stale;
       if (!inputs.has(role)) inputs.set(role, qaInputs(git, current, subject.head, rule.paths));
       const affected = await inputs.get(role)!;
       if (await affected(paths)) return stale;

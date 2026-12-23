@@ -1,4 +1,26 @@
+import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
+
+export interface DirectImportOptions {
+  readonly foldCase?: boolean;
+}
+
+export interface DirectImportResolution {
+  readonly paths: Set<string>;
+  readonly complete: boolean;
+}
+
+function foldedPath(path: string): string {
+  return path
+    .split('/')
+    .map((segment) => segment.replace(/[. ]+$/u, '').toLowerCase())
+    .join('/');
+}
+
+const scriptExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/iu;
+const pythonExtension = /\.py$/iu;
+const dynamicScriptImport = /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n${}]+['"`]\s*[,)])/u;
+const dynamicPythonImport = /\b(?:importlib\s*\.\s*import_module|__import__)\s*\(/u;
 
 // Resolve literal Python imports against common source roots and package-relative
 // paths. Never load the module or follow its own imports.
@@ -22,15 +44,40 @@ function* pythonModules(path: string, text: string) {
   }
 }
 
-// A workspace import without a file entry point selects the imported package's source.
-// Resolve explicit relative paths at file granularity, without following transitive imports.
-export function directImports(
+/**
+ * Resolve direct imports of `path` against `entries` and report whether every import syntax in
+ * `path` was understood (`complete`). When `foldCase` is true, path matching folds ASCII case
+ * and trailing Windows dots/spaces so case-insensitive hosts cannot hide a changed import target.
+ */
+export function resolveDirectImports(
   path: string,
   text: string,
   entries: Pick<ReadonlySet<string>, 'has' | 'keys'>,
   files: ReadonlyMap<string, string>,
-) {
+  options: DirectImportOptions = {},
+): DirectImportResolution {
   const paths = new Set<string>();
+  const fold = options.foldCase === true;
+  let foldedEntries: Map<string, string[]> | undefined;
+  let foldedFiles: Map<string, string> | undefined;
+  if (fold) {
+    foldedEntries = new Map();
+    for (const entry of entries.keys()) {
+      const key = foldedPath(entry);
+      const list = foldedEntries.get(key);
+      if (list) list.push(entry);
+      else foldedEntries.set(key, [entry]);
+    }
+    foldedFiles = new Map();
+    for (const [name, content] of files.entries()) foldedFiles.set(foldedPath(name), content);
+  }
+  function addIfPresent(candidate: string) {
+    if (entries.has(candidate)) paths.add(candidate);
+    if (foldedEntries) {
+      const matched = foldedEntries.get(foldedPath(candidate));
+      if (matched) for (const entry of matched) paths.add(entry);
+    }
+  }
   function include(target: string) {
     const name = posix.normalize(target);
     const matches = [
@@ -42,49 +89,78 @@ export function directImports(
     ];
     if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
     if (name.endsWith('.mjs') || name.endsWith('.cjs')) matches.push(name.slice(0, -2) + 'ts');
-    for (const file of matches) if (entries.has(file)) paths.add(file);
+    for (const file of matches) addIfPresent(file);
     for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
-      if (entries.has(dir + '/')) paths.add(dir + '/');
+      addIfPresent(dir + '/');
   }
-  if (path.endsWith('.py')) {
+  if (pythonExtension.test(path)) {
     for (const name of pythonModules(path, text)) {
       include(name + '.py');
       include(name + '/__init__.py');
     }
-    return paths;
+    return { paths, complete: !dynamicPythonImport.test(text) };
   }
+  if (!scriptExtension.test(path)) return { paths, complete: false };
   // Check both the original and comment-separated forms. A comment-like string
   // elsewhere in the file must not hide a literal import.
   const clean = text.replace(/\/\*[\s\S]*?\*\//gu, ' ');
   const source = clean === text ? text : text + '\n' + clean;
+  const withoutLineComments = clean.replace(/\/\/[^\r\n]*/gu, ' ');
+  let complete =
+    !/^\s*\/\/\/\s*<reference\b/mu.test(text) && !dynamicScriptImport.test(withoutLineComments);
   for (const [, specifier] of source.matchAll(
     /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu,
   )) {
     if (!specifier) continue;
+    if (specifier.includes('${')) {
+      complete = false;
+      continue;
+    }
     if (/^\.\.?\//u.test(specifier)) {
       include(posix.join(posix.dirname(path), specifier));
       continue;
     }
+    if (isBuiltin(specifier)) continue;
     const workspace = /^@temrax\/([a-z0-9-]+)(\/.*)?$/u.exec(specifier);
-    if (!workspace) continue;
+    if (!workspace) {
+      complete = false;
+      continue;
+    }
     const root = 'packages/' + workspace[1] + '/';
     const manifest = root + 'package.json';
     include(manifest);
-    const json = files.get(manifest);
+    const json = files.get(manifest) ?? foldedFiles?.get(foldedPath(manifest));
+    if (json === undefined) {
+      complete = false;
+      continue;
+    }
     let entry;
-    if (json) {
-      try {
-        const pkg = JSON.parse(json);
-        entry =
-          typeof pkg.exports === 'string' && !workspace[2]
-            ? pkg.exports
-            : pkg.exports?.['.' + (workspace[2] ?? '')];
-      } catch {
-        /* Without a usable export map bind the package source conservatively. */
-      }
+    try {
+      const pkg = JSON.parse(json);
+      entry =
+        typeof pkg.exports === 'string' && !workspace[2]
+          ? pkg.exports
+          : pkg.exports?.['.' + (workspace[2] ?? '')];
+    } catch {
+      /* Without a usable export map bind the package source conservatively. */
     }
     if (typeof entry === 'string' && entry.startsWith('./')) include(posix.join(root, entry));
-    else for (const name of entries.keys()) if (name.startsWith(root + 'src/')) paths.add(name);
+    else {
+      const srcPrefix = fold ? foldedPath(root + 'src/') : root + 'src/';
+      for (const name of entries.keys())
+        if ((fold ? foldedPath(name) : name).startsWith(srcPrefix)) paths.add(name);
+    }
   }
-  return paths;
+  return { paths, complete };
+}
+
+// A workspace import without a file entry point selects the imported package's source.
+// Resolve explicit relative paths at file granularity, without following transitive imports.
+export function directImports(
+  path: string,
+  text: string,
+  entries: Pick<ReadonlySet<string>, 'has' | 'keys'>,
+  files: ReadonlyMap<string, string>,
+) {
+  return resolveDirectImports(path, text, entries, files).paths;
 }

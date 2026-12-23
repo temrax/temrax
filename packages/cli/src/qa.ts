@@ -9,7 +9,7 @@ import {
   type EffectiveConfig,
   type RequiredReview,
 } from '@temrax/core/config';
-import { refCollisions } from '@temrax/gate';
+import { qaBaseMoved, refCollisions } from '@temrax/gate';
 import { actingAccount } from '@temrax/core/vcs';
 import { governanceRecordDigest, type RoleResult } from '@temrax/schema/governance';
 import { readPersonalHost, refusedResult, resultText, routerLimits } from '@temrax/router';
@@ -292,6 +292,17 @@ export async function qa(argv: readonly string[], host: Host) {
     throw new CliRefusal('qa_unconfigured', 'This base has no QA requirements.');
   if (refCollisions(config).length)
     throw new CliRefusal('ref_collision', 'Separate governance refs before planning QA.');
+  let moved: boolean;
+  try {
+    moved = await qaBaseMoved(repo, pull, base, config);
+  } catch {
+    throw new CliRefusal('git_failed', 'The changes since the merge base could not be read.');
+  }
+  if (moved)
+    throw new CliRefusal(
+      'base_moved_in_view',
+      'The base branch changed a QA input since the merge base; merge main first.',
+    );
   const order = await githubOrder(
     host.github?.(gh) ?? ghCommand({ program: gh }),
     name,

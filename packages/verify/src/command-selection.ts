@@ -1,10 +1,10 @@
-// Project commands come from the protected base. A command owns only the paths it declares.
-// Unscoped commands always run but do not make an otherwise unknown file safe to narrow.
+// Project commands come from the protected base. A command owns only the path list it declares.
+// Unscoped commands and `"paths": "repository"` always run but never own a path for narrowing.
 import type { StackConfig, TestCommandConfig } from '@temrax/schema/config';
 import type { BasePlan } from '@temrax/schema/verify';
 import { canonicalJson } from './canonical.ts';
 import { changedPaths, trackedEntries, type GitRepository } from './git.ts';
-import { coveredPaths, enforcingCovers } from './guard.ts';
+import { enforcingCovers } from './guard.ts';
 import { basePlan, type StepDraft } from './plan.ts';
 import type { BaseConfiguration } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -12,6 +12,14 @@ import { VerifyRefusal } from './refusal.ts';
 export interface CommandSelection {
   readonly run: readonly TestCommandConfig[];
   readonly skipped: readonly { readonly name: string; readonly reason: string }[];
+}
+
+// Narrowing compares exact Git path spellings so a differently cased folder on Linux (`Web/`)
+// never claims ownership under `web/` and skips another command.
+function exactCovers(prefix: string, path: string): boolean {
+  if (!prefix.endsWith('/')) return path === prefix;
+  const folder = prefix.slice(0, -1);
+  return path === folder || path.startsWith(prefix);
 }
 
 /** A failed diff never narrows the run. Admission and wrapper checks still need exact paths,
@@ -31,7 +39,7 @@ export async function readCommandChange(
       !(error instanceof VerifyRefusal) ||
       error.code !== 'git_failed' ||
       stack.adapter !== 'command' ||
-      !stack.commands?.some((command) => command.paths !== undefined)
+      !stack.commands?.some((command) => Array.isArray(command.paths))
     )
       throw error;
     const files = async (commit: string) =>
@@ -55,7 +63,7 @@ export function selectCommands(
 ): CommandSelection {
   const commands = stack.adapter === 'command' ? (stack.commands ?? []) : [];
   const all = { run: commands, skipped: [] };
-  if (!changed?.length || !commands.some((command) => command.paths !== undefined)) return all;
+  if (!changed?.length || !commands.some((command) => Array.isArray(command.paths))) return all;
   const wrappers = commands.flatMap((command) => command.wrapper ?? []);
   if (
     changed.some(
@@ -70,11 +78,12 @@ export function selectCommands(
   const run: TestCommandConfig[] = [];
   const skipped = [];
   for (const command of commands) {
-    if (command.paths === undefined) {
+    const paths = command.paths;
+    if (paths === undefined || paths === 'repository') {
       run.push(command);
       continue;
     }
-    const matches = coveredPaths(command.paths, changed);
+    const matches = changed.filter((path) => paths.some((prefix) => exactCovers(prefix, path)));
     for (const path of matches) unowned.delete(path);
     if (matches.length) run.push(command);
     else skipped.push({ name: command.name, reason: 'No changed path matched this command.' });

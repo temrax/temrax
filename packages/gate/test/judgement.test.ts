@@ -493,6 +493,7 @@ test('no force switch exists', () => {
     'preliminaryAnswer',
     'publishedKinds',
     'publishedRefs',
+    'qaBaseMoved',
     'qaResults',
     'queueGateStage',
     'queueRunReads',

@@ -116,19 +116,19 @@ A change in `web/` runs only `web`. A change in `shared/` or a move from `backen
 `web/` runs both. **The project says what depends on what, and a dependency it forgets is
 not tested.** This is why `temrax init` leaves the choice to the project.
 
-Paths follow `review.required`. Use `"repository"` or a sorted list of distinct files and
-folders relative to the repository root, even for commands with a different `cwd`.
-End folder names with `/`. A command without `paths` always runs. If even one changed path
-matches no declared scope, every command runs. The same applies to a change to
-`temrax.config.json` or a declared wrapper, an empty or unknown change list, or an empty
-selection. If Git cannot list the diff, Temrax compares both trees for the safety checks
-and runs all commands. An unreadable tree still blocks verification. Wrapper changes
-still require a separate delivery.
+Paths use `"repository"` or a sorted list of distinct files and folders relative to the repository
+root, even for commands with a different `cwd`. End folder names with `/`. A command without `paths`
+or with `"paths": "repository"` always runs and does not own paths for narrowing. Scope matching
+for narrowing uses exact Git path case; if even one changed path matches no declared path list,
+every command runs. The same applies to a change to `temrax.config.json` or a declared wrapper, an
+empty or unknown change list, or an empty selection. If Git cannot list the diff, Temrax compares
+both trees for the safety checks and runs all commands. An unreadable tree still blocks
+verification. Wrapper changes still require a separate delivery.
 
 Only the protected base supplies these rules. The plan stores the required steps.
 `verify run` and `deliver` explain path omissions in `skippedCommands`. The gate reads the
-base and the Git diff again, checks the exact steps before accepting receipts and reports
-the omissions on the pull request.
+base and the Git diff again, checks the exact steps before accepting receipts and includes
+the omissions in its gate report (kept in local refs).
 
 ## Green, red and blocked
 

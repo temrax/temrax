@@ -10,7 +10,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
   including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
   Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite then runs for every change. `temrax init` recognizes Java,
+  The whole suite runs by default unless the project narrows test commands with declared paths. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
@@ -106,10 +106,15 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Team cost.** A team report does not yet show a QA run, or a stored review whose
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
-  since the plan's base. It does not rebuild the plan under today's provider release
+  since the plan's base, falling back to the base-path rule whenever a judged file's
+  imports cannot all be read. It does not rebuild the plan under today's provider release
   or reject omitted base files. Replan after restricting access. Keep QA inputs
   within the permissions of every provider that could receive the plan in a review.
   A file filter on the review checkout alone cannot protect text in the prompt.
+- **Direct imports in review validity.** Review validity follows direct imports only for
+  relative JavaScript and TypeScript paths, `@temrax/*` workspace packages, and Python;
+  other languages, TypeScript path aliases, and third-party workspace packages are not
+  followed across base moves.
 - **Owner display.** [Review labels](../design/review-command.md) support English
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no

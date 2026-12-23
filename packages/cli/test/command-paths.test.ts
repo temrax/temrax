@@ -45,19 +45,30 @@ test('an unscoped check cannot hide an unowned file or a wrapper', () => {
     null,
     [],
     ['web-old/a'],
+    ['WEB/a'],
+    ['web./a'],
     ['web/a', 'README'],
     ['temrax.config.json'],
+    ['TEMRAX.CONFIG.JSON'],
     ['web/wrapper/a'],
+    ['MVNW'],
   ])
     assert.deepEqual(run(paths), ['backend', 'web', 'docs', 'lint']);
-  for (const path of ['web/a', 'WEB/a', 'web', 'web./a'])
-    assert.deepEqual(run([path]), ['web', 'lint']);
+  for (const path of ['web/a', 'web']) assert.deepEqual(run([path]), ['web', 'lint']);
   assert.deepEqual(run(['shared/a']), ['backend', 'web', 'lint']);
+  // `"paths": "repository"` means "always run me", never "I own this path".
+  const repoLint = { ...web, name: 'repo-lint', paths: 'repository' as const };
   assert.deepEqual(
-    selectCommands({ adapter: 'command', commands: [backend, { ...web, paths: 'repository' }] }, [
-      'other',
+    selectCommands({ adapter: 'command', commands: [backend, repoLint] }, [
+      'pnpm-lock.yaml',
     ]).run.map((c) => c.name),
-    ['web'],
+    ['backend', 'repo-lint'],
+  );
+  assert.deepEqual(
+    selectCommands({ adapter: 'command', commands: [backend, docs, repoLint] }, ['docs/a']).run.map(
+      (c) => c.name,
+    ),
+    ['docs', 'repo-lint'],
   );
 });
 
