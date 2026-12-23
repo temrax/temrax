@@ -46,6 +46,12 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
   ];
   for (const [key, value] of allowedRemote) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
+  // Every inert key that Git documents, on a plain and on a dotted name.
+  const { size } = documentedInertRemoteKeys;
+  assert.ok(size >= 16, String(size));
+  for (const key of documentedInertRemoteKeys)
+    for (const name of ['origin', 'my-fork.v2']) toy.run('config', `remote.${name}.${key}`, 'x');
+  assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
   // Verify a real fresh `git clone` and a real partial clone (`--filter=blob:none`) have zero untrusted keys.
   const bare = join(dir, 'origin.git');
@@ -87,6 +93,8 @@ test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with e
     ['remote.origin.proxy', 'http://127.0.0.1:8080'],
     ['remote.origin.proxyAuthMethod', 'basic'],
     ['remote.origin.serverOption', 'custom'],
+    // The variable stands behind the last dot, not behind the first.
+    ['remote.a.b.uploadpack', 'sh -c evil'],
     ['remote.uploadpack', 'sh -c evil'],
     ['remote.url', 'https://attacker.invalid/repo.git'],
   ];
@@ -192,17 +200,19 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
     ['branch.main.gk-merge-target-user', 'owner'],
   ];
   for (const [key, value] of allowedBranch) toy.run('config', key, value);
+  for (const key of documentedInertBranchKeys) toy.run('config', `branch.feat/v2.0.${key}`, 'x');
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
   // `branch.<name>.mergeOptions` can invoke `-s <strategy>` (`git-merge-<strategy>`) and must refuse,
   // as must unknown 2-part `branch.*` keys.
   const badBranch: readonly [string, string][] = [
     ['branch.main.mergeOptions', '-s evil'],
+    ['branch.feat/v1.0.mergeOptions', '-s evil'],
     ['branch.evilTopLevel', 'value'],
   ];
   for (const [key, value] of badBranch) toy.run('config', key, value);
 
-  const expected = ['branch.evilTopLevel'.toLowerCase(), 'branch.main.mergeoptions'].sort();
+  const expected = badBranch.map(([key]) => key.toLowerCase()).sort();
   assert.deepEqual(await untrustedConfigurationKeys(toy), expected);
 
   // Admission refuses with the exact unsafe keys, then admits once removed.
@@ -230,6 +240,17 @@ test('every remote.<name>.* and branch.<name>.* key documented by git help -c is
   assert.ok(remoteKeys.length >= 15, `expected git help -c remote keys, got ${remoteKeys.length}`);
   assert.ok(branchKeys.length >= 5, `expected git help -c branch keys, got ${branchKeys.length}`);
 
+  // The list is the one of Git, and the refused keys are those of the order.
+  assert.ok(remoteKeys.includes('uploadpack') && branchKeys.includes('mergeoptions'));
+  assert.deepEqual([...refusedRemoteKeys].sort(), [
+    'proxy',
+    'proxyauthmethod',
+    'receivepack',
+    'serveroption',
+    'uploadpack',
+    'vcs',
+  ]);
+  assert.deepEqual([...refusedBranchKeys], ['mergeoptions']);
   for (const key of remoteKeys) {
     assert.ok(
       documentedInertRemoteKeys.has(key) !== refusedRemoteKeys.has(key),

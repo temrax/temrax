@@ -72,6 +72,9 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   const cfgAnswer = world.line();
   assert.equal(cfgAnswer.reason, 'unsafe_git_configuration');
   assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
+  git(world.repository, ['config', '--unset', 'core.pager']);
+  assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'unsupported_submodule');
 });
 
 test('verify plan refuses a gitlink when .gitmodules is also present without starting the adapter (S2)', async (t) => {

@@ -292,8 +292,11 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // L2(b) (1-R3): link turned into real file holding dereferenced content instead of target path.
-  world.toy.write({ 'packages/a/rel.md': '# Hello real README content\n' });
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  // The same target with the separators of Windows is another text.
+  for (const text of ['# Hello real README content\n', '..\\b\\README.md']) {
+    world.toy.write({ 'packages/a/rel.md': text });
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', text);
+  }
   world.toy.write({ 'packages/a/rel.md': '../b/README.md' });
   assert.equal(await workingTreeDifference(world.toy, head), null);
 
@@ -328,6 +331,10 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   assert.equal(await workingTreeDifference(world.toy, head), null);
   writeFileSync(globalCfg, '[core]\n\tsymlinks = true\n');
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  // The setting of the repository comes first.
+  world.toy.run('config', 'core.symlinks', 'false');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  world.toy.run('config', '--unset', 'core.symlinks');
 
   // L5 (1-R11): invalid boolean in global config (local unset) refuses as dirty_tree;
   // invalid local `.git/config` fails closed via Git (`git_failed`); restoring `false` admits.
@@ -694,7 +701,9 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
     gates[0]!.reject(new Error('first-boom'));
     gates[1]!.reject(new Error('second-boom'));
     gates[2]!.resolve();
-    await assert.rejects(failing, /first-boom|second-boom/u);
+    await assert.rejects(failing, /first-boom/u);
+    // What was still waiting did not start.
+    assert.equal(gates.length, 3);
     assert.equal(active, 0);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(unhandled, []);
@@ -765,6 +774,12 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
     renameSync(lastRenamedA, lastFileA);
     assert.equal(await isTreeIntact(world.toy, head), true);
   }
+
+  // Only the last tracked link changed.
+  world.toy.write({ 'walk/d-34/link.txt': 'other.txt' });
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.write({ 'walk/d-34/link.txt': 'file-a.txt' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // W6: CRLF-only -> dirty_tree_line_endings alone, then dirty_tree with stub change or W5 defect.
   world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\r\n' });
@@ -967,6 +982,7 @@ test('Windows nested real symlinks and core.symlinks=false clones verify cleanly
   execFileSync(git, ['clone', '--quiet', '-c', 'core.symlinks=true', src, realClone]);
   const brewLink = join(realClone, 'HomebrewFormula');
   if (!lstatSync(brewLink).isSymbolicLink()) {
+    assert.ok(!process.env.CI, 'the runner of CI can make links');
     t.skip('Windows host cannot create real NTFS symlinks (Developer Mode disabled)');
     return;
   }
@@ -1019,6 +1035,7 @@ test('Windows admits a repository with a 298-character tracked path under core.a
   }
   const world = await toyWorld(t);
   world.toy.run('config', 'core.autocrlf', 'true');
+  world.toy.run('config', 'core.symlinks', 'false');
   const seg = 'cobra_segment_forty_characters_123456789';
   const rel298 = `${seg}/${seg}/${seg}/${seg}/${seg}/${seg}/${seg}/long-path-file.txt`;
   const fullPath = join(world.toy.repository, ...rel298.split('/'));
@@ -1027,7 +1044,11 @@ test('Windows admits a repository with a 298-character tracked path under core.a
 
   const blob = world.toy.feed('line1\nline2\n', 'hash-object', '-w', '--stdin');
   world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blob},${rel298}`);
+  const link = world.toy.feed('toy/src/alpha.ts', 'hash-object', '-w', '--stdin');
+  world.toy.run('update-index', '--add', '--cacheinfo', `120000,${link},short-link`);
   world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 298-char path');
+  const config = join(world.toy.repository, '.git', 'config');
+  const before = sha256File(config);
   world.toy.run('-c', 'core.longpaths=true', 'checkout', '--quiet', '--', '.');
   const head = world.toy.run('rev-parse', 'HEAD');
 
@@ -1035,6 +1056,10 @@ test('Windows admits a repository with a 298-character tracked path under core.a
   assert.deepEqual(await untrustedConfigurationKeys(world.toy), []);
   assert.equal(await workingTreeDifference(world.toy, head), null);
   assert.equal(reasonOf(await admitNow(world)), 'admitted');
+  world.toy.write({ 'short-link': 'toy/src/beta.ts' });
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.write({ 'short-link': 'toy/src/alpha.ts' });
+  assert.equal(sha256File(config), before);
 
   // Also works when core.longpaths=true is set in the repository config and CRLF check-in runs.
   world.toy.run('config', 'core.longpaths', 'true');

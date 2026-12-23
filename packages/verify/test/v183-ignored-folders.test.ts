@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { commitIndex, isWorkingTreeClean, workingTreeDifference } from '../src/git.ts';
 import { admitPlan, executePlan, type Admission } from '../src/index.ts';
@@ -186,6 +186,92 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
     rmSync(join(root, 'deep-ignored'), { recursive: true });
   }
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('one listing names every folder that holds more than ignored files, and no other', async (t) => {
+  // Where case counts, Git takes this name for an ordinary file, which a rule can hide.
+  const capital = process.platform === 'linux' ? '.GITIGNORE\n' : '';
+  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${capital}`;
+  const world = await toyWorld(t, { baseFiles: { '.gitignore': rules } });
+  const root = world.toy.repository;
+  const write = (path: string, text = 'x') => {
+    const file = join(root, ...path.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  const link = (target: string, path: string) =>
+    symlinkSync(target, join(root, ...path.split('/')), kind);
+  const outside = temporaryFolder(t, 'v183-outside');
+  writeFileSync(join(outside, 'secret.txt'), 'x');
+  const outsideIgnored = temporaryFolder(t, 'v183-outside-ignored');
+  writeFileSync(join(outsideIgnored, 'a.pyc'), 'x');
+  const gone = join(temporaryFolder(t, 'v183-gone'), 'target');
+  mkdirSync(gone);
+  // A user's own ignore file, which Git reads by itself.
+  const user = temporaryFolder(t, 'v183-user');
+  writeFileSync(join(user, 'ignore'), '*.user\n');
+  const file = join(user, 'ignore').replaceAll('\\', '/');
+  writeFileSync(join(user, 'gitconfig'), `[core]\n\texcludesFile = "${file}"\n`);
+  const previous = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previous;
+  });
+  process.env.GIT_CONFIG_GLOBAL = join(user, 'gitconfig');
+
+  // Only ignored files, and ignored links that nobody follows: outside, and round in a circle.
+  write('clean-flat/__pycache__/a.pyc');
+  write('clean-nested/deep/classes/A.class');
+  write('clean-links/a.pyc');
+  link(outside, 'clean-links/out.pyc');
+  link(join(root, 'clean-links'), 'clean-links/self.pyc');
+
+  mkdirSync(join(root, 'empty', 'inner'), { recursive: true });
+  write('gap/a.pyc');
+  mkdirSync(join(root, 'gap', 'inner'));
+  write('deep-file/x/a.pyc');
+  write('deep-file/x/y/notes.txt');
+  write('link/a.pyc');
+  link(outsideIgnored, 'link/escape');
+  write('dangling/a.pyc');
+  link(gone, 'dangling/escape');
+  rmSync(gone, { recursive: true });
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  write('exclude-file/only.excl');
+  write('user-file/only.user');
+  write('negated/keep.pyc');
+  write('own-rule/a.pyc');
+  write('own-rule/sub/.gitignore', '*\n');
+  write('own-rule/sub/payload.txt');
+  write('own-capital/a.pyc');
+  write('own-capital/.GITIGNORE', '*\n');
+  write('own-git/a.pyc');
+  write('own-git/.git/b.pyc');
+  const expected = [
+    ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
+    ...['own-capital/', 'own-git/', 'own-rule/', 'user-file/'],
+  ];
+  if (process.platform !== 'win32') {
+    write('pipe/a.pyc');
+    execFileSync('mkfifo', [join(root, 'pipe', 'b.pyc')]);
+    // Close to the longest path that Git reads. Two bytes for each letter, so that a count of
+    // letters is far below.
+    const letters = 'ü'.repeat(90);
+    let folder = join(root, 'long');
+    while (Buffer.byteLength(folder, 'utf8') < 3900) folder = join(folder, letters);
+    assert.ok(folder.length < 2200, String(folder.length));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'a.pyc'), 'x');
+    write(`clean-long/${`${letters}/`.repeat(10)}a.pyc`);
+    expected.push('long/', 'pipe/');
+  }
+  const index = commitIndex({ repository: root, git: world.toy.git }, world.head);
+  try {
+    assert.deepEqual([...(await index.untrackedFiles(true))].sort(), expected.sort());
+  } finally {
+    await index.close();
+  }
 });
 
 test('executePlan (verify run / deliver) passes when ignored-only folders exist before or are created during a run', async (t) => {

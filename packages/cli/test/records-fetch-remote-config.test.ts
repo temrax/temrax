@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { FetchRefusal, listRemoteTips } from '../src/records-fetch.ts';
+import { fetchPublishedRecords, FetchRefusal, listRemoteTips } from '../src/records-fetch.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -62,6 +62,54 @@ test('listRemoteTips refuses a repository whose remote name matches the target a
   const tips = await listRemoteTips(target, honest, ['refs/heads/main']);
   assert.equal(tips.length, 1);
   assert.equal(tips[0]!.ref, 'refs/heads/main');
+});
+
+test('a section named as the remote cannot start its program, neither when listing nor when fetching', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-v183-marker-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  mkdirSync(source);
+  git(source, ['init', '--quiet', '--initial-branch=main']);
+  const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+  git(source, [...identity, 'commit', '--quiet', '--allow-empty', '-m', 'Initial']);
+  const remote = join(dir, 'remote.git');
+  git(dir, ['clone', '--quiet', '--bare', source, remote]);
+  const run = join(dir, 'run');
+  mkdirSync(run);
+  git(run, ['init', '--quiet']);
+  const target = { repository: run, git: gitPath() };
+
+  const slashed = (path: string) => path.replaceAll('\\', '/');
+  const marker = join(dir, 'started');
+  const program = join(dir, 'program.sh');
+  writeFileSync(program, `#!/bin/sh\necho started > "${slashed(marker)}"\nexit 1\n`);
+  chmodSync(program, 0o755);
+  // Git takes no name that begins with a slash, but the same place as an address.
+  const name = process.platform === 'win32' ? remote : `file://${remote}`;
+  git(run, ['config', `remote.${name}.url`, name]);
+  git(run, ['config', `remote.${name}.uploadpack`, slashed(program)]);
+  // Git itself starts it with this configuration.
+  assert.throws(() => git(run, ['ls-remote', name]));
+  assert.equal(existsSync(marker), true);
+  rmSync(marker);
+
+  const refs = ['refs/heads/main'];
+  for (const read of [listRemoteTips, fetchPublishedRecords])
+    await assert.rejects(
+      read(target, remote, refs),
+      (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
+      read.name,
+    );
+  assert.equal(existsSync(marker), false);
+  const held = () =>
+    execFileSync(gitPath(), ['for-each-ref'], { cwd: run, encoding: 'utf8' }).trim();
+  assert.equal(held(), '');
+
+  git(run, ['config', '--remove-section', `remote.${name}`]);
+  const commit = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' });
+  assert.deepEqual(await listRemoteTips(target, remote, refs), [
+    { ref: 'refs/heads/main', commit: commit.trim() },
+  ]);
 });
 
 test('a real partial clone passes temrax verify run while adding remote.origin.uploadpack refuses', async (t) => {

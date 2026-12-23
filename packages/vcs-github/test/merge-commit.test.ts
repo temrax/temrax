@@ -2,7 +2,15 @@
 // same for the same base and head.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
@@ -136,6 +144,12 @@ test('addCheckout follows user global core.symlinks setting (true and false) whe
   const globalCfg = join(world.root, 'user.gitconfig');
   process.env.GIT_CONFIG_GLOBAL = globalCfg;
 
+  const ownConfig = readFileSync(join(work, '.git', 'config'), 'utf8');
+  const worktrees = () =>
+    execFileSync(world.local.git, ['-C', work, 'worktree', 'list', '--porcelain'], {
+      encoding: 'utf8',
+    }).match(/^worktree /gmu)!.length;
+
   // 1) core.symlinks = false only in user global config -> addCheckout writes text stub.
   writeFileSync(globalCfg, '[core]\n\tsymlinks = false\n');
   const wtFalse = join(world.root, 'wt-false');
@@ -159,6 +173,7 @@ test('addCheckout follows user global core.symlinks setting (true and false) whe
       canMakeSymlink = true;
       rmSync(probe);
     } catch {
+      assert.ok(!process.env.CI, 'the runner of CI can make links');
       canMakeSymlink = false;
     }
   }
@@ -173,4 +188,7 @@ test('addCheckout follows user global core.symlinks setting (true and false) whe
       await removeCheckout({ repository: work, git: world.local.git }, wtTrue);
     }
   }
+  assert.equal(existsSync(wtFalse), false);
+  assert.equal(worktrees(), 1);
+  assert.equal(readFileSync(join(work, '.git', 'config'), 'utf8'), ownConfig);
 });

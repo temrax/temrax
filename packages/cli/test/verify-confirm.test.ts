@@ -450,6 +450,7 @@ test('confirm and addCheckout materialize tracked links matching user global cor
       canMakeSymlink = true;
       rmSync(probe);
     } catch {
+      assert.ok(!process.env.CI, 'the runner of CI can make links');
       canMakeSymlink = false;
     }
   }
