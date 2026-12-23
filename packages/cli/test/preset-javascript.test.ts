@@ -548,16 +548,16 @@ test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit, un
       /bunfig\.toml.*junit/u,
     ],
     [
-      'unsupported Mocha runner',
+      'unsupported AVA runner',
       {
         'package.json': JSON.stringify({
-          scripts: { test: 'mocha' },
-          devDependencies: { mocha: '11.0.0' },
+          scripts: { test: 'ava' },
+          devDependencies: { ava: '6.0.0' },
         }),
         'package-lock.json': NPM_LOCK_V3,
       },
       'stack_unsupported',
-      /no preset for mocha/u,
+      /no preset for ava/u,
     ],
     [
       'unrecognized test script',
@@ -1640,12 +1640,40 @@ test('filterMembers matches scoped package names and globs before folders, and r
   assert.equal(rtkRes.exit, EXIT.passed, JSON.stringify(rtkRes.answer));
   assert.equal(rtk.stack().commands!.length, 4);
   assert.deepEqual(
-    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 5)),
+    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 6)),
     [
-      ['--silent', '--filter', './packages/rtk-codemods', 'run', 'test'],
-      ['--silent', '--filter', './packages/rtk-query-codegen-openapi', 'run', 'test'],
-      ['--silent', '--filter', './packages/rtk-query-graphql-request-base-query', 'run', 'test'],
-      ['--silent', '--filter', './packages/toolkit', 'run', 'test'],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-codemods',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-query-codegen-openapi',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-query-graphql-request-base-query',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/toolkit',
+        'run',
+        'test',
+      ],
     ],
   );
 
@@ -2105,4 +2133,500 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
     assert.equal(cyRes.exit, EXIT.refused, label);
     assert.match(String(cyRes.answer.message), /no preset for cypress/u, label);
   }
+});
+
+test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in vs custom reporters)', async (t) => {
+  // 1. cucumber/gherkin shape: .mocharc.json with TypeScript loader (tsx) and bare mocha script.
+  const gherkin = project(t, {
+    'javascript/package.json': JSON.stringify({
+      name: '@cucumber/gherkin',
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0', tsx: '4.19.0' },
+    }),
+    'javascript/package-lock.json': NPM_LOCK_V3,
+    'javascript/.mocharc.json': JSON.stringify({
+      'node-option': ['import=tsx'],
+      extension: ['ts', 'tsx'],
+      recursive: true,
+      timeout: 10000,
+    }),
+  });
+  const gherkinRes = await gherkin.init();
+  assert.equal(gherkinRes.exit, EXIT.passed, JSON.stringify(gherkinRes.answer));
+  assert.deepEqual(gherkin.stack().commands, [
+    {
+      name: 'mocha',
+      cwd: 'javascript',
+      tool: 'npm',
+      args: [
+        '--silent',
+        'run',
+        'test',
+        '--',
+        '--reporter',
+        'xunit',
+        '--reporter-options',
+        'output={reports}/mocha.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/mocha.xml' }],
+    },
+  ]);
+
+  // 2. expressjs/express shape: --require loader, built-in --reporter spec, multiple spec folders,
+  //    plus test-tap (covered duplicate with another built-in display reporter) and nyc test-cov.
+  const express = project(t, {
+    'package.json': JSON.stringify({
+      name: 'express',
+      scripts: {
+        test: 'mocha --require test/support/env --reporter spec --check-leaks test/ test/acceptance/',
+        'test-tap':
+          'mocha --require test/support/env --reporter tap --check-leaks test/ test/acceptance/',
+        'test-ci':
+          'nyc --exclude examples --exclude test --reporter=lcovonly --reporter=text npm test',
+        'test-cov': 'nyc --reporter=html mocha test/',
+      },
+      devDependencies: { mocha: '10.8.2', nyc: '17.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const expressRes = await express.init();
+  assert.equal(expressRes.exit, EXIT.passed, JSON.stringify(expressRes.answer));
+  assert.equal(express.stack().adapter, 'command');
+  assert.equal(express.stack().commands!.length, 1);
+  assert.deepEqual(express.stack().commands![0]!.args, [
+    '--silent',
+    'run',
+    'test',
+    '--',
+    '--reporter',
+    'xunit',
+    '--reporter-options',
+    'output={reports}/mocha.xml',
+  ]);
+
+  // 3. TypeScript via cross-env + -r ts-node/register and config-only Mocha (root & workspace member).
+  const tsLoader = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'cross-env TS_NODE_PROJECT=spec/tsconfig.json mocha -r ts-node/register "spec/**/*.spec.ts" -R dot',
+      },
+      devDependencies: { mocha: '11.0.0', 'ts-node': '10.9.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal((await tsLoader.init()).exit, EXIT.passed);
+  assert.equal(tsLoader.stack().commands![0]!.tool, 'npm');
+
+  const configOnly = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/core/package.json': JSON.stringify({
+      name: '@acme/core',
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'packages/core/.mocharc.yml': 'recursive: true\nreporter: spec\n',
+  });
+  const cfgRes = await configOnly.init();
+  assert.equal(cfgRes.exit, EXIT.passed, JSON.stringify(cfgRes.answer));
+  assert.equal(configOnly.stack().commands![0]!.cwd, 'packages/core');
+  assert.deepEqual(configOnly.stack().commands![0]!.args, [
+    '--no-install',
+    'mocha',
+    '--reporter',
+    'xunit',
+    '--reporter-options',
+    'output={reports}/mocha-packages-core.xml',
+  ]);
+
+  // 4. Refusal twins: custom reporters, reporter-options, watch, dry-run, bare `--`, nyc main script.
+  const refusals: readonly [string, Record<string, string>, RegExp][] = [
+    [
+      'custom CLI reporter path',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --reporter ./reporter.cjs test/*.js' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /reporter.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI --reporter-options',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --reporter xunit --reporter-options output=junit.xml' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /reporter-options.*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.json custom reporter',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.json': JSON.stringify({ reporter: 'mochawesome' }),
+      },
+      /custom reporter "mochawesome".*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.yml reporter-option',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.yml': 'reporter: xunit\nreporter-option:\n  - output=out.xml\n',
+      },
+      /reporter options.*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.cjs dynamic reporter and watch',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.cjs': 'module.exports = { reporter: process.env.REPORTER };\n',
+      },
+      /custom reporter.*mocha --reporter xunit/u,
+    ],
+    [
+      'package.json#mocha watch mode',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          mocha: { watch: true },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /watch mode.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI bare -- separator',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha -- test/' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /contradicts a single run.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI --pass-on-failing-test-suite',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --pass-on-failing-test-suite' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /contradicts a single run.*mocha --reporter xunit/u,
+    ],
+    [
+      'nyc wrapping main mocha script',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'nyc --reporter=lcov mocha test/*.js' },
+          devDependencies: { mocha: '11.0.0', nyc: '17.0.0' },
+        }),
+      },
+      /mocha --reporter xunit/u,
+    ],
+  ];
+  for (const [label, files, pattern] of refusals) {
+    const bad = project(t, { 'package-lock.json': NPM_LOCK_V3, ...files });
+    const res = await bad.init();
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.match(String(res.answer.message), pattern, label);
+  }
+});
+
+test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser projects, pnpm 10+ offline flag, zero-test notCovered, and Point 6', async (t) => {
+  // 2. pmndrs/zustand shape: pnpm run "/^test:.*/" with check scripts + vitest + pnpm@11.
+  const zustand = project(t, {
+    'package.json': JSON.stringify({
+      name: 'zustand',
+      packageManager: 'pnpm@11.3.0',
+      scripts: {
+        test: 'pnpm run "/^test:.*/"',
+        'test:format': 'prettier . --list-different',
+        'test:types': 'tsc --noEmit',
+        'test:lint': 'eslint .',
+        'test:spec': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const zuRes = await zustand.init();
+  assert.equal(zuRes.exit, EXIT.passed, JSON.stringify(zuRes.answer));
+  assert.equal(zustand.stack().adapter, 'command');
+  assert.deepEqual(zustand.stack().commands, [
+    {
+      name: 'javascript-test-spec',
+      tool: 'pnpm',
+      args: [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        'run',
+        'test:spec',
+        '--reporter=junit',
+        '--outputFile={reports}/javascript-test-spec.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/javascript-test-spec.xml' }],
+    },
+  ]);
+
+  // Refusal twin: regex matching no test script or matching an unknown runner still refuses.
+  for (const [label, scripts] of [
+    ['regex matching only checks', { test: 'pnpm run "/^test:.*/"', 'test:lint': 'eslint .' }],
+    ['regex matching unknown runner', { test: 'pnpm run "/^test:.*/"', 'test:foo': 'custom-tool' }],
+    ['regex matching nothing', { test: 'pnpm run "/^spec:.*/"', 'test:unit': 'vitest run' }],
+  ] as const) {
+    const bad = project(t, {
+      'package.json': JSON.stringify({ scripts, devDependencies: { vitest: '4.0.0' } }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.equal((await bad.init()).exit, EXIT.refused, label);
+  }
+
+  // 3. vuejs/core shape: test-dts build+typecheck -> notRun, test-e2e browser -> notRun,
+  //    test-unit --project unit* selected over bare test: vitest, test-coverage covered, pnpm@12 flag.
+  const vue = project(t, {
+    'package.json': JSON.stringify({
+      name: 'vue-core',
+      packageManager: 'pnpm@12.29.0',
+      scripts: {
+        'build-dts': 'tsc -p tsconfig.build.json --noCheck && rollup -c rollup.dts.config.js',
+        test: 'vitest',
+        'test-unit': 'vitest --project unit*',
+        'test-e2e':
+          'node scripts/build.js vue -f global -d && vitest --project e2e --project e2e-browser',
+        'test-dts': 'run-s build-dts test-dts-only',
+        'test-dts-only': 'tsc -p dts-test/tsconfig.json',
+        'test-coverage': 'vitest run --project unit* --coverage',
+      },
+      devDependencies: { vitest: '4.0.0', '@vitest/browser-playwright': '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': `export default {
+      test: {
+        projects: [
+          { test: { name: 'unit' } },
+          { test: { name: 'e2e' } },
+          { test: { name: 'e2e-browser', browser: { enabled: true } } },
+        ],
+      },
+    };\n`,
+  });
+  const vueRes = await vue.init();
+  assert.equal(vueRes.exit, EXIT.passed, JSON.stringify(vueRes.answer));
+  assert.equal(vue.stack().commands!.length, 1);
+  assert.deepEqual(vue.stack().commands![0]!.args, [
+    '--config.manage-package-manager-versions=false',
+    '--silent',
+    'run',
+    'test-unit',
+    '--run',
+    '--reporter=junit',
+    '--outputFile={reports}/javascript-test-unit.xml',
+  ]);
+  const vueNotRun = (vueRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
+  assert.ok(
+    vueNotRun.some((r) => r.includes('"test-dts"')),
+    JSON.stringify(vueNotRun),
+  );
+  assert.ok(
+    vueNotRun.some((r) => r.includes('"test-e2e"')),
+    JSON.stringify(vueNotRun),
+  );
+
+  // Browser project in vitest.config.ts WITHOUT a test-unit script appends --project <unit>.
+  const vueNoUnitScript = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default {
+      test: {
+        projects: [
+          { test: { name: 'node' } },
+          { test: { name: 'browser', browser: { enabled: true } } },
+        ],
+      },
+    };\n`,
+  });
+  const noUnitRes = await vueNoUnitScript.init();
+  assert.equal(noUnitRes.exit, EXIT.passed, JSON.stringify(noUnitRes.answer));
+  assert.ok(vueNoUnitScript.stack().commands![0]!.args!.includes('--project'));
+  assert.ok(vueNoUnitScript.stack().commands![0]!.args!.includes('node'));
+  assert.ok(
+    (noUnitRes.answer.notRun as { file: string; reason: string }[]).some(
+      (entry) => entry.file === 'vitest.config.ts' && entry.reason.includes('browser'),
+    ),
+  );
+
+  // Refusal twin: test-dts build step as the MAIN test script still refuses.
+  const mainDts = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'build-dts': 'tsc --noCheck && rollup -c',
+        test: 'run-s build-dts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.equal((await mainDts.init()).exit, EXIT.refused);
+
+  // 4. packageManager pnpm 10+ offline flag vs pnpm 9 unchanged.
+  const memos = project(t, {
+    'go.mod': 'module example.com/memos\ngo 1.24\n',
+    'store/store_test.go': 'package store\nimport "testing"\nfunc TestStore(t *testing.T) {}\n',
+    'web/package.json': JSON.stringify({
+      name: 'memos-web',
+      packageManager: 'pnpm@11.0.1',
+      scripts: {
+        test: 'vitest run',
+        'test:offline': 'vite build && playwright test --config tests/offline/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'web/pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const memosRes = await memos.init();
+  assert.equal(memosRes.exit, EXIT.passed, JSON.stringify(memosRes.answer));
+  const memosJs = memos.stack().commands!.find((cmd) => cmd.cwd === 'web');
+  assert.ok(memosJs);
+  assert.equal(memosJs.args![0], '--config.manage-package-manager-versions=false');
+  assert.equal(
+    memos.stack().commands!.filter((cmd) => cmd.cwd === 'web').length,
+    1,
+    'no bogus rootless playwright command emitted when only test:offline exists',
+  );
+
+  const pnpm9 = project(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@9.15.0',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const pnpm9Res = await pnpm9.init();
+  assert.equal(pnpm9Res.exit, EXIT.passed);
+  assert.equal(pnpm9Res.answer.stack, 'node', 'pnpm 9 keeps legacy Node adapter');
+
+  // 5. JavaScript folder without tests is listed under notCovered instead of silently omitted.
+  const kavita = project(t, {
+    'go.mod': 'module example.com/api\ngo 1.24\n',
+    'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
+    'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
+  });
+  const kavRes = await kavita.init();
+  assert.equal(kavRes.exit, EXIT.passed, JSON.stringify(kavRes.answer));
+  assert.deepEqual(kavRes.answer.notCovered, [{ technology: 'JavaScript', folder: 'UI/Web' }]);
+
+  // Refusal twin: a JS folder WITH a test file and no runner still refuses.
+  const kavBad = project(t, {
+    'go.mod': 'module example.com/api\ngo 1.24\n',
+    'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
+    'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
+    'UI/Web/src/app.spec.ts': 'export {};\n',
+  });
+  assert.equal((await kavBad.init()).exit, EXIT.refused);
+
+  // 6. vp test run, bun run --filter, and test:*-only packages.
+  const vpProj = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vp test run' },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const vpRes = await vpProj.init();
+  assert.equal(vpRes.exit, EXIT.passed, JSON.stringify(vpRes.answer));
+  assert.deepEqual(vpProj.stack().commands![0]!.args, [
+    '--silent',
+    'run',
+    'test',
+    '--reporter=junit',
+    '--outputFile={reports}/vitest.xml',
+  ]);
+
+  const bunFilter = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'bun run --filter @acme/web test' },
+    }),
+    'bun.lock': '{ "lockfileVersion": 2 }\n',
+    'packages/web/package.json': JSON.stringify({
+      name: '@acme/web',
+      scripts: { test: 'bun test' },
+    }),
+    'packages/docs/package.json': JSON.stringify({ name: '@acme/docs' }),
+  });
+  const bunRes = await bunFilter.init();
+  assert.equal(bunRes.exit, EXIT.passed, JSON.stringify(bunRes.answer));
+  assert.deepEqual(bunFilter.stack().commands, [
+    {
+      name: 'bun-packages-web',
+      tool: 'bun',
+      args: [
+        '--silent',
+        '--cwd',
+        'packages/web',
+        'run',
+        'test',
+        '--reporter=junit',
+        '--reporter-outfile={reports}/bun-packages-web.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/bun-packages-web.xml' }],
+    },
+  ]);
+
+  const testStarOnly = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'test:e2e': 'cypress run',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const starRes = await testStarOnly.init();
+  assert.equal(starRes.exit, EXIT.passed, JSON.stringify(starRes.answer));
+  assert.equal(testStarOnly.stack().commands!.length, 1);
+  assert.equal(testStarOnly.stack().commands![0]!.args![2], 'test:unit');
+  assert.deepEqual(starRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason: 'runs cypress in its separate "test:e2e" script, not in "test"',
+    },
+  ]);
+
+  const nodeStarOnly = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { 'test:unit': 'node --test "test/*.test.mjs"' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const nodeStarRes = await nodeStarOnly.init();
+  assert.equal(nodeStarRes.exit, EXIT.passed, JSON.stringify(nodeStarRes.answer));
+  assert.equal(nodeStarOnly.stack().commands![0]!.tool, 'node');
+  assert.ok(nodeStarOnly.stack().commands![0]!.args!.includes('test/*.test.mjs'));
 });

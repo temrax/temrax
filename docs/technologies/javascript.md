@@ -12,13 +12,13 @@ package manager and appends only the report flags for its test runner. The packa
 handles environment assignments (`TZ=UTC`, `cross-env`, `NODE_OPTIONS`), loaders (`dotenv -e`), and
 each workspace member's working directory.
 
-| Package manager                             | Root script invocation                 | Workspace member invocation                              | Notes                                                                                                             |
-| ------------------------------------------- | -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **npm**                                     | `npm --silent run <script> -- <flags>` | `npm --silent --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags                                                                     |
-| **pnpm**                                    | `pnpm --silent run <script> <flags>`   | `pnpm --silent --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent                                                           |
-| **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`) |
-| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                  |
-| **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                               |
+| Package manager                             | Root script invocation                 | Workspace member invocation                              | Notes                                                                                                                                                                                                         |
+| ------------------------------------------- | -------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **npm**                                     | `npm --silent run <script> -- <flags>` | `npm --silent --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags                                                                                                                                                                 |
+| **pnpm**                                    | `pnpm --silent run <script> <flags>`   | `pnpm --silent --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; prepends `--config.manage-package-manager-versions=false` when `packageManager` declares pnpm 10 or newer so offline runs never try to download pnpm |
+| **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                             |
+| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                              |
+| **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                                                                                                                           |
 
 **Trust:** because `temrax` runs the project's script through its package manager, the script text
 comes from the change under test rather than the protected base, the same as Maven and Gradle build
@@ -40,6 +40,12 @@ local database or services still set up cleanly and fail loudly until those prer
 - **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
   and adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
 - **Bun (`junit-xml`):** appends `--reporter=junit --reporter-outfile={reports}/<name>.xml`.
+- **Mocha (`junit-xml`):** appends `--reporter xunit --reporter-options output={reports}/<name>.xml`.
+  Mocha loads `.mocharc.*` and `package.json#mocha` (including TypeScript loaders such as
+  `node-option: ["import=tsx"]` or `--require ts-node/register`) and multiple spec folders. Built-in
+  terminal reporters (`spec`, `dot`, `tap`, ...) are overridden cleanly by `--reporter xunit`; custom
+  or third-party reporters, `--reporter-options` / `reporter-option`, `--watch`, `--dry-run`,
+  `--pass-on-failing-test-suite`, or a bare `--` separator refuse with a copyable Mocha example.
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
   or glob arguments, unwrapped `node --test <paths>` scripts keep direct `node` execution (and
@@ -59,23 +65,31 @@ Setups without a `scripts.test` entry keep direct commands byte for byte:
   per member.
 - **Bun:** `bun test --reporter=junit --reporter-outfile={reports}/bun.xml` across all workspace
   packages from the project root.
+- **Mocha:** `npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml`
+  at root or in each workspace member's folder.
 
 Workspaces (`pnpm-workspace.yaml` or `package.json#workspaces`, with `pnpm-workspace.yaml` taking
 precedence) support:
 
-- **Task runners (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` / `--recursive` /
-  `--filter`, and same-manifest `npm-run-all` / `run-s` / `run-p` are expanded statically into one
-  package-manager command per matching member script (plus Turbo `//#<task>` root tasks), up to 32
-  commands (more than 32 refuses with the exact count). Only plain package names and folder filters
-  are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+- **Task runners and script patterns (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` /
+  `--recursive` / `--filter`, `bun run --filter`, same-manifest `pnpm run "/^test:.*/"` regex
+  patterns, and `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager
+  command per matching test script (plus Turbo `//#<task>` root tasks), up to 32 commands (more than
+  32 refuses with the exact count). Pure lint/format/typecheck scripts matched by a regex pattern
+  are skipped when at least one test script matches. Only plain package names and folder filters are
+  accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains and hops:** unquoted `&&` chains and same-manifest script hops (`node --run`,
-  `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a known runner. A
-  build or check link (`tsc`, `eslint`, `pnpm run build`, `turbo run build`) or a test runner
-  followed by another command refuses by name.
-- **Secondary `test:*` scripts:** dev-only scripts (`--watch`, `--ui`, `-u`), `:local` duplicates,
-  and non-test check scripts (`test:typecheck`, `test:lint`) are skipped when the main suite covers
-  them; `test:coverage` replaces the base command when the runner config sets coverage thresholds;
-  uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as additional commands.
+  `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a known runner
+  (including `vp test [run]`). A build or check link (`tsc`, `eslint`, `pnpm run build`,
+  `turbo run build`) or a test runner followed by another command refuses by name.
+- **Secondary `test:*` scripts and Vitest browser projects:** dev-only scripts (`--watch`, `--ui`,
+  `-u`), `:local` duplicates, and non-test check scripts (`test:typecheck`, `test:lint`) are skipped
+  when the main suite covers them; secondary type/build scripts (`test-dts`) and separate Vitest
+  browser/E2E scripts (`test-e2e`) are reported under `notRun` rather than aborting setup; where a
+  Vitest configuration defines a separate browser project, `temrax init` selects the unit project
+  script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project under
+  `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
+  thresholds; packages with only `test:*` scripts (and no `test` script) are discovered directly.
 
 ## Excluded setups (refused at `temrax init`)
 
@@ -89,7 +103,7 @@ precedence) support:
   `.yarnrc.yml`.
 - **Competing lockfiles** at the root or inside workspace members.
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.
-- **Other runners and syntax:** Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
+- **Other runners and syntax:** AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
   QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
   `||`/`;`/`|` shell operators, more than 32 commands, and nested non-workspace `package.json`
   projects with tests.
@@ -101,6 +115,8 @@ precedence) support:
   JavaScript projects.
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
+- A JavaScript folder with `package.json` and no tests is reported under `notCovered` instead of
+  being omitted silently.
 
 ## Report reading (`jest-json`)
 

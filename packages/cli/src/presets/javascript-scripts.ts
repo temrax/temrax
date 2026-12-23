@@ -5,6 +5,7 @@
 import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import {
+  MOCHA_BUILTIN_REPORTERS,
   NON_TEST_SCRIPT,
   RUNNER_MENTION,
   UNSUPPORTED_RUNNERS,
@@ -29,6 +30,8 @@ const BUILTIN_COMMANDS = new Set([
   'jest',
   'vitest',
   'playwright',
+  'mocha',
+  'vp',
   'node',
   'bun',
   'test',
@@ -56,10 +59,12 @@ const CONFLICTS: Record<TestRunner, RegExp> = {
     /^(?:--watch(?:=true)?|--watchAll|--ui|--open|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
   playwright:
     /^(?:--ui|--headed|--debug|--watch|-u|--last-failed|--output(?:=.*)?|--reporter(?:=.*)?|--update-snapshots(?:=(?!none$).*)?)$/u,
+  mocha:
+    /^(?:--|-w|--watch(?:=true)?|--watch-files(?:=.*)?|--watch-ignore(?:=.*)?|--dry-run|--list-interfaces|--list-reporters|--pass-on-failing-test-suite|-O|--reporter-options?(?:=.*)?)$/u,
 };
 
 export const DEV_FLAG =
-  /^(?:watch|--watch|--watchAll|--ui|--open|--headed|--debug|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=.*)?)$/u;
+  /^(?:watch|-w|--watch|--watchAll|--ui|--open|--headed|--debug|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=.*)?)$/u;
 
 const TASK_BOOL_FLAG =
   /^-(?:s|p|i|v|W)$|^--(?:continue|parallel|no-cache|force|no-daemon|if-present|silent|recursive|no-bail|stream|worktree)$/u;
@@ -108,7 +113,7 @@ function stripExecutor(words: readonly string[]): readonly string[] {
   if (
     (words[0] === 'pnpm' || words[0] === 'yarn') &&
     words[index] === 'run' &&
-    /^(?:jest|vitest|playwright)$/u.test(words[index + 1] ?? '')
+    /^(?:jest|vitest|playwright|mocha|vp)$/u.test(words[index + 1] ?? '')
   ) {
     index += 1;
   }
@@ -206,11 +211,12 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
   const separator = rest.indexOf('--');
   const raw = separator === -1 ? rest : rest.slice(0, separator);
   const passthrough = separator === -1 ? [] : [...rest.slice(separator + 1)];
-  const tokens = raw[0] === 'pnpm' ? raw : stripExecutor(raw);
+  const tokens = raw[0] === 'pnpm' || raw[0] === 'bun' ? raw : stripExecutor(raw);
   const tool = tokens[0];
-  if (tool !== 'turbo' && tool !== 'lage' && tool !== 'pnpm') return null;
+  if (tool !== 'turbo' && tool !== 'lage' && tool !== 'pnpm' && tool !== 'bun') return null;
 
-  let index = (tool === 'turbo' || tool === 'lage') && tokens[1] === 'run' ? 2 : 1;
+  let index =
+    (tool === 'turbo' || tool === 'lage' || tool === 'bun') && tokens[1] === 'run' ? 2 : 1;
   const tasks: string[] = [];
   const filters: ScriptFilter[] = [];
   const positional: string[] = [];
@@ -240,7 +246,7 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
       unsupportedFlag = token;
       break;
     } else {
-      (tool === 'pnpm' ? positional : tasks).push(token);
+      (tool === 'pnpm' || tool === 'bun' ? positional : tasks).push(token);
     }
   }
 
@@ -261,6 +267,107 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
         unsupportedFlag,
       }
     : null;
+}
+
+function expandPnpmScriptRegex(
+  rest: readonly string[],
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+): {
+  readonly pattern: string;
+  readonly keys: readonly string[];
+  readonly extra: readonly string[];
+} | null {
+  if (rest[0] !== 'pnpm') return null;
+  let index = 1;
+  while (index < rest.length && (rest[index] === '-s' || rest[index] === '--silent')) index += 1;
+  if (rest[index] === 'run') index += 1;
+  const token = rest[index];
+  if (!token) return null;
+  const match = /^\/(.+)\/([a-z]*)$/u.exec(token);
+  if (!match) return null;
+  const [, body, flags] = match;
+  if (
+    !body ||
+    body.length > 128 ||
+    /[^iuv]/u.test(flags!) ||
+    /(?:[+*]|\{\d+,?\d*\})\s*\)\s*[+*{]/u.test(body)
+  ) {
+    return null;
+  }
+  const restArgs = rest.slice(index + 1);
+  if (restArgs.some((arg) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(arg))) {
+    return null;
+  }
+  let regex: RegExp;
+  try {
+    regex = new RegExp(body, flags);
+  } catch {
+    return null;
+  }
+  const keys = Object.keys(scripts)
+    .sort()
+    .filter((key) => key !== selfKey && regex.test(key));
+  const extra = restArgs[0] === '--' ? restArgs.slice(1) : restArgs;
+  return { pattern: token, keys, extra };
+}
+
+function inspectMochaConflict(args: readonly string[]): string | null {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (CONFLICTS.mocha.test(arg)) return arg;
+    const [flag, inlineValue] = splitFlag(arg);
+    if (flag === '--reporter' || flag === '-R') {
+      const reporter = inlineValue ?? args[index + 1];
+      if (!reporter || reporter.startsWith('-')) return arg;
+      if (!MOCHA_BUILTIN_REPORTERS.has(reporter.toLowerCase())) {
+        return inlineValue !== undefined ? arg : `${flag} ${reporter}`;
+      }
+      if (inlineValue === undefined) index += 1;
+    }
+  }
+  return null;
+}
+
+/** Strips Mocha's built-in display reporter flags so equivalent reporter variants compare equal. */
+export function normalizeMochaArgs(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const [flag, inlineValue] = splitFlag(arg);
+    if (flag === '--reporter' || flag === '-R') {
+      if (inlineValue === undefined) index += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+/** Whether a script (including `&&` chains, `run-s`/`run-p`, and hops) only runs build/check tools. */
+export function isPureCheckScript(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 2 || RUNNER_MENTION.test(value)) return false;
+  const links = splitAndChain(value);
+  if (!links) return false;
+  return links.every((raw) => {
+    const hop = followScriptHop(raw, selfKey, scripts);
+    if (hop) return isPureCheckScript(hop.value, hop.key, scripts, depth + 1);
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'check') return true;
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      return Boolean(
+        expanded &&
+        expanded.every((name) => isPureCheckScript(scripts[name] ?? '', name, scripts, depth + 1)),
+      );
+    }
+    return false;
+  });
 }
 
 function expandRunAll(
@@ -394,6 +501,13 @@ export function inspectScriptLink(link: string) {
   if (/^(?:npm-run-all2?|run-[sp])$/u.test(inner[0] ?? '')) {
     return { kind: 'run-all' as const, rest };
   }
+  if (
+    rest[0] === 'pnpm' &&
+    rest.some((token) => /^\/.+\/[a-z]*$/u.test(token)) &&
+    !rest.some((token) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(token))
+  ) {
+    return { kind: 'pnpm-regex' as const, rest };
+  }
   const skippedOrchestrator = unsupportedOrchestrator(rest);
   if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
 
@@ -439,25 +553,41 @@ export function inspectScriptLink(link: string) {
   const args = inner.slice(1);
   if (tool === 'jest')
     return matchedRunner('jest', args, { coverage: args.includes('--coverage') });
-  if (tool === 'vitest') {
-    if (args[0] && /^(?:bench|typecheck|list|init|related|dev)$/u.test(args[0])) {
+  if (tool === 'mocha') {
+    return {
+      kind: 'runner' as const,
+      runner: 'mocha' as const,
+      args,
+      conflict: inspectMochaConflict(args),
+      wrapped,
+    };
+  }
+  if (tool === 'vitest' || (tool === 'vp' && args[0] === 'test')) {
+    const vitestArgs = tool === 'vp' ? args.slice(1) : args;
+    if (vitestArgs[0] && /^(?:bench|typecheck|list|init|related|dev)$/u.test(vitestArgs[0])) {
       return { kind: 'unknown' as const };
     }
-    if (args[0] === 'watch') {
+    if (vitestArgs[0] === 'watch') {
       return {
         kind: 'runner' as const,
         runner: 'vitest' as const,
-        args: args.slice(1),
+        args: vitestArgs.slice(1),
         conflict: 'watch',
         wrapped,
       };
     }
-    const runArgs = args[0] === 'run' ? args.slice(1) : args;
-    const singleRun = args[0] === 'run' || args.includes('--run') || args.includes('--watch=false');
-    return matchedRunner('vitest', runArgs, {
-      addRun: !singleRun,
-      coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
-    });
+    const runArgs = vitestArgs[0] === 'run' ? vitestArgs.slice(1) : vitestArgs;
+    const singleRun =
+      vitestArgs[0] === 'run' ||
+      vitestArgs.includes('--run') ||
+      vitestArgs.includes('--watch=false');
+    return {
+      ...matchedRunner('vitest', runArgs, {
+        addRun: !singleRun,
+        coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
+      }),
+      wrapped: wrapped || tool === 'vp',
+    };
   }
   if (tool === 'vitest-preview' || (tool === 'playwright' && args[0] === 'install')) {
     return { kind: 'check' as const, label: rest.join(' ') };
@@ -576,6 +706,39 @@ function resolveSingleLink(
       targets.push(...sub);
     }
     return targets;
+  }
+  if (parsed.kind === 'pnpm-regex') {
+    if (depth >= 2) return fail('nests script runners too deeply.');
+    const expanded = expandPnpmScriptRegex(parsed.rest, key, scripts);
+    if (!expanded || expanded.keys.length === 0) {
+      return fail(`references unexpanded pattern "${text}".`);
+    }
+    const targets: PlannedTarget[] = [];
+    const nextPassthrough = [...expanded.extra, ...passthrough];
+    for (const name of expanded.keys) {
+      const sub = resolveScript(
+        ctx,
+        scope,
+        name,
+        scripts[name],
+        scripts,
+        depth + 1,
+        nextPassthrough,
+      );
+      if (Array.isArray(sub) && sub.length > 0) {
+        targets.push(...sub);
+        continue;
+      }
+      if (NON_TEST_SCRIPT.test(name) || isPureCheckScript(scripts[name] ?? '', name, scripts, 0)) {
+        continue;
+      }
+      return typeof sub === 'string'
+        ? sub
+        : refuse(`Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`);
+    }
+    return targets.length > 0
+      ? targets
+      : fail(`references pattern "${expanded.pattern}" matching no recognized test script.`);
   }
   if (parsed.kind === 'runner') {
     if (parsed.conflict) return fail(`uses "${parsed.conflict}", which contradicts a single run.`);
