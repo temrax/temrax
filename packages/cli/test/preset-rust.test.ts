@@ -6,7 +6,8 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
-import { commands } from '../src/presets/rust.ts';
+import { commandWords } from '../src/commands/command-line.ts';
+import { commands, nextestNote } from '../src/presets/rust.ts';
 
 const profile = '[profile.ci.junit]\npath = "junit.xml"\n';
 const pkg = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.0"\n`;
@@ -51,7 +52,7 @@ test('a tracked lockfile selects frozen mode and an existing profile must supply
   ]);
   for (const text of [
     profile.replace('ci', 'dev'),
-    profile.replace('junit.xml', 'other.xml'),
+    profile.replace('junit.xml', '../other.xml'),
     'text = """\n' + profile + '"""',
   ])
     assert.match(String(setup({ ...files, '.config/nextest.toml': text })), /nextest.toml/u);
@@ -115,7 +116,14 @@ test('manifests outside the root crate or workspace are named in notCovered with
   if (typeof besideRoot === 'string') assert.fail(besideRoot);
   assert.equal(besideRoot.commands.length, 1);
   assert.ok(!besideRoot.commands[0]!.args!.includes('--package'));
-  assert.deepEqual(besideRoot.withoutTests, ['tools']);
+  assert.deepEqual(besideRoot.withoutTests, []);
+  assert.deepEqual(besideRoot.notRun, [
+    {
+      folder: 'tools',
+      file: 'Cargo.toml',
+      reason: 'declares no workspace that holds this project',
+    },
+  ]);
 
   const outsideWorkspace = setup({
     ...workspace,
@@ -131,7 +139,14 @@ test('manifests outside the root crate or workspace are named in notCovered with
       ['--workspace', '-E', 'package(=tax-rate)'],
     ],
   );
-  assert.deepEqual(outsideWorkspace.withoutTests, ['tax/fuzz', 'xtask']);
+  assert.deepEqual(outsideWorkspace.withoutTests, ['xtask']);
+  assert.deepEqual(outsideWorkspace.notRun, [
+    {
+      folder: 'tax/fuzz',
+      file: 'Cargo.toml',
+      reason: 'does not name the folder among the members of its workspace',
+    },
+  ]);
 
   // A refusal only when the root itself has no package (and no workspace members).
   assert.match(
@@ -147,6 +162,153 @@ test('manifests outside the root crate or workspace are named in notCovered with
     ),
     /Cargo\.toml/u,
   );
+});
+
+const underExclude = 'lists the folder under exclude in its workspace';
+
+test('exclude leaves folders out by name and the members keep their commands', () => {
+  const crate = (folder: string, source: string) => ({
+    [`${folder}/Cargo.toml`]: pkg(folder.replaceAll('/', '-')),
+    [`${folder}/src/lib.rs`]: source,
+  });
+  const tested = '#[test] fn works() {}';
+  const packages = {
+    ...crate('crates/tax', tested),
+    ...crate('crates/orders', tested),
+    ...crate('crates/orders/fuzz', 'pub fn fuzz() {}'),
+  };
+  const answerOf = (lists: string) => {
+    const answer = setup({ ...packages, 'Cargo.toml': `[workspace]\n${lists}\n` });
+    if (typeof answer === 'string') assert.fail(answer);
+    const commands = answer.commands.map(({ args }) => args!.at(-1));
+    return { commands, withoutTests: answer.withoutTests, notRun: answer.notRun };
+  };
+  const both = ['package(=crates-orders)', 'package(=crates-tax)'];
+
+  // Git may not even hold the excluded folder.
+  assert.deepEqual(answerOf('members = ["crates/*"]\nexclude = ["vdi/host"]'), {
+    commands: both,
+    withoutTests: ['crates/orders/fuzz'],
+    notRun: undefined,
+  });
+  // The list counts before a member with a wildcard, and for the folders below its entries.
+  for (const exclude of ['["crates/tax"]', '[\n  # slow\n  "./crates/tax/",\n]'])
+    assert.deepEqual(answerOf(`members = ["crates/*"]\nexclude = ${exclude}`), {
+      commands: ['package(=crates-orders)'],
+      withoutTests: ['crates/orders/fuzz'],
+      notRun: [{ folder: 'crates/tax', file: 'Cargo.toml', reason: underExclude }],
+    });
+  // Cargo keeps a member that the workspace names itself.
+  assert.deepEqual(
+    answerOf('members = ["crates/orders", "crates/tax"]\nexclude = ["crates"]').commands,
+    both,
+  );
+  assert.match(
+    String(
+      setup({ ...packages, 'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nexclude = 1' }),
+    ),
+    /Cannot read which folders the workspace/u,
+  );
+});
+
+test('a member below a project outside the workspace keeps its command', () => {
+  const answer = setup({
+    'Cargo.toml': '[workspace]\nmembers = ["tools/pack"]',
+    'tools/Cargo.toml': pkg('tools'),
+    'tools/pack/Cargo.toml': pkg('pack'),
+    'tools/pack/src/lib.rs': '#[test] fn packs() {}',
+  });
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.deepEqual(
+    answer.commands.map(({ args }) => args!.at(-1)),
+    ['package(=pack)'],
+  );
+  assert.deepEqual(answer.withoutTests, ['tools']);
+  assert.equal(answer.notRun, undefined);
+});
+
+test('a member without a tracked manifest is named, as for a submodule', () => {
+  const answer = setup({
+    ...workspace,
+    'Cargo.toml': '[workspace]\nmembers = ["orders", "tax", "libs/shared", "none/*"]',
+  });
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.equal(answer.commands.length, 2);
+  assert.deepEqual(
+    answer.notRun?.map(({ folder, reason }) => [folder, reason]),
+    [['libs/shared', 'names it as a member, but Git tracks no Cargo.toml there (a submodule?)']],
+  );
+});
+
+test('a workspace that leaves out most tests is refused with their places', () => {
+  const answerFor = (left: number) => {
+    const outside = Array.from({ length: left }, (_, index) => [
+      [`compiler/part${index}/Cargo.toml`, pkg(`part${index}`)],
+      [`compiler/part${index}/src/lib.rs`, '#[test] fn works() {}'],
+    ]).flat();
+    return setup({ ...workspace, ...Object.fromEntries(outside) });
+  };
+  const even = answerFor(2);
+  if (typeof even === 'string') assert.fail(even);
+  assert.equal(even.commands.length, 2);
+  assert.equal(even.notRun?.length, 2);
+  assert.match(
+    String(answerFor(7)),
+    /^Most Rust tests are .* compiler\/part0, .*compiler\/part4 and 2 more\. .*script of your own/u,
+  );
+});
+
+test('a committed nextest configuration is used as it is or gets the two lines it needs', () => {
+  const ci = '[profile.ci]\nfail-fast = false\n';
+  const fallback = '[profile.default.junit]\npath = "junit.xml"\n';
+  for (const [text, name, report] of [
+    [profile.replace('junit.xml', 'other.xml'), 'ci', 'target/nextest/ci/other.xml'],
+    // Every profile inherits the report of the default one.
+    [fallback, 'default', 'target/nextest/default/junit.xml'],
+    [fallback + ci, 'ci', 'target/nextest/ci/junit.xml'],
+    [`[store]\ndir = "out/nextest"\n${profile}`, 'ci', 'out/nextest/ci/junit.xml'],
+  ] as const) {
+    const answer = setup({ ...files, '.config/nextest.toml': text });
+    if (typeof answer === 'string') assert.fail(answer);
+    const [command] = answer.commands;
+    assert.equal(command!.args![command!.args!.indexOf('--profile') + 1], name);
+    assert.deepEqual(command!.reports, [{ files: report }]);
+  }
+  for (const text of [
+    ci,
+    '[profile.default]\nretries = 1\n',
+    `${ci}inherits = "slow"\n${fallback}`,
+  ]) {
+    const refusal = String(setup({ ...files, '.config/nextest.toml': text }));
+    assert.match(refusal, /does not change a file you committed/u);
+    const [, header, path] = /at its end: (\[.*\]) and below it (path = '.*')\. Commit/u.exec(
+      refusal,
+    )!;
+    const answer = setup({ ...files, '.config/nextest.toml': `${text}${header}\n${path}\n` });
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.deepEqual(answer.commands[0]!.reports, [{ files: 'target/nextest/ci/junit.xml' }]);
+  }
+  const wrongPath = setup({ ...files, '.config/nextest.toml': '[profile.ci.junit]\npath = "/x"' });
+  assert.match(String(wrongPath), /Write path = 'junit\.xml' below its line/u);
+});
+
+test('no printed Rust line holds a placeholder', () => {
+  const refusals = [
+    setup({ ...files, 'Cargo.toml': '' }),
+    setup({ ...workspace, 'Cargo.toml': '[workspace]\nmembers = ["../outside"]' }),
+    setup({ ...workspace, 'tax/Cargo.toml': '[package]' }),
+  ].map(String);
+  for (const refusal of refusals) {
+    const line = /(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0];
+    assert.deepEqual(commandWords(line), [
+      ...['temrax', 'init', '--test-command', 'cargo nextest run --profile ci --workspace'],
+      ...['--test-reports', 'target/nextest/ci/junit.xml'],
+    ]);
+  }
+  const answer = setup(files);
+  if (typeof answer === 'string') assert.fail(answer);
+  for (const text of [...refusals, nextestNote(answer.commands)!])
+    assert.doesNotMatch(text, /example/u);
 });
 
 test('each package needs its own result even if the workspace selects a smaller default set', () => {
