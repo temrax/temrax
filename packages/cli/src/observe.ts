@@ -788,10 +788,11 @@ function rolloutStart(record: TelemetryFile) {
   const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
-  const { cwd, source } = first.payload;
+  const { cwd, source, parent_thread_id: direct } = first.payload;
   const subagent = plainObject(source) ? source.subagent : null;
   const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
-  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  // A helper that the client itself called, such as its reviewer, has no record of a spawn.
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : plainObject(subagent) && direct;
   return {
     folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
     // The thread that started this one as its helper.

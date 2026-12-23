@@ -413,6 +413,17 @@ test('a closed other source makes no parent claim and does not disclose its valu
   assert.deepEqual(read([header({ other: {} })]).gaps, [invalid]);
 });
 
+test('a task of the client that names its thread is a helper of it, with no time of its own', () => {
+  const header = (fields: object) =>
+    meta(child, { source: { subagent: { other: 'canary-task' } }, ...fields });
+  const named = read([header({ parent_thread_id: parent })]);
+  assert.deepEqual([named.gaps, named.edges, named.outside], [[missing], [], [[]]]);
+  assert.doesNotMatch(JSON.stringify(named), /canary/u);
+  // A thread cannot have called itself, and a name in another form is none.
+  for (const refused of [child, 7])
+    assert.deepEqual(read([header({ parent_thread_id: refused })]).gaps, [invalid]);
+});
+
 const sourceGap = { dimension: 'source', reason: 'invalid_record', records: 1 };
 
 test('a decoder failure after staging a marker cannot supply a missing completion', (t) => {

@@ -137,6 +137,8 @@ const interAgent = 'inter_agent_communication_metadata';
 const interAgentKeys = keys('trigger_turn');
 // A completed item can describe activity. Its own content count is never a usage total.
 const noUsageEvents = keys('item_completed', 'thread_settings_applied');
+const guardianAnswerKeys = keys('type', 'response_id', 'guardian', 'token_usage', 'usage_metadata');
+const guardianKeys = keys('parent_turn_id', 'model', 'incomplete_error');
 const itemCompletedKeys = keys(
   'type',
   'thread_id',
@@ -442,6 +444,14 @@ function outsideLink(meta: Record<string, unknown>): string[] {
   return names;
 }
 
+// An answer of the client's own reviewer, which judges what a command may do. The thread under review
+// repeats it outside of its totals, and the reviewer's own rollout holds it with the same tokens.
+const isGuardianAnswer = (payload: Record<string, unknown>) =>
+  payload.type === 'raw_response_completed' &&
+  hasOnlyKeys(payload, guardianAnswerKeys) &&
+  isPlainObject(payload.guardian) &&
+  hasOnlyKeys(payload.guardian, guardianKeys);
+
 // The two parent fields can corroborate one another. A malformed nested claim must not
 // silently fall back to the other field. This check affects only the subagent reading.
 function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | null | undefined {
@@ -455,7 +465,9 @@ function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | nul
   // Other client tasks, such as compaction, use a string instead of a spawn record.
   if (typeof subagent === 'string' && direct == null) return undefined;
   if (!isPlainObject(subagent)) return null;
-  if (typeof subagent.other === 'string' && direct == null) return undefined;
+  // A task of the client itself, such as its reviewer, names its thread beside its kind.
+  if (typeof subagent.other === 'string')
+    return direct == null ? undefined : identifier(direct) ? direct : null;
   const spawn = subagent.thread_spawn;
   if (
     !isPlainObject(spawn) ||
@@ -600,7 +612,9 @@ function outsideOf(document: Record<string, unknown>, first: boolean): string[] 
       return read(turnEdgeKeys[edge], `${edge}.`);
     }
     // An event type is a value of the record: it is never shown, only that it was not known.
-    return noUsageEvents.has(payload.type) ? null : [`event_msg.${OTHER}`];
+    return noUsageEvents.has(payload.type) || isGuardianAnswer(payload)
+      ? null
+      : [`event_msg.${OTHER}`];
   }
   if (type === 'token_usage_record' || (typeof type === 'string' && countFree.has(type)))
     return null;
@@ -724,7 +738,8 @@ function decodeRollout(
       } else if (Object.hasOwn(turnEdges, payload.type))
         readTurnEdge(reading, line, payload, closed);
       else if (payload.type === 'item_completed') readActivity(reading, activity, line, payload);
-      else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
+      else if (!noUsageEvents.has(payload.type) && !isGuardianAnswer(payload))
+        breakChain(reading, `usage\n${line.index}`);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
     // of an unknown type or a type that is no string, an event whose payload or type cannot be

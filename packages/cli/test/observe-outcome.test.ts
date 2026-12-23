@@ -1249,7 +1249,7 @@ test("an advisor's and a helper's cost belongs to the change, and a later readin
 
 test('a Codex helper works for the change of the thread that started it', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
-  const [caller, helper, foreign] = [1, 2, 3].map(
+  const [caller, helper, foreign, reviewer] = [1, 2, 3, 4].map(
     (digit) => `01a2c3d4-0000-7000-8000-00000000000${digit}`,
   );
   const environment = { ...world.host.environment, CODEX_THREAD_ID: caller };
@@ -1263,10 +1263,13 @@ test('a Codex helper works for the change of the thread that started it', async 
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
-  const keep = (thread: string, parent: string | null) => {
+  const keep = (thread: string, parent: string | null, task?: string) => {
     const [meta, ...lines] = structuredClone(rollout);
     Object.assign(meta.payload, { id: thread, session_id: thread, cwd: world.root });
-    if (parent !== null)
+    if (task) {
+      const source = { subagent: { other: task } };
+      Object.assign(meta.payload, { parent_thread_id: parent, source });
+    } else if (parent !== null)
       meta.payload.source = { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } };
     const text = [meta, ...lines].map((line) => JSON.stringify(line)).join('\n');
     put(
@@ -1278,6 +1281,8 @@ test('a Codex helper works for the change of the thread that started it', async 
   keep(helper!, caller!);
   // A helper of a thread that did not work here is not read at all.
   keep(foreign!, foreign!.replace('3', '9'));
+  // The client's own reviewer names the thread that it judges in another place.
+  keep(reviewer!, caller!, 'guardian');
   const { line } = await typed(t, world, repository);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
@@ -1292,7 +1297,7 @@ test('a Codex helper works for the change of the thread that started it', async 
   );
   assert.equal(report.figures.unattributed.valued, 0);
   const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
-  assert.equal(read?.read, 2);
+  assert.equal(read?.read, 3);
 });
 
 test('a fetch asks no other remote for a missing object', async (t) => {
