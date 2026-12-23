@@ -10,11 +10,12 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { ContractHead } from '@temrax/schema/verify';
@@ -407,19 +408,30 @@ test('confirmation: a store with a record the reader refuses is refused, never r
   assert.equal(await run(query, world.host), EXIT.passed);
 });
 
-test('confirm and addCheckout materialize tracked links matching user global core.symlinks so isWorkingTreeClean passes', async (t) => {
+test('the checkouts of confirm and of the gate hold the links and long paths that their own check expects', async (t) => {
   const world = teamWorld(t);
+  const repository = { repository: world.repository, git: gitPath() };
+  const feed = (text: string) =>
+    execFileSync(gitPath(), ['-C', world.repository, 'hash-object', '-w', '--stdin'], {
+      input: text,
+      encoding: 'utf8',
+    }).trim();
   mkdirSync(join(world.repository, 'pkg', 'brew'), { recursive: true });
   writeFileSync(join(world.repository, 'pkg', 'brew', 'formula.rb'), 'ok\n');
-  const blob = execFileSync(gitPath(), ['-C', world.repository, 'hash-object', '-w', '--stdin'], {
-    input: 'pkg/brew',
-    encoding: 'utf8',
-  }).trim();
   git(world, 'add', 'pkg/brew/formula.rb');
-  git(world, 'update-index', '--add', '--cacheinfo', `120000,${blob},HomebrewFormula`);
-  git(world, ...author, 'commit', '--quiet', '-m', 'add tracked link');
+  // Added to the index alone, so that the repository itself needs neither links nor long paths.
+  const folder = `${'segment_with_forty_characters_1234567890/'.repeat(6)}`;
+  const long = `${folder}long-path-file.txt`;
+  const longLink = `${folder}link`;
+  assert.ok(long.length > 260);
+  for (const [mode, text, path] of [
+    ['120000', 'pkg/brew', 'HomebrewFormula'],
+    ['100644', 'content\n', long],
+    ['120000', 'long-path-file.txt', longLink],
+  ] as const)
+    git(world, 'update-index', '--add', '--cacheinfo', `${mode},${feed(text)},${path}`);
+  git(world, ...author, 'commit', '--quiet', '-m', 'add tracked links');
   const head = headOf(world);
-  // Ensure core.symlinks is absent from local `.git/config`.
   try {
     git(world, 'config', '--local', '--unset-all', 'core.symlinks');
   } catch {
@@ -439,8 +451,9 @@ test('confirm and addCheckout materialize tracked links matching user global cor
   });
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   delete process.env.GIT_CONFIG_SYSTEM;
-  const globalCfg = join(world.root, 'user-symlinks.gitconfig');
-  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+  const user = join(world.root, 'user.gitconfig');
+  const exception = join(world.root, 'exception.gitconfig');
+  process.env.GIT_CONFIG_GLOBAL = user;
 
   let canMakeSymlink = process.platform !== 'win32';
   if (!canMakeSymlink) {
@@ -455,38 +468,63 @@ test('confirm and addCheckout materialize tracked links matching user global cor
     }
   }
 
-  const modes: readonly ('false' | 'true')[] = canMakeSymlink ? ['false', 'true'] : ['false'];
-  for (const setting of modes) {
-    writeFileSync(globalCfg, `[core]\n\tsymlinks = ${setting}\n`);
+  const ownConfig = join(world.repository, '.git', 'config');
+  const worktrees = () =>
+    git(world, 'worktree', 'list', '--porcelain').match(/^worktree /gmu)!.length;
+  const gitFolder = realpathSync.native(join(world.repository, '.git')).replaceAll('\\', '/');
+  const other = { true: 'false', false: 'true' } as const;
+  for (const setting of canMakeSymlink ? (['false', 'true'] as const) : (['false'] as const))
+    // The second time the user's configuration says the opposite for the repository's own folder,
+    // which does not hold for a checkout elsewhere.
+    for (const more of [
+      '',
+      `[includeIf "gitdir/i:${gitFolder}"]\n\tpath = ${basename(exception)}\n`,
+    ]) {
+      const what = `${setting} ${more}`;
+      writeFileSync(exception, `[core]\n\tsymlinks = ${other[setting]}\n`);
+      writeFileSync(user, `[core]\n\tsymlinks = ${setting}\n${more}`);
+      const read = execFileSync(gitPath(), ['-C', world.repository, 'config', 'core.symlinks'], {
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(read, more === '' ? setting : other[setting], what);
+      const before = [readFileSync(ownConfig, 'utf8'), readFileSync(user, 'utf8')];
 
-    // 1) `verify confirm` worktree passes `isWorkingTreeClean` and materializes link per user config.
-    let confirmClean = false;
-    let confirmIsLink = false;
-    const exit = await confirm(world.host, request(world, head), async (_host, checkout, merge) => {
-      confirmIsLink = lstatSync(join(checkout.repository, 'HomebrewFormula')).isSymbolicLink();
-      confirmClean = await isWorkingTreeClean(
-        { repository: checkout.repository, git: gitPath() },
-        merge.commit,
+      const holds = async (checkout: string, commit: string) => {
+        for (const path of ['HomebrewFormula', longLink])
+          assert.equal(
+            lstatSync(join(checkout, path)).isSymbolicLink(),
+            setting === 'true',
+            `${path}: ${what}`,
+          );
+        assert.equal(readFileSync(join(checkout, long), 'utf8'), 'content\n');
+        assert.equal(
+          await isWorkingTreeClean({ repository: checkout, git: gitPath() }, commit),
+          true,
+          what,
+        );
+      };
+      let confirmed = '';
+      const exit = await confirm(
+        world.host,
+        request(world, head),
+        async (_host, checkout, merge) => {
+          confirmed = checkout.repository;
+          await holds(confirmed, merge.commit);
+          return EXIT.passed;
+        },
       );
-      return EXIT.passed;
-    });
-    assert.equal(exit, EXIT.passed, `confirm setting=${setting}`);
-    assert.equal(confirmIsLink, setting === 'true', `confirm link kind setting=${setting}`);
-    assert.equal(confirmClean, true, `confirm clean setting=${setting}`);
+      assert.equal(exit, EXIT.passed, what);
+      assert.ok(confirmed !== '' && !existsSync(confirmed), what);
 
-    // 2) `addCheckout` (used by `deliver` / gate) passes `isWorkingTreeClean` too.
-    const gateFolder = join(world.root, `gate-wt-${setting}`);
-    await addCheckout({ repository: world.repository, git: gitPath() }, head, gateFolder);
-    try {
-      const st = lstatSync(join(gateFolder, 'HomebrewFormula'));
-      assert.equal(st.isSymbolicLink(), setting === 'true', `addCheckout kind setting=${setting}`);
-      assert.equal(
-        await isWorkingTreeClean({ repository: gateFolder, git: gitPath() }, head),
-        true,
-        `addCheckout clean setting=${setting}`,
-      );
-    } finally {
-      await removeCheckout({ repository: world.repository, git: gitPath() }, gateFolder);
+      const gate = join(world.root, 'gate-checkout');
+      await addCheckout(repository, head, gate);
+      try {
+        await holds(gate, head);
+      } finally {
+        await removeCheckout(repository, gate);
+      }
+      assert.equal(existsSync(gate), false);
+      assert.equal(worktrees(), 1, what);
+      assert.deepEqual([readFileSync(ownConfig, 'utf8'), readFileSync(user, 'utf8')], before, what);
     }
-  }
 });

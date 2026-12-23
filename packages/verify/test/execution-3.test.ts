@@ -337,6 +337,22 @@ test('an ignore file a step adds outside its outputs is foreign; a tracked ignor
   );
   const casedBuild = result(casedRun, cased, 'build');
   assert.ok(casedBuild.outcome === 'blocked' && casedBuild.reason === 'tree_changed');
+  // The same with a character in it that HFS+ passes over. A rule of the tree hides the name.
+  const name = '.git\u200cignore';
+  const passed = await executionWorld(t, { baseFiles: { '.gitignore': `${name}\n` } });
+  const passedRun = executed(
+    await executePlan(
+      passed.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          mkdirSync(join(root, 'toy/hidden'), { recursive: true });
+          writeFileSync(join(root, 'toy/hidden', name), '*\n');
+        }),
+      }),
+    ),
+  );
+  const passedBuild = result(passedRun, passed, 'build');
+  assert.ok(passedBuild.outcome === 'blocked' && passedBuild.reason === 'tree_changed');
   // Twin: a file the tree's own `.gitignore` ignores is no foreign file.
   const twin = await executionWorld(t);
   const ok = executed(

@@ -313,7 +313,10 @@ async function effectiveSymlinks(target: GitRepository): Promise<'true' | 'false
   return value === 'true' || value === 'false' ? value : null;
 }
 
-/** Git `-c core.symlinks=<value>` option matching what `isWorkingTreeClean` reads for `target`. */
+/**
+ * Git `-c core.symlinks=<value>` option matching what `isWorkingTreeClean` reads for `target`. Ask for
+ * the checkout itself: the user's configuration can hold for one folder and not for another.
+ */
 export async function symlinkSetting(target: GitRepository): Promise<readonly string[]> {
   const value = await effectiveSymlinks(target);
   return value === null ? [] : ['-c', `core.symlinks=${value}`];
@@ -608,6 +611,14 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
 // beyond that length, so an unignored deep file must fail closed as dirty.
 const MAXIMUM_IGNORED_PATH_BYTES = 3900;
 
+// HFS+ passes over these characters in a name, so it opens `.git<U+200C>ignore` as `.gitignore`. The
+// list is the one of Git itself (`next_hfs_char` in its `utf8.c`).
+const passedOver = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+/** A name of one file or folder as the file system that tells the fewest names apart opens it. */
+export const openedName = (name: string): string =>
+  name.replace(passedOver, '').normalize('NFC').toLowerCase();
+
 function isRepoGitignoreSource(source: string): boolean {
   return (
     (source === '.gitignore' || source.endsWith('/.gitignore')) &&
@@ -682,8 +693,7 @@ async function isIgnoredOnlyFolder(target: GitRepository, entry: string): Promis
       if ((budget -= 1) < 0) return false;
       if (!isUtf8(dirent.name)) return false;
       const name = dirent.name.toString('utf8');
-      const folded = name.normalize('NFC').toLowerCase();
-      if (folded === '.gitignore' || folded === '.git') return false;
+      if (['.gitignore', '.git'].includes(openedName(name))) return false;
       const relPath = relPrefix + '/' + name;
       const childPath = join(folder, name);
       if (Buffer.byteLength(childPath, 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;

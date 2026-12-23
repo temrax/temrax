@@ -15,6 +15,7 @@ import {
   predictedMerge,
   symlinkSetting,
   VerifyRefusal,
+  type GitRepository,
   type PredictedMerge,
 } from '@temrax/verify';
 import type { Host } from './host.ts';
@@ -88,17 +89,7 @@ export async function confirm<R extends ConfirmRequest>(
   mkdirSync(parent, { recursive: true });
   const folder = mkdtempSync(join(parent, 'merge-'));
   rmSync(folder, { recursive: true, force: true });
-  const symlinks = await symlinkSetting(target);
-  const added = await git(request.git, request.repository, [
-    ...symlinks,
-    'worktree',
-    'add',
-    '--detach',
-    '--quiet',
-    folder,
-    merge.commit,
-  ]);
-  if (added.code !== 0) {
+  if (!(await addWorktree(target, folder, merge.commit))) {
     rmSync(folder, { recursive: true, force: true });
     await git(request.git, request.repository, ['worktree', 'prune']);
     throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not made');
@@ -111,6 +102,19 @@ export async function confirm<R extends ConfirmRequest>(
       // eslint-disable-next-line no-unsafe-finally
       throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
   }
+}
+
+/** Adds a detached worktree whose links are what a check of this very folder expects. */
+async function addWorktree(
+  target: GitRepository,
+  folder: string,
+  commit: string,
+): Promise<boolean> {
+  const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
+  if ((await git(target.git, target.repository, args)).code !== 0) return false;
+  const links = await symlinkSetting({ repository: folder, git: target.git }).catch(() => null);
+  if (links === null) return false;
+  return (await git(target.git, folder, [...links, 'reset', '--hard', '--quiet'])).code === 0;
 }
 
 /** The worktree's administrative folder in the repository, as its `.git` file names it. */

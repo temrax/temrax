@@ -191,7 +191,9 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
 test('one listing names every folder that holds more than ignored files, and no other', async (t) => {
   // Where case counts, Git takes this name for an ordinary file, which a rule can hide.
   const capital = process.platform === 'linux' ? '.GITIGNORE\n' : '';
-  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${capital}`;
+  // HFS+ passes over the character in it. Elsewhere it is an ordinary name, which a rule can hide.
+  const hidden = '.git\u200cignore';
+  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${hidden}\n${capital}`;
   const world = await toyWorld(t, { baseFiles: { '.gitignore': rules } });
   const root = world.toy.repository;
   const write = (path: string, text = 'x') => {
@@ -248,11 +250,15 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('own-rule/sub/payload.txt');
   write('own-capital/a.pyc');
   write('own-capital/.GITIGNORE', '*\n');
+  write('own-hidden/a.pyc');
+  write(`own-hidden/${hidden}`, '*\n');
+  write('own-hidden-git/a.pyc');
+  write('own-hidden-git/.g\u200dit/b.pyc');
   write('own-git/a.pyc');
   write('own-git/.git/b.pyc');
   const expected = [
     ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
-    ...['own-capital/', 'own-git/', 'own-rule/', 'user-file/'],
+    ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
   if (process.platform !== 'win32') {
     write('pipe/a.pyc');

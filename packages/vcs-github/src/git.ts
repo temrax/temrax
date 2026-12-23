@@ -220,8 +220,9 @@ export async function checkAdvance(
 }
 
 /**
- * Reads effective `core.symlinks` from host + repository configuration (the same view verification
- * reads when checking a checkout) so detached worktrees materialize links identically.
+ * The effective `core.symlinks` of a checkout from host + repository configuration, as verification
+ * reads it there. The user's configuration can hold for one folder and not for another (`includeIf`),
+ * so the checkout itself is asked and not the repository it belongs to.
  */
 async function symlinkSetting(local: LocalRepository): Promise<readonly string[]> {
   const env = environment();
@@ -246,15 +247,16 @@ export async function addCheckout(
 ): Promise<void> {
   await requireCommits(local, commit);
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
-  const symlinks = await symlinkSetting(local);
-  const answer = await runGit(
-    local,
-    ['worktree', 'add', '--detach', '--quiet', folder, commit],
-    '',
-    environment(),
-    symlinks,
-  );
-  if (answer.code !== 0) throw new LocalGitFailure('Git could not add the checkout');
+  const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
+  if ((await runGit(local, args)).code !== 0)
+    throw new LocalGitFailure('Git could not add the checkout');
+  const checkout = { ...local, repository: folder };
+  const written = await symlinkSetting(checkout)
+    .then((links) => runGit(checkout, ['reset', '--hard', '--quiet'], '', environment(), links))
+    .catch(() => null);
+  if (written?.code === 0) return;
+  await removeCheckout(local, folder);
+  throw new LocalGitFailure('Git could not write the checkout');
 }
 
 /** Removes a worktree `addCheckout` added, its folder included; it never throws. */
