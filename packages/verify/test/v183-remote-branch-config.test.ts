@@ -3,9 +3,15 @@
 // URL/path-named remotes, and branch.<name>.mergeOptions or unknown branch keys refuse.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import {
+  documentedInertBranchKeys,
+  documentedInertRemoteKeys,
+  refusedBranchKeys,
+  refusedRemoteKeys,
+} from '../src/git.ts';
 import { baseConfiguration, executePlan, untrustedConfigurationKeys } from '../src/index.ts';
 import { admitPlan, toyWorld } from './support/approved.ts';
 import { executionWorld } from './support/execution.ts';
@@ -31,10 +37,12 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
     ['remote.origin.skipDefaultUpdate', 'false'],
     ['remote.origin.followRemoteHEAD', 'warn'],
     ['remote.origin.gh-resolved', 'base'],
+    ['remote.origin.github-pr-remote', 'true'],
     ['remote.origin.promisor', 'true'],
     ['remote.origin.partialclonefilter', 'blob:none'],
     ['extensions.partialclone', 'origin'],
     ['remote.my-fork.v2.url', 'https://github.com/fork/project.git'],
+    ['remote.origin.editorMetadata', 'harmless'],
   ];
   for (const [key, value] of allowedRemote) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
@@ -79,8 +87,8 @@ test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with e
     ['remote.origin.proxy', 'http://127.0.0.1:8080'],
     ['remote.origin.proxyAuthMethod', 'basic'],
     ['remote.origin.serverOption', 'custom'],
-    ['remote.origin.customKey', 'value'],
     ['remote.uploadpack', 'sh -c evil'],
+    ['remote.url', 'https://attacker.invalid/repo.git'],
   ];
   for (const [key, value] of badRemote) toy.run('config', key, value);
 
@@ -111,6 +119,7 @@ test('remote names resembling a URL, SCP address or path refuse whatever key the
     'http://example.invalid/repo.git',
     'file:///tmp/repo.git',
     'git@github.com:owner/repo.git',
+    'a:b',
     '/tmp/local-repo.git',
     'nested/remote',
     'C:\\repos\\evil',
@@ -124,6 +133,17 @@ test('remote names resembling a URL, SCP address or path refuse whatever key the
     assert.deepEqual(await untrustedConfigurationKeys(toy), [`remote.${name}.url`]);
     toy.run('config', '--unset', `remote.${name}.url`);
   }
+  assert.deepEqual(await untrustedConfigurationKeys(toy), []);
+
+  // Empty remote name (`[remote ""]`) and empty branch name (`[branch ""]`) must also refuse.
+  const configPath = join(toy.repository, '.git', 'config');
+  const savedConfig = readFileSync(configPath, 'utf8');
+  appendFileSync(configPath, '\n[remote ""]\n\turl = https://attacker.invalid/empty.git\n');
+  assert.deepEqual(await untrustedConfigurationKeys(toy), ['remote..url']);
+  writeFileSync(configPath, savedConfig);
+  appendFileSync(configPath, '\n[branch ""]\n\tremote = origin\n');
+  assert.deepEqual(await untrustedConfigurationKeys(toy), ['branch..remote']);
+  writeFileSync(configPath, savedConfig);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
   // Even a URL-named remote holding multiple keys (including promisor/partialclonefilter) refuses every one of them through admitPlan.
@@ -146,12 +166,12 @@ test('remote names resembling a URL, SCP address or path refuse whatever key the
   assert.equal(admitted.outcome, 'admitted');
 });
 
-test('branch.* allows ordinary tracking and client metadata keys, including fork URLs as values, and refuses mergeOptions and unknown keys', async (t) => {
+test('branch.* allows ordinary tracking and editor metadata keys, including fork URLs as values, and refuses mergeOptions and unknown 2-part keys', async (t) => {
   const world = await toyWorld(t);
   const { toy } = world;
 
-  // Harmless branch keys, including `/` and `.` in branch names and a fork URL as the VALUE of
-  // `branch.<name>.remote` (as `gh pr checkout` writes for forks).
+  // Harmless branch keys, including `/` and `.` in branch names, a fork URL as the VALUE of
+  // `branch.<name>.remote` (as `gh pr checkout` writes for forks), and VS Code / GitLens metadata.
   const allowedBranch: readonly [string, string][] = [
     ['branch.autoSetupMerge', 'true'],
     ['branch.autoSetupRebase', 'never'],
@@ -166,25 +186,23 @@ test('branch.* allows ordinary tracking and client metadata keys, including fork
     ['branch.feat/v1.0.vscode-merge-base', 'origin/main'],
     ['branch.feat/v1.0.gh-merge-base', 'main'],
     ['branch.feat/v1.0.github-pr-base-branch', 'main'],
+    ['branch.main.github-pr-owner-number', 'owner#repo#123'],
+    ['branch.main.gk-merge-base', 'origin/main'],
+    ['branch.main.gk-merge-target', 'main'],
+    ['branch.main.gk-merge-target-user', 'owner'],
   ];
   for (const [key, value] of allowedBranch) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
-  // `branch.<name>.mergeOptions` can invoke `-s <strategy>` (`git-merge-<strategy>`) and must refuse.
+  // `branch.<name>.mergeOptions` can invoke `-s <strategy>` (`git-merge-<strategy>`) and must refuse,
+  // as must unknown 2-part `branch.*` keys.
   const badBranch: readonly [string, string][] = [
     ['branch.main.mergeOptions', '-s evil'],
-    ['branch.feat/v1.0.uploadpack', 'evil'],
-    ['branch.main.unknownKey', 'value'],
     ['branch.evilTopLevel', 'value'],
   ];
   for (const [key, value] of badBranch) toy.run('config', key, value);
 
-  const expected = [
-    'branch.evilTopLevel'.toLowerCase(),
-    'branch.feat/v1.0.uploadpack',
-    'branch.main.mergeoptions',
-    'branch.main.unknownkey',
-  ].sort();
+  const expected = ['branch.evilTopLevel'.toLowerCase(), 'branch.main.mergeoptions'].sort();
   assert.deepEqual(await untrustedConfigurationKeys(toy), expected);
 
   // Admission refuses with the exact unsafe keys, then admits once removed.
@@ -197,6 +215,33 @@ test('branch.* allows ordinary tracking and client metadata keys, including fork
   for (const [key] of badBranch) toy.run('config', '--unset', key);
   const admitted = await admitPlan(world.admission());
   assert.equal(admitted.outcome, 'admitted');
+});
+
+test('every remote.<name>.* and branch.<name>.* key documented by git help -c is classified as inert or refused', async (t) => {
+  const { toy } = await toyWorld(t);
+  const output = execFileSync(toy.git, ['help', '-c'], { encoding: 'utf8' });
+  const lines = output.split(/\r?\n/u).map((line) => line.trim());
+  const remoteKeys = lines
+    .map((line) => /^remote\.<name>\.(.+)$/u.exec(line)?.[1]?.toLowerCase())
+    .filter((key): key is string => key !== undefined);
+  const branchKeys = lines
+    .map((line) => /^branch\.<name>\.(.+)$/u.exec(line)?.[1]?.toLowerCase())
+    .filter((key): key is string => key !== undefined);
+  assert.ok(remoteKeys.length >= 15, `expected git help -c remote keys, got ${remoteKeys.length}`);
+  assert.ok(branchKeys.length >= 5, `expected git help -c branch keys, got ${branchKeys.length}`);
+
+  for (const key of remoteKeys) {
+    assert.ok(
+      documentedInertRemoteKeys.has(key) !== refusedRemoteKeys.has(key),
+      `git remote.<name>.${key} must be classified in exactly one of documentedInertRemoteKeys or refusedRemoteKeys`,
+    );
+  }
+  for (const key of branchKeys) {
+    assert.ok(
+      documentedInertBranchKeys.has(key) !== refusedBranchKeys.has(key),
+      `git branch.<name>.${key} must be classified in exactly one of documentedInertBranchKeys or refusedBranchKeys`,
+    );
+  }
 });
 
 test('a real blobless partial clone passes admitPlan and executePlan and refuses once remote.origin.uploadpack is set', async (t) => {

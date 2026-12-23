@@ -1,10 +1,11 @@
 // The merge commit the gate judges a platform pull request at: computed locally, never pushed, the
 // same for the same base and head.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LocalGitFailure, mergeCommit } from '../src/git.ts';
+import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
 import { records } from './support/world.ts';
 
 test('the merge commit has base and head as parents and the merge tree, and is the same each time', async (t) => {
@@ -77,4 +78,99 @@ test('local attributes or an own merge driver of the records repository are refu
   assert.deepEqual(await mergeCommit(settings.local, settings.base, settings.clash), {
     conflict: true,
   });
+});
+
+test('addCheckout follows user global core.symlinks setting (true and false) when nothing is set locally', async (t) => {
+  const world = records(t);
+  const work = join(world.root, 'src-repo');
+  mkdirSync(work, { recursive: true });
+  execFileSync(world.local.git, ['init', '--quiet', '--initial-branch', 'main', work], {
+    stdio: 'pipe',
+  });
+  mkdirSync(join(work, 'pkg', 'brew'), { recursive: true });
+  writeFileSync(join(work, 'pkg', 'brew', 'formula.rb'), 'ok\n');
+  const blob = execFileSync(world.local.git, ['-C', work, 'hash-object', '-w', '--stdin'], {
+    input: 'pkg/brew',
+    encoding: 'utf8',
+  }).trim();
+  execFileSync(world.local.git, ['-C', work, 'add', 'pkg/brew/formula.rb'], { stdio: 'pipe' });
+  execFileSync(
+    world.local.git,
+    ['-C', work, 'update-index', '--add', '--cacheinfo', `120000,${blob},HomebrewFormula`],
+    { stdio: 'pipe' },
+  );
+  execFileSync(
+    world.local.git,
+    ['-C', work, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'link'],
+    { stdio: 'pipe' },
+  );
+  const head = execFileSync(world.local.git, ['-C', work, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  // Ensure core.symlinks is absent from local `.git/config`.
+  try {
+    execFileSync(
+      world.local.git,
+      ['-C', work, 'config', '--local', '--unset-all', 'core.symlinks'],
+      {
+        stdio: 'pipe',
+      },
+    );
+  } catch {
+    // Already unset locally.
+  }
+
+  const saved = {
+    GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+    GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM,
+    GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  delete process.env.GIT_CONFIG_SYSTEM;
+  const globalCfg = join(world.root, 'user.gitconfig');
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+
+  // 1) core.symlinks = false only in user global config -> addCheckout writes text stub.
+  writeFileSync(globalCfg, '[core]\n\tsymlinks = false\n');
+  const wtFalse = join(world.root, 'wt-false');
+  await addCheckout({ repository: work, git: world.local.git }, head, wtFalse);
+  try {
+    const st = lstatSync(join(wtFalse, 'HomebrewFormula'));
+    assert.equal(st.isFile(), true);
+    assert.equal(st.isSymbolicLink(), false);
+    assert.equal(readFileSync(join(wtFalse, 'HomebrewFormula'), 'utf8'), 'pkg/brew');
+  } finally {
+    await removeCheckout({ repository: work, git: world.local.git }, wtFalse);
+  }
+
+  // 2) core.symlinks = true only in user global config -> addCheckout writes a real symlink
+  // whenever the host can create symbolic links (all POSIX hosts and Windows with Developer Mode).
+  let canMakeSymlink = process.platform !== 'win32';
+  if (!canMakeSymlink) {
+    const probe = join(world.root, 'sym-probe');
+    try {
+      symlinkSync(join(work, 'pkg', 'brew'), probe, 'dir');
+      canMakeSymlink = true;
+      rmSync(probe);
+    } catch {
+      canMakeSymlink = false;
+    }
+  }
+  if (canMakeSymlink) {
+    writeFileSync(globalCfg, '[core]\n\tsymlinks = true\n');
+    const wtTrue = join(world.root, 'wt-true');
+    await addCheckout({ repository: work, git: world.local.git }, head, wtTrue);
+    try {
+      const st = lstatSync(join(wtTrue, 'HomebrewFormula'));
+      assert.equal(st.isSymbolicLink(), true);
+    } finally {
+      await removeCheckout({ repository: work, git: world.local.git }, wtTrue);
+    }
+  }
 });

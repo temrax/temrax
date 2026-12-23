@@ -407,7 +407,12 @@ function measurementOfRow(outcome) {
           'ul',
           { class: 'ui-list' },
           gaps.map(([key, count]) =>
-            h('li', null, `${MISSING[key.split('/')[1]] ?? 'Records'}: ${count} `, code(key)),
+            h(
+              'li',
+              null,
+              `${MISSING[key] ?? MISSING[key.split('/')[1]] ?? 'Records'}: ${count} `,
+              code(key),
+            ),
           ),
           free.map(([key, count]) =>
             h(

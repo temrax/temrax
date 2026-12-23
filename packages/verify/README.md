@@ -321,13 +321,12 @@ decides:
 2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
    call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc` and `temrax`,
-   ordinary `remote.<name>.*` clone keys (`url`, `pushurl`, `fetch`, `push`, `tagOpt`, `prune`,
-   `pruneTags`, `mirror`, `skipFetchAll`, `skipDefaultUpdate`, `followRemoteHEAD`, `gh-resolved`,
-   `promisor`, `partialclonefilter`)
-   and `remote.pushDefault` only when `<name>` is neither empty, `.`, `..` nor an address or path
-   (contains none of `/`, `\` or `:`), inert `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
-   `sort` and `branch.<name>.*` keys `remote`, `pushRemote`, `merge`, `rebase`, `description`,
-   `vscode-merge-base`, `gh-merge-base`, `github-pr-base-branch`; `mergeOptions` is refused),
+   ordinary `remote.<name>.*` keys (everything under a plain non-empty remote name that is neither
+   `.`/`..` nor contains `/`, `\`, or `:`, except Git's dangerous keys `uploadpack`,
+   `receivepack`, `vcs`, `proxy`, `proxyAuthMethod` and `serverOption`),
+   2-part `remote.pushDefault`, 2-part `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
+   `sort`) and 3-part `branch.<name>.*` keys under any non-empty branch name except
+   `mergeOptions` (which can invoke `-s <strategy>`),
    the `core` keys `repositoryformatversion`, `bare`, `filemode`,
    `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
    `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
@@ -357,7 +356,9 @@ decides:
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, a truly empty
    one included, is there that the `.gitignore` files in the working tree do not ignore (named
    against a fresh index read from the head's tree; an untracked folder holding only ignored files
-   or links, with no truly empty subfolder, no uncommitted `.gitignore`, and no special file, counts
+   or links explicitly matched by a repository `.gitignore` via `check-ignore` (never
+   `.git/info/exclude` or negated rules), with no truly empty subfolder, no uncommitted
+   `.gitignore` or `.git`, no path approaching Git's 4096-byte limit, and no special file, counts
    as ignored; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original

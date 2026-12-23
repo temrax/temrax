@@ -13,6 +13,7 @@ import {
   gitSettings,
   pathsOutsideScope,
   predictedMerge,
+  symlinkSetting,
   VerifyRefusal,
   type PredictedMerge,
 } from '@temrax/verify';
@@ -87,7 +88,9 @@ export async function confirm<R extends ConfirmRequest>(
   mkdirSync(parent, { recursive: true });
   const folder = mkdtempSync(join(parent, 'merge-'));
   rmSync(folder, { recursive: true, force: true });
+  const symlinks = await symlinkSetting(target);
   const added = await git(request.git, request.repository, [
+    ...symlinks,
     'worktree',
     'add',
     '--detach',
