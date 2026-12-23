@@ -87,6 +87,14 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.equal(line.hint, hint);
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
+      // The run has removed its copies. The report with the failed test is kept as it was written.
+      const { reports } = line.commands[0];
+      if (hint !== redTestOfCommand) assert.equal(reports, undefined);
+      else
+        assert.deepEqual(
+          reports.map((file: string) => readFileSync(file, 'utf8')),
+          [FAILED],
+        );
     }),
   );
 });

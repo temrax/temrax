@@ -157,9 +157,11 @@ Temrax therefore keeps the output of a command that ended red or blocked, or tha
 - A second attempt replaces the output of the first. A command that printed nothing has no file.
 - A green command leaves no file. While any command runs, its whole output lies in the private
   report folder of the run, which Temrax deletes at the end.
+- Each report that names a failed test lies beside it as `report-<name>-<number>`, with the bytes the
+  command wrote. At most 20 are kept, and the answer names them under `reports`.
 
-Test output can contain private data, such as paths, names or values from a test database. The file
-stays on this computer. Temrax names its path in the answer and copies the content nowhere: not into
+Test output can contain private data, such as paths, names or values from a test database. The files
+stay on this computer. Temrax names their paths in the answer and copies the content nowhere: not into
 a record, the observer journal, a pull request or a comment. Look at the file before you pass it on.
 Temrax does not delete it. You can delete the folder of a run at any time.
 

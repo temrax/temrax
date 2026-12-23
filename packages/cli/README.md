@@ -177,8 +177,9 @@ When verification stops the delivery, the answer says where, why and what to do 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
 - `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
   the file with their messages. A type check, a build, a format check and a lint have neither.
-- `commands`: the same for a project with its own test commands. `output` names the file with what a
-  red or blocked command printed, such as the errors of the compiler.
+- `commands`: the same for a project with its own test commands. `failed` names the tests and `reports`
+  the files with their messages. `output` names the file with what a red or blocked command printed,
+  such as the errors of the compiler.
 - `hint` or `detail.hint`: one sentence with the cure
 
 These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
