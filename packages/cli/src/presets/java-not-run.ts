@@ -388,8 +388,7 @@ export function mavenAnalysis(
     })
     .sort();
   const baseModulesCount = 12 + customTestDirs.size * 8;
-  const safeExclusions =
-    baseModulesCount + validExclusions.length <= 64 ? validExclusions : [];
+  const safeExclusions = baseModulesCount + validExclusions.length <= 64 ? validExclusions : [];
 
   return {
     notRun: distinct(notRun),
