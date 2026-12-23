@@ -82,7 +82,7 @@ test('a linked child has exactly two version 2 edges at the marker line times', 
     stream: 'operational',
     source: {
       adapter: 'codex-rollout',
-      adapterVersion: 2,
+      adapterVersion: 3,
       formatVersion: 'structure-1',
       clientVersion: null,
     },

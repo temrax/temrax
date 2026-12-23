@@ -178,6 +178,7 @@ async function readRange(
     let additions = 0;
     let deletions = 0;
     let binary = false;
+    let processChanged = false;
     while (index < fields.length && !fields[index]!.startsWith('@')) {
       const field = fields[index++]!.replace(/^\n/u, '');
       if (field.startsWith(':')) {
@@ -187,6 +188,7 @@ async function readRange(
         if (!raw || !fullId.test(raw[1]!) || !path) throw invalid();
         changed++;
         if (paths.some((prefix) => covers(prefix, path))) {
+          processChanged = true;
           if (raw[2] === 'D') files.delete(path);
           else files.set(path, raw[1]!);
         }
@@ -202,11 +204,13 @@ async function readRange(
       }
     }
     if (changed !== counted || ![additions, deletions].every(Number.isSafeInteger)) throw invalid();
-    const state = stateOf(
-      header[1]!,
-      checked,
-      Array.from(files, ([path, id]) => ({ path, id })),
-    );
+    const state = processChanged
+      ? stateOf(
+          header[1]!,
+          checked,
+          Array.from(files, ([path, id]) => ({ path, id })),
+        )
+      : Object.freeze({ commit: header[1]!, groups: revisions.at(-1)!.groups });
     revisions.push({
       ...state,
       size: {

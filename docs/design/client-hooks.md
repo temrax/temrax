@@ -52,6 +52,19 @@ The collector reads the marks of each session in time:
 - The work before a mark went into the change of its commit. That is the change whose landing holds
   the commit, has its tree or was decided for it. A commit below such a head, and one that the same
   worktree replaced by it, count as well.
+- A commit below several landed heads counts for the landing that brought it first. A branch can also
+  stand on another one that somebody merged by hand, so that nobody here knows its head. When such a
+  landing came in between, shares a file with the commit and leaves none of its files to the upper landing alone,
+  the commit stays without a change. The upper
+  change then counts as partly measured, with the gap `attribution/missing_source`, until a record names the
+  lower head.
+- The work before a session's first mark counts from the state of main that the branch of its commit was
+  built on, because the branch cannot be older. After a rebase it counts from the last landing before the
+  first commit of the branch was written. What the session did before belongs to no change. The report
+  keeps it under `unattributed`, and the page of `temrax ui` names the amount.
+- A session counts from its beginning when nothing else is known of it: it stayed in the folder of its
+  first mark, and no commit was made there before the branch began. So does one that names a pull request,
+  because planning comes before the branch.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
@@ -72,6 +85,8 @@ session that began here and left no other mark. A mark without a project, such a
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
 the next mark. This is an estimate, because such a session often works on several changes at once.
+`temrax-spec` and `temrax-define` name theirs before they stop, because planning may start none of the
+commands that leave a mark by themselves.
 
 **A worker that `temrax route` starts** leaves no such mark, because the result of its job counts the session
 already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does not hold the configured
@@ -96,8 +111,8 @@ from their usual installation places. The run does not start when the home of th
 the account, or when Windows stands elsewhere.
 
 So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
-the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
-up, since it runs with the whole environment of the user.
+the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` or
+`temrax ui` catches up, since it runs with the whole environment of the user.
 
 Its fetch reads GitHub over HTTPS, also when the origin has an SSH address. It asks under a name of its own,
 so no section for a remote in `.git/config` leads it elsewhere, and the GitHub CLI answers with
@@ -111,6 +126,22 @@ These windows replace every other placement of the session from the first mark o
 change either. The landings that the session served before keep theirs. Git needs neither the worktree nor
 its reflog, except for a commit that was amended. A session is read by its mark also when its file lies with another project.
 The threads that a Codex session starts have names and files of their own and are placed as before.
+
+## Times from the client's own files
+
+Without a hook the same two times come from the session files. A Claude Code turn runs from its
+prompt to the first answer that ends one (`stop_reason` `end_turn` or `stop_sequence`). A further
+prompt sent into a running turn belongs to it. The wait for the user lasts from there to the next
+prompt that somebody typed. A turn that the client started itself, for a finished task or another
+session, was not awaited. A turn that was broken off has no end and no length. The text of a prompt
+is never looked at, and a prompt line with an unknown member is a counted gap (`time/invalid_record`).
+Codex records the start and the end of each turn. There the wait lasts to the next start.
+
+A hook sees more, so from the first turn it marked in a session only hooks count. The file times what
+lies before. Nothing is counted twice. Antigravity names neither, so its working time stays unknown.
+
+A change starts with the first answer or prompt recorded for it. What the user did before is no wait
+for that change. Tests that start after the landing do not count for it.
 
 ## Two boundaries
 

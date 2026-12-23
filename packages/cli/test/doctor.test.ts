@@ -1049,6 +1049,19 @@ test('doctor reports a slot state location that is no real folder instead of ski
   );
 });
 
+test('doctor says for each client what the observer cannot record here, and why', async (t) => {
+  const world = makeWorld(t);
+  for (const folder of ['.codex/sessions', '.gemini/antigravity-cli/brain'])
+    mkdirSync(join(world.home, folder), { recursive: true });
+  assert.equal(await run(['doctor'], world.host), EXIT.passed);
+  assert.deepEqual(report(world).recording, {
+    'claude-code': 'Nothing is recorded: there is no folder ~/.claude/projects.',
+    codex: 'Everything the reports show is recorded.',
+    antigravity:
+      'Not recorded: the working time and how the answers were paid. The client does not write it down.',
+  });
+});
+
 test('doctor reports edited and missing instructions without changing the exit code', async (t) => {
   const world = makeWorld(t);
   const dir = join(world.root, 'user-project');
