@@ -143,10 +143,10 @@ export async function configurationCheck(request: VerifyDoctorRequest): Promise<
  * The verify checks for the repository the request names: the configuration at its commit, the
  * installed adapter's `describe`, the runners' qualification of the whole suite and the reuse
  * grants. The adapter works in the checkout, so it runs only when the native launcher passed and
- * nothing else owns the checkout (`checkout-owner.ts`). The role lists of the configuration read at the commit are checked as
- * `review.roles.base`, also when verify refuses that configuration for a reason of its own; without
- * a configuration read the check is not run, with the reason of `verify.configuration`. Its
- * operator steps go to `steps`.
+ * nothing else owns the checkout (`checkout-owner.ts`). The role lists of the configuration read at
+ * the commit are checked as `review.roles.base`, also when verify refuses that configuration for a
+ * reason of its own; without a configuration read the check is not run, with the reason of
+ * `verify.configuration`. Its operator steps go to `steps`.
  */
 export async function verifyChecks(
   host: Host,
