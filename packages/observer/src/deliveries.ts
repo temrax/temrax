@@ -1,7 +1,7 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
 import type { StoredDecision } from './decision-commits.ts';
-import { firstParentLog, refName } from './local-git.ts';
+import { firstParentLog, GitReadFailure, refName } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
@@ -54,10 +54,14 @@ export interface DeliveryMerges {
 
 export type Landing = Pick<DeliveryMerge, 'commit' | 'base' | 'mergedAt'>;
 
-/** The head of a pull request that is on the main line, as Git or a record names it. */
+/** A head of a pull request that is on the main line, as Git or a record names it. */
 export interface LandedHead {
   readonly head: string;
   readonly pullRequest: number;
+  /** The commit on the main line that brought this very head. Absent: a later head can have landed. */
+  readonly landing?: string;
+  /** The gate did not let this head through, so the one that landed is another. */
+  readonly refused?: true;
 }
 
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */
@@ -161,8 +165,8 @@ function mergeDecisions(decisions: readonly StoredDecision[]) {
   return { byHead, byTree };
 }
 
-/** The commits a fast-forward brought below its head: they are parts of it, no merges. */
-function fastForwarded(commits: readonly LineCommit[], byHead: ReadonlyMap<string, MergeDecision>) {
+/** The commits that a landing brought below its last one: they are parts of it, no merges. */
+function partsOf(commits: readonly LineCommit[], byHead: ReadonlyMap<string, MergeDecision>) {
   const place = new Map(commits.map((item, index) => [item.commit, index]));
   const parts = new Set<string>();
   for (const [index, { commit }] of commits.entries()) {
@@ -172,6 +176,55 @@ function fastForwarded(commits: readonly LineCommit[], byHead: ReadonlyMap<strin
     for (const part of commits.slice(first + 1, index)) parts.add(part.commit);
   }
   return parts;
+}
+
+/**
+ * The decided heads that "Rebase and merge" on GitHub wrote anew, by the last commit it wrote. Every one
+ * has the files and the words of the commit it replaces, on the base that was decided. Only the whole row
+ * proves the pull request: the same files at its end can come from another one.
+ */
+async function rebasedHeads(
+  repository: string,
+  commits: readonly LineCommit[],
+  { byHead, byTree }: ReturnType<typeof mergeDecisions>,
+): Promise<ReadonlyMap<string, MergeDecision>> {
+  const place = new Map(commits.map((item, index) => [item.commit, index]));
+  const rebased = new Map<string, MergeDecision>();
+  for (const decision of new Set(byTree.values())) {
+    const { head, pullRequest, merge } = decision;
+    const base = place.get(merge.base);
+    if (base === undefined || place.has(head) || byHead.get(head) !== decision) continue;
+    const last = commits.findIndex(({ tree }, index) => index > base && tree === merge.tree);
+    const row = commits.slice(base + 1, last + 1);
+    if (row.length === 0 || row.some(({ parents }) => parents.length !== 1)) continue;
+    // The number that GitHub writes behind the title of a squash says it already.
+    if (titleNumber(row.at(-1)!.subject) === pullRequest) continue;
+    const own = await firstParentLog(repository, head, merge.base).then(lineCommits, (error) => {
+      if (error instanceof GitReadFailure) return [];
+      throw error;
+    });
+    const same = ({ tree, subject, parents }: LineCommit, index: number) =>
+      parents.length === 1 && tree === row[index]?.tree && subject === row[index].subject;
+    if (own.length === row.length && own.every(same)) rebased.set(row.at(-1)!.commit, decision);
+  }
+  return rebased;
+}
+
+/** The pull request that the end of a subject names. */
+function titleNumber(subject: string): number | null {
+  const number = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
+  return number === undefined ? null : Number.parseInt(number, 10);
+}
+
+/** The pull request of each head that the gate decided about, unless two share it. */
+function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string, number> {
+  const pulls = Map.groupBy(decisions, ({ head }) => head);
+  return new Map(
+    [...pulls].flatMap(([head, all]) => {
+      const numbers = new Set(all.map(({ pullRequest }) => pullRequest));
+      return numbers.size === 1 ? [[head, all[0]!.pullRequest] as const] : [];
+    }),
+  );
 }
 
 /**
@@ -192,36 +245,43 @@ export async function readMainLine(
     throw new TypeError('main must be a branch ref');
   const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
   const commits = lineCommits(await firstParentLog(repository, settings.main));
-  const { byHead, byTree } = mergeDecisions(decisions);
-  const parts = fastForwarded(commits, byHead);
+  const decided = mergeDecisions(decisions);
+  const { byHead, byTree } = decided;
+  const rebased = await rebasedHeads(repository, commits, decided);
+  const pulls = decidedPulls(decisions);
+  const parts = partsOf(commits, new Map([...rebased, ...byHead]));
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
-  /** A merge commit names the branch it brought itself. */
+  /** The heads whose landing is certain. */
   const heads: LandedHead[] = [];
   let unregistered = 0;
   for (const { commit, tree, parents, committedAt, subject } of commits) {
     if (parts.has(commit)) continue;
     // A project with a pattern of its own names a delivery by its first word, which says nothing here.
-    const preset = matcher === null && parents.length === 2 ? MERGE_SUBJECT.exec(subject) : null;
-    const number = (PULL_REQUEST_SUFFIX.exec(subject) ?? preset)?.[1];
-    const titled = number === undefined ? null : Number.parseInt(number, 10);
-    const own = byHead.get(commit);
+    const branch = matcher === null && parents.length === 2 ? parents[1]! : null;
+    const preset = branch === null ? undefined : MERGE_SUBJECT.exec(subject)?.[1];
+    const titled =
+      titleNumber(subject) ?? (preset === undefined ? null : Number.parseInt(preset, 10));
+    const own = byHead.get(commit) ?? rebased.get(commit);
     const merged = byTree.get(treeKey(parents[0], tree));
-    // The decision for this very commit outweighs its subject, which can name an issue. A tree alone
-    // does not: another pull request can lead to the same one. A project with its own pattern keeps
+    // What the gate said about this very branch outweighs the subject, which can name an issue. A tree
+    // alone does not: another pull request can lead to the same one. A project with its own pattern keeps
     // judging the merges its subjects name by their single events.
-    const named = titled !== null && (matcher !== null || merged?.pullRequest !== titled);
-    const decided = own ?? (named ? undefined : merged);
-    const pullRequest = own?.pullRequest ?? titled ?? decided?.pullRequest;
+    const certain = own?.pullRequest ?? (branch === null ? undefined : pulls.get(branch));
+    const known = certain ?? titled ?? undefined;
+    const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
+    const decision = own ?? (named ? undefined : merged);
+    const pullRequest = known ?? decision?.pullRequest;
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,
       base: own?.merge.base ?? parents[0] ?? null,
-      mergedAt: own?.decidedAt ?? (titled === null ? decided?.decidedAt : undefined) ?? committedAt,
+      mergedAt: landedAt({ commit, committedAt, titled: titled !== null }, decision),
     };
     landings.push(landing);
     if (pullRequest === undefined) continue;
-    if (parents.length === 2) heads.push({ head: parents[1]!, pullRequest });
+    const head = parents.length === 2 ? parents[1]! : decision?.head;
+    if (head !== undefined && head !== commit) heads.push({ head, pullRequest, landing: commit });
     const delivery = nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
     else
@@ -232,10 +292,25 @@ export async function readMainLine(
         tree,
         mergedAt: landing.mergedAt,
         pullRequest,
-        ...(decided === undefined ? {} : { decision: landingDecision(decided, commit, parents) }),
+        ...(decision === undefined ? {} : { decision: landingDecision(decision, commit, parents) }),
       });
   }
   return { merges, unregistered, landings, heads };
+}
+
+/**
+ * When a commit came onto the main line. The pull request's own commit is older than that, so there it is
+ * the time of the decision. Any other one was written for the landing, by hand perhaps hours after the
+ * decision, or by Temrax shortly before it.
+ */
+function landedAt(
+  { commit, committedAt, titled }: { commit: string; committedAt: string; titled: boolean },
+  decision: MergeDecision | undefined,
+): string {
+  if (decision === undefined) return committedAt;
+  if (decision.head === commit) return decision.decidedAt;
+  const later = Date.parse(decision.decidedAt) > Date.parse(committedAt);
+  return later && !titled ? decision.decidedAt : committedAt;
 }
 
 const landingDecision = (

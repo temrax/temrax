@@ -72,6 +72,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
@@ -154,6 +155,7 @@ import {
   collectGitHub,
   githubObservation,
   githubProgram,
+  observationGit,
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
@@ -446,7 +448,7 @@ async function besideOwnRoot(
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const namedRecords =
     options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
-  const recordRepository = namedRecords ?? (await githubOrigin(repository));
+  const recordRepository = namedRecords ?? (await githubOrigin(repository, options.value('--git')));
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -455,7 +457,7 @@ async function besideOwnRoot(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request = {
-    github: githubObservation(host, options, prefix),
+    github: githubObservation(host, options, prefix, repository),
     platform: host.platform,
     repository,
     stream: choice(options, '--stream', STREAMS, 'operational'),
@@ -478,7 +480,7 @@ async function besideOwnRoot(
     verifyResults,
     sharedResults: namedResults.length === 0,
     keptRuns,
-    project: await projectIdentity(host.platform, repository, namedRecords),
+    project: await projectIdentity(host.platform, repository, namedRecords, options.value('--git')),
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -534,7 +536,7 @@ async function settingsSource(
   base: ReturnType<typeof observeBase>,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
-  const git = gitExecutable(host, options);
+  const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
   if (!commit)
     throw new NotSetUp('repository_unreadable', 'Git could not resolve the selected main ref.');
@@ -790,10 +792,11 @@ function rolloutStart(record: TelemetryFile) {
   const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
-  const { cwd, source } = first.payload;
+  const { cwd, source, parent_thread_id: direct } = first.payload;
   const subagent = plainObject(source) ? source.subagent : null;
   const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
-  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  // A helper that the client itself called, such as its reviewer, has no record of a spawn.
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : plainObject(subagent) && direct;
   return {
     folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
     // The thread that started this one as its helper.
@@ -1216,15 +1219,18 @@ function readJobRecords(
       }
       if (place.delivery !== null) {
         context = { delivery: place.delivery };
+        // Only a review of the landed head has a verdict here. An earlier round or a blocked review
+        // has its time by the binding of its result, as it has its cost. `null`: verdicts disagree.
         const witness = reviews.get(job.result);
         const result = place.review;
-        if (result && witness && witness.delivery === place.delivery) {
+        if (result && witness !== null && (!witness || witness.delivery === place.delivery)) {
           const input = { ...telemetry, delivery: place.delivery };
           if (
             result.job !== job.job ||
-            witness.job !== job.job ||
-            witness.base !== result.base ||
-            witness.head !== result.head ||
+            (witness &&
+              (witness.job !== job.job ||
+                witness.base !== result.base ||
+                witness.head !== result.head)) ||
             (timing && result.attempts !== job.attempts?.length)
           )
             collected.lines.push(timingGap(input, 'review-timing', job.result, 'invalid_record'));
@@ -1252,13 +1258,14 @@ function readJobRecords(
 // what a decision to merge counted. The gate counts a verdict only for a review the base requires.
 const readDecision: DecisionReader = (text) => {
   try {
-    const { subject, decision, inputs } = parseGovernanceRecord(text, 'gate-decision');
+    const { subject, decision, inputs, reasons } = parseGovernanceRecord(text, 'gate-decision');
     const { pullRequest, head, base, tree } = subject;
     const merge =
       decision === 'merge' && inputs.verify !== null
         ? { base, tree, verify: inputs.verify, reviewed: inputs.verdicts.length > 0 }
         : null;
-    return { pullRequest, head, merge };
+    const said = { decision, reasons: reasons.map(({ code }) => code) };
+    return { pullRequest, head, merge, said };
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return null;
     throw error;
@@ -1295,7 +1302,7 @@ async function observerAccount(host: Host, options: ParsedOptions, repository: s
     const account = await actingAccount(
       approvalAccount(host, chosen, {
         repository,
-        git: chosen.vcs === 'local' ? gitExecutable(host, options) : '',
+        git: chosen.vcs === 'local' ? observationGit(host, options, repository) : '',
       }),
     );
     return teamAccount(account) ? account : null;
@@ -1364,7 +1371,10 @@ async function readProject(
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch')) {
-    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const programs = {
+      git: observationGit(host, options, base.repository),
+      gh: githubProgram(host, options, base.repository),
+    };
     const github = await githubOrigin(base.repository, programs.git);
     await fetchMain(base.repository, base.main, programs, github);
   }
@@ -1407,12 +1417,17 @@ async function readProject(
     if (error instanceof GitReadFailure) return null;
     throw error;
   });
-  // A merge commit names its branch itself, and the main line holds those commits.
-  const brought = new Set(merges.heads.map(({ pullRequest }) => pullRequest));
-  const named = [
-    ...decisions,
+  // Where the landing names its head itself, a reference from before it can hold an older one. Numbers
+  // start again when a project moves, so only the last landing of a number counts.
+  const last = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
+  const certain = new Set(merges.heads.map(({ landing }) => landing));
+  const named: readonly LandedHead[] = [
+    ...decisions.map(({ pullRequest, head, merge }) => ({
+      ...{ pullRequest, head },
+      ...(merge === null ? { refused: true as const } : {}),
+    })),
     ...[...(fetched ?? [])].flatMap(([pullRequest, head]) =>
-      brought.has(pullRequest) ? [] : [{ pullRequest, head }],
+      certain.has(last.get(pullRequest)) ? [] : [{ pullRequest, head }],
     ),
   ];
   const mergesByDelivery = new Map<string, DeliveryMerge[]>();
@@ -1646,12 +1661,11 @@ const canRead = (repository: string, git: string) =>
 /** A Git that can read the project: the one of this call, else the one on the search path. */
 async function workingGit(host: Host, options: ParsedOptions, repository: string) {
   try {
-    const git = gitExecutable(host, options);
-    if (await canRead(repository, git)) return git;
+    const git = observationGit(host, options, repository);
+    return (await canRead(repository, git)) ? git : null;
   } catch {
-    // Git is not at its usual place, and the call names none.
+    return null;
   }
-  return (await canRead(repository, 'git')) ? 'git' : null;
 }
 
 function isFile(path: string): boolean {
@@ -1698,9 +1712,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
         'repository_unreadable',
         'Git could not read the project folder.',
       );
-      // The configuration is read with the Git of this call, everything else with the one on the path.
-      const own = base.configDir === null ? gitExecutable(host, options) : 'git';
-      if (!read || !(await canRead(base.repository, own))) throw unreadable;
+      if (!read || !(await workingGit(host, options, base.repository))) throw unreadable;
       const found = await readProject(host, options, base).catch((error: unknown) => {
         throw error instanceof GitReadFailure ? unreadable : error;
       });
@@ -1841,7 +1853,7 @@ async function collectProject(
     const activities = await collectActivities(
       config,
       request.repository,
-      () => gitExecutable(host, options),
+      () => observationGit(host, options, request.repository),
       telemetry,
       witnesses.activities,
       account,
@@ -1955,7 +1967,7 @@ async function collectProject(
       merges: merges.merges,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
-      heads: [...witnesses.landedHeads, ...project.heads],
+      heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
       landed,
       sessions: collected.sessions,
       marks: [

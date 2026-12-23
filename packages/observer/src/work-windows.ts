@@ -356,6 +356,10 @@ export async function readWorkWindows(
               }
             }
           }
+          // `rev-list --not main` can stop early when main commit dates are out of order.
+          for (const commit of [...offMain]) {
+            if ((await isAncestor(repository, commit, input.main)) === true) offMain.delete(commit);
+          }
         }
       }
       stretches = parsed.map((stretch) => ({
@@ -442,52 +446,52 @@ export async function readCommitDeliveries(
         }
       }
     }
+    // `rev-list --not main` can stop early when main commit dates are out of order.
+    for (const commit of [...commitOffMain]) {
+      if ((await isAncestor(repository, commit, input.main)) === true) commitOffMain.delete(commit);
+    }
     if (commitOffMain.size > 0 && byTree.size > 0) {
-      try {
-        const tips = await branchTips(repository);
-        const knownTipSet =
-          tips.length > 0 ? await knownCommits(repository, tips) : new Set<string>();
-        const knownTips = tips.filter((tip) => knownTipSet.has(tip));
-        const branchGraph = new Map<string, CommitNode>();
-        if (knownTips.length > 0) {
-          try {
-            for (const [id, node] of await offMainGraph(repository, knownTips, input.main))
-              branchGraph.set(id, node);
-          } catch (error) {
-            if (!(error instanceof GitReadFailure)) throw error;
-            for (const tip of knownTips) {
-              try {
-                for (const [id, node] of await offMainGraph(repository, [tip], input.main))
-                  branchGraph.set(id, node);
-              } catch (singleError) {
-                if (!(singleError instanceof GitReadFailure)) throw singleError;
-              }
+      const tips = await branchTips(repository);
+      const knownTipSet =
+        tips.length > 0 ? await knownCommits(repository, tips) : new Set<string>();
+      const knownTips = tips.filter((tip) => knownTipSet.has(tip));
+      const branchGraph = new Map<string, CommitNode>();
+      if (knownTips.length > 0) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, knownTips, input.main))
+            branchGraph.set(id, node);
+        } catch (error) {
+          if (!(error instanceof GitReadFailure)) throw error;
+          for (const tip of knownTips) {
+            try {
+              for (const [id, node] of await offMainGraph(repository, [tip], input.main))
+                branchGraph.set(id, node);
+            } catch (singleError) {
+              if (!(singleError instanceof GitReadFailure)) throw singleError;
             }
           }
         }
-        deliveriesByCommit = new Map();
-        for (const [head, node] of branchGraph) {
-          const matched = byTree.get(node.tree);
-          if (matched === undefined) continue;
-          const seen = new Set<string>([head]);
-          const stack: string[] = [head];
-          while (stack.length > 0) {
-            const current = stack.pop()!;
-            let set = deliveriesByCommit.get(current);
-            if (set === undefined) deliveriesByCommit.set(current, (set = new Set()));
-            for (const delivery of matched) set.add(delivery);
-            const parents = branchGraph.get(current)?.parents;
-            if (!parents) continue;
-            for (const parent of parents) {
-              if (!seen.has(parent) && branchGraph.has(parent)) {
-                seen.add(parent);
-                stack.push(parent);
-              }
+      }
+      deliveriesByCommit = new Map();
+      for (const [head, node] of branchGraph) {
+        const matched = byTree.get(node.tree);
+        if (matched === undefined) continue;
+        const seen = new Set<string>([head]);
+        const stack: string[] = [head];
+        while (stack.length > 0) {
+          const current = stack.pop()!;
+          let set = deliveriesByCommit.get(current);
+          if (set === undefined) deliveriesByCommit.set(current, (set = new Set()));
+          for (const delivery of matched) set.add(delivery);
+          const parents = branchGraph.get(current)?.parents;
+          if (!parents) continue;
+          for (const parent of parents) {
+            if (!seen.has(parent) && branchGraph.has(parent)) {
+              seen.add(parent);
+              stack.push(parent);
             }
           }
         }
-      } catch (error) {
-        if (!(error instanceof GitReadFailure)) throw error;
       }
     }
   }

@@ -55,7 +55,10 @@ The collector reads the marks of each session in time:
   [a landing without a decision](observing-work.md#a-landing-without-a-decision).
 - A commit below several landed heads counts for the landing that brought it first. A branch can also
   stand on another one that somebody merged by hand, so that nobody here knows its head. When such a
-  landing came in between and changed a file of the commit, the commit stays without a change.
+  landing came in between, shares a file with the commit and leaves none of its files to the upper landing alone,
+  the commit stays without a change. The upper
+  change then counts as partly measured, with the gap `attribution/missing_source`, until a record names the
+  lower head.
 - The work before a session's first mark counts from the state of main that the branch of its commit was
   built on, because the branch cannot be older. After a rebase it counts from the last landing before the
   first commit of the branch was written. What the session did before belongs to no change. The report
@@ -67,6 +70,9 @@ The collector reads the marks of each session in time:
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
   reached main without a pull request.
+- A session can name a pull request by mistake. Its number says nothing when three things hold: the first
+  commit of that change was written later, the session then names another number on the same commit, and the
+  change of that number holds the commit. The time alone proves nothing, because a branch can be written anew.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
@@ -83,6 +89,8 @@ session that began here and left no other mark. A mark without a project, such a
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
 the next mark. This is an estimate, because such a session often works on several changes at once.
+`temrax-spec` and `temrax-define` name theirs before they stop, because planning may start none of the
+commands that leave a mark by themselves.
 
 **A worker that `temrax route` starts** leaves no such mark, because the result of its job counts the session
 already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does not hold the configured
@@ -107,8 +115,8 @@ from their usual installation places. The run does not start when the home of th
 the account, or when Windows stands elsewhere.
 
 So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
-the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
-up, since it runs with the whole environment of the user.
+the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` or
+`temrax ui` catches up, since it runs with the whole environment of the user.
 
 Its fetch reads GitHub over HTTPS, also when the origin has an SSH address. It asks under a name of its own,
 so no section for a remote in `.git/config` leads it elsewhere, and the GitHub CLI answers with

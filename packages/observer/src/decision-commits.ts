@@ -35,6 +35,8 @@ export interface GateDecisionFacts {
   readonly head: string;
   /** `null`: the gate only observed, or it blocked. */
   readonly merge: MergeProof | null;
+  /** What the gate said and the codes of its reasons, for a caller that shows them. */
+  readonly said?: { readonly decision: string; readonly reasons: readonly string[] };
 }
 
 /**
@@ -148,9 +150,10 @@ export function decidedHeads(
       .filter((merge) => !merge.decision?.headOnMain)
       .map((merge) => [merge.pullRequest, merge.delivery]),
   );
-  return decisions.flatMap(({ pullRequest, head }) => {
+  return decisions.flatMap(({ pullRequest, head, refused }) => {
     const delivery = byPull.get(pullRequest);
-    return delivery === undefined ? [] : [{ head, pullRequest, delivery }];
+    if (delivery === undefined) return [];
+    return [{ head, pullRequest, delivery, ...(refused && { refused }) }];
   });
 }
 

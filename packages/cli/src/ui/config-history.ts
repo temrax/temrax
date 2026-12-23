@@ -16,7 +16,22 @@ export async function configHistory(
   try {
     const blobs = await blobsAt(repository, wanted, 'temrax.config.json');
     const uniqueBlobs = [...new Set(blobs.filter((blob): blob is string => blob !== null))];
-    const contents = await recordBlobs(repository, uniqueBlobs);
+    let contents: readonly (string | null)[];
+    try {
+      contents = await recordBlobs(repository, uniqueBlobs);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      const single: (string | null)[] = [];
+      for (const blob of uniqueBlobs) {
+        try {
+          single.push((await recordBlobs(repository, [blob]))[0] ?? null);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+          single.push(null);
+        }
+      }
+      contents = single;
+    }
     const versions = new Map<string, EffectiveConfig | null>();
     for (const [index, blob] of uniqueBlobs.entries()) {
       const text = contents[index] ?? null;

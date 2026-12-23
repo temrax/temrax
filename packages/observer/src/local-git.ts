@@ -2,8 +2,9 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
 // talks to a remote.
-import { isAbsolute } from 'node:path';
+import { isAbsolute, parse } from 'node:path';
 import { execFile } from 'node:child_process';
+import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -68,17 +69,29 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(
+function isGitPath(git: string): boolean {
+  return (
+    !git.includes('\0') &&
+    isAbsolute(git) &&
+    (process.platform !== 'win32' || parse(git).root.length > 1)
+  );
+}
+
+/** The one place that starts Git here. No program of the project itself is ever taken for it. */
+function runBuffer(
   folder: string,
   form: string,
   args: readonly string[],
   timeout = 0,
-  git = 'git',
+  git?: string,
   input?: string,
 ) {
-  return new Promise<string>((resolve, reject) => {
+  if (git !== undefined) checked(isGitPath(git));
+  return new Promise<Buffer>((resolve, reject) => {
+    const program = git ?? observerProgram(folder, 'git');
+    if (!program) throw new GitReadFailure(form, null);
     const child = execFile(
-      git,
+      program,
       [
         // Neither a watcher of files nor the program that checks signatures starts here.
         ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
@@ -90,7 +103,7 @@ function run(
         cwd: folder,
         env: environment(),
         windowsHide: true,
-        encoding: 'utf8',
+        encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
         timeout,
         killSignal: 'SIGKILL',
@@ -107,37 +120,8 @@ function run(
   });
 }
 
-function runBuffer(
-  folder: string,
-  form: string,
-  args: readonly string[],
-  timeout = 0,
-  git = 'git',
-  input?: string,
-) {
-  return new Promise<Buffer>((resolve, reject) => {
-    const child = execFile(
-      git,
-      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
-      {
-        cwd: folder,
-        env: environment(),
-        windowsHide: true,
-        encoding: 'buffer',
-        maxBuffer: 256 * 1024 * 1024,
-        timeout,
-        killSignal: 'SIGKILL',
-      },
-      (error, stdout) => {
-        if (error === null) resolve(stdout);
-        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
-      },
-    );
-    if (input === undefined) return;
-    child.stdin?.on('error', () => undefined);
-    child.stdin?.end(input);
-  });
-}
+const run = (...call: Parameters<typeof runBuffer>) =>
+  runBuffer(...call).then((answer) => answer.toString('utf8'));
 
 function checked(condition: boolean): void {
   if (!condition) throw new TypeError('Git read argument not allowed');
@@ -167,7 +151,7 @@ function githubPath(address: string): string | null {
 }
 
 /** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
   const args = ['config', '--null', '--get-all', 'remote.origin.url'];
   const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
   const [address, ...others] = answer.split('\0');
@@ -178,7 +162,7 @@ export async function githubOrigin(repository: string, git = 'git'): Promise<str
 }
 
 /** The Git folder that all worktrees of the project share. */
-export async function commonGitFolder(repository: string, git = 'git'): Promise<string> {
+export async function commonGitFolder(repository: string, git?: string): Promise<string> {
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
 }
@@ -189,24 +173,39 @@ export async function checkedOutCommit(
   git: string,
   timeout: number,
 ): Promise<string | null> {
-  checked(isAbsolute(git));
+  checked(isGitPath(git));
   const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
   const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
   return fullId.test(head.trim()) ? head.trim() : null;
 }
 
-/** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
-export function firstParentLog(repository: string, main: string): Promise<string> {
-  checked(refName.test(main));
+/**
+ * The commits of a line, oldest first: id, tree, committer time, subject, parents. The line is the main
+ * line, or the one from `since` to a commit.
+ */
+export function firstParentLog(repository: string, line: string, since?: string): Promise<string> {
+  checked(since === undefined ? refName.test(line) : fullId.test(line) && fullId.test(since));
   return run(repository, 'first-parent-log', [
     'log',
     '--first-parent',
     '--reverse',
     '--no-show-signature',
     '--format=%H%x00%T%x00%cI%x00%s%x00%P',
-    main,
+    line,
+    ...(since === undefined ? [] : ['--not', since]),
     '--',
   ]);
+}
+
+const LAST_SECOND = 253_402_300_799;
+/**
+ * A commit's time in UTC from the seconds that Git gives. Its text form holds the offset as somebody
+ * wrote it, and an offset such as +051800 makes that no time at all. Without a usable number the
+ * commit counts as the oldest there is.
+ */
+export function commitTime(seconds: string | undefined): string {
+  const unix = /^[0-9]{1,12}$/u.test(seconds ?? '') ? Number(seconds) : 0;
+  return new Date((unix > LAST_SECOND ? 0 : unix) * 1000).toISOString();
 }
 
 export interface CommitNode {
@@ -234,7 +233,7 @@ export async function offMainGraph(
     const out = await run(repository, 'off-main-graph', [
       'rev-list',
       '--parents',
-      '--format=%H%x00%T%x00%cI%x00%P',
+      '--format=%H%x00%T%x00%ct%x00%P',
       ...part,
       '--not',
       main,
@@ -242,13 +241,11 @@ export async function offMainGraph(
     ]);
     for (const line of out.split('\n')) {
       if (!line.includes('\0')) continue;
-      const [commit, tree, committedAt, parentsText] = line.split('\0');
-      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      const [commit, tree, seconds, parentsText] = line.split('\0');
+      if (!commit || !tree || !fullId.test(commit) || !fullId.test(tree)) continue;
       if (nodes.has(commit)) continue;
       const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
-      // Git writes the time with the offset of the committer's clock.
-      const utc = new Date(committedAt).toISOString();
-      nodes.set(commit, { commit, tree, committedAt: utc, parents });
+      nodes.set(commit, { commit, tree, committedAt: commitTime(seconds), parents });
     }
   }
   return nodes;
@@ -414,8 +411,26 @@ export async function knownCommits(
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
     const args = ['rev-list', '--no-walk', '--ignore-missing', ...part, '--'];
-    for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
-      if (fullId.test(commit)) known.add(commit);
+    try {
+      for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
+        if (fullId.test(commit)) known.add(commit);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const id of part) {
+        try {
+          const out = await run(repository, 'known-commits', [
+            'rev-list',
+            '--no-walk',
+            '--ignore-missing',
+            id,
+            '--',
+          ]);
+          for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
   }
   return known;
 }
@@ -440,30 +455,36 @@ export async function commitTimes(
 ): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
   checked(commits.every((commit) => fullId.test(commit)));
   const times = new Map<string, { written: string; placed: string }>();
-  const utc = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
     const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
     for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
       const [commit, written, placed] = line.split('\0');
-      if (commit && written && placed)
-        times.set(commit, { written: utc(written), placed: utc(placed) });
+      if (commit && placed !== undefined)
+        times.set(commit, { written: commitTime(written), placed: commitTime(placed) });
     }
   }
   return times;
 }
 
-/** The files that each commit changed, by the names Git writes. A merge commit has none of its own. */
+/**
+ * The files that each commit changed, by the names Git writes. A merge commit has none of its own.
+ * A commit with an entry in `since` is compared with that one instead of its parents.
+ */
 export async function changedFiles(
   repository: string,
   commits: readonly string[],
+  since: ReadonlyMap<string, string> = new Map(),
 ): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
-  checked(commits.every((commit) => fullId.test(commit)));
+  checked([...commits, ...since.values()].every((commit) => fullId.test(commit)));
   const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
   if (commits.length === 0) return files;
   // A renamed file counts with both names.
   const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
-  const out = await run(repository, 'changed-files', args, 0, 'git', commits.join('\n') + '\n');
+  const input = commits
+    .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
+    .join('');
+  const out = await run(repository, 'changed-files', args, 0, undefined, input);
   let own: Set<string> | undefined;
   for (const line of out.split('\n')) {
     // A commit's own line comes before its files. A file of such a name would only add doubt.
@@ -488,7 +509,7 @@ export async function blobsAt(
   if (commits.length === 0) return [];
   const args = ['cat-file', '--batch-check=%(objecttype) %(objectname)'];
   const input = commits.map((commit) => `${commit}:${file}\n`).join('');
-  const answers = (await run(repository, 'blobs-at', args, 0, 'git', input)).split('\n');
+  const answers = (await run(repository, 'blobs-at', args, 0, undefined, input)).split('\n');
   return commits.map((_, index) => /^blob ([0-9a-f]+)$/u.exec(answers[index] ?? '')?.[1] ?? null);
 }
 
@@ -504,7 +525,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%cI',
+    '--format=%H%x00%T%x00%ct',
     ...tips,
     '--not',
     main,
@@ -560,7 +581,7 @@ export async function recordBlobs(
       'record-blobs',
       ['cat-file', '--batch'],
       0,
-      'git',
+      undefined,
       input,
     );
     let offset = 0;
@@ -594,7 +615,7 @@ export async function recordBlobs(
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,
 // even when the ref has moved since.
 export function recordAdditions(repository: string, git: string, tip: string) {
-  checked(isAbsolute(git) && fullId.test(tip));
+  checked(isGitPath(git) && fullId.test(tip));
   return additions(repository, tip, git);
 }
 
