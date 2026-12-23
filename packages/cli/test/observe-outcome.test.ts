@@ -34,8 +34,8 @@ import { namesProject, PROJECT_FILE, projectIdentity } from '../src/project-iden
 import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
 import { accountHome } from './support/account-home.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
-import type { CostModel } from '../src/ui/cost-model.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
+import { assertSameFigures, dataOf } from './support/page.ts';
 import {
   API_MODEL,
   git as gitIn,
@@ -177,10 +177,12 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
       join(placesOf(world.home).state, 'verify', 'results', 'one', 'verify-result.json'),
       JSON.stringify(result),
     );
-    const cost = async (): Promise<CostModel> => {
-      await typed(t, world, repository, {}, ['ui', '--no-open']);
-      const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
-      return JSON.parse(/id="data">(.*?)<\/script>/su.exec(html)![1]!).cost;
+    let html = '';
+    const cost = async () => {
+      const exit = await run(['ui', '--no-open', '--repository', repository], world.host);
+      assert.equal(exit, EXIT.passed);
+      html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+      return dataOf(html).cost!;
     };
     const main = 'refs/remotes/origin/main';
     const head = git(repository, null, 'rev-parse', main);
@@ -203,6 +205,13 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     assert.ok(outcome?.evidence.gate[0]?.at);
     assert.equal(outcome?.direct, true);
     assert.equal(outcome?.evidence.verification.length, 1);
+    // 400,000 tokens out at 0.50 USD per million, and less than a cent for the rest.
+    const usd = Number(outcome?.cost.max) / 1e9;
+    assert.ok(usd > 0.2 && usd < 0.21, String(usd));
+    const { line } = await typed(t, world, repository);
+    const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
+    const file = join(placesOf(world.home).state, 'observation', store!, line.reportJson);
+    assertSameFigures(html, JSON.parse(readFileSync(file, 'utf8')));
     // The review took place, but its result was not collected. Its cost is unknown and not zero.
     const reviewed = gate === 'tests + review';
     const unpaid = outcome?.work.filter((entry) => entry.cost === null).map((entry) => entry.role);
