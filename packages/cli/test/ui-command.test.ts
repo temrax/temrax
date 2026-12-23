@@ -1,7 +1,7 @@
 // `temrax ui` always comes about, with or without a browser, and holds no private value. Every name and
 // value is invented.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -31,8 +31,9 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { browserFor } from '../src/ui/browser.ts';
+import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
-import { dataOf } from './support/page.ts';
+import { assertSameFigures, dataOf } from './support/page.ts';
 import { CONFIG, makeWorld, type World } from './support/world.ts';
 
 const lastLine = (world: World) => JSON.parse(world.lines.at(-1)!);
@@ -54,6 +55,28 @@ function fresh(world: World, ...names: string[]): string {
   mkdirSync(folder, { recursive: true });
   git(folder, null, 'init', '--quiet', '--initial-branch=main');
   return folder;
+}
+
+/** Who beside the user has any right to one of these places, by the operating system's own answer. */
+function othersWithRights(places: readonly string[]): string[] {
+  if (process.platform !== 'win32')
+    return places.filter((place) => (statSync(place).mode & 0o077) !== 0);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$sid = [System.Security.Principal.SecurityIdentifier]',
+    '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+    "foreach ($place in $env:TEST_PLACES -split '\\|') {",
+    '  $rules = (Get-Item -LiteralPath $place).GetAccessControl().GetAccessRules($true, $true, $sid)',
+    '  if (-not $rules.Count) { "none $place" }',
+    '  $rules | Where-Object { $_.IdentityReference -ne $me } | ForEach-Object { "$($_.IdentityReference) $place" }',
+    '}',
+  ].join('\n');
+  const shell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const answer = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    ...{ encoding: 'utf8', windowsHide: true },
+    env: { ...process.env, TEST_PLACES: places.join('|') },
+  });
+  return answer.split('\r\n').filter(Boolean);
 }
 
 const SOURCES = (project: ReturnType<typeof observed>) => [
@@ -109,6 +132,7 @@ test('one call collects once and shows what the report says, without a network',
   const html = readFileSync(page, 'utf8');
   // The browser started once, and the file was whole by then.
   assert.deepEqual(shown, [page, html]);
+  assert.equal(html, renderPage(dataOf(html)));
   const reports = join(project.store, '.temrax', 'observation', 'operational', 'reports');
   assert.equal(readdirSync(reports).filter((name) => name.endsWith('.json')).length, 1);
   assert.deepEqual([asked, ...network.map((method) => method.mock.callCount())], [0, 0, 0, 0]);
@@ -133,10 +157,18 @@ test('one call collects once and shows what the report says, without a network',
       ...[cost.minUsd, cost.maxUsd].map((amount) => (amount === null ? null : Number(amount))),
     ]),
   );
+  assertSameFigures(html, report);
   const landed = outcomes.find(({ id }) => id === 'TOY.1')!;
   assert.ok(landed.cost.valued > 0);
   // A role that the project did not have yet is no missing record.
   assert.deepEqual(landed.notYet, ['reviewer']);
+
+  // The same host makes `temrax observe` ask GitHub.
+  await run(args, host);
+  assert.ok(asked > 0);
+  // A GitHub CLI without the question it is for is a mistake, whatever the host names.
+  assert.equal(await run(['ui', ...SOURCES(project), '--gh', testGit], host), EXIT.refused);
+  assert.equal(lastLine(world).refusal, 'invalid_option');
 
   const own = [
     PROMPT_CANARY,
@@ -167,7 +199,8 @@ test('a collection that fails leaves the journal on the page with the time of th
     return { journal, outcomes: cost?.outcomes };
   };
   const good = await show('2030-02-01T00:00:00.000Z');
-  const collected = Date.now();
+  assert.equal(await run(['observe', ...SOURCES(project)], world.host), EXIT.passed);
+  const { collectedAt } = lastLine(world).staleness;
   assert.deepEqual([good.journal.state, good.outcomes?.length], ['collected', 1]);
 
   const stream = join(project.store, '.temrax', 'observation', 'operational');
@@ -176,7 +209,7 @@ test('a collection that fails leaves the journal on the page with the time of th
   const busy = await show('2030-02-02T00:00:00.000Z').finally(() => held.lease.release());
   assert.deepEqual([busy.journal.state, busy.journal.code], ['stored', 'busy']);
   // The failed call wrote a report, too, and is not the last collection.
-  assert.ok(Date.parse(busy.journal.lastCollection!) <= collected);
+  assert.equal(busy.journal.lastCollection, collectedAt);
   assert.deepEqual(busy.outcomes, good.outcomes);
 
   // The report cannot be written, which ends the collection with an error of the system.
@@ -202,6 +235,7 @@ test('each start of a project gets its page, and a folder without a project is r
   const folder = fresh(world, 'fresh');
   const show = async () => {
     assert.equal(await typed(t, world.host, folder), EXIT.passed);
+    assert.ok(!pageOf(world).includes(JSON.stringify(world.root).slice(1, -1)));
     const { journal, cost } = dataOf(pageOf(world));
     return [journal.state, journal.code, cost?.outcomes.length ?? null];
   };
@@ -227,6 +261,65 @@ test('each start of a project gets its page, and a folder without a project is r
   assert.deepEqual(await show(), ['collected', null, 0]);
 });
 
+test('without a browser the command names the file', async (t) => {
+  const world = makeWorld(t);
+  const folder = fresh(world, 'fresh');
+  for (const [args, browser, starts] of [
+    [['--no-open'], true, 0],
+    [[], false, 1],
+    [[], true, 1],
+  ] as const) {
+    let started = 0;
+    const showPage = async () => ++started > 0 && browser;
+    world.output.stderr = '';
+    assert.equal(await typed(t, { ...world.host, showPage }, folder, ...args), EXIT.passed);
+    const { page, opened } = lastLine(world);
+    assert.deepEqual([started, opened], [starts, starts === 1 && browser]);
+    assert.ok(existsSync(page));
+    assert.equal(world.output.stderr.includes(page), !opened);
+  }
+});
+
+test('a journal in Git is collected there, and GitHub only says whose it is', async (t) => {
+  const observation = { predicate: 'default', destination: 'git-ref' };
+  const evidence = { date: '2026-01-01', evidence: 'check', decision: 'decision' };
+  const team = {
+    ...{ schemaVersion: 7, operation: { mode: 'team' }, observation },
+    delivery: { stages: [{ component: 'queue-gate', stage: 'required', ...evidence }] },
+    mergeGovernance: { approvers: ['toy-owner'] },
+  };
+  for (const [config, args, questions, journal] of [
+    [{ schemaVersion: 2, observation }, [], 0, 'journal'],
+    [team, ['--vcs', 'github', '--gh', testGit], 1, 'private/person-toy-member/journal'],
+  ] as const) {
+    const world = makeWorld(t);
+    const project = observed(world, config);
+    const asked: string[] = [];
+    const github = (program: string) => ({
+      run: async (fields: readonly string[]) => {
+        asked.push([program, ...fields].join(' '));
+        const answer = { data: { viewer: { login: 'toy-member' } } };
+        return { exit: 0, stdout: Buffer.from(JSON.stringify(answer)) };
+      },
+    });
+    const before = project.files(project.repository);
+    const call = ['ui', ...SOURCES(project), ...args];
+    assert.equal(await run(call, { ...world.host, github }), EXIT.passed, world.lines.at(-1));
+    assert.deepEqual([lastLine(world).journal, lastLine(world).code], ['collected', null]);
+    assert.deepEqual(
+      dataOf(pageOf(world)).cost?.outcomes.map(({ id, cost }) => [id, cost.valued > 0]),
+      [['TOY.1', true]],
+    );
+    assert.ok(!pageOf(world).includes('toy-member'));
+    assert.deepEqual(project.files(project.repository), before);
+    const ref = `refs/temrax/observation/operational/${journal}:entries.jsonl`;
+    assert.ok(git(project.repository, null, 'show', ref).includes('"claude-transcript"'));
+    assert.equal(asked.length > 0, questions > 0);
+    for (const question of asked)
+      assert.ok(question.startsWith(testGit) && question.endsWith('query { viewer { login } }'));
+  }
+});
+
 test('the page is private, replaced in one step and never shared by two projects', async (t) => {
   const world = makeWorld(t);
   const first = fresh(world, 'a', 'project');
@@ -235,8 +328,11 @@ test('the page is private, replaced in one step and never shared by two projects
     assert.equal(await typed(t, { ...world.host, now }, folder), EXIT.passed);
     return String(lastLine(world).page);
   };
-  const page = await show(first, 1);
-  if (process.platform !== 'win32') assert.equal(statSync(page).mode & 0o077, 0);
+  // A first call on this computer, by a user whose new files everybody may read and change.
+  rmSync(join(world.home, '.temrax'), { recursive: true, force: true });
+  const umask = process.umask(0);
+  const page = await show(first, 1).finally(() => process.umask(umask));
+  assert.deepEqual(othersWithRights([dirname(page), page]), []);
   // A reader that opened the first page still holds all of it.
   const reader = join(world.root, 'reader.html');
   linkSync(page, reader);
@@ -246,12 +342,16 @@ test('the page is private, replaced in one step and never shared by two projects
   assert.equal(dataOf(readFileSync(page, 'utf8')).generatedAt, '2030-02-02T00:00:00.000Z');
   assert.equal(readdirSync(dirname(page)).length, 1);
 
+  const own = readFileSync(page, 'utf8');
   const other = await show(fresh(world, 'b', 'project'), 3);
   assert.notEqual(other, page);
+  assert.equal(readFileSync(page, 'utf8'), own);
   git(first, null, 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Start');
   const worktree = join(world.root, 'worktree');
   git(first, null, 'worktree', 'add', '--quiet', worktree);
-  assert.equal(await show(worktree, 4), page);
+  mkdirSync(join(worktree, 'docs'));
+  assert.equal(await show(join(worktree, 'docs'), 4), page);
+  assert.equal(dataOf(readFileSync(page, 'utf8')).project.name, 'project');
 
   // A link in place of the folder, or of the one above it, is refused. Nothing is written behind it.
   const { state } = placesOf(world.home);

@@ -118,7 +118,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './fetch-main.ts';
+import { fetchMain } from './collection.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
@@ -144,6 +144,7 @@ import {
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
+  BACKGROUND_LIMIT_MS,
   collectGitHub,
   githubObservation,
   githubProgram,
@@ -1323,11 +1324,11 @@ async function readProject(
   base: ReturnType<typeof observeBase>,
 ) {
   const ci = ciChoice(options);
-  if (options.flag('--fetch'))
-    await fetchMain(base.repository, base.main, {
-      git: gitExecutable(host, options),
-      gh: githubProgram(host, options),
-    });
+  if (options.flag('--fetch')) {
+    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const github = await githubOrigin(base.repository, programs.git);
+    await fetchMain(base.repository, base.main, programs, github);
+  }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,
@@ -1610,7 +1611,15 @@ async function collectProject(
   const github =
     request.github === null
       ? null
-      : await collectGitHub(host, request.github, merges.merges, telemetry, ci, request.repository);
+      : await collectGitHub(
+          host,
+          request.github,
+          merges.merges,
+          telemetry,
+          ci,
+          request.repository,
+          options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+        );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1765,7 +1774,8 @@ async function collectProject(
       landed,
       sessions: collected.sessions,
       marks: [
-        ...marks.filter(({ session }) => marked.has(session)),
+        // All of them: a session that began here and marks only another project worked for that one.
+        ...marks,
         ...[...collected.helpers].flatMap(([session, caller]) =>
           marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
         ),

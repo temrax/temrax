@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -11,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { delimiter, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../src/cli.ts';
@@ -20,6 +19,7 @@ import { deliverProject, project, pythonProgram } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { accountHome } from './support/account-home.ts';
 import { typedIn } from './support/typed-in.ts';
 import { placesOf } from '../src/places.ts';
 import { setup, greenDigests } from './support/delivery.ts';
@@ -42,6 +42,7 @@ test('one clean checkout supplies the exact update, without any pasted input', a
 test('a project with its own test command is set up, verified and merged', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'command');
   // Its base switches the collection off.
+  accountHome(t, world.host.home);
   let collections = 0;
   const background = () => collections++;
   const exit = await deliverProject({ ...hostFor([row]), background }, target);
@@ -134,7 +135,8 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
 
 for (const mode of ['red', 'observing', 'moved'] as const) {
   test('delivery refuses ' + mode + ' without a platform update', async (t) => {
-    const { service, target, row, hostFor } = await setup(t, mode);
+    const { world, service, target, row, hostFor } = await setup(t, mode);
+    accountHome(t, world.host.home);
     let collections = 0;
     const background = () => collections++;
     const attempt = deliverProject({ ...hostFor([row]), background }, target);
@@ -332,6 +334,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
     }
   });
   const before = service.advances().length;
+  accountHome(t, world.host.home);
   let collections = 0;
   const host = { ...hostFor([row]), background: () => collections++ };
   const exit = await deliverProject(host, await project(host, work, gitPath()));
@@ -394,27 +397,13 @@ test('a second clone cannot use the first journal even with the same approvals a
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
+  accountHome(t, world.host.home);
   // Nobody sees an exception of the callback, so it only notes what it got.
   const started: { written: string; command: string }[] = [];
-  let environment: Readonly<Record<string, string | undefined>> = {};
-  const outside = mkdtempSync(join(world.world.root, 'tools-'));
-  const variables = {
-    TEMRAX_OBS_REPOSITORY: 'other',
-    TEMRAX_OBS_OBSERVATION_ROOT: 'other',
-  };
-  const { PATH, Path = PATH, ...plain } = world.host.environment;
-  // As `npx` does, a folder of the project comes first.
-  const untrusted = [world.work, '.', '', join(world.world.root, 'absent')];
-  const path = [...untrusted, outside, Path].join(delimiter);
-  const host = (background: Host['background']): Host => ({
-    ...hostFor([row]),
-    environment: { ...plain, ...variables, PATH: path },
-    background,
-  });
-  const note: Host['background'] = (argv, inherited) => {
+  const host = (background: Host['background']): Host => ({ ...hostFor([row]), background });
+  const note: Host['background'] = (argv) => {
     const { outcome } = JSON.parse(world.world.lines.at(-1)!);
     started.push({ written: outcome, command: argv.join(' ') });
-    environment = inherited;
   };
   // A refusal is no decision.
   await assert.rejects(deliverProject({ ...hostFor([]), background: note }, target), {
@@ -425,17 +414,8 @@ test('a decided delivery starts one collection in the background and does not de
   const line = JSON.parse(world.world.lines.at(-1)!);
   const { git: program } = target.repo;
   const command = `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
-  // The decision was written before.
+  // The decision was written before. What the run inherits has tests of its own (collection.test.ts).
   assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
-  // The store the host names belongs to another project, and no folder of this one holds a program.
-  const { PATH: inherited, ...rest } = environment;
-  assert.deepEqual(rest, { ...plain, NoDefaultCurrentDirectoryInExePath: '1' });
-  const [first, second, ...others] = inherited!.split(delimiter);
-  assert.deepEqual([first, second], [dirname(program), outside]);
-  assert.deepEqual(
-    others.filter((folder) => untrusted.includes(folder)),
-    [],
-  );
   const failing = host(() => {
     throw new Error('no process can start');
   });

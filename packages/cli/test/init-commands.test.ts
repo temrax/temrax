@@ -17,7 +17,13 @@ import { commandWorld, commitAll, writeFiles, type Files } from './support/test-
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
-  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const { root, host: plain, lines } = makeHost(t);
+  const terminal = () => ({
+    show: (text: string) => void shown.push(text),
+    ask: async () => assert.fail('setup never prompts'),
+  });
+  const host = { ...plain, terminal };
   const folder = join(root, 'project');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
@@ -26,6 +32,7 @@ function project(t: TestContext, files: Files) {
   return {
     folder,
     read,
+    shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
@@ -439,6 +446,34 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
+  const off = '<project><properties><skipTests>true</skipTests></properties></project>';
+  const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
+  const notRun = {
+    ...{ technology: 'Java or Kotlin', folder: 'e2e', file: 'e2e/pom.xml' },
+    reason: 'sets <skipTests>true</skipTests>',
+  };
+  const text =
+    'Java or Kotlin tests in "e2e" do not run: "e2e/pom.xml" sets <skipTests>true</skipTests>.';
+  // Below a build that runs, and beside another technology.
+  for (const files of [java('<project/>'), { ...NODE, ...PYTHON }]) {
+    const world = project(t, { ...files, ...moved('e2e', java(off)) });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(answer.notRun, [notRun]);
+    assert.ok(world.shown.join('\n').split('\n').includes(text), world.shown.join('\n'));
+  }
+  const alone = project(t, moved('e2e', java(off)));
+  const refused = await alone.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unknown');
+  assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.ok(alone.untouched());
+  const running = project(t, java('<project/>'));
+  assert.equal((await running.init()).answer.notRun, undefined);
+  assert.ok(!running.shown.join('\n').includes('do not run'));
+});
+
 // The exact files `temrax init` wrote before test commands existed.
 const before = (stack: string) => `{
   "schemaVersion": 7,
@@ -610,4 +645,57 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       `${adapter} root (keepAdapter=${String(keepAdapter)}) does not swallow refusals`,
     );
   }
+});
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+
+  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  const csproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
+  const dotnetFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const proj = `Proj${String(i).padStart(2, '0')}`;
+    dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
+    dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
+  }
+  const dotnetWorld = project(t, dotnetFiles);
+  const tooManyDotnet = await dotnetWorld.init();
+  assert.equal(tooManyDotnet.exit, EXIT.refused);
+  assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
+  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
+  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
 });

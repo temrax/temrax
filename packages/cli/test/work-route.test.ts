@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test, { after, describe } from 'node:test';
+import { run } from '../src/cli.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
 import { writer } from '../../router/test/support/work-client.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
@@ -42,8 +44,36 @@ describe('Work command results and continuation', { concurrency: 2 }, () => {
       const marks = join(c.jobDirectory(summary.job), '..', '..', '..', '..', 'session-marks');
       const [mark, ...others] = readdirSync(marks);
       assert.deepEqual(others, []);
-      const { kind, role } = JSON.parse(readFileSync(join(marks, mark!), 'utf8'));
-      assert.deepEqual([kind, role], ['job-mark', 'build']);
+      const { kind, role, job } = JSON.parse(readFileSync(join(marks, mark!), 'utf8'));
+      const own = createHash('sha256').update(`work-job\n${summary.job}`).digest('hex');
+      assert.deepEqual([kind, role, job], ['job-mark', 'build', own]);
+      // The worker's own commands leave none beside it.
+      assert.equal(c.client.calls().at(-1)!.routed, '1');
+      // Once the change has landed, its work stands under that role.
+      const tree = f.git('rev-parse', 'HEAD^{tree}');
+      const landed = f.git('commit-tree', tree, '-p', f.base, '-m', 'D1 Land the work (#7)');
+      f.git('update-ref', 'refs/remotes/origin/main', landed);
+      const root = join(f.root, 'observations');
+      mkdirSync(root);
+      const lines: string[] = [];
+      const observer = { ...c.host, write: (line: string) => lines.push(line) };
+      assert.equal(
+        await run(
+          ['observe', '--repository', f.main, '--root', root, '--delivery-pattern', '^D1$'],
+          observer,
+        ),
+        0,
+      );
+      const report = JSON.parse(readFileSync(join(root, JSON.parse(lines[0]!).reportJson), 'utf8'));
+      assert.deepEqual(
+        report.deliveries.map(
+          (item: { delivery: string; process: { roles: { role: string }[] } }) => [
+            item.delivery,
+            item.process.roles.map((entry) => entry.role),
+          ],
+        ),
+        [['D1', ['build']]],
+      );
       for (const name of ['started', 'ended'])
         assert.equal(statSync(join(c.jobDirectory(summary.job), name)).size, 0);
       assert.equal((await c.invoke({ '--result': output })).refusal, 'output_exists');
