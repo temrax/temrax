@@ -2,8 +2,10 @@
 
 `temrax init` configures JavaScript and TypeScript projects through
 [project test commands](../design/test-commands.md). Existing single-package npm
-(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or
-Playwright keep the [Node stack adapter](../../packages/stack-node/README.md) unchanged.
+(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without `pnpm-workspace.yaml`) projects
+that use `node --test` or Playwright keep the
+[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest and workspace projects
+always write explicit test commands.
 
 ## Running project scripts through the package manager
 
@@ -63,19 +65,30 @@ Setups without a `scripts.test` entry keep direct commands byte for byte:
 Workspaces (`pnpm-workspace.yaml` or `package.json#workspaces`, with `pnpm-workspace.yaml` taking
 precedence) support:
 
-- **Task runners (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` / `--recursive` /
-  `--filter`, and same-manifest `npm-run-all` / `run-s` / `run-p` are expanded statically into one
-  package-manager command per matching member script (plus Turbo `//#<task>` root tasks), up to 32
-  commands (more than 32 refuses with the exact count). Only plain package names and folder filters
-  are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
-- **`&&` chains and hops:** unquoted `&&` chains and same-manifest script hops (`node --run`,
-  `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a known runner. A
-  build or check link (`tsc`, `eslint`, `pnpm run build`, `turbo run build`) or a test runner
-  followed by another command refuses by name.
-- **Secondary `test:*` scripts:** dev-only scripts (`--watch`, `--ui`, `-u`), `:local` duplicates,
-  and non-test check scripts (`test:typecheck`, `test:lint`) are skipped when the main suite covers
-  them; `test:coverage` replaces the base command when the runner config sets coverage thresholds;
-  uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as additional commands.
+- **Task runners and script hops (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` /
+  `--recursive` / `--filter`, `bun [run] --filter`, `npm [run] <task> --workspaces` / `--workspace`,
+  `pnpm -w` / `--workspace-root`, `npm --prefix <dir>` / `pnpm --dir <dir>` / `bun --cwd <dir>`, and
+  same-manifest `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager
+  command per matching suite, up to 32 commands (more than 32 refuses with the exact count).
+  Workspace members not selected by a filtered root `test` script are named under `notRun` instead
+  of added as extra commands. Only plain package names and folder filters are accepted; dynamic
+  filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+- **`&&` chains, preparation steps, and hops:** unquoted `&&` chains and same-manifest script hops
+  (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a
+  known runner. Non-runner preparation or check steps in front of a trailing Jest, Vitest, Bun, or
+  flag-only `node --test` runner run as preparation inside the script; a test runner followed by
+  another command refuses by name. A project's own test launcher refuses directly without offering
+  an unrelated Jest command.
+- **Secondary `test:*` scripts and side runners:** dev-only scripts (`--watch`, `--ui`, `-u`),
+  `:local` duplicates, and non-test check scripts (`test:typecheck`, `test:lint`) are skipped when
+  the main suite covers them; `test:coverage` replaces the base command when the runner config sets
+  coverage thresholds; uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as
+  additional commands; unhandled secondary `test:*` scripts and unused unsupported runners in
+  `devDependencies` are named under `notRun` rather than blocking a working main suite.
+- **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
+  `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
+  switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.
+  Workspace monorepos likewise use test commands rather than the single-package Node adapter.
 
 ## Excluded setups (refused at `temrax init`)
 
@@ -83,11 +96,10 @@ precedence) support:
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `--outputFile`,
   `--reporter`, `--test-reporter`, `--update-snapshots=all`).
-- **Unhandled orchestrators:** `nx`, `yarn workspace` / `yarn workspaces`, and `npm --workspaces`
-  (none of our reference monorepos required them; pass `--test-command` and `--test-reports`).
+- **Unhandled orchestrators:** `nx` and `yarn workspace` / `yarn workspaces` (pass
+  `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in
   `.yarnrc.yml`.
-- **Competing lockfiles** at the root or inside workspace members.
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.
 - **Other runners and syntax:** Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
   QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
@@ -96,11 +108,11 @@ precedence) support:
 
 ## Discovery limits
 
-- Folders holding dependencies, examples, CI helpers, or test data (`node_modules/`, `vendor/`,
-  `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`, `.github/`), bare
-  `package.json` markers without `name`, `scripts`, dependencies or runner config (such as
-  `{"type": "module"}`), and nested folders without test files, test scripts or runner configs are
-  skipped.
+- Folders holding dependencies, examples, or test data (`node_modules/`, `vendor/`, `third_party/`,
+  `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`), `.github/` helper packages without
+  test files, bare `package.json` markers without `name`, `scripts`, dependencies or runner config
+  (such as `{"type": "module"}`), and nested folders without test files, test scripts or runner
+  configs are skipped. `.github/` helper packages that contain test files are named under `notRun`.
 - Separate nested JavaScript projects outside declared workspaces do not block the main project
   when the configured part holds at least as many test files; they are listed under `notRun` with
   their folder, file, reason, and `--test-command ... --test-folder <dir>` line. When the root

@@ -6,11 +6,13 @@ import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import {
   NON_TEST_SCRIPT,
+  OWN_LAUNCHER_REFUSAL,
   RUNNER_MENTION,
   UNSUPPORTED_RUNNERS,
   globToRegExp,
   isRealTestScript,
   manifestPath,
+  readManifest,
   refuse,
   scriptsOf,
   splitFlag,
@@ -187,17 +189,111 @@ function toFilter(raw: string, negated = false): ScriptFilter {
     : { negated: false, expr: raw };
 }
 
+function followWorkspaceRootHop(
+  link: string,
+  scope: string,
+  ctx: ScriptContext,
+): { readonly key: string; readonly value: string; readonly extra: readonly string[] } | null {
+  if (scope === '.') return null;
+  const words = commandWords(link);
+  if (!words || words[0] !== 'pnpm') return null;
+  let index = 1;
+  let hasRootFlag = false;
+  while (index < words.length && words[index]!.startsWith('-')) {
+    const token = words[index]!;
+    if (token === '-w' || token === '--workspace-root') {
+      hasRootFlag = true;
+      index += 1;
+    } else if (token === '-s' || token === '--silent') {
+      index += 1;
+    } else {
+      return null;
+    }
+  }
+  if (words[index] === 'run') {
+    index += 1;
+    while (index < words.length && (words[index] === '-w' || words[index] === '--workspace-root')) {
+      hasRootFlag = true;
+      index += 1;
+    }
+  }
+  if (!hasRootFlag) return null;
+  const key = words[index];
+  if (!key || key.startsWith('-') || !Object.hasOwn(ctx.rootScripts, key)) return null;
+  const rest = words.slice(index + 1);
+  return { key, value: ctx.rootScripts[key]!, extra: rest[0] === '--' ? rest.slice(1) : rest };
+}
+
+function followPrefixHop(
+  link: string,
+  ctx: ScriptContext,
+): {
+  readonly folder: string;
+  readonly key: string;
+  readonly value: string;
+  readonly scripts: Readonly<Record<string, string>>;
+  readonly extra: readonly string[];
+} | null {
+  if (!ctx.read || !ctx.paths) return null;
+  const words = commandWords(link);
+  if (!words || (words[0] !== 'npm' && words[0] !== 'pnpm' && words[0] !== 'bun')) return null;
+  const pm = words[0];
+  let prefix: string | null = null;
+  const remaining: string[] = [];
+  for (let index = 1; index < words.length; index += 1) {
+    const token = words[index]!;
+    if (token === '--') {
+      remaining.push(...words.slice(index));
+      break;
+    }
+    if (pm === 'npm' && token === '--prefix') {
+      prefix = words[++index] ?? null;
+    } else if (pm === 'npm' && token.startsWith('--prefix=')) {
+      prefix = token.slice('--prefix='.length);
+    } else if (pm === 'pnpm' && (token === '--dir' || token === '-C')) {
+      prefix = words[++index] ?? null;
+    } else if (pm === 'pnpm' && (token.startsWith('--dir=') || token.startsWith('-C='))) {
+      prefix = token.slice(token.indexOf('=') + 1);
+    } else if (pm === 'bun' && token === '--cwd') {
+      prefix = words[++index] ?? null;
+    } else if (pm === 'bun' && token.startsWith('--cwd=')) {
+      prefix = token.slice('--cwd='.length);
+    } else if (token === '-s' || token === '--silent' || token === '--if-present') {
+      continue;
+    } else {
+      remaining.push(token);
+    }
+  }
+  if (!prefix) return null;
+  const folder = posix.normalize(prefix.replaceAll('\\', '/')).replace(/\/+$/u, '');
+  if (!folder || folder === '.' || folder.startsWith('/') || folder.startsWith('..')) return null;
+  const pkgPath = `${folder}/package.json`;
+  if (!ctx.paths.includes(pkgPath)) return null;
+  const manifest = readManifest(ctx.read, pkgPath);
+  if (!manifest) return null;
+  const scripts = scriptsOf(manifest);
+  const isRun = remaining[0] === 'run';
+  const key = isRun
+    ? remaining[1]
+    : remaining[0] === 'test' || pm === 'pnpm'
+      ? remaining[0]
+      : undefined;
+  if (!key || !Object.hasOwn(scripts, key)) return null;
+  const rest = remaining.slice(isRun ? 2 : 1);
+  return {
+    folder,
+    key,
+    value: scripts[key]!,
+    scripts,
+    extra: rest[0] === '--' ? rest.slice(1) : rest,
+  };
+}
+
 function unsupportedOrchestrator(words: readonly string[]): string | null {
   const inner = stripExecutor(words);
   if (inner[0] === 'nx') return 'nx';
   if (words[0] === 'yarn' && (words[1] === 'workspace' || words[1] === 'workspaces')) {
     return `yarn ${words[1]}`;
-  }
-  if (
-    words[0] === 'npm' &&
-    words.some((token) => /^-(?:ws|w)$|^--workspaces?$|^--workspace=/u.test(token))
-  ) {
-    return 'npm --workspaces';
   }
   return null;
 }
@@ -206,9 +302,12 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
   const separator = rest.indexOf('--');
   const raw = separator === -1 ? rest : rest.slice(0, separator);
   const passthrough = separator === -1 ? [] : [...rest.slice(separator + 1)];
-  const tokens = raw[0] === 'pnpm' ? raw : stripExecutor(raw);
+  const tokens =
+    raw[0] === 'pnpm' || raw[0] === 'npm' || raw[0] === 'bun' ? raw : stripExecutor(raw);
   const tool = tokens[0];
-  if (tool !== 'turbo' && tool !== 'lage' && tool !== 'pnpm') return null;
+  if (tool !== 'turbo' && tool !== 'lage' && tool !== 'pnpm' && tool !== 'npm' && tool !== 'bun') {
+    return null;
+  }
 
   let index = (tool === 'turbo' || tool === 'lage') && tokens[1] === 'run' ? 2 : 1;
   const tasks: string[] = [];
@@ -226,6 +325,12 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
     }
     if (tool === 'pnpm' && (flag === '-r' || flag === '--recursive')) {
       recursive = true;
+    } else if (tool === 'npm' && (flag === '-ws' || flag === '--workspaces')) {
+      recursive = true;
+    } else if (tool === 'npm' && (flag === '-w' || flag === '--workspace')) {
+      const value = inlineValue ?? tokens[++index];
+      if (!value) return null;
+      filters.push(toFilter(value, false));
     } else if (FILTER_FLAG.test(flag)) {
       const value = inlineValue ?? tokens[++index];
       if (!value) return null;
@@ -240,7 +345,7 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
       unsupportedFlag = token;
       break;
     } else {
-      (tool === 'pnpm' ? positional : tasks).push(token);
+      (tool === 'pnpm' || tool === 'npm' || tool === 'bun' ? positional : tasks).push(token);
     }
   }
 
@@ -249,6 +354,7 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
       ? { tool, tasks, filters, passthrough, unsupportedFlag }
       : null;
   }
+  if (tool === 'bun' && !filters.length) return null;
   if (!recursive && !filters.length) return null;
   const taskIndex = positional[0] === 'run' ? 1 : 0;
   const task = positional[taskIndex];
@@ -540,6 +646,102 @@ function expandTaskRunner(
       );
 }
 
+export function isOwnLauncherCommand(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 2) return false;
+  const links = splitAndChain(value);
+  if (!links) return false;
+  for (const raw of links) {
+    const hop = followScriptHop(raw, selfKey, scripts);
+    if (hop) {
+      if (isOwnLauncherCommand(hop.value, hop.key, scripts, depth + 1)) return true;
+      continue;
+    }
+    const words = commandWords(raw);
+    if (!words) continue;
+    const { rest } = unwrapCommand(words);
+    const inner = stripExecutor(rest);
+    const head = inner[0] ?? '';
+    const arg = inner[1] ?? '';
+    if (head === 'node' && !inner.includes('--test') && !inner.includes('--run') && Boolean(arg)) {
+      if (/\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/')) return true;
+    }
+    if (
+      (head === 'tsx' || head === 'ts-node') &&
+      !inner.includes('--test') &&
+      Boolean(arg) &&
+      (/\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/'))
+    ) {
+      return true;
+    }
+    if (head === 'bun' && arg !== 'test') {
+      const target = arg === 'run' ? (inner[2] ?? '') : arg;
+      if (/\.(?:[cm]?[jt]s)$/u.test(target) || target.includes('/')) return true;
+    }
+    if (
+      /^(?:\.\/|scripts\/|bin\/|tools\/|test\/|tests\/)/u.test(head) ||
+      ((head === 'bash' || head === 'sh' || head === 'python' || head === 'python3') &&
+        Boolean(arg))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPrepOrCheckLink(
+  raw: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 2 || RUNNER_MENTION.test(raw)) return false;
+  const hop = followScriptHop(raw, selfKey, scripts);
+  if (hop) {
+    const hopLinks = splitAndChain(hop.value);
+    return Boolean(hopLinks?.every((part) => isPrepOrCheckLink(part, hop.key, scripts, depth + 1)));
+  }
+  const parsed = inspectScriptLink(raw);
+  if (parsed.kind === 'check') return true;
+  if (parsed.kind === 'run-all') {
+    const names = expandRunAll(parsed.rest, selfKey, scripts);
+    return Boolean(
+      names?.every((name) => {
+        const sub = scripts[name];
+        const parts = sub ? splitAndChain(sub) : null;
+        return Boolean(parts?.every((part) => isPrepOrCheckLink(part, name, scripts, depth + 1)));
+      }),
+    );
+  }
+  return parsed.kind === 'unknown';
+}
+
+function isPureCheckLink(
+  raw: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 2 || RUNNER_MENTION.test(raw)) return false;
+  const hop = followScriptHop(raw, selfKey, scripts);
+  if (hop) {
+    if (
+      NON_TEST_SCRIPT.test(hop.key) ||
+      /^(?:docs|ts-check|type-?check|lint|format)/u.test(hop.key)
+    ) {
+      return true;
+    }
+    const hopLinks = splitAndChain(hop.value);
+    return Boolean(hopLinks?.every((part) => isPureCheckLink(part, hop.key, scripts, depth + 1)));
+  }
+  const parsed = inspectScriptLink(raw);
+  return parsed.kind === 'check';
+}
+
 function resolveSingleLink(
   ctx: ScriptContext,
   scope: string,
@@ -552,6 +754,21 @@ function resolveSingleLink(
   chained: boolean,
 ): PlannedTarget[] | string | null {
   const fail = (why: string) => refuse(`Script "${key}" in ${manifestPath(scope)} ${why}`);
+  const prefixHop = followPrefixHop(text, ctx);
+  if (prefixHop) {
+    if (depth >= 2) return fail('nests script runners too deeply.');
+    const sub = resolveScript(
+      ctx,
+      prefixHop.folder,
+      prefixHop.key,
+      prefixHop.value,
+      prefixHop.scripts,
+      depth + 1,
+      [...prefixHop.extra, ...passthrough],
+    );
+    if (Array.isArray(sub) && sub.length > 0) ctx.coveredNested?.add(prefixHop.folder);
+    return sub;
+  }
   const parsed = inspectScriptLink(text);
   if (parsed.kind === 'shell') return fail('uses shell syntax.');
   if (parsed.kind === 'unsupported')
@@ -566,16 +783,61 @@ function resolveSingleLink(
     const names = expandRunAll(parsed.rest, key, scripts);
     if (!names) return fail(`references unexpanded pattern "${text}".`);
     const targets: PlannedTarget[] = [];
+    const unsupportedNotes: { name: string; runner: string }[] = [];
+    const failures: string[] = [];
+    let hasOwnLauncher = false;
     for (const name of names) {
-      const sub = resolveScript(ctx, scope, name, scripts[name], scripts, depth + 1, passthrough);
-      if (typeof sub === 'string') return sub;
-      if (!sub)
-        return refuse(
-          `Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`,
+      const value = scripts[name];
+      if (!value) continue;
+      if (NON_TEST_SCRIPT.test(name) || isPureCheckLink(value, name, scripts, 0)) continue;
+      const sub = resolveScript(ctx, scope, name, value, scripts, depth + 1, passthrough);
+      if (Array.isArray(sub) && sub.length > 0) {
+        targets.push(...sub);
+      } else if (typeof sub === 'string' && /Temrax has no preset for (\S+) yet\./u.test(sub)) {
+        const runner = /Temrax has no preset for (\S+) yet\./u.exec(sub)![1]!;
+        unsupportedNotes.push({ name, runner });
+      } else {
+        if (isOwnLauncherCommand(value, name, scripts, 0)) hasOwnLauncher = true;
+        failures.push(
+          typeof sub === 'string'
+            ? sub
+            : refuse(`Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`),
         );
-      targets.push(...sub);
+      }
     }
-    return targets;
+    if (targets.length > 0) {
+      for (const note of unsupportedNotes) {
+        ctx.notRun?.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `runs ${note.runner} in "${note.name}", which Temrax has no preset for yet`,
+        });
+      }
+      if (failures.length === 0) return targets;
+      // When unit tests are already covered by run-all alongside non-unit integration/docs steps,
+      // name the skipped steps under notRun if none is an own launcher of the main tests.
+      if (!hasOwnLauncher) {
+        for (const name of names) {
+          const value = scripts[name];
+          if (!value || NON_TEST_SCRIPT.test(name) || isPureCheckLink(value, name, scripts, 0)) {
+            continue;
+          }
+          if (!targets.some((t) => t.scriptKey === name)) {
+            ctx.notRun?.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: `runs "${name}" in "${key}", which Temrax does not run automatically`,
+            });
+          }
+        }
+        return targets;
+      }
+    }
+    if (hasOwnLauncher && key === 'test' && scope === '.') return OWN_LAUNCHER_REFUSAL;
+    if (unsupportedNotes.length > 0) {
+      return refuse(`Temrax has no preset for ${unsupportedNotes[0]!.runner} yet.`);
+    }
+    return failures[0] ?? fail(`references unexpanded pattern "${text}".`);
   }
   if (parsed.kind === 'runner') {
     if (parsed.conflict) return fail(`uses "${parsed.conflict}", which contradicts a single run.`);
@@ -607,11 +869,31 @@ export function resolveScript(
   scripts: Readonly<Record<string, string>>,
   depth = 0,
   passthrough: readonly string[] = [],
-  allowPrepLinks = false,
+  allowPrepLinks = true,
   hopDepth = 0,
 ): PlannedTarget[] | string | null {
   if (!isRealTestScript(value)) return [];
   const fail = (why: string) => refuse(`Script "${key}" in ${manifestPath(scope)} ${why}`);
+  const rootHop = followWorkspaceRootHop(value, scope, ctx);
+  if (rootHop) {
+    if (hopDepth >= 1 || depth >= 2) return fail('nests script runners too deeply.');
+    const resolvedRoot = resolveScript(
+      ctx,
+      '.',
+      rootHop.key,
+      rootHop.value,
+      ctx.rootScripts,
+      depth + 1,
+      [...rootHop.extra, ...passthrough],
+      allowPrepLinks,
+      hopDepth + 1,
+    );
+    if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
+      ctx.skippedRootScripts?.add(rootHop.key);
+      return [{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }];
+    }
+    return resolvedRoot;
+  }
   const hop = followScriptHop(value, key, scripts);
   if (hop) {
     if (hopDepth >= 1 || depth >= 2) return fail('nests script runners too deeply.');
@@ -640,7 +922,7 @@ export function resolveScript(
           ...passthrough,
         ])
       : resolveSingleLink(ctx, scope, key, raw, scripts, depth, passthrough, undefined, true);
-    return { raw, result };
+    return { raw, linkHop, result };
   });
   if (resolved.every((entry) => Array.isArray(entry.result) && entry.result.length > 0)) {
     for (const entry of resolved) {
@@ -665,14 +947,26 @@ export function resolveScript(
     lastTarget &&
     lastTarget.runner !== 'playwright' &&
     !lastTarget.nodePositional &&
-    resolved
-      .slice(0, -1)
-      .every(
-        (entry) =>
-          inspectScriptLink(entry.raw).kind === 'unknown' && !RUNNER_MENTION.test(entry.raw),
-      )
+    resolved.slice(0, -1).every((entry) => isPrepOrCheckLink(entry.raw, key, scripts, 0))
   ) {
     return [{ ...lastTarget, scriptKey: key, wrapped: true }];
+  }
+  // Multi-link chains of named scripts where some links are pure checks/builds alongside real test scripts
+  // (e.g. vuejs/vue: `npm run ts-check && npm run test:types && npm run test:unit && ...`).
+  const runnerLinks = resolved.filter(
+    (entry) => Array.isArray(entry.result) && entry.result.length > 0,
+  );
+  const nonRunnerLinks = resolved.filter(
+    (entry) => !Array.isArray(entry.result) || entry.result.length === 0,
+  );
+  if (
+    runnerLinks.length > 0 &&
+    runnerLinks.every((entry) =>
+      (entry.result as PlannedTarget[]).every((target) => Boolean(target.scriptKey)),
+    ) &&
+    nonRunnerLinks.every((entry) => isPureCheckLink(entry.raw, key, scripts, 0))
+  ) {
+    return runnerLinks.flatMap((entry) => entry.result as PlannedTarget[]);
   }
   if (
     resolved.slice(0, -1).some((entry) => Array.isArray(entry.result) && entry.result.length > 0) &&
@@ -680,7 +974,13 @@ export function resolveScript(
   ) {
     return fail(`runs a test runner followed by "${last.raw}".`);
   }
-  const firstError = resolved.find((entry) => typeof entry.result === 'string');
+  if (key === 'test' && scope === '.' && isOwnLauncherCommand(value, key, scripts, 0)) {
+    return OWN_LAUNCHER_REFUSAL;
+  }
+  const firstError =
+    resolved.find(
+      (entry) => typeof entry.result === 'string' && !isPureCheckLink(entry.raw, key, scripts, 0),
+    ) ?? resolved.find((entry) => typeof entry.result === 'string');
   return typeof firstError?.result === 'string'
     ? firstError.result
     : fail(`includes "${links.join(' && ')}".`);

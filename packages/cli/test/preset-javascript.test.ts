@@ -95,50 +95,11 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
       'node',
     ],
     [
-      'npm with Vitest',
-      {
-        'package.json': JSON.stringify({
-          scripts: { test: 'vitest run' },
-          devDependencies: { vitest: '4.0.0' },
-        }),
-        'package-lock.json': NPM_LOCK_V3,
-        'src/sum.test.ts': '',
-      },
-      NODE_BEFORE,
-      'node',
-    ],
-    [
-      'pnpm with Vitest',
-      {
-        'package.json': JSON.stringify({
-          scripts: { test: 'vitest run' },
-          devDependencies: { vitest: '4.0.0' },
-        }),
-        'pnpm-lock.yaml': PNPM_LOCK_V9,
-        'src/sum.test.ts': '',
-      },
-      NODE_BEFORE,
-      'node',
-    ],
-    [
       'npm with Playwright',
       {
         'package.json': JSON.stringify({
           scripts: { test: 'playwright test' },
           devDependencies: { '@playwright/test': '1.66.1' },
-        }),
-        'package-lock.json': NPM_LOCK_V3,
-        'playwright.config.ts': 'export default {};\n',
-      },
-      NODE_BEFORE,
-      'node',
-    ],
-    [
-      'npm with Vitest and Playwright',
-      {
-        'package.json': JSON.stringify({
-          scripts: { test: 'vitest run' },
-          devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
         }),
         'package-lock.json': NPM_LOCK_V3,
         'playwright.config.ts': 'export default {};\n',
@@ -159,6 +120,56 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
     assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
     assert.equal(answer.stack, expectedStack, label);
     assert.equal(world.read(), expectedConfig, label);
+  }
+
+  // N2: plain Vitest projects always write explicit test commands instead of keeping the old node adapter.
+  for (const [label, files, expectedTool, expectedCount] of [
+    [
+      'npm with Vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'src/sum.test.ts': '',
+      },
+      'npm',
+      1,
+    ],
+    [
+      'pnpm with Vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'src/sum.test.ts': '',
+      },
+      'pnpm',
+      1,
+    ],
+    [
+      'npm with Vitest and Playwright',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'playwright.config.ts': 'export default {};\n',
+      },
+      'npm',
+      2,
+    ],
+  ] as const) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.stack, 'command', label);
+    assert.equal(world.stack().commands!.length, expectedCount, label);
+    assert.equal(world.stack().commands![0]!.tool, expectedTool, label);
   }
 });
 
@@ -528,16 +539,6 @@ test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit, un
       /nodeLinker "pnpm"/u,
     ],
     [
-      'competing root lockfiles',
-      {
-        'package.json': JSON.stringify({ devDependencies: { jest: '30.5.2' } }),
-        'yarn.lock': YARN_CLASSIC_LOCK,
-        'package-lock.json': NPM_LOCK_V3,
-      },
-      'stack_unsupported',
-      /Competing lockfiles/u,
-    ],
-    [
       'bunfig.toml overriding JUnit output',
       {
         'package.json': JSON.stringify({ scripts: { test: 'bun test' } }),
@@ -604,20 +605,6 @@ test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit, un
       },
       'stack_unsupported',
       /"yarn workspaces".*--test-command/u,
-    ],
-    [
-      'unhandled npm --workspaces refused by name with copyable example',
-      {
-        'package.json': JSON.stringify({
-          private: true,
-          workspaces: ['packages/*'],
-          scripts: { test: 'npm run test --workspaces' },
-        }),
-        'package-lock.json': NPM_LOCK_V3,
-        'packages/api/package.json': '{"name":"@app/api","scripts":{"test":"vitest run"}}',
-      },
-      'stack_unsupported',
-      /"npm --workspaces".*--test-command/u,
     ],
     [
       'Deno project not confused with Node or Bun',
@@ -1451,31 +1438,26 @@ test('init splits && chains of known runners and names non-test build/check link
   );
   assert.ok(chainCmds[0]!.args!.includes('test/backend/*.test.mjs'));
 
-  // 2. && chain containing a build or check step refuses and explicitly names that step.
+  // 2. && chain with build/check step AFTER a runner or before Playwright still refuses by name.
   for (const [label, scripts, expectedStep] of [
-    ['tsc before vitest', { test: 'tsc --noEmit && vitest run' }, /tsc --noEmit/u],
+    ['vitest followed by tsc', { test: 'vitest run && tsc --noEmit' }, /tsc --noEmit/u],
     [
-      'pnpm run build before jest',
-      { test: 'pnpm run build && jest', build: 'vite build' },
-      /build/u,
+      'build before playwright stdout stream',
+      { test: 'vite build && playwright test' },
+      /vite build/u,
     ],
-    [
-      'turbo run build before vitest',
-      { test: 'turbo run build && vitest run' },
-      /turbo run build/u,
-    ],
+    ['checks only without any runner', { test: 'tsc --noEmit && eslint .' }, /tsc --noEmit/u],
   ] as const) {
     const repo = project(t, {
       'package.json': JSON.stringify({
         scripts,
-        devDependencies: { vitest: '4.0.0', jest: '30.5.2' },
+        devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
       }),
       'pnpm-lock.yaml': PNPM_LOCK_V9,
     });
     const res = await repo.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
     assert.equal(res.answer.refusal, 'stack_unsupported', label);
-    assert.match(String(res.answer.message), /build or check step/u, label);
     assert.match(String(res.answer.message), expectedStep, label);
   }
 
@@ -1993,7 +1975,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
   });
   const devRes = await devAndSetupExtras.init();
   assert.equal(devRes.exit, EXIT.passed, JSON.stringify(devRes.answer));
-  assert.equal(devAndSetupExtras.stack().adapter, 'node');
+  assert.equal(devAndSetupExtras.stack().adapter, 'command');
 
   // Refusal twin: vitest-preview or playwright install as the main "test" script still refuses.
   for (const bad of ['vitest-preview', 'playwright install chromium']) {
@@ -2113,7 +2095,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
 });
 
 test('V1.114 C1: nested package.json outside workspaces follows side-part rules, names notRun, skips markers and .github, and adopts wrapper subprojects', async (t) => {
-  // 1. .github CI helpers, bare {"type":"module"} markers, and zero-test nested folders are skipped.
+  // 1. .github CI helpers without tests, bare {"type":"module"} markers, and zero-test nested folders are skipped.
   const skippedHelpers = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
@@ -2121,8 +2103,10 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
     }),
     'package-lock.json': NPM_LOCK_V3,
     'src/app.test.ts': '',
-    '.github/package.json': JSON.stringify({ name: 'ci-helper', scripts: { test: 'jest' } }),
-    '.github/scripts/check.test.js': '',
+    '.github/actions/release/package.json': JSON.stringify({
+      name: 'ci-helper',
+      scripts: { build: 'tsc' },
+    }),
     'bridge/package.json': JSON.stringify({ type: 'commonjs' }),
     'bridge/helper.test.ts': '',
     'apps/plugins/package.json': JSON.stringify({
@@ -2139,6 +2123,33 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   const skippedRes = await skippedHelpers.init();
   assert.equal(skippedRes.exit, EXIT.passed, JSON.stringify(skippedRes.answer));
   assert.equal(skippedRes.answer.notRun, undefined);
+
+  // 1b. A .github helper package WITH test files is named under notRun (never silently dropped).
+  const githubWithTests = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/app.test.ts': '',
+    '.github/actions/check/package.json': JSON.stringify({
+      name: 'ci-check',
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    '.github/actions/check/check.test.js': '',
+  });
+  const ghRes = await githubWithTests.init();
+  assert.equal(ghRes.exit, EXIT.passed, JSON.stringify(ghRes.answer));
+  assert.ok(
+    (ghRes.answer.notRun as { folder: string; file: string; reason: string }[]).some(
+      (entry) =>
+        entry.folder === '.github/actions/check' &&
+        entry.file === '.github/actions/check/package.json' &&
+        entry.reason.includes('--test-folder .github/actions/check'),
+    ),
+    JSON.stringify(ghRes.answer.notRun),
+  );
 
   // 2. Side nested project with <= test files than main part does NOT stop init and is named in notRun
   //    with folder, file, true reason, and fitting --test-command ... --test-folder line (not Jest).
@@ -2219,7 +2230,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   const mainRes = await mainFirst.init();
   assert.equal(mainRes.exit, EXIT.refused, JSON.stringify(mainRes.answer));
   assert.doesNotMatch(String(mainRes.answer.message), /compiler/u);
-  assert.match(String(mainRes.answer.message), /test script/u);
+  assert.match(String(mainRes.answer.message), /launcher of your own/u);
 
   // 5. Root wrapper package.json with no tests + runnable nested project (langflow/firecrawl shape)
   //    adopts the nested project in its own cwd, and refuses cleanly if nested cannot be configured.
@@ -2299,4 +2310,423 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
         /deno test.*--test-folder adapters\/deno/u.test(entry.reason),
     ),
   );
+});
+
+test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), C10 (extra scripts), C9 (competing lockfiles), and svelte workspace adapter', async (t) => {
+  // C4a: preparation steps before a real runner run through PM script (deepseek/Wand-Enhancer/codex shape).
+  for (const [label, scripts, runner] of [
+    ['tsc before jest', { test: 'tsc --noEmit && jest' }, 'jest'],
+    [
+      'build script hop before vitest',
+      { test: 'pnpm run build:bridge && vitest run', 'build:bridge': 'node scripts/build.mjs' },
+      'vitest',
+    ],
+    [
+      'prep script hop before vitest',
+      { test: 'npm run test:prepare && vitest run', 'test:prepare': 'node scripts/check.mjs' },
+      'vitest',
+    ],
+  ] as const) {
+    const prep = project(t, {
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { vitest: '4.0.0', jest: '30.5.2' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    const res = await prep.init();
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(prep.stack().adapter, 'command', label);
+    assert.equal(prep.stack().commands![0]!.tool, 'pnpm', label);
+    assert.equal(prep.stack().commands![0]!.format, runner === 'jest' ? 'jest-json' : 'junit-xml');
+  }
+
+  // C4b: pnpm --workspace-root hop (material-ui), npm --prefix (ponytail), npm --workspaces (aspnetcore).
+  const muiHop = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { 'test:unit': 'cross-env TZ=UTC vitest' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/mui-material/package.json': JSON.stringify({
+      name: '@mui/material',
+      scripts: { test: 'pnpm --workspace-root test:unit --project material' },
+    }),
+  });
+  const muiRes = await muiHop.init();
+  assert.equal(muiRes.exit, EXIT.passed, JSON.stringify(muiRes.answer));
+  assert.equal(muiHop.stack().commands!.length, 1);
+  assert.ok(muiHop.stack().commands![0]!.args!.includes('./packages/mui-material'));
+  assert.ok(muiHop.stack().commands![0]!.args!.includes('--run'));
+
+  const ponytail = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'node --test tests/*.test.js && npm test --prefix pi-extension' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/root.test.js': '',
+    'pi-extension/package.json': JSON.stringify({
+      name: 'pi-extension',
+      scripts: { test: 'node --test ./test/*.test.js' },
+    }),
+    'pi-extension/test/ext.test.js': '',
+  });
+  const ponyRes = await ponytail.init();
+  assert.equal(ponyRes.exit, EXIT.passed, JSON.stringify(ponyRes.answer));
+  assert.equal(ponytail.stack().commands!.length, 2);
+  assert.equal(ponytail.stack().commands![1]!.cwd, 'pi-extension');
+  assert.equal(ponyRes.answer.notRun, undefined, 'covered --prefix folder is not listed in notRun');
+
+  const npmWs = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'npm run test --workspaces --if-present' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/a/package.json': JSON.stringify({
+      name: '@app/a',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/b/package.json': JSON.stringify({ name: '@app/b' }),
+  });
+  const npmWsRes = await npmWs.init();
+  assert.equal(npmWsRes.exit, EXIT.passed, JSON.stringify(npmWsRes.answer));
+  assert.equal(npmWs.stack().commands!.length, 1);
+  assert.ok(npmWs.stack().commands![0]!.args!.includes('--workspace=packages/a'));
+
+  // C4c: own launcher refusal says the exact sentence and never suggests Jest without Jest.
+  for (const [label, scripts] of [
+    ['node script launcher', { test: 'node scripts/test-all.mjs' }],
+    ['bun script launcher', { test: 'bun scripts/test-lanes.ts' }],
+    [
+      'three.js run-all with lint + custom launcher',
+      {
+        test: 'npm-run-all lint-core test-custom',
+        'lint-core': 'eslint src',
+        'test-custom': 'node utils/test.mjs',
+      },
+    ],
+  ] as const) {
+    const launcher = project(t, {
+      'package.json': JSON.stringify({ scripts }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const lRes = await launcher.init();
+    assert.equal(lRes.exit, EXIT.refused, label);
+    assert.match(
+      String(lRes.answer.message),
+      /`test` is a launcher of your own\. Name the command that runs the tests and writes a report\./u,
+      label,
+    );
+    assert.doesNotMatch(String(lRes.answer.message), /\bjest\b/iu, label);
+  }
+
+  // C8: unsupported runner in devDependencies only refuses when reached by test; else notRun (bootstrap/vue shape).
+  const bootstrap = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm-run-all lint js-test',
+        lint: 'eslint .',
+        'js-test': 'vitest run',
+        'css-test': 'jasmine',
+      },
+      devDependencies: { vitest: '4.0.0', jasmine: '5.1.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'js/tests/a.test.js': '',
+  });
+  const bsRes = await bootstrap.init();
+  assert.equal(bsRes.exit, EXIT.passed, JSON.stringify(bsRes.answer));
+  assert.equal(bootstrap.stack().commands!.length, 1);
+  assert.ok(
+    (bsRes.answer.notRun as { reason: string }[]).some((entry) => entry.reason.includes('jasmine')),
+  );
+
+  // Refusal twin for C8: jasmine as the main test script still refuses without fake Jest advice.
+  const jasmineMain = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jasmine' },
+      devDependencies: { jasmine: '5.1.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const jmRes = await jasmineMain.init();
+  assert.equal(jmRes.exit, EXIT.refused);
+  assert.match(String(jmRes.answer.message), /no preset for jasmine/u);
+  assert.doesNotMatch(String(jmRes.answer.message), /\bjest\b/iu);
+
+  // C10: extra test:* scripts never stop a working plain test script (axios/immich shape).
+  const axiosImmich = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:smoke:cjs:vitest': 'npm --prefix tests/smoke/cjs run custom',
+        'test:medium:ui': 'playwright test --ui',
+        'test:shell': 'vitest run || echo ok',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/a.test.ts': '',
+  });
+  const axRes = await axiosImmich.init();
+  assert.equal(axRes.exit, EXIT.passed, JSON.stringify(axRes.answer));
+  const axNotRun = (axRes.answer.notRun as { reason: string }[]).map((e) => e.reason);
+  assert.ok(axNotRun.some((r) => r.includes('test:smoke:cjs:vitest')));
+  assert.ok(axNotRun.some((r) => r.includes('test:shell')));
+  assert.ok(!axNotRun.some((r) => r.includes('test:medium:ui')), 'interactive :ui script skipped');
+
+  // C9: competing lockfiles choose packageManager or package-lock.json, drop legacy adapter, and name ignored lockfile.
+  const coolify = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'node --test' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'bun.lock': '{ "lockfileVersion": 2 }\n',
+    'tests/a.test.js': '',
+  });
+  const coolRes = await coolify.init();
+  assert.equal(coolRes.exit, EXIT.passed, JSON.stringify(coolRes.answer));
+  assert.equal(
+    coolify.stack().adapter,
+    'command',
+    'competing lockfiles do not keep legacy node adapter',
+  );
+  assert.equal(coolify.stack().commands![0]!.tool, 'npm');
+  assert.ok(
+    (coolRes.answer.notRun as { file: string; reason: string }[]).some(
+      (entry) => entry.file === 'bun.lock' && entry.reason.includes('competing lockfile'),
+    ),
+  );
+
+  const declaredPnpm = project(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@9.15.0',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const dpRes = await declaredPnpm.init();
+  assert.equal(dpRes.exit, EXIT.passed, JSON.stringify(dpRes.answer));
+  assert.equal(declaredPnpm.stack().commands![0]!.tool, 'pnpm');
+  assert.ok(
+    (dpRes.answer.notRun as { file: string }[]).some((entry) => entry.file === 'package-lock.json'),
+  );
+
+  // svelte: pnpm-workspace.yaml monorepo does not keep legacy single-package node adapter.
+  const svelteShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.1.11' },
+    }),
+    'pnpm-workspace.yaml': 'minimumReleaseAge: 2880\npackages:\n  - "packages/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/svelte/package.json': JSON.stringify({ name: 'svelte' }),
+  });
+  const svRes = await svelteShape.init();
+  assert.equal(svRes.exit, EXIT.passed, JSON.stringify(svRes.answer));
+  assert.equal(svelteShape.stack().adapter, 'command');
+  assert.equal(svRes.answer.hint, undefined);
+
+  // Follow-up from #594 reading:
+  // (1) planNestedSubprojects keeps the subproject's true refusal reason in both refusal and notRun.
+  const karmaNestedRefusal = project(t, {
+    'package.json': JSON.stringify({ name: 'wrapper', private: true }),
+    'sub/package.json': JSON.stringify({
+      name: 'sub',
+      scripts: { test: 'karma start' },
+      devDependencies: { karma: '6.4.4' },
+    }),
+    'sub/a.test.js': '',
+  });
+  const knRefRes = await karmaNestedRefusal.init();
+  assert.equal(knRefRes.exit, EXIT.refused, JSON.stringify(knRefRes.answer));
+  assert.match(String(knRefRes.answer.message), /sub.*no preset for karma/u);
+
+  const karmaNestedNotRun = project(t, {
+    'package.json': JSON.stringify({ name: 'wrapper', private: true }),
+    'app/package.json': JSON.stringify({
+      name: 'app',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'app/package-lock.json': NPM_LOCK_V3,
+    'app/a.test.ts': '',
+    'app/b.test.ts': '',
+    'legacy/package.json': JSON.stringify({
+      name: 'legacy',
+      scripts: { test: 'karma start' },
+      devDependencies: { karma: '6.4.4' },
+    }),
+    'legacy/c.test.js': '',
+  });
+  const knNotRunRes = await karmaNestedNotRun.init();
+  assert.equal(knNotRunRes.exit, EXIT.passed, JSON.stringify(knNotRunRes.answer));
+  assert.ok(
+    (knNotRunRes.answer.notRun as { folder: string; reason: string }[]).some(
+      (entry) => entry.folder === 'legacy' && /no preset for karma/u.test(entry.reason),
+    ),
+    JSON.stringify(knNotRunRes.answer.notRun),
+  );
+
+  // (3) Nested comparison excludes workspace member files already placed in notRun.
+  const excludedMemberCount = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/core/package.json': JSON.stringify({
+      name: 'core',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/core/core.test.ts': '',
+    'packages/e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      scripts: { 'test:e2e': 'playwright test' },
+      devDependencies: { '@playwright/test': '1.66.1' },
+    }),
+    'packages/e2e/playwright.config.ts': 'export default {};\n',
+    'packages/e2e/one.spec.ts': '',
+    'packages/e2e/two.spec.ts': '',
+    'packages/e2e/three.spec.ts': '',
+    'side/package.json': JSON.stringify({
+      name: 'side',
+      scripts: { test: 'bun test' },
+    }),
+    'side/a.test.ts': '',
+    'side/b.test.ts': '',
+  });
+  // Core has 1 covered test file (e2e's 3 are in notRun), while side has 2 > 1 -> must refuse!
+  const exRes = await excludedMemberCount.init();
+  assert.equal(exRes.exit, EXIT.refused, JSON.stringify(exRes.answer));
+  assert.match(String(exRes.answer.message), /nested JavaScript project.*side/u);
+
+  // N2 (23:34Z): plain "test": "vitest run" (tmagic-editor, vmux) and pnpm-workspace.yaml with
+  // packages: [.] (nest-admin) always write explicit commands rather than keeping the old node adapter.
+  const nestAdmin = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - .\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'src/app.spec.ts': '',
+  });
+  const naRes = await nestAdmin.init();
+  assert.equal(naRes.exit, EXIT.passed, JSON.stringify(naRes.answer));
+  assert.equal(nestAdmin.stack().adapter, 'command');
+  assert.equal(nestAdmin.stack().commands![0]!.tool, 'pnpm');
+
+  const nestAdminNode = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'pnpm-workspace.yaml': 'packages:\n  - .\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'test/a.test.js': '',
+  });
+  const naNodeRes = await nestAdminNode.init();
+  assert.equal(naNodeRes.exit, EXIT.passed, JSON.stringify(naNodeRes.answer));
+  assert.equal(nestAdminNode.stack().adapter, 'command');
+
+  // N4 (23:34Z): searchkit shape — root `test` filters `./packages/*`, leaving out `e2e`
+  // (which has its own `playwright test` script). `e2e` must NOT get a command and MUST be named under notRun.
+  const searchkitShape = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'pnpm --filter ./packages/* test' },
+      devDependencies: { jest: '30.5.2', '@playwright/test': '1.66.1' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n  - "e2e"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/core/package.json': JSON.stringify({
+      name: '@searchkit/core',
+      scripts: { test: 'jest' },
+    }),
+    'packages/core/core.test.ts': '',
+    'e2e/package.json': JSON.stringify({
+      name: '@searchkit/e2e',
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.66.1' },
+    }),
+    'e2e/playwright.config.ts': 'export default {};\n',
+    'e2e/search.spec.ts': '',
+  });
+  const skRes = await searchkitShape.init();
+  assert.equal(skRes.exit, EXIT.passed, JSON.stringify(skRes.answer));
+  assert.equal(searchkitShape.stack().commands!.length, 1);
+  assert.equal(searchkitShape.stack().commands![0]!.format, 'jest-json');
+  assert.ok(
+    (skRes.answer.notRun as { folder: string; reason: string }[]).some(
+      (entry) =>
+        entry.folder === 'e2e' &&
+        /not selected by the root "test" script/u.test(entry.reason) &&
+        entry.reason.includes('--test-folder e2e'),
+    ),
+    JSON.stringify(skRes.answer.notRun),
+  );
+
+  // Typical C4 shapes: pnpm --dir <dir> (devpush), bun run --filter (markdown-to-jsx), and
+  // lint && unknown-runner chain (mercurius) naming the test runner rather than the lint link.
+  const devpushShape = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'pnpm --dir app test' } }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'app/package.json': JSON.stringify({
+      name: 'app',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'app/src/app.test.ts': '',
+  });
+  const dpHopRes = await devpushShape.init();
+  assert.equal(dpHopRes.exit, EXIT.passed, JSON.stringify(dpHopRes.answer));
+  assert.equal(devpushShape.stack().commands!.length, 1);
+  assert.equal(devpushShape.stack().commands![0]!.cwd, 'app');
+
+  const bunFilterShape = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'bun run --filter lib test' },
+    }),
+    'bun.lock': '{ "lockfileVersion": 1 }\n',
+    'packages/lib/package.json': JSON.stringify({
+      name: 'lib',
+      scripts: { test: 'bun test' },
+    }),
+    'packages/lib/index.test.ts': '',
+    'packages/e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.66.1' },
+    }),
+    'packages/e2e/playwright.config.ts': 'export default {};\n',
+  });
+  const bfRes = await bunFilterShape.init();
+  assert.equal(bfRes.exit, EXIT.passed, JSON.stringify(bfRes.answer));
+  assert.equal(bunFilterShape.stack().commands!.length, 1);
+  assert.equal(bunFilterShape.stack().commands![0]!.tool, 'bun');
+  assert.ok(bunFilterShape.stack().commands![0]!.args!.includes('packages/lib'));
+  assert.ok(
+    (bfRes.answer.notRun as { folder: string }[]).some((entry) => entry.folder === 'packages/e2e'),
+  );
+
+  const mercuriusShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { lint: 'eslint .', test: 'npm run lint && borp -p "test/*.test.js"' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/a.test.js': '',
+  });
+  const mercRes = await mercuriusShape.init();
+  assert.equal(mercRes.exit, EXIT.refused, JSON.stringify(mercRes.answer));
+  assert.match(String(mercRes.answer.message), /borp/u);
+  assert.doesNotMatch(String(mercRes.answer.message), /\blint\b/iu);
+  assert.doesNotMatch(String(mercRes.answer.message), /\bjest\b/iu);
 });

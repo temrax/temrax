@@ -2,7 +2,7 @@
 // (`docs/technologies/javascript.md`). Reads tracked files only and never starts processes.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
-import type { PresetProject } from './types.ts';
+import type { NotRun, PresetProject } from './types.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
 export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node';
@@ -24,7 +24,7 @@ export interface ScriptFilter {
 }
 
 export interface TaskRunnerSpec {
-  readonly tool: 'turbo' | 'lage' | 'pnpm';
+  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun';
   readonly tasks: readonly string[];
   readonly filters: readonly ScriptFilter[];
   readonly passthrough: readonly string[];
@@ -49,7 +49,15 @@ export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
   readonly turboRootTasks: ReadonlySet<string>;
+  readonly paths?: readonly string[];
+  readonly read?: PresetProject['read'];
+  readonly notRun?: NotRun[];
+  readonly coveredNested?: Set<string>;
+  readonly skippedRootScripts?: Set<string>;
 }
+
+export const OWN_LAUNCHER_REFUSAL =
+  '`test` is a launcher of your own. Name the command that runs the tests and writes a report.';
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -247,24 +255,18 @@ export function classifyPackageManager(
   read: PresetProject['read'],
   root: Manifest | null,
   members: readonly string[],
-): { pm: PackageManager } | string {
+): { readonly pm: PackageManager; readonly ignoredLockfiles: readonly NotRun[] } | string {
   const has = (path: string) => paths.includes(path);
   const lockfiles = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
   const rootLocks = lockfiles.filter(has);
-  if (rootLocks.length > 1) return refuse(`Competing lockfiles found (${rootLocks.join(', ')}).`);
-  if (has('package-lock.json') && (has('npm-shrinkwrap.json') || has('pnpm-workspace.yaml'))) {
-    return refuse('Competing lockfiles or package manager files found.');
-  }
-  for (const member of members) {
-    const extra = lockfiles.find((name) => name !== rootLocks[0] && has(`${member}/${name}`));
-    if (extra) return refuse(`Competing lockfile "${member}/${extra}" found in workspace.`);
-  }
   const pnpRefusal = (why: string) =>
     refuse(`${why} Set "nodeLinker: node-modules" in .yarnrc.yml.`);
-  if (has('.pnp.cjs') || has('.pnp.mjs')) return pnpRefusal("Yarn Plug'n'Play is not supported.");
-
   const declared = typeof root?.['packageManager'] === 'string' ? root['packageManager'] : '';
-  if (rootLocks[0] === 'yarn.lock' || /^yarn@/u.test(declared)) {
+
+  const resolveYarn = (): { readonly pm: 'yarn1' | 'yarn4' } | { readonly refusal: string } => {
+    if (has('.pnp.cjs') || has('.pnp.mjs')) {
+      return { refusal: pnpRefusal("Yarn Plug'n'Play is not supported.") };
+    }
     if (has('.yarnrc.yml')) {
       const match = /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(
         read('.yarnrc.yml') ?? '',
@@ -272,7 +274,7 @@ export function classifyPackageManager(
       const linker = match?.[1] ?? 'pnp';
       return linker === 'node-modules'
         ? { pm: 'yarn4' }
-        : pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`);
+        : { refusal: pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`) };
     }
     const isBerry =
       (has('yarn.lock') && /^__metadata:\s*$/mu.test(read('yarn.lock') ?? '')) ||
@@ -281,16 +283,77 @@ export function classifyPackageManager(
         (entry) => entry.startsWith('.yarn/releases/') || entry.startsWith('.yarn/cache/'),
       );
     return isBerry
-      ? pnpRefusal("Yarn Berry defaults to Plug'n'Play, which is not supported.")
+      ? { refusal: pnpRefusal("Yarn Berry defaults to Plug'n'Play, which is not supported.") }
       : { pm: 'yarn1' };
+  };
+
+  let pm: PackageManager;
+  if (/^yarn@/u.test(declared)) {
+    const yarn = resolveYarn();
+    if ('refusal' in yarn) return yarn.refusal;
+    pm = yarn.pm;
+  } else if (/^pnpm@/u.test(declared)) {
+    pm = 'pnpm';
+  } else if (/^bun@/u.test(declared)) {
+    pm = 'bun';
+  } else if (/^npm@/u.test(declared)) {
+    pm = 'npm';
+  } else if (has('pnpm-workspace.yaml') && has('pnpm-lock.yaml')) {
+    pm = 'pnpm';
+  } else if (has('package-lock.json')) {
+    pm = 'npm';
+  } else if (rootLocks[0] === 'yarn.lock') {
+    const yarn = resolveYarn();
+    if ('refusal' in yarn) return yarn.refusal;
+    pm = yarn.pm;
+  } else if (rootLocks[0]?.startsWith('bun.') || has('bunfig.toml')) {
+    pm = 'bun';
+  } else if (rootLocks[0] === 'pnpm-lock.yaml' || has('pnpm-workspace.yaml')) {
+    pm = 'pnpm';
+  } else {
+    if (has('.pnp.cjs') || has('.pnp.mjs')) return pnpRefusal("Yarn Plug'n'Play is not supported.");
+    pm = 'npm';
   }
-  if (rootLocks[0]?.startsWith('bun.') || has('bunfig.toml') || /^bun@/u.test(declared)) {
-    return { pm: 'bun' };
+
+  const chosenLock =
+    pm === 'npm'
+      ? 'package-lock.json'
+      : pm === 'pnpm'
+        ? 'pnpm-lock.yaml'
+        : pm === 'bun'
+          ? has('bun.lock')
+            ? 'bun.lock'
+            : 'bun.lockb'
+          : 'yarn.lock';
+  const pmLabel = pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm;
+  const ignoredLockfiles: NotRun[] = [];
+  for (const extra of rootLocks) {
+    if (extra === chosenLock) continue;
+    ignoredLockfiles.push({
+      folder: '.',
+      file: extra,
+      reason: `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
+    });
   }
-  if (rootLocks[0] === 'pnpm-lock.yaml' || has('pnpm-workspace.yaml') || /^pnpm@/u.test(declared)) {
-    return { pm: 'pnpm' };
+  if (pm === 'npm' && has('package-lock.json') && has('npm-shrinkwrap.json')) {
+    ignoredLockfiles.push({
+      folder: '.',
+      file: 'npm-shrinkwrap.json',
+      reason: 'is a competing lockfile ignored because Temrax uses npm with package-lock.json',
+    });
   }
-  return { pm: 'npm' };
+  for (const member of members) {
+    for (const extra of lockfiles) {
+      if (extra !== chosenLock && has(`${member}/${extra}`)) {
+        ignoredLockfiles.push({
+          folder: member,
+          file: `${member}/${extra}`,
+          reason: `is a competing member lockfile ignored in favor of the root ${pmLabel} workspace`,
+        });
+      }
+    }
+  }
+  return { pm, ignoredLockfiles };
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
@@ -304,7 +367,7 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
   deno: '--test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml"',
 };
 
-function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
+export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
   return runner === 'generic'
     ? `--test-command "<command>" --test-reports "<path>" --test-folder ${dir}`
     : `${RUNNER_FLAG_EXAMPLES[runner]} --test-folder ${dir}`;
@@ -336,7 +399,7 @@ export function isBarePackageMarker(
   );
 }
 
-function detectNestedRunner(
+export function detectNestedRunner(
   paths: readonly string[],
   dir: string,
   manifest: Manifest,
@@ -391,6 +454,7 @@ export interface NestedScan {
   readonly nested: readonly NestedProject[];
   readonly mainTestFiles: number;
   readonly nestedDirs: ReadonlySet<string>;
+  readonly githubNotRun: readonly NotRun[];
 }
 
 export function inspectNestedProjects(
@@ -402,10 +466,19 @@ export function inspectNestedProjects(
   let rootDenoRefusal: string | null = null;
   const denoFiles = new Map<string, string>();
   const packageDirs = new Set<string>();
+  const githubPackageDirs = new Set<string>();
   for (const entry of paths) {
-    if (IGNORED_DIR.test(posix.dirname(entry))) continue;
+    const dir = posix.dirname(entry);
+    if (
+      posix.basename(entry) === 'package.json' &&
+      /^\.github(?:\/|$)/u.test(dir) &&
+      !/(?:^|\/)node_modules(?:\/|$)/u.test(dir)
+    ) {
+      githubPackageDirs.add(dir);
+      continue;
+    }
+    if (IGNORED_DIR.test(dir)) continue;
     if (/(?:^|\/)deno\.jsonc?$/u.test(entry) && !/(?:^|\/)(?:tests?|__tests__)\//u.test(entry)) {
-      const dir = posix.dirname(entry);
       if (dir === '.') {
         rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}.`;
       } else if (!denoFiles.has(dir)) {
@@ -414,7 +487,6 @@ export function inspectNestedProjects(
       continue;
     }
     if (posix.basename(entry) === 'package.json') {
-      const dir = posix.dirname(entry);
       if (dir !== '.' && !memberSet.has(dir)) packageDirs.add(dir);
     }
   }
@@ -563,7 +635,32 @@ export function inspectNestedProjects(
     }
   }
 
-  return { rootDenoRefusal, nested, mainTestFiles, nestedDirs };
+  const githubDirs = [...githubPackageDirs].sort();
+  const githubTestCount = new Map<string, number>();
+  for (const entry of paths) {
+    if (!entry.startsWith('.github/') || /(?:^|\/)node_modules\//u.test(entry)) continue;
+    if (!JS_TEST_FILE.test(entry)) continue;
+    let bestDir: string | null = null;
+    for (const dir of githubDirs) {
+      if (entry.startsWith(`${dir}/`) && (bestDir === null || dir.length > bestDir.length)) {
+        bestDir = dir;
+      }
+    }
+    if (bestDir !== null) githubTestCount.set(bestDir, (githubTestCount.get(bestDir) ?? 0) + 1);
+  }
+  const githubNotRun: NotRun[] = [];
+  for (const dir of githubDirs) {
+    if ((githubTestCount.get(dir) ?? 0) === 0) continue;
+    const manifest = readManifest(read, `${dir}/package.json`);
+    const runner = manifest ? detectNestedRunner(paths, dir, manifest) : 'generic';
+    githubNotRun.push({
+      folder: dir,
+      file: `${dir}/package.json`,
+      reason: `is a .github helper package with tests that Temrax does not run automatically; to include it, pass ${folderExample(runner, dir)}`,
+    });
+  }
+
+  return { rootDenoRefusal, nested, mainTestFiles, nestedDirs, githubNotRun };
 }
 
 /** One-line `temrax init` note when JavaScript test scripts expect `.env` or local services. */
