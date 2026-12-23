@@ -33,6 +33,17 @@ const code = (text: string) => {
   }
 };
 
+test('only configuration 10 can switch off the collection after a delivery', () => {
+  const text = (schemaVersion: number, value: unknown) =>
+    JSON.stringify({ schemaVersion, observation: { collectAfterDelivery: value } });
+  assert.deepEqual([text(10, false), text(10, true), text(10, 'no'), text(9, false)].map(code), [
+    'accepted',
+    'accepted',
+    'invalid_document',
+    'invalid_document',
+  ]);
+});
+
 test('only configuration 10 writes down agents of a client, each once and with a model', () => {
   const text = (agents: unknown, schemaVersion = 10, routed: string[] = []) =>
     JSON.stringify({
@@ -69,7 +80,7 @@ test('only configuration 10 writes down agents of a client, each once and with a
   assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('configuration 10 adds only the test commands, environment names and agents of a client', () => {
+test('configuration 10 adds only the test commands, environment names, one switch and agents of a client', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -85,6 +96,8 @@ test('configuration 10 adds only the test commands, environment names and agents
     ...definitions
   } = structuredClone(v10.$defs);
   const { agents, ...properties } = v10.properties;
+  const { collectAfterDelivery, ...observation } = definitions.observation.properties;
+  assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
   assert.ok(clientAgent && agents);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
@@ -96,6 +109,7 @@ test('configuration 10 adds only the test commands, environment names and agents
       properties: { ...properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
+        observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
       },
     },

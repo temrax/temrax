@@ -11,7 +11,7 @@ import {
   type GapPayload,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
-import { buildEventLine, eventId, type RecordFrame } from './event-line.ts';
+import { buildEventLine, CALLED_ROLES, eventId, type RecordFrame } from './event-line.ts';
 import { sha256 } from './record.ts';
 
 // The attribution the caller gave; an adapter may add its own client, and its record's own session
@@ -28,6 +28,12 @@ function parsed(line: unknown): ObserverEvent | null {
   }
 }
 
+// An adapter never attributes its events. It only says which answers of a session were not its own.
+const callerContext = ({ kind, context }: ObserverEvent, caller: EventContext): EventContext => {
+  const { role, ...rest } = context;
+  const called = kind === 'usage' && caller.role === undefined && CALLED_ROLES.has(role ?? '');
+  return called ? rest : context;
+};
 const sameAttribution = (event: EventContext, caller: EventContext): boolean =>
   attributionKeys.every((key) => event[key] === caller[key]) &&
   (caller.session === undefined || event.session === caller.session);
@@ -48,7 +54,7 @@ function isAdmitted(
     (version === null || event.source.formatVersion === version) &&
     event.stream === telemetry.stream &&
     event.observedAt === telemetry.observedAt &&
-    sameAttribution(event.context, telemetry.context)
+    sameAttribution(callerContext(event, telemetry.context), telemetry.context)
   );
 }
 
