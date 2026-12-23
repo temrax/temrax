@@ -58,8 +58,10 @@ import {
   streamLayout,
   writeReport,
   createInbox,
+  entryReader,
+  type EntryReader,
+  leaveOutKnown,
   endAtLanding,
-  filterEvent,
   githubOrigin,
   GitReadFailure,
   type CollectResult,
@@ -76,9 +78,9 @@ import {
 } from '@temrax/schema/governance';
 import {
   ObserverEventRefusal,
-  readJournalEntry,
   teamAccount,
   readObserverEvent,
+  type JournalEntry,
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -1338,6 +1340,7 @@ async function defaultHistorySince(
   settings: ObservationSettings,
   account: string | undefined,
   observedAt: string,
+  readEntry: EntryReader,
 ): Promise<string> {
   let oldestMs = Date.parse(observedAt) - DEFAULT_HISTORY_DAYS * DAY_MS;
   try {
@@ -1346,7 +1349,7 @@ async function defaultHistorySince(
       repository: request.repository,
     };
     const destination = openDestination(layout, settings.destination);
-    const { selected } = await readStored(destination, request.stream, account);
+    const { selected } = await readStored(destination, request.stream, account, readEntry);
     const earliestByDelivery = new Map<string, number>();
     const mergedDeliveries = new Set<string>();
     const openSpans = new Map<string, { readonly delivery: string; readonly at: number }>();
@@ -1354,7 +1357,7 @@ async function defaultHistorySince(
     for (const line of selected.lines) {
       let event: ObserverEvent;
       try {
-        event = readJournalEntry(line).event;
+        event = readEntry(line).event;
       } catch (error) {
         if (error instanceof ObserverEventRefusal) continue;
         throw error;
@@ -1421,16 +1424,21 @@ async function readProject(
   );
   const observedAt = new Date().toISOString();
   const team = operationSettings(config).mode === 'team';
+  const seen = new Map<string, JournalEntry>();
   const since = request.allHistory
     ? undefined
-    : await defaultHistorySince(
-        request,
-        settings,
-        team
+    : await (async () => {
+        const account = team
           ? ((await observerAccount(host, options, request.repository)) ?? undefined)
-          : undefined,
-        observedAt,
-      );
+          : undefined;
+        return defaultHistorySince(
+          request,
+          settings,
+          account,
+          observedAt,
+          entryReader(account === undefined ? seen : new Map()),
+        );
+      })();
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
@@ -1474,6 +1482,7 @@ async function readProject(
     worktrees,
     deliveries,
     team,
+    seen,
   };
 }
 type Project = Awaited<ReturnType<typeof readProject>>;
@@ -1485,6 +1494,8 @@ export interface JournalView {
   /** What each usage event counts for, by event id. */
   readonly measurements: ReadonlyMap<string, UsageMeasurement>;
   readonly lines: readonly string[];
+  /** Reads these lines without validating one twice. */
+  readonly readEntry?: EntryReader;
   readonly deliveries: Project['deliveries'];
   /** The stored gate decisions of this computer. */
   readonly decisions: Project['decisions'];
@@ -1517,6 +1528,7 @@ async function readStored(
   destination: ReturnType<typeof openDestination>,
   stream: ObservationStream,
   account: string | undefined,
+  readEntry: EntryReader,
 ) {
   const privateRead = account
     ? await readJournal(destination, { account }).catch(() => null)
@@ -1524,7 +1536,7 @@ async function readStored(
   const lines = account
     ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
     : await journalLinesOf(destination);
-  return { privateRead, selected: selectStream(lines, stream) };
+  return { privateRead, selected: selectStream(lines, stream, readEntry) };
 }
 
 function viewOf(
@@ -1533,31 +1545,36 @@ function viewOf(
   history: AnalysisInput['history'],
   run: RunFacts | null,
   runs: StoredRuns | null,
+  readEntry: EntryReader,
 ): JournalView {
   const { request, deliveries, predicate, observedAt } = project;
   const measurements = new Map<string, UsageMeasurement>();
-  const lines = endAtLanding(selected.lines, deliveries);
+  const lines = endAtLanding(selected.lines, deliveries, readEntry);
   const analysis = analyze(
     {
       singleUser: !project.team,
       history,
       journalLines: lines,
-      attribution: attributeUsage(lines),
+      attribution: attributeUsage(lines, readEntry),
       deliveries,
       predicate,
       catalog: bundledCatalog,
       expectedSources: request.expected,
     },
     measurements,
+    readEntry,
   );
-  const report = buildReport({
-    analysis,
-    journalLines: lines,
-    stream: request.stream,
-    otherStreamEntries: selected.otherStream,
-    observedAt,
-    run,
-  });
+  const report = buildReport(
+    {
+      analysis,
+      journalLines: lines,
+      stream: request.stream,
+      otherStreamEntries: selected.otherStream,
+      observedAt,
+      run,
+    },
+    readEntry,
+  );
   const { decisions, config } = project;
   const unfetched = unfetchedOf(project);
   return {
@@ -1565,6 +1582,7 @@ function viewOf(
     analysis,
     measurements,
     lines,
+    readEntry,
     deliveries,
     decisions,
     runs,
@@ -1638,8 +1656,9 @@ export async function observedProject(host: Host, options: ParsedOptions) {
             repository: request.repository,
           };
           const destination = openDestination(layout, settings.destination);
-          const { selected } = await readStored(destination, request.stream, account);
-          return viewOf(project, selected, [], null, null);
+          const readEntry = entryReader(account === undefined ? project.seen : new Map());
+          const { selected } = await readStored(destination, request.stream, account, readEntry);
+          return viewOf(project, selected, [], null, null, readEntry);
         },
         state: () => readCollectionState(request.root, settings, request.stream),
       };
@@ -1818,31 +1837,28 @@ async function collectProject(
     collected.lines.push(JSON.stringify(change));
   }
 
-  // Every event goes through the filter, validation and the collector (the journal's owner).
-  // Passing filtered lines directly to the collector avoids writing tens of thousands of one-line
-  // inbox files on disk during a large collection; if the collector cannot take the lock, every
-  // event falls back to the inbox so nothing is lost.
-  const inbox = createInbox({ root: request.root, settings: local });
-  const emitted = { written: 0, refused: 0, failed: 0 };
-  let privateRefusals = 0;
-  const directLines: string[] = [];
-  const fallbackEvents: unknown[] = [];
-  for (const line of collected.lines) {
-    const event = JSON.parse(line);
-    if (event?.source?.adapter === 'antigravity-transcript' && isWorkers(event, collected.workers))
-      continue;
-    const outcome = filterEvent(event, local);
-    if (outcome.status === 'refused') {
-      emitted.refused += 1;
-      if (event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
-      continue;
-    }
-    directLines.push(outcome.line);
-    fallbackEvents.push(event);
-    emitted.written += 1;
-  }
-  collected.lines.length = 0;
   const destination = openDestination(layout, settings.destination);
+  const events = collected.lines
+    .map((line) => JSON.parse(line))
+    .filter(
+      (event) =>
+        event?.source?.adapter !== 'antigravity-transcript' || !isWorkers(event, collected.workers),
+    );
+  const { stream } = request;
+  const seen = account === undefined ? project.seen : new Map<string, JournalEntry>();
+  const { rest, known } = await leaveOutKnown(events, {
+    ...{ root: request.root, settings: local, stream, destination, observedAt, seen },
+  });
+  // Every other event goes through the inbox (filter, validation) and the collector (the journal's
+  // owner).
+  const inbox = createInbox({ root: request.root, settings: local });
+  const emitted = { written: 0, refused: 0, failed: 0, known };
+  let privateRefusals = 0;
+  for (const event of rest as typeof events) {
+    const { status } = inbox.emit(event);
+    emitted[status] += 1;
+    if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
+  }
   const hooks = readHooks(layout, inbox, observedAt);
   if (hooks && (hooks.read || hooks.refused)) {
     const counts = tally(collected, hooks.adapter);
@@ -1857,7 +1873,6 @@ async function collectProject(
   const collection: CollectResult = await collect({
     root: request.root,
     settings: local,
-    directLines,
     placement: {
       repository: request.repository,
       main: request.main,
@@ -1882,19 +1897,13 @@ async function collectProject(
     workResults: collected.workResults,
     readable,
     assignmentRoles,
-    stream: request.stream,
+    stream,
     destination,
+    seen,
   });
-  if (collection.status !== 'collected' && fallbackEvents.length > 0) {
-    emitted.written -= fallbackEvents.length;
-    for (const event of fallbackEvents) {
-      const { status } = inbox.emit(event);
-      emitted[status] += 1;
-    }
-  }
-  directLines.length = 0;
-  fallbackEvents.length = 0;
-  const { privateRead, selected } = await readStored(destination, request.stream, account);
+  // A team's private journal holds each event in another envelope than the report reads.
+  const readEntry = entryReader(account === undefined ? seen : new Map());
+  const { privateRead, selected } = await readStored(destination, stream, account, readEntry);
   const run: RunFacts = {
     collect: collection.status,
     sources: [...collected.tallies]
@@ -1915,7 +1924,7 @@ async function collectProject(
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const view = viewOf(project, selected, history, run, witnesses.runs);
+  const view = viewOf(project, selected, history, run, witnesses.runs, readEntry);
   const { report: current, analysis, measurements } = view;
   const report =
     request.reportVersion === '2'
@@ -1927,7 +1936,7 @@ async function collectProject(
   const written = writeReport(request.root, local, report, levels, merges.historyWindow);
   let companion;
   if (account && accounts) {
-    const facts = teamFacts(account, request.stream, selected.lines, measurements);
+    const facts = teamFacts(account, stream, selected.lines, measurements, readEntry);
     const sharedRefusals = emitted.refused - privateRefusals;
     if (sharedRefusals)
       facts.push(
@@ -1959,7 +1968,7 @@ async function collectProject(
         collection.status !== 'collected'
       );
     // The shared facts hold no gate decision. The queue's own ones stand in the private journal.
-    const { events } = analysisEvents(selected.lines);
+    const { events } = analysisEvents(selected.lines, undefined, undefined, readEntry);
     companion = await writeTeamReport(
       layout,
       { ...scope, deliveries: withQueueDecisions(deliveries, events) },

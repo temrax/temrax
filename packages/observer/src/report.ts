@@ -22,6 +22,7 @@ import {
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import type {
   Analysis,
   CostFigure,
@@ -298,6 +299,7 @@ const usd = (nano: bigint | null) => (nano === null ? null : formatUsd(nano));
 export function selectStream(
   journalLines: readonly string[],
   stream: ObservationStream,
+  readEntry: EntryReader = readJournalEntry,
 ): { readonly lines: readonly string[]; readonly otherStream: number } {
   if (stream !== 'operational' && stream !== 'evaluation')
     throw new TypeError('stream must be operational or evaluation');
@@ -306,7 +308,7 @@ export function selectStream(
   for (const line of readJournalLines(journalLines, 'journalLines')) {
     let event: ObserverEvent;
     try {
-      event = readJournalEntry(line).event;
+      event = readEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       lines.push(line);
@@ -510,12 +512,12 @@ function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
 }
 
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
-export function buildReport(given: ReportInput): ObservationReport {
+export function buildReport(given: ReportInput, readEntry?: EntryReader): ObservationReport {
   // Every value below comes from the checked snapshot, never from the caller's object again.
   const input = readReportInput(given);
   const { analysis, stream, run } = input;
   const lines = input.journalLines;
-  const { events } = analysisEvents(lines);
+  const { events } = analysisEvents(lines, undefined, undefined, readEntry);
   const operations = indexOperations(events);
   const { sizes, boundaries } = processEvents(events, stream);
   const agreement = gateComparisons(events, stream);

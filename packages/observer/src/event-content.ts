@@ -10,6 +10,7 @@ import {
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import { isText, readList } from './read-list.ts';
 
 // Compare UTC instants at the same precision as the telemetry attribution.
@@ -106,6 +107,7 @@ export function readEvents(
   given: readonly string[],
   stream?: ObservationStream,
   excludeAdapter?: string,
+  readEntry: EntryReader = readJournalEntry,
 ) {
   const lines = readList(given, isText, 'journalLines');
   const first: ObserverEvent[] = [];
@@ -117,7 +119,7 @@ export function readEvents(
   for (const line of lines) {
     let event: ObserverEvent;
     try {
-      event = readJournalEntry(line).event;
+      event = readEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refused += 1;

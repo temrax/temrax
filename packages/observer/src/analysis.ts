@@ -21,6 +21,7 @@ import {
   type ObserverEvent,
   type WaitReason,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import {
   checkFacts,
   defaultPredicate,
@@ -507,8 +508,9 @@ export function analysisEvents(
   journalLines: readonly string[],
   excludeAdapter?: string,
   singleUserFacts: readonly DeliveryFacts[] = [],
+  readEntry?: EntryReader,
 ) {
-  const read = readEvents(journalLines, undefined, excludeAdapter);
+  const read = readEvents(journalLines, undefined, excludeAdapter, readEntry);
   const replaced = supersededProbeGates(read.events);
   const completed = resolvedWorkflowGaps(read.events);
   const windows = workWindows(read.events);
@@ -887,6 +889,7 @@ export interface UsageMeasurement {
 export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
+  readEntry?: EntryReader,
 ): Analysis {
   const given = readList(
     input.deliveries,
@@ -899,6 +902,7 @@ export function analyze(
     input.journalLines,
     undefined,
     input.singleUser === true ? given : [],
+    readEntry,
   );
   const facts = withQueueDecisions(given, events);
   const units = new Map(attributedUnits(input.attribution));
