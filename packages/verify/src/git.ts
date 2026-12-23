@@ -556,6 +556,47 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
 }
 
 /**
+ * Whether an untracked folder that Git dropped under `--no-empty-directory` holds only ignored
+ * files or links (no truly empty folder, no uncommitted `.gitignore`, no `.git`, and no special
+ * file). Never follows symbolic links or NTFS junctions; fails closed on any error or budget limit.
+ */
+async function isIgnoredOnlyFolder(repository: string, entry: string): Promise<boolean> {
+  const parts = entry.slice(0, -1).split('/');
+  if (parts.length === 0 || parts.some((part) => part === '' || part === '.' || part === '..'))
+    return false;
+  const root = join(repository, ...parts);
+  let budget = 100_000;
+  try {
+    if (!(await lstat(root)).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  const walk = async (folder: string): Promise<boolean> => {
+    let entries;
+    try {
+      entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
+    } catch {
+      return false;
+    }
+    if (entries.length === 0) return false;
+    for (const dirent of entries) {
+      if ((budget -= 1) < 0) return false;
+      if (!isUtf8(dirent.name)) return false;
+      const name = dirent.name.toString('utf8');
+      const folded = name.normalize('NFC').toLowerCase();
+      if (folded === '.gitignore' || folded === '.git') return false;
+      if (dirent.isDirectory()) {
+        if (!(await walk(join(folder, name)))) return false;
+      } else if (!dirent.isFile() && !dirent.isSymbolicLink()) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return walk(root);
+}
+
+/**
  * The untracked listings of one moment of a check, against one fresh index read from the commit's
  * tree in a temporary folder of its own (the repository's own index and exclude files are not read,
  * as in `isWorkingTreeClean`). Git reads the tree into it once, at the first listing; `ls-files`
@@ -566,7 +607,8 @@ export interface CommitIndex {
   /**
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
    * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
-   * tracked is one entry ending in `/`, an empty one too.
+   * tracked is one entry ending in `/`, including truly empty folders, while a folder whose entire
+   * contents are ignored files (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as ignored.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -606,9 +648,32 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
     )
       .split('\0')
       .filter((path) => path.length > 0);
+  let knownUnignoredFiles: readonly string[] = [];
   return {
-    untrackedFiles: (folders = false) =>
-      others([...(folders ? ['--directory'] : []), '--exclude-per-directory=.gitignore']),
+    untrackedFiles: async (folders = false) => {
+      const raw = await others([
+        ...(folders ? ['--directory'] : []),
+        '--exclude-per-directory=.gitignore',
+      ]);
+      if (!folders) {
+        knownUnignoredFiles = raw;
+        return raw;
+      }
+      const candidates = raw.filter(
+        (entry) =>
+          entry.endsWith('/') && !knownUnignoredFiles.some((file) => file.startsWith(entry)),
+      );
+      if (candidates.length === 0) return raw;
+      const nonEmpty = new Set(
+        await others(['--directory', '--no-empty-directory', '--exclude-per-directory=.gitignore']),
+      );
+      const ignoredOnly = new Set<string>();
+      for (const entry of candidates) {
+        if (!nonEmpty.has(entry) && (await isIgnoredOnlyFolder(target.repository, entry)))
+          ignoredOnly.add(entry);
+      }
+      return ignoredOnly.size === 0 ? raw : raw.filter((entry) => !ignoredOnly.has(entry));
+    },
     untrackedEntries: () => others(['--directory']),
     async close() {
       closed = true;

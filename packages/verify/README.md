@@ -351,9 +351,11 @@ decides:
    except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
-   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
-   included, is there that the `.gitignore` files in the working tree do not ignore (named against a
-   fresh index read from the head's tree; the repository's exclude file and configured exclude files
+   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, a truly empty
+   one included, is there that the `.gitignore` files in the working tree do not ignore (named
+   against a fresh index read from the head's tree; an untracked folder holding only ignored files
+   or links, with no truly empty subfolder, no uncommitted `.gitignore`, and no special file, counts
+   as ignored; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original
    path still resolves and the new name is ignored. The repository's own index is not trusted for
