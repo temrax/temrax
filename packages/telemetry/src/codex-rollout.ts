@@ -9,6 +9,7 @@ import type {
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import { CodexSubagents, RolloutActivity } from './codex-subagents.ts';
 import {
+  eventId,
   eventLine,
   gapLine,
   pseudonym,
@@ -16,6 +17,7 @@ import {
   withRole,
   type RecordFrame,
 } from './event-line.ts';
+import type { ReadingContext } from './read.ts';
 import { readStructureEvents } from './read.ts';
 import {
   digestOf,
@@ -255,6 +257,10 @@ interface Reading {
   started: boolean;
   /** Another thread started this one. */
   helper: boolean;
+  /** Takes the gaps that an older reader left for what this one reads. */
+  readonly readable: Set<string> | undefined;
+  /** An answer of the client's reviewer came since the last total, where an older reader lost it. */
+  reviewed: boolean;
 }
 
 function breakChain(reading: Reading, place: string) {
@@ -318,6 +324,8 @@ function readTokenCount(
   const delta = difference(total, previous);
   if (delta === null) return breakChain(reading, place);
   reading.previous = total;
+  if (reading.reviewed) reading.readable?.add(eventId(reading.frame, 'gap', place));
+  reading.reviewed = false;
   if (isZero(delta)) return;
   emitUsage(reading, place, delta, json, totals);
 }
@@ -663,7 +671,7 @@ interface Start {
 /** What the first line says about the thread, or `null` when it names none. */
 function startOf(
   line: JsonLine,
-  telemetry: TelemetryContext,
+  telemetry: ReadingContext,
   outside: OutsideReading,
   subagents: RolloutActivity,
 ): Start | null {
@@ -693,6 +701,8 @@ function startOf(
     previous: null,
     started: false,
     helper: false,
+    readable: telemetry.readable,
+    reviewed: false,
   };
   const parent = parentOf(meta, first);
   if (parent !== undefined) {
@@ -701,6 +711,8 @@ function startOf(
     else {
       subagents.link = { child: identity, parent: threadId(parent) };
       reading.helper = true;
+      const place = 'subagent\ninvalid_record';
+      telemetry.readable?.add(eventId(reading.frame, 'gap', place));
     }
   }
   const activity: ActivityReading = {
@@ -714,7 +726,7 @@ function startOf(
 
 function decodeRollout(
   record: TelemetryRecord | TelemetryFile,
-  telemetry: TelemetryContext,
+  telemetry: ReadingContext,
   outside: OutsideReading,
   subagents: RolloutActivity,
 ): string[] {
@@ -738,8 +750,10 @@ function decodeRollout(
       } else if (Object.hasOwn(turnEdges, payload.type))
         readTurnEdge(reading, line, payload, closed);
       else if (payload.type === 'item_completed') readActivity(reading, activity, line, payload);
-      else if (!noUsageEvents.has(payload.type) && !isGuardianAnswer(payload))
-        breakChain(reading, `usage\n${line.index}`);
+      else if (isGuardianAnswer(payload)) {
+        reading.readable?.add(eventId(reading.frame, 'gap', `usage\n${line.index}`));
+        reading.reviewed = true;
+      } else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
     // of an unknown type or a type that is no string, an event whose payload or type cannot be
@@ -816,7 +830,7 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
  * the subagent lines once after the last file. Both readings use the reader's guard.
  * File-local usage and turn events keep their original order and line numbers.
  */
-export function createCodexRolloutReading(telemetry: TelemetryContext) {
+export function createCodexRolloutReading(telemetry: ReadingContext) {
   const records: RolloutActivity[] = [];
   function read(record: TelemetryRecord | TelemetryFile, outside?: OutsideReading) {
     const activity = new RolloutActivity();

@@ -668,6 +668,18 @@ test('an answer of the reviewer of the client keeps the chain, in its measured s
   assert.deepEqual(usageTimes(read(lineOf(answer))), usageTimes(read(fixtureText(name))));
   assert.deepEqual(clientGapsOf(read(lineOf(answer))), []);
   assert.deepEqual(outsideOf(lineOf(answer)), []);
+  // An older reader left a gap for it and one for the next total. Both can retire, and no other gap.
+  const readable = new Set<string>();
+  const text = lineOf(answer);
+  const caller = { ...unattributed, readable } as typeof unattributed;
+  readTelemetryRecord(codexRolloutSource, recordOf(text), caller);
+  const all = text.trimEnd().split('\n');
+  const at = all.findIndex((line) => line.includes('raw_response_completed'));
+  const next = all.findIndex((line, index) => index > at && line.includes('"token_count"'));
+  assert.deepEqual(
+    [...readable],
+    [at, next].map((index) => sha256(`codex-rollout\n${thread}\ngap\nusage\n${index}`)),
+  );
   // An answer of the thread itself, or one in another form, may hold what nothing else records.
   const { guardian, ...own } = answer;
   for (const other of [
