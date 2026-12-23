@@ -218,6 +218,19 @@ async function readAims(repository: string, input: MarkInput) {
         landings.set(head, { merges: [first], head });
     }
   const begun = await firstWritten(repository, input.marks, landings);
+  /** Whether the session later named another number on the same commit, whose change holds that commit. */
+  const corrected = ({ session, head, at, pullRequest }: PlacedMark) => {
+    const holding = new Set(landings.get(head)?.merges.map((merge) => merge.pullRequest));
+    return input.marks.some(
+      (later) =>
+        later.session === session &&
+        later.head === head &&
+        before(at, later.at) &&
+        later.pullRequest != null &&
+        later.pullRequest !== pullRequest &&
+        holding.has(later.pullRequest),
+    );
+  };
   const lines = new Map<string, string>();
   for (const mark of input.marks) {
     const root = mark.worktree && input.roots.get(mark.worktree);
@@ -295,9 +308,11 @@ async function readAims(repository: string, input: MarkInput) {
       const own = mergesByPull.get(mark.pullRequest) ?? [];
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
       if (!open) return own.length > 0 ? 'past' : null;
-      // Nobody can name a pull request before its first commit is written. Such a number was a slip.
+      // A number from before the first commit can be right, since a branch can be written anew. It was a
+      // slip when the session then named the change that holds the very commit it stood on.
       const first = begun.get(open);
-      return first !== undefined && before(mark.at, first) ? null : open;
+      const early = first !== undefined && before(mark.at, first);
+      return early && corrected(mark) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
     if (aim !== null || !replaced(mark.head)) return aim;
@@ -391,8 +406,8 @@ async function perhapsEarlier(
 }
 
 /**
- * When the first commit of each landing was written that a session names by its number. A rebase or an
- * amended commit keeps that time. A landing whose own commits are not known here has none.
+ * When the first commit of each landing was written that a session names by its number, by its author's
+ * clock. A landing whose own commits are not known here has none.
  */
 async function firstWritten(
   repository: string,

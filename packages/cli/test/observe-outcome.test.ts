@@ -1882,25 +1882,70 @@ test('the page counts no time in which a conversation of Antigravity stood still
   assert.equal(outcome!.absence.helper, 'unused');
 });
 
-test('a number that is named before its change begins gives that change no work, and the usage stays', async (t) => {
-  // The first commit of the change was written at 03:00:05, and it landed at 03:00:15.
-  for (const [time, bound] of [
-    ['03:00:04', false],
-    ['03:00:06', true],
-  ] as const) {
-    const { world, repository } = project(t, 'tests', false);
-    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
-    const now = () => new Date(`2030-01-02T${time}Z`);
-    const words = ['--role', 'architect', '--pull-request', String(PULL)];
-    const argv = ['observe', 'session', '--repository', repository, ...words];
+test('a number that the session corrects at once takes no work from its change, an early one stays', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const { mark, change, squash } = changes(world, repository);
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000040${digit}`;
+  const name = async (minute: string, folder: string, architect: string, pull: number) => {
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: architect };
+    const now = () => new Date(`2030-01-02T${minute}:30Z`);
+    const words = ['--role', 'architect', '--pull-request', String(pull)];
+    const argv = ['observe', 'session', '--repository', folder, ...words];
     assert.equal(await run(argv, { ...world.host, environment, now }), EXIT.passed);
-    sessionElsewhere(world, { '02:00': OUTPUT });
-    const { outcomes, unbound } = await pageOf(world, repository);
-    const planned = outcomes.some(({ work }) => work.some(({ role }) => role === 'architect'));
-    assert.equal(planned, bound);
-    const free = unbound.reduce((sum, { cost }) => sum + Number(cost.max), 0) / 1e9;
-    assert.equal(free, bound ? 0 : priceOf(1));
-  }
+  };
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  // The first architect types a number that nobody has yet, and corrects it a minute later.
+  const mine = change('mine', at('10:00'));
+  await name('10:05', mine, session(1), 32);
+  await name('10:06', mine, session(1), 31);
+  await mark(mine, '10:08', session(2));
+  squash(mine, at('10:10'), 31);
+  // The number goes to another change. Its own architect names it before an implementer writes it anew.
+  const main = 'refs/remotes/origin/main';
+  const other = change('other', at('10:20'), main);
+  await name('10:21', other, session(3), 32);
+  git(other, at('10:25'), 'reset', '--quiet', '--soft', main);
+  commit(other, at('10:25'), 'more.txt', 'All of it');
+  await mark(other, '10:26', session(4));
+  squash(other, at('10:30'), 32);
+  // Each answer costs a different power of two, so a sum names its answers.
+  sessionElsewhere(world, { '10:04': OUTPUT, '10:06': 2 * OUTPUT }, session(1));
+  sessionElsewhere(world, { '10:07': 4 * OUTPUT }, session(2));
+  sessionElsewhere(world, { '10:21': 8 * OUTPUT }, session(3));
+  sessionElsewhere(world, { '10:24': 16 * OUTPUT }, session(4));
+
+  const { outcomes, unbound } = await pageOf(world, repository);
+  const usd = (nano: string) => Number(nano) / 1e9;
+  const costs = outcomes.flatMap(({ id, work }) =>
+    ['31', '32'].includes(id)
+      ? [[id, work.map(({ role, cost }) => [role, usd(cost!.max)]).sort()] as const]
+      : [],
+  );
+  assert.deepEqual(
+    new Map(costs),
+    new Map([
+      [
+        '31',
+        [
+          ['architect', priceOf(2)],
+          ['implementer', priceOf(4)],
+        ],
+      ],
+      [
+        '32',
+        [
+          ['architect', priceOf(8)],
+          ['implementer', priceOf(16)],
+        ],
+      ],
+    ]),
+  );
+  // What was done before the slip stays visible without a change.
+  assert.equal(
+    unbound.reduce((sum, { cost }) => sum + usd(cost.max), 0),
+    priceOf(1),
+  );
 });
 
 test('an answer at a speed without a price keeps the cost of its change incomplete', async (t) => {
