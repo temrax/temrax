@@ -13,6 +13,7 @@ import fs, {
   readFileSync,
   statSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -25,7 +26,7 @@ import { watchCommands } from '../src/commands/answer.ts';
 import { copyPath, indexPath, outputPath } from '../src/commands/judge.ts';
 import { leftoversOf, type ListedProcess, type RunningStep } from '../src/commands/leftovers.ts';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, passedOnSecond } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
@@ -177,6 +178,7 @@ test('a command that is stopped leaves what it had printed until then', async (t
   assert.ok(existsSync(witness));
   assert.equal(exit, EXIT.domainBlocked);
   assert.equal(line.outcome, 'blocked', JSON.stringify(line));
+  assert.deepEqual([line.reason, line.hint], ['interrupted', cures.timeUp(15_000)]);
   const [{ output, ...answer }] = line.commands;
   assert.deepEqual([answer.exit, answer.problems], [null, ['The command did not finish.']]);
   assert.equal(readFileSync(output, 'utf8'), 'Compiling\nstill waiting\n');
@@ -335,6 +337,27 @@ test('a case that passed only in a second try of the tool is green and named', a
   const { exit, line } = await world.verify();
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.deepEqual(line.commands[0].flaky, ['Net loads']);
+});
+
+test('a command that passed only on its second attempt is green, and its first failure is named', async (t) => {
+  const until = join(makeHost(t).root, 'once');
+  const green = { write: { 'target/a.xml': PASSED } };
+  // Without a failed case the exit code alone was red.
+  for (const [first, failed] of [
+    [{ write: { 'target/a.xml': FAILED }, exit: 1 }, ['keeps']],
+    [{ ...green, exit: 1 }, []],
+  ] as const) {
+    const world = commandWorld(t, plan({ ...green, first: { ...first, until } }), own);
+    const { exit, line } = await world.verify();
+    assert.equal(exit, EXIT.passed, JSON.stringify(line));
+    assert.deepEqual(line.retried, [{ step: 'tests', failed }]);
+    assert.deepEqual(line.commands[0].failed, []);
+    assert.equal(world.output.stderr, `${passedOnSecond(line.retried)}\n`);
+    rmSync(until);
+  }
+  const steady = commandWorld(t, plan(green), own);
+  const { line } = await steady.verify();
+  assert.deepEqual([line.retried, steady.output.stderr], [undefined, '']);
 });
 
 test('a red command beside a green one is red, wherever the change lies', async (t) => {

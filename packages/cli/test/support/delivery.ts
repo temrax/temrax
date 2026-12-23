@@ -76,6 +76,7 @@ export async function setup(
     | 'cached-command'
     | 'failing-command'
     | 'red'
+    | 'flaky'
     | 'unread'
     | 'untested'
     | 'observing'
@@ -143,7 +144,10 @@ export async function setup(
                 : '') +
               (mode === 'red'
                 ? "test('fails',()=>{throw Error('failed')});"
-                : "test('passes',()=>{});"),
+                : mode === 'flaky'
+                  ? "import {existsSync,writeFileSync} from 'node:fs';const once=new URL('../../once',import.meta.url);\n" +
+                    "test('fails once',()=>{if(existsSync(once))return;writeFileSync(once,'');throw Error('failed')});"
+                  : "test('passes',()=>{});"),
           },
   });
   const { work, head, base } = world;

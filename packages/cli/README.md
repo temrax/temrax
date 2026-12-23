@@ -184,6 +184,9 @@ When verification stops the delivery, the answer says where, why and what to do 
   such as the errors of the compiler.
 - `hint` or `detail.hint`: one sentence with the cure
 
+A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
+and the tests that failed first in `retried`. One sentence on standard error says it too.
+
 These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
 sends it anywhere and does not delete it. Look at it before you pass it on. See
 [the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).

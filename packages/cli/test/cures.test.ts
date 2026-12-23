@@ -2,7 +2,7 @@
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseCure, runCure } from '../src/cures.ts';
+import { baseCure, passedOnSecond, runCure } from '../src/cures.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -18,6 +18,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     Parameters<typeof runCure>[2],
     RegExp | null,
     Parameters<typeof runCure>[3]?,
+    Parameters<typeof runCure>[5]?,
   ];
   const rows: readonly Row[] = [
     ['inventory_missing', ['vitest'], undefined, /^The test tool vitest is not installed/u],
@@ -47,10 +48,24 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       /before .* printed nothing/u,
     ],
     ['end_unconfirmed', [], undefined, null],
+    [
+      'interrupted',
+      [],
+      undefined,
+      /one run may take 60 minutes\..* "runtimeLimitMs"/u,
+      [],
+      3_600_000,
+    ],
+    ['interrupted', [], undefined, /one run may take 1\.5 seconds\./u, [], 1500],
+    // Somebody stopped it, or it did not start: more time is no cure.
+    ['interrupted', [], undefined, null],
+    // A variable of the shell is named where the project can name it.
+    ['red_evidence', [], undefined, /only to a test command .* --test-environment\.$/u, [tests]],
+    ['red_evidence', [], [command(['adds'])], /"evidence\.stack\.environment" .* names\.$/u],
     [null, [], undefined, null],
   ];
-  for (const [reason, uninstalled, commands, expected, failures] of rows) {
-    const cure = runCure(reason, uninstalled, commands, failures);
+  for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
+    const cure = runCure(reason, uninstalled, commands, failures, [], limitMs);
     const what = JSON.stringify([reason, uninstalled, commands, failures]);
     if (expected === null) assert.equal(cure, null, what);
     else assert.match(cure ?? '', expected, what);
@@ -64,8 +79,24 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
     ['format_unknown', {}, /does not know \(format_unknown\)/u],
     ['base_unresolved', {}, /no commit with the ID/u],
-    ['unsafe_git_configuration', { keys: ['core.pager'] }, /Remove these settings: core\.pager/u],
+    [
+      'unsafe_git_configuration',
+      { keys: ['core.pager', 'pull.twohead'] },
+      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset"/u,
+    ],
   ] as const)
     assert.match(baseCure(stop, detail) ?? '', expected, stop);
   assert.equal(baseCure('head_unresolved', {}), null);
+});
+
+test('the sentence about a second attempt names the tests and carries nothing into the terminal', () => {
+  const bell = String.fromCharCode(7);
+  const escape = String.fromCharCode(0x9b);
+  assert.match(
+    passedOnSecond([
+      { step: 'node', failed: ['adds', `red${escape}31m${bell}`] },
+      { step: 'types', failed: [] },
+    ]),
+    /^Failed on the first attempt and passed on the second: "adds \(node\)", "red\?31m\\u0007 \(node\)", "the step types"\. /u,
+  );
 });

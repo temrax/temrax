@@ -16,6 +16,23 @@ function someOf(paths: readonly string[]): string {
   return names.join(', ') + more;
 }
 
+const span = (ms: number) =>
+  ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000} seconds`;
+
+/**
+ * The sentence about a step that failed on its first attempt and passed on the second. The names come
+ * from the change, so none of their control characters reaches the terminal.
+ */
+export function passedOnSecond(retried: readonly RedStep[]): string {
+  const names = retried.flatMap(({ step, failed }) =>
+    failed.length === 0 ? [`the step ${step}`] : failed.map((name) => `${name} (${step})`),
+  );
+  return `Failed on the first attempt and passed on the second: ${someOf(names)}. Temrax repeats a red test step once. Look for the reason, because the same commit gave two results.`.replaceAll(
+    /\p{Cc}/gu,
+    '?',
+  );
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
@@ -52,10 +69,15 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
-  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
+  // Each one names the settings, and Temrax reads none of the user's own configuration.
+  gitSettings: (keys: readonly string[]) =>
+    `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
+  timeUp: (limitMs: number) =>
+    `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
+  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own that names it with --test-environment.`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
+  redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names.`,
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
@@ -70,7 +92,7 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
     case 'base_unresolved':
       return 'This repository has no commit with the ID given to --base. Fetch the base and pass its full ID.';
     case 'unsafe_git_configuration':
-      return `The Git configuration of this repository can start other programs. Remove these settings: ${String(detail['keys'])}.`;
+      return cures.gitSettings(detail['keys'] as readonly string[]);
     case 'adapter_unknown':
     case 'checks_unsupported':
     case 'commands_unsupported':
@@ -89,8 +111,12 @@ export function runCure(
   commands: readonly CommandAnswer[] | undefined,
   failures: readonly RedStep[] = [],
   unread: readonly string[] = [],
+  /** The time a run may take, when this one used it up. */
+  limitMs: number | null = null,
 ): string | null {
   switch (reason) {
+    case 'interrupted':
+      return limitMs === null ? null : cures.timeUp(limitMs);
     case 'inventory_missing':
     case 'runner_unqualified':
       if (uninstalled.length > 0) return cures.notInstalled(uninstalled);

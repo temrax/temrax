@@ -1,10 +1,16 @@
-// The failed steps of a run for its answer: the first failed tests by name and the file with the
-// whole report. Both come from the private evidence store; a report that cannot be read back leaves
-// them out and changes no verdict. Project test commands have an answer of their own.
+// The failed steps of a run for its answer, and the steps that passed only on their second attempt:
+// the first failed tests by name and the file with the whole report. Both come from the private
+// evidence store; a report that cannot be read back leaves them out and changes no verdict. Project
+// test commands have an answer of their own.
 import { join } from 'node:path';
 import { readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type StepBody } from '@temrax/schema/verify';
-import { localEvidenceStore, type Verification } from '@temrax/verify';
+import {
+  type Attempt,
+  localEvidenceStore,
+  readExecutionRecord,
+  type Verification,
+} from '@temrax/verify';
 import { shown } from './commands/answer.ts';
 
 export interface RedStep {
@@ -29,36 +35,79 @@ export function failedCases(runner: string | null, report: Uint8Array): readonly
   }
 }
 
+/** What the stored report of one attempt says. */
+async function redStep(
+  { label, runner }: StepBody,
+  attempt: Attempt | undefined,
+  evidence: string,
+): Promise<RedStep> {
+  const none = { step: label, failed: [] };
+  try {
+    const store = localEvidenceStore(evidence);
+    const record = await store.get(attempt?.record ?? '');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(record!);
+    const digest = parseVerifyRecord(text, 'step-record').receipt?.report ?? null;
+    const report = digest === null ? null : await store.get(digest);
+    if (digest === null || report === null) return none;
+    const failed = shown(failedCases(runner, report));
+    return { step: label, failed, details: join(evidence, digest.slice(0, 2), digest) };
+  } catch {
+    return none;
+  }
+}
+
+/** Whether a step was stopped because the run had used up its time. */
+export async function timeWasUp({ execution }: Verification, evidence: string): Promise<boolean> {
+  if (execution?.outcome !== 'executed') return false;
+  for (const entry of execution.obligations) {
+    if (entry.outcome !== 'blocked' || entry.reason !== 'interrupted') continue;
+    try {
+      const record = await localEvidenceStore(evidence).get(entry.attempts.at(-1)?.execution ?? '');
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(record!);
+      if (readExecutionRecord(text).cancel === 'runtime_limit') return true;
+    } catch {
+      // Without its record nobody knows why it was stopped.
+    }
+  }
+  return false;
+}
+
 export async function redSteps(
   { execution }: Verification,
   steps: readonly StepBody[],
   evidence: string,
 ): Promise<{ readonly failures?: readonly RedStep[] }> {
   if (execution?.outcome !== 'executed') return {};
-  const store = localEvidenceStore(evidence);
   const failures: RedStep[] = [];
   for (const entry of execution.obligations) {
     if (entry.outcome !== 'failed') continue;
     const step = steps.find(({ id }) => id === entry.step)!;
     if (step.runner === 'command') continue;
-    const none = { step: step.label, failed: [] };
-    try {
-      const record = await store.get(entry.attempts.at(-1)?.record ?? '');
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(record!);
-      const digest = parseVerifyRecord(text, 'step-record').receipt?.report ?? null;
-      const report = digest === null ? null : await store.get(digest);
-      failures.push(
-        digest === null || report === null
-          ? none
-          : {
-              step: step.label,
-              failed: shown(failedCases(step.runner, report)),
-              details: join(evidence, digest.slice(0, 2), digest),
-            },
-      );
-    } catch {
-      failures.push(none);
-    }
+    failures.push(await redStep(step, entry.attempts.at(-1), evidence));
   }
   return failures.length > 0 ? { failures } : {};
+}
+
+/**
+ * The steps that failed on their first attempt and passed on the second (REQ-VERIFY-013), with what
+ * the first one says. `ofCommands` has the failed tests of the project's own test commands.
+ */
+export async function retriedSteps(
+  { execution }: Verification,
+  steps: readonly StepBody[],
+  evidence: string,
+  ofCommands: ReadonlyMap<string, readonly string[]>,
+): Promise<readonly RedStep[]> {
+  if (execution?.outcome !== 'executed') return [];
+  const retried: RedStep[] = [];
+  for (const entry of execution.obligations) {
+    if (entry.outcome !== 'passed' || entry.attempts.length < 2) continue;
+    const step = steps.find(({ id }) => id === entry.step)!;
+    retried.push(
+      step.runner === 'command'
+        ? { step: step.label, failed: ofCommands.get(step.label) ?? [] }
+        : await redStep(step, entry.attempts[0], evidence),
+    );
+  }
+  return retried;
 }

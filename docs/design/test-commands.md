@@ -120,7 +120,9 @@ The answer of `temrax verify run` and `temrax deliver` has a `commands` list. Fo
 names what the user has to know, at most 20 entries of each kind:
 
 - `failed`: the failed cases
-- `flaky`: the cases that passed only when the project's own tool ran them again
+- `flaky`: the cases that passed only when the project's own tool ran them again. When Temrax ran the
+  whole command again and it passed then, the answer has it in `retried` beside `commands`, with the
+  cases that failed first. See [the verify command](verify-command.md).
 - `problems`: a report that is missing or unreadable, with the folder and the way out. After a
   command that failed, a module without a report has the exit code there instead: the build may
   never have reached its tests.

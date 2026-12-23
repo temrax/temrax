@@ -115,10 +115,14 @@ passes the same fields on, with the `stage` at which verification stopped:
   named without the names of its tests. A step without a test report, such as the type check, is named
   alone, and `hint` says to run its tool. A project with [test commands](test-commands.md) has the same
   in `commands`.
+- `retried`: each step that failed on its first attempt and passed on the second (REQ-VERIFY-013), with
+  the first failed tests by name, and in `details` the report of the first attempt. A test command has
+  no `details`. The run is green, and one sentence on standard error says the same. A delivery that
+  takes over an earlier green run starts no test and does not repeat what that run said.
 - `hint`: one sentence with the cure, for the stops a new project meets first. These are a checkout
   without a change against the base (`no_change`), a test script Temrax cannot read, no test found, a
-  tool that is not installed or that no lockfile names, tests that cannot be listed, no usable report, no result and a red
-  test. A stop before the run has it as `detail.hint`.
+  tool that is not installed or that no lockfile names, tests that cannot be listed, no usable report, no result, a red
+  test and a run whose time was up (`interrupted`). A stop before the run has it as `detail.hint`.
   For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
   entries that are neither committed nor ignored. An empty folder that a build tool left is one of
   them, although `git status` does not show it.

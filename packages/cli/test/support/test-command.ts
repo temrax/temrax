@@ -48,6 +48,8 @@ export interface ToolPlan {
   readonly lock?: string;
   /** It does not end by itself. */
   readonly hang?: boolean;
+  /** What it does instead as long as the file `until` is not there; it writes that file then. */
+  readonly first?: ToolPlan & { readonly until: string };
 }
 
 /** The files below `folder` that hold `text`. */
@@ -58,10 +60,14 @@ export const holding = (folder: string, text: string) =>
     .filter((file) => readFileSync(file).includes(text));
 
 export const TOOL = `import { spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 const [file, reports] = process.argv.slice(2);
-const plan = JSON.parse(readFileSync(file, 'utf8'));
+let plan = JSON.parse(readFileSync(file, 'utf8'));
+if (plan.first && !statSync(plan.first.until, { throwIfNoEntry: false })) {
+  writeFileSync(plan.first.until, '');
+  plan = plan.first;
+}
 for (const [name, text] of Object.entries(plan.write ?? {})) {
   const path = name.replace('{reports}', reports);
   mkdirSync(dirname(path), { recursive: true });

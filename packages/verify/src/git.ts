@@ -534,8 +534,8 @@ export async function hasGitlink(target: GitRepository, commit: string): Promise
   return listing.split('\0').some((entry) => entry.startsWith('160000 '));
 }
 
-// Keys of the repository's own configuration that start no program and move no path; everything
-// else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
+// Keys of the repository's own configuration that start no program, move no path and change nothing
+// that Temrax reads, checked against the calls it makes and Git's documentation; everything else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
 // signing, editors, pagers, credential helpers, submodule commands, ...) refuses.
 const inertKeys: ReadonlySet<string> = new Set([
   'core.repositoryformatversion',
@@ -560,6 +560,27 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Both are overridden on every call.
   'core.hookspath',
   'core.fsmonitor',
+  // Only `git pull` reads these. Temrax never pulls. `pull.twohead` and `pull.octopus` name a merge
+  // strategy, which Git starts as a program, so they refuse.
+  'pull.rebase',
+  'pull.ff',
+  // No fetch of Temrax prunes: it says so, or it names only refs that the remote has.
+  'fetch.prune',
+  'fetch.prunetags',
+  // They act on conflicts in a working tree. Temrax merges with `git merge-tree`, which has none.
+  'rerere.enabled',
+  'rerere.autoupdate',
+  // Only `git push` acts on these. No package runs it, and `scripts/pinned-gate.ts` overrules them.
+  'push.default',
+  'push.autosetupremote',
+  'push.followtags',
+  // `git commit` reads these. Temrax writes with `git commit-tree`, which does not.
+  'commit.gpgsign',
+  'commit.template',
+  'commit.verbose',
+  // Git's own upkeep, as the section `gc`. Each fetch of Temrax switches it off.
+  'maintenance.auto',
+  'maintenance.strategy',
 ]);
 const inertSections: ReadonlySet<string> = new Set([
   'branch',
@@ -568,6 +589,8 @@ const inertSections: ReadonlySet<string> = new Set([
   'extensions',
   'init',
   'gc',
+  // Only the windows of `git gui` and `gitk` read it. The programs they start stand under `guitool`.
+  'gui',
   'temrax',
 ]);
 
@@ -591,7 +614,9 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
     const section = key.split('.')[0]!.toLowerCase();
-    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section)) keys.add(key);
+    // An address in a key can hold a sign-in. The keys are only shown, so it is left out.
+    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section))
+      keys.add(key.replace(/\/\/[^/]*@/gu, '//***@'));
   }
   return [...keys].sort();
 }

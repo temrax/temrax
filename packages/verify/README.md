@@ -320,14 +320,18 @@ decides:
    checkers, before Git runs at all.
 2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
-   call can act on it. Inert are the sections `branch`, `remote`, `user`, `extensions`, `init`, `gc`
-   and `temrax`, and the `core` keys `repositoryformatversion`, `bare`, `filemode`,
+   call can act on it. Inert are the sections `branch`, `remote`, `user`, `extensions`, `init`, `gc`,
+   `gui` and `temrax`, the keys `pull.rebase`, `pull.ff`, `fetch.prune`, `fetch.prunetags`,
+   `rerere.enabled`, `rerere.autoupdate`, `push.default`, `push.autosetupremote`, `push.followtags`,
+   `commit.gpgsign`, `commit.template`, `commit.verbose`, `maintenance.auto` and
+   `maintenance.strategy` (the reason of each is in `src/git.ts`), and the `core` keys `repositoryformatversion`, `bare`, `filemode`,
    `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
    `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
    `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
    overridden on every call). Anything else (filters, diff and merge drivers, includes,
    `core.worktree`, attribute and exclude files, signing, editors, credential helpers, sparse
-   checkout, ...) refuses with the keys as Git names them.
+   checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key
+   holds.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
 4. `unsupported_submodule`: the head's tree holds a gitlink.

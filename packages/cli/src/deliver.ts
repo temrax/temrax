@@ -15,6 +15,7 @@ import {
   changedPaths,
   mergeBase,
   repositoryHead,
+  untrustedConfigurationKeys,
   verifierLocation,
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
@@ -92,20 +93,24 @@ export function githubProgram({ platform }: Pick<Host, 'platform'>, installed = 
 export async function project(host: Host, root: string, gh = githubProgram(host)) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
+  let keys: readonly string[] = [];
   try {
     checkProvenance(root, [
       { role: 'verifier', location: verifierLocation },
       { role: 'git', location: git },
       { role: 'git', location: gh },
     ]);
-    const checkout = await githubCheckout(repo);
+    keys = await untrustedConfigurationKeys(repo);
+    const checkout = keys.length > 0 ? null : await githubCheckout(repo);
     if (checkout) return { ...checkout, repo, gh };
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
   throw new CliRefusal(
     'checkout_refused',
-    'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
+    keys.length > 0
+      ? cures.gitSettings(keys)
+      : 'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
   );
 }
 
@@ -313,8 +318,11 @@ async function decide(
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands } = JSON.parse(line);
-  const found = commands === undefined ? {} : { commands };
+  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const found = {
+    ...(commands === undefined ? {} : { commands }),
+    ...(retried === undefined ? {} : { retried }),
+  };
   const green =
     original ??
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
@@ -343,7 +351,7 @@ async function decide(
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
   const answering: Host =
-    commands === undefined
+    Object.keys(found).length === 0
       ? host
       : {
           ...host,

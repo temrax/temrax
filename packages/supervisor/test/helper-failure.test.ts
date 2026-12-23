@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { executionWith, UnconfirmedEnd } from '../src/execution.ts';
@@ -143,6 +143,34 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
     [],
   );
 });
+
+test(
+  'the state of Windows is read without a line of its programs on the terminal',
+  { skip: process.platform === 'win32' ? false : 'only Windows has these programs' },
+  (t) => {
+    const windows = mkdtempSync(join(temporary(), 'temrax-policy-'));
+    t.after(() => rmSync(windows, { recursive: true, force: true }));
+    mkdirSync(join(windows, 'System32'));
+    // Node in their place finds no program with the name of the first argument and says so.
+    for (const name of ['reg.exe', 'wevtutil.exe'])
+      copyFileSync(process.execPath, join(windows, 'System32', name));
+    const source = new URL('../src/windows/policy.ts', import.meta.url).href;
+    const node = (program: string, ...args: string[]) =>
+      childProcess.spawnSync(program, args, { encoding: 'utf8', windowsHide: true });
+    assert.match(node(join(windows, 'System32', 'reg.exe'), 'query').stderr, /Cannot find module/u);
+    const { stdout, stderr } = node(
+      process.execPath,
+      ...['--input-type=module', '--eval'],
+      `const { policyContext } = await import(${JSON.stringify(source)});
+      process.env.SystemRoot = ${JSON.stringify(windows)};
+      console.log(JSON.stringify(policyContext()));`,
+    );
+    assert.deepEqual(JSON.parse(stdout), {
+      ...{ smartAppControl: 'unknown', codeIntegrityLog: 'unreadable' },
+    });
+    assert.equal(stderr, '');
+  },
+);
 
 test('a helper that ran is never a policy block; its status is the cause', () => {
   const ran = classifyHelper(callCause('identity', 'fixture-helper.exe', { status: 4 }), 0);

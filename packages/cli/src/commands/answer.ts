@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { extname, join } from 'node:path';
+import type { StackAdapter } from '@temrax/core/evidence';
 import { reportReader } from './formats/index.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
@@ -133,6 +134,10 @@ export const shown = (values: readonly string[]) =>
   values.slice(0, SHOWN).map((value) => (value.length > 500 ? `${value.slice(0, 500)}…` : value));
 
 export interface CommandWatch extends Disposable {
+  /** The same adapter. It also keeps what `firstFailed` holds, before a second attempt replaces it. */
+  readonly keeping: (adapter: StackAdapter) => StackAdapter;
+  /** The failed tests of the first attempt of each command that wrote its reports. */
+  readonly firstFailed: ReadonlyMap<string, readonly string[]>;
   /** Nothing for a project without test commands. */
   readonly answer: (kept: KeptOutput) => { readonly commands?: readonly CommandAnswer[] };
 }
@@ -148,7 +153,19 @@ export function watchCommands(
   waitMs: number = WAIT_MS,
 ): CommandWatch {
   // Every other project: no timer and nothing in the answer.
-  if (commands.length === 0) return { [Symbol.dispose]: () => undefined, answer: () => ({}) };
+  const firstFailed = new Map<string, readonly string[]>();
+  if (commands.length === 0)
+    return {
+      ...{ [Symbol.dispose]: () => undefined, answer: () => ({}) },
+      ...{ keeping: (adapter) => adapter, firstFailed },
+    };
+  const keepFirst = (name: string) => {
+    const reader = reportReader(commands.find((command) => command.name === name)?.format ?? '');
+    const index = indexOf(root, name);
+    if (reader === null || index === null || firstFailed.has(name)) return;
+    const read = (number: number) => readPrivateFile(root, copyPath(name, number));
+    firstFailed.set(name, shown(judgeReports(index, reader, read).failed));
+  };
   const waitedFor = new Map<string, readonly ListedProcess[]>();
   const asked = new Set<string>();
   let busy = false;
@@ -185,6 +202,18 @@ export function watchCommands(
   timer.unref();
   return {
     [Symbol.dispose]: () => clearInterval(timer),
+    firstFailed,
+    keeping: (adapter) => ({
+      ...adapter,
+      evidence(step, ...rest) {
+        try {
+          keepFirst(step.label);
+        } catch {
+          // Only a name is lost; the run and its verdict do not depend on it.
+        }
+        return adapter.evidence(step, ...rest);
+      },
+    }),
     answer: ({ folder, passed }) => ({
       commands: commands.flatMap(({ name, format }) => {
         const index = indexOf(root, name);

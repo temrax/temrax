@@ -21,6 +21,7 @@ import { configOf } from '../../gate/test/support/world.ts';
 import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
 import type { GateWorld } from './support/gate-world.ts';
 import { workPair } from '../../supervisor/test/support/work-root.ts';
+import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 import { gitPath } from './support/world.ts';
 
 const config = configOf({ gateEffect: 'required' });
@@ -260,10 +261,16 @@ test('no credential reaches a fetch: a repository configured with headers or coo
     await assert.rejects(listRemoteTips(run, world.bare, refs), refused('repository_configured'));
     assert.equal(git(run.repository, ['for-each-ref']), '', key);
   }
-  // Twin: a repository with inert keys only.
+  // Twin: a repository with inert keys only. What the remote does not have stays there.
   const twin = runRepository(world);
   git(twin.repository, ['config', 'core.autocrlf', 'false']);
+  for (const [key, value] of HARMLESS) git(twin.repository, ['config', key, value]);
+  const blob = git(twin.repository, ['hash-object', '-w', '--stdin']);
+  const own = ['refs/tags/own', 'refs/temrax/own'];
+  for (const ref of own) git(twin.repository, ['update-ref', ref, blob]);
   assert.equal((await fetchPublishedRecords(twin, world.bare, refs)).length, refs.length);
+  const kept = git(twin.repository, ['for-each-ref', '--format=%(refname)', ...own]);
+  assert.deepEqual(kept.split('\n'), own);
 });
 
 test("Git's environment names its own empty home and nothing of the user's", () => {

@@ -747,8 +747,15 @@ async function decide(
   };
   if (
     expected &&
-    (pull.state !== 'ready' || pull.base !== expected.base || pull.head !== expected.head)
+    pull.state === 'ready' &&
+    pull.head === expected.head &&
+    pull.base !== expected.base
   )
+    throw new CliRefusal(
+      'pull_changed',
+      'The main branch moved. Run "git fetch origin", "git merge origin/main" and "git push", then start temrax deliver again.',
+    );
+  if (expected && (pull.state !== 'ready' || pull.head !== expected.head))
     throw new CliRefusal(
       'pull_changed',
       'The verified pull request changed. Start delivery again.',

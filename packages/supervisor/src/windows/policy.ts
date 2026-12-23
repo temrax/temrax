@@ -2,7 +2,7 @@
 // creation only as `UNKNOWN`, so the proof is the Code Integrity log's enforced-block record
 // (event 3077) of exactly this file. The log is read through the inbox `wevtutil.exe`, without
 // elevation, and its output is the external boundary: read exactly, anything else proves nothing.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join, win32 } from 'node:path';
@@ -316,7 +316,11 @@ export function policyContext(): PolicyContext {
   const windows = process.env.SystemRoot;
   if (process.platform !== 'win32' || windows === undefined || !win32.isAbsolute(windows))
     return { smartAppControl: 'unknown', codeIntegrityLog: 'unreadable' };
-  const quiet = { encoding: 'utf8', windowsHide: true, timeout: 15000 } as const;
+  const quiet = {
+    ...({ encoding: 'utf8', windowsHide: true, timeout: 15000 } as const),
+    // A value that is not there is no error of the user. `reg.exe` would say so on the terminal.
+    stdio: ['ignore', 'pipe', 'ignore'],
+  } satisfies ExecFileSyncOptionsWithStringEncoding;
   let smartAppControl: PolicyContext['smartAppControl'] = 'unknown';
   try {
     const text = execFileSync(

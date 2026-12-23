@@ -78,7 +78,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { baseCure, cures, runCure, untrackedCure } from './cures.ts';
+import { baseCure, cures, passedOnSecond, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -88,7 +88,7 @@ import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { redSteps } from './red-steps.ts';
+import { redSteps, retriedSteps, timeWasUp } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -614,6 +614,9 @@ async function causeView(
           answer.commands,
           red.failures,
           run?.outcome === 'executed' ? run.unread : [],
+          (await timeWasUp(verification, places.evidence))
+            ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+            : null,
         );
   return {
     ...(cure === null ? {} : { hint: cure }),
@@ -1377,10 +1380,22 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
-    const verification = await verifyWithSlots(
-      check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
-    );
+    const verification = await verifyWithSlots({
+      ...input,
+      execution: {
+        ...input.execution,
+        adapter: commands.keeping(input.execution.adapter),
+        ...(check ? { knownFailing: check } : {}),
+      },
+    });
     onVerification?.(verification);
+    const retried = await retriedSteps(
+      verification,
+      planned.basePlan.steps,
+      places.evidence,
+      commands.firstFailed,
+    );
+    if (retried.length > 0) host.output('stderr', Buffer.from(`${passedOnSecond(retried)}\n`));
     const end =
       window === null
         ? null
@@ -1406,6 +1421,7 @@ async function operateIn(
         plan: view,
         ...runView(verification, planned),
         ...(await causeView(verification, planned, places, bound.report, commands)),
+        ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null

@@ -4,11 +4,12 @@ import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ownCheckout } from '../src/checkout-owner.ts';
-import { cures } from '../src/cures.ts';
+import { cures, passedOnSecond } from '../src/cures.ts';
 import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 
 test('a stopped delivery says where, why and what to do next', async (t) => {
   const stopped = async (mode: 'red' | 'unread' | 'untested') => {
@@ -38,6 +39,24 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
   assert.deepEqual(untested.detail.runners, []);
   assert.equal(untested.detail.hint, cures.noNodeTest);
+});
+
+test('a test that passed only on its second attempt is named, and its delivery lands', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'flaky');
+  // The settings of an ordinary project stand in its way as little as in the way of Git.
+  for (const [key, value] of HARMLESS) git(world.work, ['config', key, value]);
+  const shown: string[] = [];
+  const host = {
+    ...hostFor([row]),
+    output: (channel: string, bytes: Uint8Array) => shown.push(`${channel}: ${String(bytes)}`),
+  };
+  assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
+  const { outcome, retried } = world.last();
+  assert.equal(outcome, 'merged');
+  assert.deepEqual([retried.length, retried[0].failed], [1, ['fails once']]);
+  assert.match(readFileSync(retried[0].details, 'utf8'), /Error: failed/u);
+  assert.deepEqual(shown, [`stderr: ${passedOnSecond(retried)}\n`]);
+  assert.ok(!JSON.stringify(service.calls).includes('fails once'));
 });
 
 test('a delivery of an empty commit says that nothing changed and starts nothing', async (t) => {

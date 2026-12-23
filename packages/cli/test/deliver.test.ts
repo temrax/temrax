@@ -191,6 +191,13 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     'git@github.com:' + NAME + '.git',
   ]);
   assert.equal((await project(world.host, world.work, gitPath())).name, NAME);
+  // A setting that can start a program is named, so the user knows what to remove.
+  git(world.work, ['config', 'core.sshCommand', 'example-ssh']);
+  await assert.rejects(project(world.host, world.work, gitPath()), {
+    code: 'checkout_refused',
+    message: cures.gitSettings(['core.sshcommand']),
+  });
+  git(world.work, ['config', '--unset', 'core.sshCommand']);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });
