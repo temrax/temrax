@@ -219,6 +219,11 @@ const LABELLED = new RegExp(
  */
 const MARKS = /(?:(?:#{1,6}|[-*+>]|[0-9]{1,3}[.)])[ \t]+)*/u;
 const BEGINS = new RegExp(`^ {0,3}${MARKS.source}[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'iu');
+/** Only after `Status:` a word can follow that makes it a property, such as in "blocked jobs". */
+const PROPERTY = new RegExp(
+  `^ {0,3}${MARKS.source}[*_\`]*status[*_\`]*[ \\t]*:[*_\` \\t]*${STATE.source}[*_\`"']*\\s+[\\p{L}\\p{N}]`,
+  'iu',
+);
 /** The rest of a line that lists the possible states and names none: two more, or one at its end. */
 const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
 const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
@@ -247,6 +252,8 @@ export function parseReportState(text: string | null): ReportState | null {
       )
     : statesIn(FIRST_LINE, first);
   const [state = null] = opening;
-  const stated = proseLines(text ?? '').flatMap((line) => statesIn(BEGINS, line));
+  const stated = proseLines(text ?? '').flatMap((line) =>
+    PROPERTY.test(line) ? [] : statesIn(BEGINS, line),
+  );
   return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

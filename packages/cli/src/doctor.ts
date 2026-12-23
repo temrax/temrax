@@ -72,7 +72,6 @@ import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from '.
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { verifyJobDirectories } from './checkout-owner.ts';
-import { cures } from './cures.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
@@ -89,7 +88,7 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { gitAdvice } from './git-version.ts';
+import { newerGit, tooOld } from './git-version.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
@@ -751,9 +750,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(...verified.checks);
     }
 
-    const platform = await platformChecks(host, vcsRequest, configurations);
-    checks.push(...platform);
-    if (platform.some(({ reason }) => reason === 'queue_required')) steps.push(cures.queueRequired);
+    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not
@@ -998,12 +995,12 @@ function gitToCheck(host: Host, options: ParsedOptions): string | null {
   }
 }
 
-/** The same check, blocked when no delivery can land with the version it observed. */
+/** The same check, blocked when the version it observed is not enough for every project. */
 function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
-  const advice = gitAdvice(String(observed.detail['version'] ?? ''), git);
-  if (advice === null) return observed;
-  steps.push(advice.text);
-  return advice.blocks ? { ...observed, status: 'blocked', reason: 'git_too_old' } : observed;
+  const old = tooOld(String(observed.detail['version'] ?? ''));
+  if (old === null) return observed;
+  steps.push(newerGit(old, git));
+  return { ...observed, status: 'blocked', reason: 'git_too_old' };
 }
 
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {

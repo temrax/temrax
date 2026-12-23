@@ -121,28 +121,19 @@ test('doctor looks at the Git that the other commands take', async (t) => {
   );
 });
 
-test(
-  'doctor names a Git that is too old and blocks one that cannot deliver',
-  { skip: NO_SCRIPT },
-  async (t) => {
-    const { root, host, lines } = makeHost(t);
-    const checked = async (program: string) => {
-      const exit = await run(['doctor', '--git', program], host);
-      const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
-      const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
-      const [step = null] = operatorSteps.filter((text: string) => text.includes('needs Git'));
-      return [exit, status, reason, step];
-    };
-    const [older, oldest] = [olderGit(root), olderGit(root, '2.34.1')];
-    // Most projects work with it, so it is named and blocks nothing.
-    const only =
-      'Only a project with other line ends in its checkout than in its commits needs it.';
-    const named = `${sentence('2.39.5', older)} ${only}`;
-    assert.deepEqual(await checked(older), [EXIT.passed, 'passed', null, named]);
-    assert.deepEqual(await checked(oldest), [
-      ...[EXIT.domainBlocked, 'blocked', 'git_too_old'],
-      sentence('2.34.1', oldest),
-    ]);
-    assert.deepEqual(await checked(gitPath()), [EXIT.passed, 'passed', null, null]);
-  },
-);
+test('doctor names a Git that is too old', { skip: NO_SCRIPT }, async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const checked = async (program: string) => {
+    const exit = await run(['doctor', '--git', program], host);
+    const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
+    const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
+    const [step = null] = operatorSteps.filter((text: string) => text.includes('needs Git'));
+    return [exit, status, reason, step];
+  };
+  const older = olderGit(root);
+  assert.deepEqual(await checked(older), [
+    ...[EXIT.domainBlocked, 'blocked', 'git_too_old'],
+    sentence('2.39.5', older),
+  ]);
+  assert.deepEqual(await checked(gitPath()), [EXIT.passed, 'passed', null, null]);
+});

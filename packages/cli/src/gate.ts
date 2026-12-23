@@ -240,7 +240,6 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
       throw unusable('the checkout is not at the merge commit of the pull request');
     if (!(await isWorkingTreeClean(checkout, merge))) throw unusable('the checkout is not clean');
   } catch (error) {
-    if (isGitFailure(error)) return stopped(error, checkout);
     if (error instanceof VerifyRefusal) throw unusable('the checkout cannot be read');
     throw error;
   }

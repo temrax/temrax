@@ -1,12 +1,10 @@
-// Recorded GitHub settings and local target capabilities for doctor. No live call.
+// Recorded GitHub settings and local target capabilities for doctor. No live call or process.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import type { VcsCapabilities } from '@temrax/core/vcs';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { ciChoice } from '../src/ci.ts';
-import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
 import { doctorOutcome } from '../src/doctor-environment.ts';
 import {
@@ -31,7 +29,6 @@ import {
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 import { selectionMismatch } from '../../vcs-github/test/support/graphql-shape.ts';
-import { makeHost } from './support/world.ts';
 
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
@@ -149,7 +146,7 @@ async function singleUserCheck(host: Host) {
   return checks[0]!;
 }
 
-test('only a writable, unprotected default main offers the single-user fast-forward', async (t) => {
+test('only a writable, unprotected default main offers the single-user fast-forward', async () => {
   const branch = {
     name: 'main',
     target: { oid: 'a'.repeat(40) },
@@ -183,19 +180,6 @@ test('only a writable, unprotected default main offers the single-user fast-forw
     hostWith(new Map(), true, { data: { repository }, errors: [{}] }).host,
   );
   assert.equal(error.status, 'blocked');
-
-  // Whoever runs doctor hears what a protected main means for them.
-  const { host, lines } = makeHost(t);
-  const doctor = ['doctor', '--vcs', 'github', '--gh', GH, '--repository-name', 'temrax/temrax'];
-  const steps = async (rule: object | null) => {
-    const defaultBranchRef = { ...branch, branchProtectionRule: rule };
-    const answer = { data: { repository: { ...repository, defaultBranchRef } } };
-    const { github: platform } = hostWith(new Map(), true, answer).host;
-    await run(doctor, { ...host, github: platform! });
-    return JSON.parse(lines.at(-1)!).operatorSteps as string[];
-  };
-  assert.ok((await steps({ id: 'rule' })).includes(cures.queueRequired));
-  assert.ok(!(await steps(null)).includes(cures.queueRequired));
 });
 
 test('a signed-in single user can use a queue without a required server workflow', async () => {

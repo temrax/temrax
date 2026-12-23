@@ -179,8 +179,6 @@ export async function deliverProject(host: Host, target: Project) {
   let pullRequest: number | null = null;
   const exit = await decide(host, target, (config, number) => {
     if (collectsAfterDelivery(config)) pullRequest = number;
-  }).catch((error: unknown) => {
-    throw isGitFailure(error) ? new CliRefusal('git_failed', gitCure(target.repo.git)) : error;
   });
   const { repo, name, gh } = target;
   if (pullRequest !== null)
@@ -214,7 +212,7 @@ async function decide(
   const pull = await checkoutPull(host, target, 'deliver');
   let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
-    if (isGitFailure(error)) throw error;
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -245,10 +243,7 @@ async function decide(
       'Use a single-user base with required verification and gate.',
     );
   if (base !== pull.base) {
-    const previous = await checkedBase(repo, base).catch((error: unknown) => {
-      if (isGitFailure(error)) throw error;
-      return null;
-    });
+    const previous = await checkedBase(repo, base).catch(() => null);
     if (!previous || previous.digest !== configuration.digest)
       throw new CliRefusal(
         'base_changed',

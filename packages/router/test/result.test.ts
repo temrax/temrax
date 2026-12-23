@@ -264,8 +264,18 @@ test('the report state stands first or with its label directly below an opening 
     ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
     ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
     // Words of a plan that are no second state.
-    // Nobody can tell this one from a second state, so the safe side counts.
-    ['a goal that is blocked', 'State: finished\n\nStatus: blocked jobs keep their cost.', null],
+    [
+      'a goal that is blocked',
+      'State: finished\n\nStatus: blocked jobs keep their cost.',
+      'finished',
+    ],
+    [
+      'a second one with the other label',
+      '# P\n\nState: finished\n\nStatus: blocked (see A3)',
+      null,
+    ],
+    ['a second one by a dash', '# P\n\nState: finished\n\nStatus: blocked - see A3', null],
+    ['a second one of the report', 'State: finished\n\nReport state: blocked as A3 shows', null],
     ['a second one with a reason', '# P\n\nState: finished\n\nState: blocked (see A3)', null],
     ['a second one in a sentence', '# P\n\nState: finished\n\nState: blocked because of A3', null],
     ['a second one in bold', '# P\n\nState: finished\n\n**State:** blocked (see A3)', null],

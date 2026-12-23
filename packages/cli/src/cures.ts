@@ -102,9 +102,7 @@ export function runCure(
       if (commands === undefined)
         return failures.some(({ details }) => details !== undefined)
           ? cures.redTest
-          : failures.length > 0
-            ? cures.redStep(failures.map(({ step }) => step))
-            : null;
+          : cures.redStep(failures.map(({ step }) => step));
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
