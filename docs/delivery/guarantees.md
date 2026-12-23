@@ -20,6 +20,10 @@ Read the [open gaps](gaps.md) before choosing a host, review profile or approval
   Records fabricated outside the commands are outside that guarantee. The first
   [live team merge with an app](gaps.md#team-and-review) remains unproven.
 
+Verification runs the project's tests as your own user, without a sandbox, with a fixed list of
+environment variables (see [trust boundaries](../architecture/adr/0009-security-and-trust-boundaries.md)
+and [test commands](../design/test-commands.md)).
+
 ## Guarantees and evidence
 
 **Mechanics** means the named control checks the condition when enabled and required.

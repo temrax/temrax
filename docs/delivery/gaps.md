@@ -27,6 +27,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
   matching host OS.
+- **Protected default branch without a merge queue.** Without a merge queue, `temrax deliver`
+  advances the default branch by fast-forward only when it has no branch protection or active
+  ruleset; a protected default branch without a merge queue is refused (`queue_required`). On
+  GitHub, merge queues are available for public organization repositories and private repositories
+  on GitHub Enterprise Cloud; see [with your merge queue](your-merge-queue.md).
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
@@ -205,10 +210,12 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
   monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
   planned separately.
-- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
-  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
-  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
-  `lfs.repositoryformatversion` into `.git/config`.
+- **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
+  (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
+  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys
+  (`unsafe_git_configuration`). Clean Windows checkouts with tracked symlinks
+  (`core.symlinks=false` text stubs or plain relative Windows NTFS symlinks), long paths over 260
+  characters, and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
 - **More than 32 test commands:** Automatic setup stops above 32 test
   commands and asks for explicit `--test-command` / `--test-reports`.
 
