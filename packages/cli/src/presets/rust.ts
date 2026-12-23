@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { holdsTest, packageTests, type PackageTests } from './rust-tests.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Rust';
@@ -245,51 +246,26 @@ function ownerFolder(path: string, tracked: ReadonlySet<string>): string {
   return folder;
 }
 
-const ownSources = ({ paths }: PresetProject) =>
-  paths.filter(
-    (path) => path.endsWith('.rs') && !outside.test(path) && !posix.basename(path).startsWith('.'),
-  );
-
-// Treat unreadable sources as potentially tested rather than silently losing their checks.
-function holdsTest(project: PresetProject, path: string): boolean {
-  const source = project.read(path);
-  return (
-    source === null ||
-    /(?:^|[;{}\]])[ \t]*#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|[a-z_]+_test)\s*[\](]/mu.test(
-      source,
-    )
-  );
+/** The Rust files of each package by its folder. A nested package owns its own sources. */
+function sourcesByPackage({ paths }: PresetProject, tracked: ReadonlySet<string>) {
+  const sources = new Map<string, string[]>();
+  for (const path of paths) {
+    if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
+      continue;
+    const folder = ownerFolder(path, tracked);
+    sources.set(folder, [...(sources.get(folder) ?? []), path]);
+  }
+  return sources;
 }
 
-// A nested package owns its own sources.
-function packagesWithTests(project: PresetProject, tracked: ReadonlySet<string>) {
-  const folders = new Set<string>();
-  for (const path of ownSources(project)) {
-    const folder = ownerFolder(path, tracked);
-    if (!folders.has(folder) && holdsTest(project, path)) folders.add(folder);
-  }
-  return folders;
+// Treat unreadable sources as potentially tested rather than silently losing their checks.
+function mayHoldTest(project: PresetProject, path: string): boolean {
+  const source = project.read(path);
+  return source === null || holdsTest(source);
 }
 
 const isWithin = (folder: string, parent: string) =>
   folder === parent || folder.startsWith(`${parent}/`);
-
-/** Whether the `left` projects hold more files with tests than the `selected` packages. */
-function isMostlyLeft(
-  project: PresetProject,
-  tracked: ReadonlySet<string>,
-  selected: ReadonlySet<string>,
-  left: readonly string[],
-): boolean {
-  let balance = 0;
-  for (const path of ownSources(project)) {
-    const folder = ownerFolder(path, tracked);
-    const isSelected = selected.has(folder);
-    if (!isSelected && !left.some((parent) => isWithin(folder, parent))) continue;
-    if (holdsTest(project, path)) balance += isSelected ? -1 : 1;
-  }
-  return balance > 0;
-}
 
 function libraryHasDocTests(
   project: PresetProject,
@@ -320,16 +296,13 @@ function libraryHasDocTests(
   return false;
 }
 
-/** The folders of a list in `[workspace]`, or `null` when it holds more than plain texts. */
-function workspaceList(
-  lines: readonly string[],
-  key: 'members' | 'exclude',
-): readonly string[] | null {
+/** The texts of a list in a table, or `null` when it holds more than plain texts. */
+function textList(lines: readonly string[], key: string): readonly string[] | null {
   let collecting = false;
   let buffer = '';
   for (const line of lines) {
     if (!collecting) {
-      const start = /^(\w+)\s*=\s*(.*)$/u.exec(line);
+      const start = /^["']?([\w+.-]+)["']?\s*=\s*(.*)$/u.exec(line);
       if (start?.[1] !== key) continue;
       collecting = true;
       buffer = start[2]!;
@@ -389,6 +362,65 @@ const NAME_TOOLCHAIN =
   'Cargo.toml asks for cargo-features, which only a nightly Cargo reads, and no rust-toolchain.toml beside it names one. ' +
   'Commit that file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
 
+/** The features that other packages of the project ask for, by the name of the package. */
+function featuresAskedFor(project: PresetProject): ReadonlyMap<string, readonly string[]> {
+  const asked = new Map<string, readonly string[]>();
+  for (const path of project.paths) {
+    if (posix.basename(path) !== 'Cargo.toml' || outside.test(path)) continue;
+    for (const line of declarations(project.read(path) ?? '') ?? []) {
+      const [, key, value] = /^["']?([\w-]+)["']?\s*=\s*\{(.*)\}$/u.exec(line) ?? [];
+      const list = /\bfeatures\s*=\s*\[([^\]]*)\]/u.exec(value ?? '')?.[1];
+      if (key === undefined || list === undefined) continue;
+      const name = /\bpackage\s*=\s*["']([^"']+)["']/u.exec(value!)?.[1] ?? key;
+      const names = [...list.matchAll(/["']([^"']+)["']/gu)].map(([, feature]) => feature!);
+      asked.set(name, [...(asked.get(name) ?? []), ...names]);
+    }
+  }
+  return asked;
+}
+
+/** `default` and the `asked` features with all that they name in `[features]`. */
+function featuresOn(
+  lines: readonly string[] | null,
+  asked: readonly string[],
+): ReadonlySet<string> {
+  const declared = table(lines, '[features]') ?? [];
+  const on = new Set(['default', ...asked]);
+  // A set also visits what is added on the way.
+  for (const feature of on) for (const name of textList(declared, feature) ?? []) on.add(name);
+  return on;
+}
+
+/** The features that `[[test]]` tables ask for, by the test file. */
+function requiredFeatures(
+  lines: readonly string[] | null,
+  folder: string,
+): ReadonlyMap<string, readonly string[]> {
+  const targets = new Map<string, readonly string[]>();
+  for (const [at, line] of (lines ?? []).entries()) {
+    if (line !== '[[test]]') continue;
+    const target = table(lines!.slice(at), '[[test]]')!;
+    const path = literal(target, 'path') ?? `tests/${literal(target, 'name')}.rs`;
+    targets.set(posix.join(folder, path), textList(target, 'required-features') ?? []);
+  }
+  return targets;
+}
+
+/** What an ordinary run of the package leaves out, each as the rest of a sentence about its manifest. */
+function leftOutReasons({ runs, ignored, features }: PackageTests, prefix: string) {
+  const options = features.map((feature) => prefix + feature).join(',');
+  return [
+    ...(features.length === 0
+      ? []
+      : [
+          `has tests that wait for features which are off by default: ${features.join(', ')} (--features ${options} turns them on)`,
+        ]),
+    ...(ignored && !runs
+      ? ['has no other tests than those marked #[ignore] (--run-ignored all runs them)']
+      : []),
+  ];
+}
+
 interface Workspace {
   readonly members: readonly string[];
   readonly exclude: readonly string[];
@@ -437,23 +469,33 @@ export function commands(project: PresetProject): PresetAnswer {
   if (!root) return `Cannot read Cargo.toml. ${usage}`;
   const manifest = declarations(root);
   const declared = table(manifest, '[workspace]');
-  const members = workspaceList(declared ?? [], 'members');
-  const exclude = workspaceList(declared ?? [], 'exclude');
-  if (members === null || exclude === null)
+  const members = textList(declared ?? [], 'members');
+  const exclude = textList(declared ?? [], 'exclude');
+  const defaults = textList(declared ?? [], 'default-members');
+  if (members === null || exclude === null || defaults === null)
     return `Cannot read which folders the workspace in Cargo.toml holds. ${usage}`;
   if (members.some((member) => /^(?:\.\.|\/|[A-Za-z]:)/u.test(member)))
     return `The workspace in Cargo.toml has members outside its folder. ${usage}`;
   const workspace: Workspace | null = declared && { members, exclude };
 
-  const selectedNames: string[] = [];
-  const selectedFolders = new Set<string>();
+  const selected = new Map<string, string>();
   const memberFolders = new Set<string>();
   const excludedNames: string[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
   const outsiders: string[] = [];
   const notRun: NotRun[] = [];
-  const tested = packagesWithTests(project, tracked);
+  const sources = sourcesByPackage(project, tracked);
+  const asked = featuresAskedFor(project);
+  const tested = new Set(
+    [...sources]
+      .filter(([, paths]) => paths.some((path) => mayHoldTest(project, path)))
+      .map(([folder]) => folder),
+  );
+  const testFiles = (folders: Iterable<string>) =>
+    [...folders]
+      .flatMap((folder) => sources.get(folder) ?? [])
+      .filter((path) => mayHoldTest(project, path)).length;
   for (const file of project.paths) {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
     const folder = posix.dirname(file);
@@ -503,14 +545,34 @@ export function commands(project: PresetProject): PresetAnswer {
       excludedNames.push(name);
       continue;
     }
-    selectedNames.push(name);
-    selectedFolders.add(folder);
+    const texts = new Map(sources.get(folder)!.map((path) => [path, project.read(path)]));
+    const on = featuresOn(lines, asked.get(name) ?? []);
+    const tests = packageTests(texts, (it) => on.has(it), requiredFeatures(lines, folder));
+    const reasons = leftOutReasons(tests, workspace === null ? '' : `${name}/`);
+    notRun.push(...reasons.map((reason) => ({ folder, file, reason })));
+    if (tests.runs) selected.set(folder, name);
+    else excludedNames.push(name);
   }
+  // A default set with most of the tests leaves the others out on purpose. A small one only says
+  // what `cargo run` starts, and CI tests the whole workspace.
+  const isDefault = (folder: string) => matchesFolder(folder, defaults);
+  const besideDefault = [...selected.keys()].filter((folder) => !isDefault(folder));
+  const byDefault = [...selected.keys()].filter(isDefault);
+  if (besideDefault.length > 0 && testFiles(byDefault) > testFiles(besideDefault))
+    for (const folder of besideDefault) {
+      excludedNames.push(selected.get(folder)!);
+      selected.delete(folder);
+      notRun.push({
+        folder,
+        file: 'Cargo.toml',
+        reason: 'leaves the folder out of default-members in its workspace',
+      });
+    }
   const testedOutside = [...tested].filter((folder) => !memberFolders.has(folder));
   const left = outsiders.filter((parent) =>
     testedOutside.some((folder) => isWithin(folder, parent)),
   );
-  if (left.length > 0 && isMostlyLeft(project, tracked, selectedFolders, left))
+  if (left.length > 0 && testFiles(testedOutside) > testFiles(selected.keys()))
     return mostlyLeft(left);
   if (names.size === 0)
     return `The workspace in Cargo.toml names no member with a package here. ${usage}`;
@@ -524,17 +586,17 @@ export function commands(project: PresetProject): PresetAnswer {
     ),
   );
   const hasToolchain = toolchainFiles.some((name) => tracked.has(name));
-  if (selectedNames.length > 0 && needsNightly(manifest) && !hasToolchain) return NAME_TOOLCHAIN;
+  if (selected.size > 0 && needsNightly(manifest) && !hasToolchain) return NAME_TOOLCHAIN;
   const configuration = tracked.has(profile) ? project.read(profile) : null;
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
-  if (reporting === null && selectedNames.length > 0) return missingReport(configuration);
+  if (reporting === null && selected.size > 0) return missingReport(configuration);
   const locked = tracked.has('Cargo.lock');
   const workspaceArgs =
-    workspace !== null ? workspaceSelectionArgs(selectedNames, excludedNames) : null;
+    workspace !== null ? workspaceSelectionArgs([...selected.values()], excludedNames) : null;
   const commands =
     reporting === null
       ? []
-      : selectedNames.map((name, index) =>
+      : [...selected.values()].map((name, index) =>
           packageCommand(name, index + 1, locked, workspaceArgs, reporting),
         );
   return {

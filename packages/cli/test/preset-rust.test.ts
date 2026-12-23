@@ -335,6 +335,207 @@ test('each package needs its own result even if the workspace selects a smaller 
   }
 });
 
+test('default members that hold most tests leave the others out by name, a small set does not', () => {
+  const crates = (...names: readonly string[]) =>
+    Object.fromEntries(
+      names.flatMap((name) => [
+        [`${name}/Cargo.toml`, pkg(name.replace('/', '-'))],
+        [`${name}/src/lib.rs`, '#[test] fn works() {}'],
+      ]),
+    );
+  const answerOf = (defaults: string) => {
+    const manifest = `[workspace]\nmembers = ["crates/*", "integration"]\ndefault-members = ${defaults}\n`;
+    return setup({
+      ...crates('crates/tax', 'crates/orders', 'integration'),
+      'Cargo.toml': manifest,
+    });
+  };
+  // A comment in the manifest of such a project says why the tests need a build of their own.
+  for (const defaults of [
+    '["crates/*"]',
+    '[\n  "crates/tax",\n  # built elsewhere\n  "crates/orders",\n]',
+  ]) {
+    const answer = answerOf(defaults);
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.deepEqual(
+      answer.commands.map(({ args }) => args!.slice(-5)),
+      ['crates-orders', 'crates-tax'].map((name) => [
+        ...['--workspace', '--exclude', 'integration', '-E', `package(=${name})`],
+      ]),
+    );
+    assert.deepEqual(answer.withoutTests, []);
+    assert.deepEqual(answer.notRun, [
+      {
+        folder: 'integration',
+        file: 'Cargo.toml',
+        reason: 'leaves the folder out of default-members in its workspace',
+      },
+    ]);
+  }
+  const small = answerOf('["crates/tax"]');
+  if (typeof small === 'string') assert.fail(small);
+  assert.equal(small.commands.length, 3);
+  assert.equal(small.notRun, undefined);
+  assert.match(String(answerOf('members')), /Cannot read which folders/u);
+});
+
+const waits = (features: string, options = features.replaceAll(' ', '')) =>
+  `has tests that wait for features which are off by default: ${features} (--features ${options} turns them on)`;
+const onlyIgnored = 'has no other tests than those marked #[ignore] (--run-ignored all runs them)';
+
+test('tests that wait for a feature are named and get no command of their own', () => {
+  const manifest =
+    pkg('sheets') +
+    '[features]\ndefault = ["std"]\nstd = ["zip-64"]\nzip-64 = []\npicture = []\nchrono = ["dep:chrono"]\n';
+  const runs = '#[test]\nfn reads() {}\n';
+  const picture = '#[test]\n#[cfg(feature = "picture")]\nfn picture() {}\n';
+  const rows: readonly (readonly [string, Record<string, string>, boolean, readonly string[]])[] = [
+    ['beside a test that runs', { 'tests/a.rs': runs + picture }, true, [waits('picture')]],
+    [
+      'before the test attribute',
+      { 'tests/a.rs': `${runs}#[cfg(feature = "picture")]\n// why\n${runs}` },
+      true,
+      [waits('picture')],
+    ],
+    ['alone', { 'tests/a.rs': picture }, false, [waits('picture')]],
+    [
+      'in a whole file',
+      {
+        'src/lib.rs': runs,
+        'tests/a.rs': `//! Dates\n#![cfg(all(unix, feature = "chrono"))]\n${runs}`,
+      },
+      true,
+      [waits('chrono')],
+    ],
+    [
+      'in a module of the file',
+      {
+        'src/lib.rs': `#[cfg(all(test, feature = "chrono"))]\nmod tests {\n    #[test]\n    fn a() {}\n}\n${runs}`,
+      },
+      true,
+      [waits('chrono')],
+    ],
+    [
+      'in a module file',
+      {
+        'src/lib.rs': `${runs}#[cfg(feature = "picture")]\npub(crate) mod image;\n`,
+        'src/image/mod.rs': 'mod png;',
+        'src/image/png.rs': runs,
+      },
+      true,
+      [waits('picture')],
+    ],
+    [
+      'for both',
+      { 'src/lib.rs': runs + picture + picture.replaceAll('picture', 'chrono') },
+      true,
+      [waits('chrono, picture')],
+    ],
+    [
+      'on by default',
+      { 'tests/a.rs': runs.replace('fn', '#[cfg(feature = "zip-64")]\nfn') },
+      true,
+      [],
+    ],
+    [
+      'also without the feature',
+      {
+        'src/lib.rs': `#[cfg(any(test, feature = "picture"))]\nmod tests {\n    #[test]\n    fn a() {}\n}\n`,
+      },
+      true,
+      [],
+    ],
+    [
+      'only without the feature',
+      { 'src/lib.rs': `#[cfg(not(feature = "picture"))]\n${runs}` },
+      true,
+      [],
+    ],
+    [
+      'on a platform',
+      { 'src/lib.rs': `#[cfg(any(windows, feature = "picture"))]\n${runs}` },
+      true,
+      [],
+    ],
+    [
+      'no test',
+      {
+        'src/lib.rs': `#[cfg(feature = "picture")]\npub mod image;\n${runs}`,
+        'src/image.rs': 'pub fn a() {}',
+      },
+      true,
+      [],
+    ],
+  ];
+  for (const [label, sources, hasCommand, reasons] of rows) {
+    const answer = setup({ 'Cargo.toml': manifest, ...sources });
+    if (typeof answer === 'string') assert.fail(`${label}: ${answer}`);
+    assert.equal(answer.commands.length, hasCommand ? 1 : 0, label);
+    assert.deepEqual(answer.notRun?.map(({ reason }) => reason) ?? [], reasons, label);
+    assert.deepEqual(answer.withoutTests, [], label);
+  }
+  // The manifest itself can ask for a feature before it builds a test file.
+  const required = '[[test]]\nname = "images"\nrequired-features = ["picture", "std"]\n';
+  const answer = setup({
+    'Cargo.toml': manifest + required,
+    'tests/images.rs': runs,
+    'src/lib.rs': runs,
+  });
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.deepEqual(answer.notRun, [{ folder: '.', file: 'Cargo.toml', reason: waits('picture') }]);
+});
+
+test('a workspace names the feature with its package, unless another member turns it on', () => {
+  const lib = '#[test]\nfn a() {}\n#[test]\n#[cfg(feature = "json")]\nfn b() {}\n';
+  const answerOf = (dependency: string) => {
+    const answer = setup({
+      ...workspace,
+      'orders/Cargo.toml': pkg('orders') + '[features]\njson = []\n',
+      'orders/src/lib.rs': lib,
+      'tax/Cargo.toml': pkg('tax') + dependency,
+    });
+    if (typeof answer === 'string') assert.fail(answer);
+    return answer.notRun;
+  };
+  assert.deepEqual(answerOf(''), [
+    { folder: 'orders', file: 'orders/Cargo.toml', reason: waits('json', 'orders/json') },
+  ]);
+  for (const dependency of [
+    'orders = { path = "../orders", features = ["json"] }',
+    'renamed = { package = "orders", path = "../orders", features = ["json"] }',
+  ])
+    assert.equal(answerOf(`[dev-dependencies]\n${dependency}\n`), undefined);
+});
+
+test('a package whose tests are all ignored gets no command that finds nothing', () => {
+  const ignored =
+    '#[test]\n#[ignore = "needs a server"]\nfn asks() {}\n#[ignore]\n#[tokio::test]\nasync fn asks_again() {}\n';
+  const alone = setup({ ...files, 'src/lib.rs': ignored });
+  assert.deepEqual(alone, {
+    commands: [],
+    environment: [],
+    withoutTests: [],
+    notRun: [{ folder: '.', file: 'Cargo.toml', reason: onlyIgnored }],
+  });
+  const beside = setup({ ...workspace, 'orders/src/lib.rs': ignored });
+  if (typeof beside === 'string') assert.fail(beside);
+  assert.deepEqual(
+    beside.commands.map(({ args }) => args!.slice(-4)),
+    [['--exclude', 'orders', '-E', 'package(=tax-rate)']],
+  );
+  // The project says itself what it ignores, so a package with other tests needs no word.
+  for (const other of [
+    '#[test] fn a() {}',
+    '#[test]\n#[cfg_attr(miri, ignore)]\nfn a() {}',
+    'checks! { #[test] fn a() {} }',
+  ]) {
+    const answer = setup({ ...files, 'src/lib.rs': ignored + other });
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.equal(answer.commands.length, 1, other);
+    assert.equal(answer.notRun, undefined, other);
+  }
+});
+
 test('setup names ambiguous workspaces and refuses to guess a package name', () => {
   for (const manifest of ['[package]', pkg('orders'), '[workspace]\n' + pkg('inner')])
     assert.match(String(setup({ ...workspace, 'tax/Cargo.toml': manifest })), /tax\/Cargo.toml/u);

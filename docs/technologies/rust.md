@@ -56,9 +56,14 @@ report before the command and copies the new one before the next package runs.
 A passing sibling cannot cover a missing report, an empty package, a failed
 build or a failed test. The build cache can stay in place.
 
-The preset includes members outside Cargo's `default-members` and ignores the
-profile's default filter. Ignored tests stay ignored. The command uses default
-features. Select additional features explicitly when naming custom commands.
+The preset ignores the profile's default filter. When Cargo's `default-members`
+hold most of the tests, only they get a command, and setup names the other members
+under `notRun`. A smaller set only says what `cargo run` starts, so all members count.
+
+The commands use default features. Setup names under `notRun` the features that tests
+wait for. To run these tests, add `"--features", "<names>"` to the `args` of the command
+in `temrax.config.json`. Ignored tests stay ignored. A package that has no other tests
+gets no command, and setup names it under `notRun`.
 See the [nextest test selection options](https://nexte.st/docs/running/).
 
 ## Setup limits
