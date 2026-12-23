@@ -230,10 +230,23 @@ async function rebasedHeads(
     const same = ({ tree, subject, parents }: LineCommit, index: number) =>
       parents.length === 1 && tree === row[index]?.tree && subject === row[index].subject;
     if (own.length !== row.length || !own.every(same)) continue;
+    if (goesOn(commits, last)) continue;
     rebased.set(row.at(-1)!.commit, decision);
     for (const { commit } of row.slice(0, -1)) parts.add(commit);
   }
   return { rebased, parts };
+}
+
+const ONE_GO_MS = 60_000;
+/**
+ * Whether the landing of a commit may have brought the next one, too. The branch can have got more commits
+ * after the decision, and "Rebase and merge" writes all of them in one go.
+ */
+function goesOn(commits: readonly LineCommit[], index: number): boolean {
+  const [first, next] = [commits[index]!, commits[index + 1]];
+  if (first.parents.length !== 1 || next?.parents.length !== 1) return false;
+  if (titleNumber(next.subject) !== null) return false;
+  return Date.parse(next.committedAt) - Date.parse(first.committedAt) < ONE_GO_MS;
 }
 
 /** The pull request that the end of a subject names. */
@@ -281,7 +294,7 @@ export async function readMainLine(
   const heads: LandedHead[] = [];
   const line: LineEntry[] = [];
   let unregistered = 0;
-  for (const { commit, tree, parents, committedAt, subject } of commits) {
+  for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
     if (parts.has(commit)) continue;
     // A project with a pattern of its own names a delivery by its first word, which says nothing here.
     const branch = matcher === null && parents.length === 2 ? parents[1]! : null;
@@ -289,7 +302,8 @@ export async function readMainLine(
     const titled =
       titleNumber(subject) ?? (preset === undefined ? null : Number.parseInt(preset, 10));
     const own = byHead.get(commit) ?? rebased.get(commit);
-    const merged = byTree.get(treeKey(parents[0], tree));
+    const partial = titled === null && goesOn(commits, index);
+    const merged = partial ? undefined : byTree.get(treeKey(parents[0], tree));
     // What the gate said about this very branch outweighs the subject, which can name an issue. A tree
     // alone does not: another pull request can lead to the same one. A project with its own pattern keeps
     // judging the merges its subjects name by their single events.

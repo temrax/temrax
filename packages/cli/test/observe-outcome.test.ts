@@ -1236,13 +1236,14 @@ test('a change that the gate let through has its author after every button of Gi
     pull: number,
     moved: boolean,
     land: (when: string, head: string) => void,
+    issue = true,
   ) => {
     const when = (after: number) => {
       const time = minute + after;
       return `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
     };
     const folder = change(`change-${pull}`, at(when(1)), main());
-    commit(folder, at(when(2)), `more-${pull}.txt`, 'Mention the wrong total (#8)');
+    if (issue) commit(folder, at(when(2)), `more-${pull}.txt`, 'Mention the wrong total (#8)');
     await mark(folder, when(3), `1f2e3d4c-0000-4000-8000-0000000005${pull}`);
     says(`1f2e3d4c-0000-4000-8000-0000000005${pull}`, { [when(0)]: answers });
     decided(pull, folder, when(4));
@@ -1273,6 +1274,13 @@ test('a change that the gate let through has its author after every button of Gi
     landed('Merge pull request #15 from toy-org/change-15', when, head, head),
   );
   await deliver(16, false, rebase);
+  // Another commit came after the decision, so what landed is not what was let through.
+  const more = (when: string, head: string) => {
+    const files = git(repository, null, 'rev-parse', `${head}^{tree}`);
+    rebase(when, git(repository, at(when), 'commit-tree', files, '-p', head, '-m', 'One more'));
+  };
+  await deliver(10, false, more);
+  await deliver(11, false, more, false);
   // Git holds nothing that names these two, so they stay unknown.
   await deliver(17, true, rebase);
   await deliver(18, true, (when, head) => landed('Bring it', when, head));
@@ -1291,7 +1299,7 @@ test('a change that the gate let through has its author after every button of Gi
     ...Object.fromEntries(
       [12, 13, 14, 15, 16].map((pull, power) => [pull, [priceOf(2 ** power), 0]]),
     ),
-    none: priceOf(32 + 64 + 128),
+    none: priceOf(32 + 64 + 128 + 256 + 512),
   });
   const known = shown.deliveries.filter(
     ({ delivery }) => Number(delivery) >= 12 && Number(delivery) < 20,

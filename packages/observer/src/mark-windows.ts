@@ -280,18 +280,20 @@ async function readAims(repository: string, input: MarkInput) {
     if (root && !lines.has(mark.worktree!))
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
-  /** What the folder of a mark held after its commit, the latest first. */
-  const heldAfter = (mark: PlacedMark) => {
+  /** What the folder of a mark held on the branch of its commit. */
+  const heldWith = (mark: PlacedMark) => {
     const text = mark.worktree && lines.get(mark.worktree);
     const stretch =
       text &&
       timedStretches(text).find(({ held }) => held.some((item) => item.commit === mark.head));
-    if (!stretch) return [];
-    return stretch.held
+    return stretch ? stretch.held : [];
+  };
+  /** What came after its commit there, the latest first. */
+  const heldAfter = (mark: PlacedMark) =>
+    heldWith(mark)
       .toReversed()
       .filter((item) => !before(item.at, mark.at.slice(0, 19) + 'Z'))
       .map((item) => item.commit);
-  };
   const replaced = (commit: string) => !landings.has(commit) && !onMain.has(commit);
   const asked = new Set(
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
@@ -397,8 +399,8 @@ async function readAims(repository: string, input: MarkInput) {
     replaced(mark.head) && !lines.get(mark.worktree ?? '') && !standing.has(mark.head);
   /**
    * The changes that the work before a mark may belong to, though it is not certain: an earlier landing
-   * may have brought the commit, another head has the same files, the commit stands on an older head, or
-   * the commit is gone and the session went on in the same folder.
+   * may have brought the commit, another head has the same files, the commit stands on an older head or came
+   * after it in the same folder, or the commit is gone and the session went on in the same folder.
    */
   const doubtsOf = (mark: PlacedMark): readonly string[] => {
     if (mark.elsewhere || mark.pullRequest != null) return [];
@@ -417,6 +419,7 @@ async function readAims(repository: string, input: MarkInput) {
       ...commits.map((commit) => (doubtful.has(commit) ? landings.get(commit)!.merges : [])),
       ...commits.map((commit) => alike.get(commit) ?? []),
       ...commits.map(builtOn),
+      heldWith(mark).flatMap(({ commit }) => grownFrom.get(commit) ?? []),
       next ? [next as Merge] : [],
     ];
     return [
