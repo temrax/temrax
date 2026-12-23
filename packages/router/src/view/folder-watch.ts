@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { appendFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 
 /** What the watch needs from the system; a test brings its own. */
 export interface WatchSystem {
@@ -16,8 +16,9 @@ export interface WatchSystem {
   readonly signLimitMs: number;
 }
 
-/** macOS answered within 100 ms in every measurement; a busy computer may take far longer. */
+/** On a hosted Mac the sign arrived within 100 ms; a busy computer may take far longer. */
 const SIGN_LIMIT_MS = 10_000;
+const SIGN_AGAIN_MS = 20;
 const thisSystem: WatchSystem = { platform: process.platform, watch, signLimitMs: SIGN_LIMIT_MS };
 
 export interface FolderWatch {
@@ -35,26 +36,30 @@ export interface FolderWatch {
 /**
  * macOS reports a change late, also to a watch that starts after it, and in the order of the
  * changes. So a file of our own beside the folder is a sign: when its event arrives, the events of
- * everything written before have arrived as well.
+ * everything written before have arrived as well. A watch that has just started can miss a change,
+ * so the file is written again until one of its events arrives.
  */
 async function signArrived(folder: string, system: WatchSystem): Promise<boolean> {
   const name = `sign-${randomUUID()}`;
   const file = join(folder, name);
-  let answer: (arrived: boolean) => void = () => undefined;
-  const arrived = new Promise<boolean>((resolve) => (answer = resolve));
+  let answer: boolean | undefined;
   const watcher = system.watch(folder, { recursive: false }, (_event, changed) => {
-    if (changed === name) answer(true);
+    if (changed === name) answer ??= true;
   });
-  watcher.on('error', () => answer(false));
-  const limit = setTimeout(() => answer(false), system.signLimitMs);
+  watcher.on('error', () => {
+    answer = false;
+  });
+  const end = performance.now() + system.signLimitMs;
   try {
-    await writeFile(file, '', { flag: 'wx' });
-    if (!(await arrived)) return false;
+    while (answer === undefined && performance.now() < end) {
+      await appendFile(file, '.');
+      await delay(SIGN_AGAIN_MS);
+    }
+    if (!answer) return false;
     // The same delivery may still hold calls for the watchers that started earlier.
     await setImmediate();
     return true;
   } finally {
-    clearTimeout(limit);
     watcher.close();
     await rm(file, { force: true });
   }

@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -26,6 +27,8 @@ function system(played: {
   readonly platform?: NodeJS.Platform;
   readonly beforeSign?: (root: string, inside: Listener, ancestor: Listener) => void;
   readonly sign?: 'reported' | 'silent' | 'fails';
+  /** So many first writes of the sign go unreported, as when a watch has just started. */
+  readonly missed?: number;
   /** The sign is reported when this settles. */
   readonly hold?: Promise<void>;
   readonly onSignWatch?: (parent: string) => void;
@@ -57,6 +60,8 @@ function system(played: {
         if (held || !existsSync(folder)) return;
         const signsThere = readdirSync(folder).filter((entry) => entry.startsWith('sign-'));
         if (signsThere.length === 0) return;
+        const written = Math.max(...signsThere.map((name) => statSync(join(folder, name)).size));
+        if (written <= (played.missed ?? 0)) return;
         if (first)
           try {
             played.beforeSign?.(root, of(root, true), of(folder, false));
@@ -210,6 +215,16 @@ test('without a report of the sign the checkout is refused and nothing stays ope
     assert.deepEqual(readdirSync(parent), before);
     assert.equal(mute.open(), 0);
   }
+});
+
+test('a sign that the system missed is written again', async (t) => {
+  const missing = system({
+    missed: 3,
+    beforeSign: (_root, inside) => inside('rename', 'candidate/a.txt'),
+  });
+  const checkout = await openCheckout(await smallView(), checkoutRoot(), missing.watch);
+  t.after(() => checkout.remove());
+  assert.equal(await checkout.intact(), true);
 });
 
 test('the checkout opens only with its own sign, also beside another one', async (t) => {
