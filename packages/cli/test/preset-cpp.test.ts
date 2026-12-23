@@ -9,6 +9,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { commands } from '../src/presets/cpp.ts';
+import { testOptions } from '../src/presets/cmake-options.ts';
 
 type Files = Readonly<Record<string, string>>;
 
@@ -373,6 +374,41 @@ endif()
       label,
     );
   }
+
+  // Multi-hop indirect variable (OPT -> MID_FLAG -> RUN_SUITE -> add_subdirectory) still refuses,
+  // while intermediate variables not named in test conditions need no reading.
+  const multiHop = refusalOf({
+    ...shop,
+    'CMakeLists.txt':
+      `${TOP}${off('SHOP_BUILD_TESTS')}set(MID_FLAG \${SHOP_BUILD_TESTS})\n` +
+      'set(RUN_SUITE ${MID_FLAG})\nenable_testing()\nif(RUN_SUITE)\nadd_subdirectory(billing)\nendif()\n',
+  });
+  assert.match(multiHop, /SHOP_BUILD_TESTS/u);
+
+  // Large projects with many folders setting variables inside an option block stay linear in
+  // file readings: variables never referenced by a test or test condition are never read again.
+  const folderCount = 2000;
+  const subdirs = Array.from({ length: folderCount }, (_, i) => `add_subdirectory(pkg${i})`).join(
+    '\n',
+  );
+  const bigFiles = [
+    {
+      path: 'CMakeLists.txt',
+      text: `${TOP}${off('BIG_BUILD_TESTS')}if(BIG_BUILD_TESTS)\nenable_testing()\n${subdirs}\nendif()\n`,
+    },
+    ...Array.from({ length: folderCount }, (_, i) => ({
+      path: `pkg${i}/CMakeLists.txt`,
+      text:
+        `add_test(NAME unit_${i} COMMAND unit_${i})\n` +
+        `if(BIG_BUILD_TESTS)\n  set(LOCAL_FLAG_${i} ON)\nendif()\n`,
+    })),
+  ];
+  let readings = 0;
+  const bigResult = testOptions(bigFiles, bigFiles.slice(1), () => {
+    readings += 1;
+  });
+  assert.deepEqual(bigResult, { deciding: ['BIG_BUILD_TESTS'], other: [], notRun: [] });
+  assert.equal(readings, folderCount + 1);
 
   // Without any tests running when all off options stay off, an unclear option still refuses.
   const blocked = refusalOf({
