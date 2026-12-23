@@ -89,6 +89,10 @@ export async function markCaller(host: Host, argv: readonly string[]): Promise<v
   await markSession(host, (at === -1 ? undefined : argv[at + 1]) ?? '.');
 }
 
+/** A client that runs commands in a sandbox often lets them write to the project only. */
+const NOT_MARKED =
+  'Nothing was noted. Run this in the checkout of the project. In a sandbox, run it once more with write access to your home folder.';
+
 /** `temrax observe session`: the calling session names its role, which no command could know. */
 export async function nameSession(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, {
@@ -107,9 +111,9 @@ export async function nameSession(argv: readonly string[], host: Host): Promise<
     role,
     pullRequest,
   });
-  host.write(
-    JSON.stringify({ command: 'observe', operation: 'session', exit: EXIT.passed, role, session }),
-  );
+  const hint = session === 'not_marked' ? { hint: NOT_MARKED } : {};
+  const answer = { command: 'observe', operation: 'session', exit: EXIT.passed, role, session };
+  host.write(JSON.stringify({ ...answer, ...hint }));
   return EXIT.passed;
 }
 

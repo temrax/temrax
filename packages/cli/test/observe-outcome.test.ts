@@ -907,7 +907,9 @@ test('a session names its role, and the answer says when no client session calle
   const name = async (environment: Record<string, string>, ...args: string[]) => {
     const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
     const exit = await run(['observe', 'session', '--repository', repository, ...args], host);
-    const { session, refusal } = JSON.parse(world.lines.at(-1)!);
+    const { session, refusal, hint } = JSON.parse(world.lines.at(-1)!);
+    // Only a note that failed says what to do about it.
+    assert.equal(/sandbox.* home folder/u.test(hint ?? ''), session === 'not_marked');
     return [exit, session ?? refusal];
   };
   const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };

@@ -1067,7 +1067,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   that did not land stays without an outcome. Claude Code, Codex and Antigravity name their session
   to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
-  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
+  client can keep the note from being written. The answer then says `not_marked` and what to do. With another client,
   or when one client started the other, a session counts as before, by the worktree it began in.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
