@@ -2,6 +2,7 @@ import type {
   OutsideReading,
   StructureTelemetrySource,
   TelemetryContext,
+  TelemetryFile,
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
@@ -33,7 +34,6 @@ const adapterVersion = 3;
 // The client writes no format version into a transcript; each line carries the version of the
 // client that wrote it, which is an attribute of the events read from that line and never decides
 // what is read. The member names below are the closed reading of an assistant line.
-const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
 // Members added after a check on recorded lines: names, flags, a list of tool names and statuses
 // per tool use. They are read only while they hold no number at any depth, so none can carry a
@@ -365,16 +365,19 @@ function readLine(line: JsonLine): Reading {
   };
 }
 
-// How the client was signed in for the answers that follow, as it writes it before them.
 const routeKeys = new Set(['type', 'provider', 'credential', 'sessionId']);
 const billingBy: Readonly<Record<string, UsagePayload['billing']>> = {
   login: 'subscription',
   key: 'api',
 };
-function billingsOf(lines: readonly JsonLine[]): ReadonlyMap<string, UsagePayload['billing']> {
+/**
+ * How the client was signed in for each message, by its id. `note` takes every line in order: the
+ * client writes how it is signed in before the answers that follow.
+ */
+function readBillings() {
   const byMessage = new Map<string, UsagePayload['billing']>();
   let current: UsagePayload['billing'] = null;
-  for (const { json } of lines) {
+  const note = ({ json }: JsonLine) => {
     const document = json?.document;
     if (document?.type === 'api-request-route') {
       const { credential } = document;
@@ -388,8 +391,8 @@ function billingsOf(lines: readonly JsonLine[]): ReadonlyMap<string, UsagePayloa
     const id = isPlainObject(document?.message) ? textOf(document.message, 'id') : null;
     if (document?.type === 'assistant' && id !== null && !byMessage.has(id))
       byMessage.set(id, current);
-  }
-  return byMessage;
+  };
+  return { byMessage, note };
 }
 
 /** A line that starts or ends a turn, with the client version that wrote it (an attribute only). */
@@ -497,25 +500,10 @@ function turnLines(turns: readonly TurnLine[], frame: RecordFrame): string[] {
   return out;
 }
 
-// The session the transcript belongs to; `undefined` when it names two.
-function sessionOf(lines: readonly JsonLine[]): string | null | undefined {
-  const sessions = new Set(
-    lines.flatMap((line) => {
-      const session = line.json ? textOf(line.json.document, 'sessionId') : null;
-      return session === null ? [] : [session];
-    }),
-  );
-  if (sessions.size > 1) return undefined;
-  return sessions.values().next().value ?? null;
-}
-
 // A transcript that cannot be read as one session is one gap of the record, whose identity no
 // client version decides.
-function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): string[] {
-  const recordDigest = versionFreeIdentity(
-    lines.map((line) => line.json?.document ?? null),
-    ({ version, ...rest }) => rest,
-  );
+function recordGap(record: TelemetryRecord | TelemetryFile, telemetry: TelemetryContext): string[] {
+  const recordDigest = versionFreeIdentity(record, ({ version, ...rest }) => rest);
   const frame: RecordFrame = {
     schemaVersion: 2,
     adapter,
@@ -528,26 +516,35 @@ function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): str
 }
 
 function decodeTranscript(
-  record: TelemetryRecord,
+  record: TelemetryRecord | TelemetryFile,
   telemetry: ReadingContext,
   outside: OutsideReading,
 ): string[] {
-  const { lines, incompleteTail } = readJsonLines(record, bounds);
-  const session = sessionOf(lines);
-  // The reading judges every assistant line; one that carries a member it does not name is outside.
-  for (const line of lines) {
+  const sessions = new Set<string>();
+  const turns: TurnLine[] = [];
+  const assistant: Exclude<Reading, { readonly kind: 'skip' }>[] = [];
+  const billings = readBillings();
+  // Only what a line says about usage and turns stays in memory, never the line itself.
+  const incompleteTail = readJsonLines(record, (line) => {
     const document = line.json?.document;
+    const named = textOf(document, 'sessionId');
+    if (named !== null) sessions.add(named);
+    // The reading judges every assistant line; one with a member it does not name is outside.
     if (document?.type === 'assistant') outside(outsideOf(document));
-  }
-  const turns = lines.flatMap((line) => readTurnLine(line) ?? []);
-  for (const turn of turns) if (turn.kind === 'outside') outside(turn.members);
-  const readings = lines.map(readLine);
-  const assistant = readings.filter((reading) => reading.kind !== 'skip');
+    const turn = readTurnLine(line);
+    if (turn !== null) turns.push(turn);
+    if (turn?.kind === 'outside') outside(turn.members);
+    const reading = readLine(line);
+    if (reading.kind !== 'skip') assistant.push(reading);
+    billings.note(line);
+  });
+  // The session the transcript belongs to.
+  const session = sessions.values().next().value ?? null;
   if (
-    session === undefined ||
+    sessions.size > 1 ||
     (session === null && assistant.some((reading) => reading.kind === 'message'))
   )
-    return recordGap(lines, telemetry);
+    return recordGap(record, telemetry);
   const identity = claudeSessionPseudonym(session ?? '');
   // Gaps that stand for several lines name no client version; an event read from one message
   // carries the version of the line that wrote it.
@@ -586,7 +583,6 @@ function decodeTranscript(
     assistant.filter((reading) => reading.id !== null),
     (reading) => reading.id!,
   );
-  const billings = billingsOf(lines);
   let refused = 0;
   for (const [id, copies] of byId) {
     const [first] = copies;
@@ -619,7 +615,7 @@ ${id}`;
           {
             provider: 'anthropic',
             model: usage.model,
-            billing: billings.get(id) ?? null,
+            billing: billings.byMessage.get(id) ?? null,
             tokens: usage.tokens,
             effort,
             contextWindow: null,

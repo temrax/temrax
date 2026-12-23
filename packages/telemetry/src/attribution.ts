@@ -2,6 +2,7 @@ import {
   ObserverEventRefusal,
   readJournalEntry,
   type EventContext,
+  type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
 
@@ -110,14 +111,18 @@ function holdingUnit(windows: readonly Window[]): WorkUnit | null {
  * the one window of that session holding their time (REQ-SPEC-013). Windows are
  * the time spans of the session whose context names a work unit; a window without its end stays
  * open. A usage without time, without a holding window, or held by windows of different work units
- * is never guessed. Reads journal lines through `readJournalEntry` only.
+ * is never guessed. Reads journal lines through `readJournalEntry` only, or through a reader that
+ * keeps its answers.
  */
-export function attributeUsage(journalLines: readonly string[]): AttributionResult {
+export function attributeUsage(
+  journalLines: readonly string[],
+  readEntry: (line: string) => JournalEntry = readJournalEntry,
+): AttributionResult {
   const events: ObserverEvent[] = [];
   let refusedEntries = 0;
   for (const line of journalLines)
     try {
-      events.push(readJournalEntry(line).event);
+      events.push(readEntry(line).event);
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refusedEntries++;

@@ -20,6 +20,11 @@ export type { ObservationDestinationKind, ObservationSettings } from '@temrax/sc
 export interface TelemetryRecord {
   readonly bytes: Uint8Array;
 }
+/** A client's own session file. One can be larger than the memory, so it is read in pieces. */
+export interface TelemetryFile {
+  /** The bytes from the start, with each call again, up to the length the file had when opened. */
+  pieces(): Iterable<Uint8Array>;
+}
 export interface TelemetryContext {
   readonly stream: ObservationStream;
   /** UTC time at which the observer read the record. */
@@ -64,7 +69,11 @@ export interface StructureTelemetrySource extends TelemetrySourceBase {
    * Returns observer events of schema version 1 as JSON text, one line per event, and calls
    * `outside` once for every line the reading judged.
    */
-  decode(record: TelemetryRecord, context: TelemetryContext, outside: OutsideReading): string[];
+  decode(
+    record: TelemetryRecord | TelemetryFile,
+    context: TelemetryContext,
+    outside: OutsideReading,
+  ): string[];
 }
 /**
  * A replaceable storage destination of the append-only journal (REQ-OBS-002, REQ-OBS-007, record

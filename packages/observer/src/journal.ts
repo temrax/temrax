@@ -5,6 +5,7 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
+  readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -27,19 +28,46 @@ export interface JournalRead {
   readonly outOfChain: number;
 }
 
+/** Reads one journal line as `readJournalEntry` does, a refusal included. */
+export type EntryReader = (line: string) => JournalEntry;
+
+/**
+ * Reads the lines of one journal for every part of a report, each line once. `seen` holds what this
+ * run has read of the journal already and takes the rest. An entry is shared, so nobody may change
+ * it: it is frozen.
+ */
+export function entryReader(seen: Map<string, JournalEntry>): EntryReader {
+  return (line) => {
+    const known = seen.get(line);
+    // The collector admits a note. A report reads the line by its own rule.
+    if (known !== undefined && !Object.hasOwn(known.event.payload, 'note')) return known;
+    const entry = frozen(readJournalEntry(line));
+    seen.set(line, entry);
+    return entry;
+  };
+}
+
+function frozen<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value;
+  Object.values(value).forEach(frozen);
+  return Object.freeze(value);
+}
+
 export interface ReadOptions {
   /**
    * Admit notes. Defaults to true: notes written while free text was on stay readable after the
    * setting changes, so a change never breaks the chain.
    */
   readonly freeText?: boolean;
-  readonly account?: string;
+  readonly account?: string | undefined;
+  /** The entries of the lines that this run has validated. A read consults it and adds to it. */
+  readonly seen?: Map<string, JournalEntry> | undefined;
 }
 
 /** Reads and validates every line of a destination. */
 export async function readJournal(
   destination: Pick<ObservationDestination, 'lines'>,
-  { freeText = true, account }: ReadOptions = {},
+  { freeText = true, account, seen }: ReadOptions = {},
 ): Promise<JournalRead> {
   const entries: JournalEntry[] = [];
   let tip: JournalTip | null = null;
@@ -48,12 +76,13 @@ export async function readJournal(
   for await (const line of destination.lines()) {
     let entry: JournalEntry;
     try {
-      entry = localEntry(line, freeText, account);
+      entry = seen?.get(line) ?? frozen(localEntry(line, freeText, account));
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       invalid++;
       continue;
     }
+    seen?.set(line, entry);
     const continues =
       outOfChain === 0 &&
       (tip === null
