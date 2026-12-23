@@ -325,6 +325,10 @@ async function projectName(host: Host, repository: string) {
     if (!(error instanceof GitReadFailure)) throw error;
     throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
   }
+  return nameOf(host, main);
+}
+
+function nameOf(host: Host, main: string) {
   const name = basename(main);
   const key = sha256(Buffer.from(folderKey(host.platform, main) ?? main));
   const folder = `${name.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 40)}-${key.slice(0, 12)}`;
@@ -345,12 +349,26 @@ async function observeRequest(
   base: ReturnType<typeof observeBase>,
   prefix: string,
 ): Promise<ObserveRequest> {
-  const { repository } = base;
-  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   // The host's root holds the project the host works for. A project found from the current folder
   // never writes into it.
   const named = folderOption(host, options, '--root', base.found ? null : `${prefix}ROOT`, '');
-  const root = named.given ? named.path : await ownRoot(host, state, repository);
+  const root = named.given
+    ? named.path
+    : await ownRoot(host, placesOf(realHome(host.home)).state, base.repository);
+  const request = await besideOwnRoot(host, options, base, prefix, named);
+  return { ...request, root, rootNamed: named.given };
+}
+
+/** What the call and the host name. The project's own place is left out, since only Git knows it. */
+async function besideOwnRoot(
+  host: Host,
+  options: ParsedOptions,
+  base: ReturnType<typeof observeBase>,
+  prefix: string,
+  named: ReturnType<typeof folderOption>,
+): Promise<Omit<ObserveRequest, 'root' | 'rootNamed'>> {
+  const { repository } = base;
+  const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   const { main } = base;
   // Without a pattern a delivery is named by its pull request number.
   const deliveryPattern = options.value('--delivery-pattern') ?? null;
@@ -416,12 +434,10 @@ async function observeRequest(
   const line = options.value('--measurement-line');
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
-  const request: ObserveRequest = {
+  const request = {
     github: githubObservation(host, options, prefix),
     platform: host.platform,
     repository,
-    root,
-    rootNamed: named.given,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -451,7 +467,7 @@ async function observeRequest(
   };
   for (const [path, name] of [
     [request.repository, '--repository'],
-    ...(named.given ? [[request.root, '--root']] : []),
+    ...(named.given ? [[named.path, '--root']] : []),
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...homes.map((path) => [path, '--codex-home']),
     ...(sessions === undefined ? [] : [[codexFolders.at(-1)!, '--codex-sessions']]),
@@ -468,7 +484,7 @@ async function observeRequest(
     if (state === 'refused')
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
-  if (named.given) requireExternalRoot(request.root);
+  if (named.given) requireExternalRoot(named.path);
   return request;
 }
 
@@ -1499,27 +1515,40 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   return exit;
 }
 
-/** What an option names has to be there, whatever state the project is in. */
-async function checkNamed(
+/**
+ * Refuses an option of `temrax ui` that is wrong or names something which is not there, whatever state
+ * the project is in. `read`: Git could read the project.
+ */
+async function checkOptions(
   host: Host,
   options: ParsedOptions,
-  base: { repository: string; main: string },
+  base: ReturnType<typeof observeBase>,
+  read: boolean,
 ) {
-  const git = gitExecutable(host, options);
-  if (options.value('--git') !== undefined && !isGit(git))
+  const { gh } = vcsChoice(host, options);
+  if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
     throw new CliRefusal('source_missing', 'option --git names no Git');
-  const gh = options.value('--gh');
   // Windows starts a program without the end of its name, too.
-  const places = gh === undefined ? [] : [gh, `${gh}.exe`];
-  if (
-    gh !== undefined &&
-    !places.some((path) => statSync(path, { throwIfNoEntry: false })?.isFile())
-  )
+  const names = gh === null ? [] : host.platform === 'win32' ? [gh, `${gh}.exe`] : [gh];
+  if (gh !== null && !names.some((name) => statSync(name, { throwIfNoEntry: false })?.isFile()))
     throw new CliRefusal('source_missing', 'the program of option --gh does not exist');
-  if (
-    options.value('--main') !== undefined &&
-    (await resolveCommit({ repository: base.repository, git }, base.main)) === null
-  )
+  // The settings of the host are no options. Only the one that can complete an option counts here.
+  const { variablePrefix } = observationNamespace(observationDefaults);
+  const records = 'RECORD_REPOSITORY';
+  const own = { ...host, environment: { [records]: host.environment[variablePrefix + records] } };
+  await besideOwnRoot(own, options, base, '', folderOption(own, options, '--root', null, ''));
+  if (base.configDir !== null)
+    await observeSettings(host, options, base).catch((error: unknown) => {
+      if (error instanceof NotSetUp)
+        throw new CliRefusal(
+          'source_missing',
+          'the folder of option --config-dir holds no configuration',
+        );
+    });
+  if (options.value('--main') === undefined || !read) return;
+  const resolved = async () =>
+    resolveCommit({ repository: base.repository, git: gitExecutable(host, options) }, base.main);
+  if ((await resolved().catch(() => undefined)) === null)
     throw new CliRefusal('source_missing', 'the ref of option --main does not exist');
 }
 
@@ -1541,27 +1570,24 @@ function isGit(program: string): boolean {
  */
 export async function observedProject(host: Host, options: ParsedOptions) {
   const base = observeBase(host, options, currentCheckout('ui'));
-  const name = await projectName(host, base.repository);
+  let read = true;
+  const name = await projectName(host, base.repository).catch((error: unknown) => {
+    const checkout = checkoutOf(base.repository);
+    if (!(error instanceof CliRefusal) || checkout === null) throw error;
+    // Without Git a worktree cannot name its main folder, so it goes by its own.
+    read = false;
+    return nameOf(host, checkout);
+  });
   return {
     ...name,
     repository: base.repository,
-    /** Refuses what `temrax observe` refuses. */
+    /** Refuses a wrong option. */
+    check: () => checkOptions(host, options, base, read),
+    /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      await checkNamed(host, options, base);
-      const read = await readProject(host, options, base).catch(async (error: unknown) => {
-        if (!(error instanceof CliRefusal)) throw error;
-        // Without a configuration nothing else has looked at the rest of the command line yet. Of the
-        // host's own settings only the one that an option can need counts here.
-        const { variablePrefix } = observationNamespace(observationDefaults);
-        const records = 'RECORD_REPOSITORY';
-        const environment = { [records]: host.environment[variablePrefix + records] };
-        await observeRequest({ ...host, environment }, options, base, '');
-        if (error instanceof NotSetUp && options.value('--config-dir') !== undefined)
-          throw new CliRefusal(
-            'source_missing',
-            'the folder of option --config-dir holds no configuration',
-          );
-        throw error;
+      const read = await readProject(host, options, base).catch((error: unknown) => {
+        if (!(error instanceof GitReadFailure)) throw error;
+        throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
       });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...read.request, github: null };

@@ -40,8 +40,7 @@ export function browserFor(
     const system = environment.SystemRoot ?? environment.SYSTEMROOT;
     if (!system) return null;
     const programs = win32.join(system, 'System32');
-    // SESSIONNAME is often missing on a desktop, too, so the system is asked then.
-    return environment.SESSIONNAME || hasDesktop(win32.join(programs, 'tasklist.exe'), ask)
+    return hasDesktop(win32.join(programs, 'tasklist.exe'), ask)
       ? [win32.join(programs, 'rundll32.exe'), onWindows(file)]
       : null;
   }

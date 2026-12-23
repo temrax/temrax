@@ -248,6 +248,8 @@ test('each start of a project gets its page, and a folder without a project is r
   // A wrong option is refused as in a project that is set up, and starts no browser.
   const empty = join(world.root, 'empty');
   mkdirSync(empty);
+  // Only Windows starts it without the end of its name.
+  writeFileSync(join(world.root, 'gh.exe'), '');
   const missing = join(world.root, 'missing');
   const wrong = async (...more: (readonly [refusal: string, ...args: string[]])[]) => {
     const pages = join(placesOf(world.home).state, 'ui');
@@ -265,6 +267,9 @@ test('each start of a project gets its page, and a folder without a project is r
       ['source_missing', '--git', process.execPath],
       ['source_missing', '--vcs', 'github', '--gh', missing],
       ['invalid_option', '--queue-runs', empty],
+      ...(process.platform === 'win32'
+        ? []
+        : ([['source_missing', '--vcs', 'github', '--gh', join(world.root, 'gh')]] as const)),
       ['source_missing', '--root', missing],
       ['source_missing', '--router-results', missing],
       ['source_missing', '--codex-home', missing],
@@ -315,6 +320,49 @@ test('each start of a project gets its page, and a folder without a project is r
     ['invalid_option', '--config-dir', folder, '--git', 'relative'],
     ['source_missing', '--config-dir', folder, '--main', 'refs/heads/missing'],
   );
+});
+
+test('what keeps Temrax from reading a project is named on its page, and a wrong option still refused', async (t) => {
+  const world = makeWorld(t);
+  const folder = fresh(world, 'fresh');
+  const missing = join(world.root, 'missing');
+  const show = async (host: Partial<Host>, code: string) => {
+    assert.equal(await typed(t, { ...world.host, ...host }, folder), EXIT.passed);
+    const { journal, cost } = dataOf(pageOf(world));
+    assert.deepEqual([journal.state, journal.code, cost], ['unreadable', code, null]);
+    assert.equal(journal.message === null, code === 'failed');
+    for (const wrong of [
+      ['--stream', 'bogus'],
+      ['--root', missing],
+    ])
+      assert.equal(await typed(t, { ...world.host, ...host }, folder, ...wrong), EXIT.refused);
+  };
+  writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+  git(folder, null, 'add', '--all');
+  git(folder, '2030-01-01T00:00:00Z', 'commit', '--quiet', '--no-gpg-sign', '-m', 'Set up');
+  git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  // The host names a folder that is gone. The call named nothing.
+  const environment = {
+    ...world.host.environment,
+    TEMRAX_OBS_OBSERVATION_ROUTER_RESULTS: missing,
+  };
+  await show({ environment }, 'source_missing');
+  // Nothing on the search path is Git. The one that the call names reads the configuration only.
+  const path = process.env.PATH;
+  process.env.PATH = world.root;
+  t.after(() => (process.env.PATH = path));
+  await show({}, 'repository_unreadable');
+  assert.equal(await typed(t, world.host, folder, '--git', testGit), EXIT.passed);
+  assert.equal(lastLine(world).code, 'repository_unreadable');
+  process.env.PATH = path;
+  // The place of the records cannot be made.
+  const place = join(placesOf(world.home).state, 'observation');
+  writeFileSync(place, 'A file in place of the folder');
+  await show({}, 'failed');
+  rmSync(place);
+  // Somebody keeps the home folder itself in Git. The records would lie in that checkout.
+  git(world.home, null, 'init', '--quiet');
+  await show({}, 'root_inside_checkout');
 });
 
 test('without a browser the command names the file', async (t) => {
@@ -443,7 +491,7 @@ test('a browser is started only where the user can see it, and no shell reads th
   const posix = `/toy/${awkward}/x.html`;
   const windows = `D:\\toy\\${awkward}\\x.html`;
   const share = `\\\\wsl.localhost\\Toy${posix.replaceAll('/', '\\')}`;
-  const system = { SystemRoot: 'C:\\Windows', SESSIONNAME: 'Console' };
+  const system = { SystemRoot: 'C:\\Windows' };
   const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy' };
   const rundll = ['url.dll,FileProtocolHandler'];
   const onWindows = 'C:\\Windows\\System32\\rundll32.exe';
@@ -457,7 +505,7 @@ test('a browser is started only where the user can see it, and no shell reads th
     const start = (more = {}) =>
       browserFor(file, platform, { ...environment, ...more }, (program, argument) => {
         if (platform === 'darwin') return 'Aqua';
-        if (program === 'tasklist.exe') return '"tasklist.exe","4711","Console","1","9 K"';
+        if (program.endsWith('tasklist.exe')) return '"tasklist.exe","4711","Console","1","9 K"';
         assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', posix]]);
         return share;
       });
@@ -480,8 +528,10 @@ test('a browser is started only where the user can see it, and no shell reads th
     browserFor(posix, 'linux', wsl, (name) => (name === 'tasklist.exe' ? answer : share));
   assert.equal(inWsl(services), null);
   assert.ok(inWsl(services.replace('"Services","0"', '"Console","1"')));
-  for (const [platform, answer, starts] of [
+  for (const [platform, answer, starts, SESSIONNAME] of [
     ['win32', services, false],
+    ['win32', services, false, 'Services'],
+    ['win32', services, false, 'Console'],
     ['win32', services.replace('"Services","0"', '"Console","1"'), true],
     ['win32', services.replace('"Services","0"', '"RDP-Tcp#3","12"'), true],
     ['win32', 'INFO: No tasks are running which match the specified criteria.', false],
@@ -490,7 +540,7 @@ test('a browser is started only where the user can see it, and no shell reads th
     ['darwin', 'System', false],
   ] as const) {
     const [file, environment] =
-      platform === 'win32' ? [windows, { SystemRoot: 'C:\\Windows' }] : [posix, {}];
+      platform === 'win32' ? [windows, { ...system, SESSIONNAME }] : [posix, {}];
     const asked: string[] = [];
     const program = browserFor(file, platform, environment, (name, argument) => {
       asked.push(name, ...argument);
