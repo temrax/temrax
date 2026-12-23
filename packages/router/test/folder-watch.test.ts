@@ -12,8 +12,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildView, CheckoutRefusal, openCheckout } from '../src/index.ts';
 import type { WatchSystem } from '../src/view/folder-watch.ts';
@@ -32,6 +33,8 @@ function system(played: {
   /** The sign is reported when this settles. */
   readonly hold?: Promise<void>;
   readonly onSignWatch?: (parent: string) => void;
+  /** The checkout itself is reported right after its watch has started. */
+  readonly reportAtStart?: boolean;
 }) {
   const listeners: { folder: string; recursive: boolean; listener: Listener }[] = [];
   const errors: (() => void)[] = [];
@@ -75,7 +78,10 @@ function system(played: {
         // Like the system, it reports every sign in the folder, a neighbour's as well.
         else if (played.sign !== 'silent') for (const name of signsThere) listener('rename', name);
       }, 1);
-    } else listeners.push({ folder, recursive, listener });
+    } else {
+      listeners.push({ folder, recursive, listener });
+      if (played.reportAtStart && listeners.length === 2) listener('rename', basename(root!));
+    }
     return {
       close: () => {
         open -= 1;
@@ -101,6 +107,17 @@ function system(played: {
     open: () => open,
     signs: () => signs,
   };
+}
+
+/** A folder for one test. What a test leaves in it is read-only and is made writable first. */
+function ownFolder(t: TestContext): string {
+  const folder = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  t.after(async () => {
+    for (const name of readdirSync(folder, { recursive: true, encoding: 'utf8' }))
+      chmodSync(join(folder, name), 0o755);
+    await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  return folder;
 }
 
 async function smallView() {
@@ -149,6 +166,8 @@ test('a change while the watch waits for its sign refuses the checkout and remov
 
 test('a folder moved away and back while the watch waits refuses the checkout', async () => {
   const during = system({
+    // Some file systems count time in steps. The second sign comes a step later.
+    missed: 1,
     beforeSign(root) {
       chmodSync(root, 0o755);
       renameSync(join(root, 'base'), join(root, 'gone'));
@@ -163,14 +182,10 @@ test('a folder moved away and back while the watch waits refuses the checkout', 
 });
 
 test('a parent folder replaced while the watch waits refuses the checkout', async (t) => {
-  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  const outer = ownFolder(t);
   const parent = join(outer, 'parent');
   const gone = join(outer, 'gone');
   mkdirSync(parent);
-  t.after(() => {
-    for (const name of readdirSync(outer, { recursive: true, encoding: 'utf8' }))
-      chmodSync(join(outer, name), 0o755);
-  });
   const during = system({
     beforeSign() {
       renameSync(parent, gone);
@@ -256,52 +271,86 @@ test('the checkout opens only with its own sign, also beside another one', async
 });
 
 test('a sign that cannot be written refuses the checkout at once', async (t) => {
-  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  const outer = ownFolder(t);
   const parent = join(outer, 'parent');
   mkdirSync(parent);
-  t.after(() => {
-    for (const name of readdirSync(outer, { recursive: true, encoding: 'utf8' }))
-      chmodSync(join(outer, name), 0o755);
-  });
   const blocked = system({ onSignWatch: () => renameSync(parent, join(outer, 'gone')) });
   await assert.rejects(openCheckout(await smallView(), parent, blocked.watch), CheckoutRefusal);
   assert.equal(blocked.open(), 0);
 });
 
-test('a report that arrives while the folder is compared again counts', async (t) => {
-  let reports: NodeJS.Timeout | undefined;
-  t.after(() => clearInterval(reports));
-  const during: ReturnType<typeof system> = system({
-    beforeSign() {
-      reports ??= setInterval(() => during.inside('candidate/a.txt'), 0);
-    },
+for (const what of ['inside', 'ancestor'] as const)
+  test(`a report (${what}) that arrives while the folder is compared again counts`, async (t) => {
+    let reports: NodeJS.Timeout | undefined;
+    t.after(() => clearInterval(reports));
+    let report: () => void = () => undefined;
+    const during: ReturnType<typeof system> = system({
+      beforeSign(root) {
+        report = () =>
+          what === 'inside' ? during.inside('candidate/a.txt') : during.ancestor(root);
+        reports ??= setInterval(report, 0);
+      },
+    });
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), during.watch);
+    clearInterval(reports);
+    t.after(() => checkout.remove());
+    assert.equal(await checkout.intact(), false);
   });
-  const checkout = await openCheckout(await smallView(), checkoutRoot(), during.watch);
-  clearInterval(reports);
-  t.after(() => checkout.remove());
-  assert.equal(await checkout.intact(), false);
-});
 
-test('a checkout replaced by an equal one after the wait is noticed on this system', async (t) => {
-  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
-  const checkout = await openCheckout(await smallView(), outer);
-  const gone = join(outer, 'gone');
-  t.after(async () => {
-    await checkout.remove();
-    for (const name of readdirSync(gone, { recursive: true, encoding: 'utf8' }))
-      chmodSync(join(gone, name), 0o755);
+for (const silent of [false, true])
+  test(`a checkout replaced by an equal one after the wait is noticed${silent ? ' without a report' : ''}`, async (t) => {
+    const outer = ownFolder(t);
+    const checkout = await openCheckout(
+      await smallView(),
+      outer,
+      silent ? system({}).watch : undefined,
+    );
+    const gone = join(outer, 'gone');
+    assert.equal(await checkout.intact(), true);
+    try {
+      renameSync(checkout.path, gone);
+    } catch (error) {
+      // Windows moves no folder that is watched: then nothing can take its place.
+      assert.ok(process.platform === 'win32' && !silent, String(error));
+      checkout.retain();
+      return;
+    }
+    cpSync(gone, checkout.path, { recursive: true, preserveTimestamps: true });
+    const intact = await checkout.intact();
+    checkout.retain();
+    assert.equal(intact, false);
   });
-  assert.equal(await checkout.intact(), true);
-  try {
-    renameSync(checkout.path, gone);
-  } catch (error) {
-    // Windows moves no folder that is watched: then nothing can take its place.
-    assert.equal(process.platform, 'win32', String(error));
-    mkdirSync(gone);
-    return;
+
+for (const when of ['during', 'after'] as const)
+  test(`a folder of the path replaced ${when} the wait is noticed without a report`, async (t) => {
+    const outer = ownFolder(t);
+    const middle = join(outer, 'middle');
+    const gone = join(outer, 'gone');
+    const parent = join(middle, 'parent');
+    mkdirSync(parent, { recursive: true });
+    // The checkout and its parent stay the same folders. Only the one above them is another one.
+    const replace = () => {
+      if (!existsSync(gone)) renameSync(middle, gone);
+      mkdirSync(middle, { recursive: true });
+      renameSync(join(gone, 'parent'), parent);
+    };
+    const quiet = system(when === 'during' ? { beforeSign: replace } : {});
+    const opening = openCheckout(await smallView(), parent, quiet.watch);
+    if (when === 'during') return assert.rejects(opening, /changed before its use/u);
+    const checkout = await opening;
+    replace();
+    const intact = await checkout.intact();
+    checkout.retain();
+    assert.equal(intact, false);
+  });
+
+test('Linux and Windows count a report from the first moment on', async (t) => {
+  for (const platform of ['linux', 'win32'] as const) {
+    const early = system({ platform, reportAtStart: true });
+    const checkout = await openCheckout(await smallView(), checkoutRoot(), early.watch);
+    t.after(() => checkout.remove());
+    assert.equal(await checkout.intact(), false);
   }
-  cpSync(gone, checkout.path, { recursive: true, preserveTimestamps: true });
-  assert.equal(await checkout.intact(), false);
 });
 
 test('Linux and Windows ask for no sign, and every event since the start counts', async (t) => {
