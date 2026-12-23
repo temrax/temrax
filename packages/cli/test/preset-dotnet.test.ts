@@ -551,6 +551,8 @@ test('classic refusal beside Node gives a working explicit setup line for a trac
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
     'test/sum.test.js': '',
     'old/Legacy.csproj': '<Project><ItemGroup><Reference Include="xunit" /></ItemGroup></Project>',
+    'old/LegacyTest.cs': '',
+    'old/MoreTest.cs': '',
     'test-framework.cmd': '@exit /b 1',
   });
   assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);

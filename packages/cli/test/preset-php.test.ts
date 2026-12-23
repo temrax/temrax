@@ -280,6 +280,7 @@ test('discovered PHP test files without a config file or tests/ folder are refus
     'web/test/sum.test.js': '',
     'api/composer.json': phpunitComposer,
     'api/src/InvoiceTest.php': '<?php',
+    'api/src/TaxTest.php': '<?php',
   });
   const mixedRes = await mixed.init();
   assert.equal(mixedRes.exit, EXIT.refused, JSON.stringify(mixedRes.answer));
@@ -294,6 +295,7 @@ test('discovered PHP test files without a config file or tests/ folder are refus
     'test/sum.test.js': '',
     'api/composer.json': phpunitComposer,
     'api/src/InvoiceTest.php': '<?php',
+    'api/src/TaxTest.php': '<?php',
   });
   const rootNodeRes = await rootNode.init();
   assert.equal(rootNodeRes.exit, EXIT.refused, JSON.stringify(rootNodeRes.answer));

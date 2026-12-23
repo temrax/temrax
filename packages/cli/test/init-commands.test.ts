@@ -524,12 +524,17 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
-  // A refused second technology is never swallowed by a root Node or Python adapter.
+  // A refused second technology that holds more test files than the root still refuses.
   for (const [label, rootFiles] of [
-    ['Node plus refused second technology', NODE],
-    ['Python plus refused second technology', PYTHON],
+    ['Node plus larger refused second technology', NODE],
+    ['Python plus larger refused second technology', PYTHON],
   ] as const) {
-    const blocked = project(t, { ...rootFiles, 'ios/Gemfile': '' });
+    const blocked = project(t, {
+      ...rootFiles,
+      'ios/Gemfile': '',
+      'ios/test/a_test.rb': '',
+      'ios/test/b_test.rb': '',
+    });
     const res = await blocked.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
     assert.equal(res.answer.refusal, 'stack_unsupported', label);
@@ -813,26 +818,93 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
   }
 });
 
-test('init groups refusals beyond three projects and tailors the 64-command hint to the technology', async (t) => {
-  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larger refused parts refuse with all projects listed largest-first', async (t) => {
+  // fzf shape: Go main suite (2 test files) beside a smaller refused Ruby side suite (1 test file) -> exit 0 + Ruby in notRun.
+  const fzfWorld = project(t, {
+    'go.mod': 'module example.com/fzf\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    Gemfile: 'source "https://rubygems.org"\n',
+    'test/test_go.rb': 'require "minitest/autorun"\n',
+  });
+  const fzfRes = await fzfWorld.init();
+  assert.equal(fzfRes.exit, EXIT.passed, JSON.stringify(fzfRes.answer));
+  assert.equal(fzfRes.answer.stack, 'command');
+  assert.deepEqual(
+    fzfRes.answer.commands.map((c: { tool: string }) => c.tool),
+    ['go'],
+  );
+  assert.equal(fzfRes.answer.notRun?.length, 1);
+  assert.equal(fzfRes.answer.notRun[0].technology, 'Ruby');
+  assert.equal(fzfRes.answer.notRun[0].folder, '.');
+  assert.equal(fzfRes.answer.notRun[0].file, 'Gemfile');
+  assert.match(fzfRes.answer.notRun[0].reason, /could not be configured automatically:/u);
+  assert.match(fzfWorld.shown.join('\n'), /Ruby tests in "\." do not run: "Gemfile"/u);
+
+  // Kept root Node adapter (2 tests) + smaller refused Ruby side folder (1 test) -> keeps Node adapter & names Ruby in notRun.
+  const keptNodeWorld = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/one.test.js': '',
+    'test/two.test.js': '',
+    'apps/ruby-sdk/Gemfile': 'source "https://rubygems.org"\n',
+    'apps/ruby-sdk/test/sdk_test.rb': 'require "minitest/autorun"\n',
+  });
+  const keptRes = await keptNodeWorld.init();
+  assert.equal(keptRes.exit, EXIT.passed, JSON.stringify(keptRes.answer));
+  assert.equal(keptRes.answer.stack, 'node');
+  assert.equal(keptRes.answer.notRun?.length, 1);
+  assert.equal(keptRes.answer.notRun[0].folder, 'apps/ruby-sdk');
+  assert.equal(keptRes.answer.notRun[0].file, 'apps/ruby-sdk/Gemfile');
+
+  // Equal test file count (1 covered == 1 refused): Rule 1 ("at least as many") continues with exit 0 + notRun.
+  const equalWorld = project(t, {
+    'go.mod': 'module example.com/eq\n',
+    'a_test.go': 'package eq\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'side/Gemfile': 'source "https://rubygems.org"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+  });
+  const equalRes = await equalWorld.init();
+  assert.equal(equalRes.exit, EXIT.passed, JSON.stringify(equalRes.answer));
+  assert.equal(equalRes.answer.notRun?.length, 1);
+
+  // Refused part holds MORE test files than covered part (1 covered < 2 refused): refuses cleanly naming the refused part.
+  const biggerRefused = project(t, {
+    'go.mod': 'module example.com/small\n',
+    'a_test.go': 'package small\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'main-ruby/Gemfile': 'source "https://rubygems.org"\n',
+    'main-ruby/test/one_test.rb': 'require "minitest/autorun"\n',
+    'main-ruby/test/two_test.rb': 'require "minitest/autorun"\n',
+  });
+  const biggerRes = await biggerRefused.init();
+  assert.equal(biggerRes.exit, EXIT.refused);
+  assert.equal(biggerRes.answer.refusal, 'stack_unsupported');
+  assert.match(biggerRes.answer.message, /Found Ruby in "main-ruby"\./u);
+  assert.ok(biggerRefused.untouched());
+
+  // Five refused C/C++ projects: EVERY refusal is shown (no 3-project cap), and the largest part comes FIRST.
   const refusedFiles: Record<string, string> = {};
   for (const name of ['a', 'b', 'c', 'd', 'e']) {
     refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
     refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
   }
+  refusedFiles['d/y_test.cpp'] = 'int main() { return 0; }\n';
+  refusedFiles['d/z_test.cpp'] = 'int main() { return 0; }\n';
   const refusedWorld = project(t, refusedFiles);
   const refused = await refusedWorld.init();
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unsupported');
-  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
-  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
-  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
-  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
-  assert.match(
-    refused.answer.message,
-    /And 2 more projects could not be configured automatically\./u,
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    assert.match(refused.answer.message, new RegExp(`Found C or C\\+\\+ in "${name}"\\.`, 'u'));
+  }
+  assert.doesNotMatch(refused.answer.message, /more projects? could not be configured/u);
+  assert.ok(
+    refused.answer.message.indexOf('Found C or C++ in "d".') <
+      refused.answer.message.indexOf('Found C or C++ in "a".'),
+    `expected largest refused part "d" first: ${refused.answer.message}`,
   );
+});
 
+test('init tailors the 64-command hint to the technology', async (t) => {
   // 65 Go modules: refusal names Go and shows a go test example rather than Maven.
   const goFiles: Record<string, string> = {};
   for (let i = 1; i <= 65; i++) {

@@ -160,6 +160,7 @@ test('mixed repository: green Node root plus crossProject sbt subfolder refuses 
     'test/sum.test.js': '',
     'scala-lib/build.sbt': 'lazy val m = crossProject(JVMPlatform, JSPlatform)',
     'scala-lib/shared/src/test/scala/MSpec.scala': '',
+    'scala-lib/shared/src/test/scala/NSpec.scala': '',
   });
   const exit = await run(['init', '--repository', folder], host);
   assert.equal(exit, EXIT.refused);
