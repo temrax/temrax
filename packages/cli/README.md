@@ -236,11 +236,11 @@ In effect on origin/main (6691591c68ae, as last fetched):
   Git recorded for `origin`, whatever its name, as of the last `git fetch`.
 - **Cross-model review** shows who reviews whose work, by vendor. **Reviewed by** is the profile
   `review run` chooses for a change by one author, and **If unavailable** the next one of the same
-  vendor. A change written by models of two families needs a reviewer of a third. A model with
-  [reviewers of its own](#temrax-agents-review) stands below its vendor, for the second review too when
-  its other first review leads to another second one. The table says `nobody` with the code also where
-  the file names a reviewer that Temrax never starts, for example with an effort its client does not
-  have.
+  vendor. A change written by models of two families needs a reviewer of a third. A model for which the
+  answer is another one stands below its vendor: with [reviewers of its own](#temrax-agents-review), with
+  another second review because of them, or as its own reviewer in a project that reviews within one
+  family. The table says `nobody` with the code also where the file alone makes every such review end in
+  a refusal, for example with an effort that the client does not have or a key without a name.
 - **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
@@ -252,7 +252,7 @@ In effect on origin/main (6691591c68ae, as last fetched):
 - **Keys** appear by name only. A key that is not in the shell is `unknown` when
   `~/.temrax/keys.env` exists, because only a job opens that file.
 - **Hints** name the cause, the reason code and the next step. `STOPS` marks what would block every
-  review or every QA plan.
+  review or every QA plan. The example leaves out two notes, on work of OpenAI and of Google.
 
 Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
 are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `matrix`, `agents`,
@@ -306,7 +306,8 @@ experimental.
 - `--writers` names the clients that write here: `claude`, `codex`, `antigravity`, separated by
   commas. Each gets a profile in `models`, without which a review of its work is refused
   (`author_unknown`). Temrax never calls that profile.
-- `--reviewers` lists models in the order Temrax tries them. On your subscription a model without a
+- `--reviewers` lists models in their order. Temrax takes the first one that may review a work, and the next
+  one of the same vendor when its model is unavailable. On your subscription a model without a
   known price is accepted, and its cost is shown as unknown. Over an API key its jobs never start, so
   it is refused (`budget_exceeded`).
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
@@ -332,12 +333,14 @@ The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
-A file that asks for several review or QA agents is refused (`agents_unsupported`), and so is one that
-reviews within one family while `--reviewers` is not given. Turning the review off takes the second
+A file that asks for several review or QA agents, or for a second review (`review.second.tags`), is refused
+(`agents_unsupported`), also with `--setup verify`: change it by hand. So is one that reviews within one family while
+`--reviewers` is not given. Turning the review off takes the second
 review along and leaves the agents that review by hand.
 
 The command changes nothing in Git, and nothing is in effect until the file is on the main branch.
-Reviewers written with `temrax agents review` stay, and leave when the review turns off.
+Reviewers written with `temrax agents review` stay, and leave when the review turns off. A writer that has
+some gets none in the general list.
 
 ## `temrax agents review`
 
@@ -357,12 +360,15 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
 - `--written-by` takes `anthropic`, `openai`, `google` or the name of a model. What stands behind it, up
   to the next `--written-by`, is for this work. The reviewers of a model win over those of its vendor.
 - `--by` lists who reviews it. A vendor stands for the agent it reviews with: the first of its models
-  that the review agent has, else the one `temrax agents apply` suggests, and `gemini-4-neon:high` for
-  Google. Temrax takes the first one that may review. When its model is unavailable, the next one of
+  in the present list for this work, in the general list or in one for another work, else the one
+  `temrax agents apply` suggests, and `gemini-4-neon:high` for Google. Beside a model that you name it
+  stands for another one. Temrax takes the first one that may review. When its model is unavailable, the next one of
   the same vendor follows. The others review when you name their profile (`--profile`). The vendor of the
   work may stand in the list: the family rule skips it there, and it gets no release for that.
 - `--second` lists who gives the second review. It takes another model than the first review when its
   list has one, also of the family that wrote. Nothing asks for a second review until `review.second.tags` names the risks that need one.
+  From then on `temrax agents apply` refuses the file. The first `--second` also writes the list for every other
+  work, and later calls leave that one as it is.
 - `--expect` works as in `temrax agents apply`.
 
 The command writes `review.writtenBy`, which needs configuration version 10:

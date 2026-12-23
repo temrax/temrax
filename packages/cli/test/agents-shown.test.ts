@@ -177,10 +177,13 @@ test('one of two agents for plans that cannot write is no reason to stop', () =>
   );
   assert.ok(rows(file).every((row) => row.startsWith('review ')));
 
-  assert.deepEqual(hints(planned(fable, { ...broken, id: 'other' })), [
+  const warnings = (value: File) => hints(value).filter((hint) => hint.startsWith('warning'));
+  assert.deepEqual(warnings(planned(fable, { ...broken, id: 'other' })), [
     'warning unsupported_profile',
   ]);
-  assert.deepEqual(hints(planned(fable, { ...astra, id: 'other' })), ['warning role_unassigned']);
+  assert.deepEqual(warnings(planned(fable, { ...astra, id: 'other' })), [
+    'warning role_unassigned',
+  ]);
   assert.deepEqual(blocking(planned(broken, { ...broken, id: 'other' })), [
     ...['blocking unsupported_profile', 'blocking unsupported_profile'],
   ]);
@@ -241,7 +244,7 @@ test('the main branch counts for the exit code, and the line ends of the file do
   writeFileSync(place, readFileSync(place, 'utf8').replaceAll('\n', '\r\n'));
   assert.match((await project.show()).text, /In the working folder \([0-9a-f]{12}\): the same\./u);
   // Another file can mean the same.
-  project.write({ ...example(), delivery: { stages: ['merge'] } });
+  project.write({ ...example(), execution: { slots: { load: 3, lanes: 1 } } });
   assert.match((await project.show()).text, /: the file differs, the agents are the same\./u);
 });
 
@@ -252,9 +255,10 @@ test('the hints of a computer fit this computer', (t) => {
   file.router.assignments.push({ role: 'work-codex', profiles: ['worker'] });
   file.work = { roles: ['work-codex'] };
   // Only a review or a plan is timed here.
-  assert.deepEqual(hints(file), []);
+  const isShort = () => hints(file).includes('warning time_limit_exceeded');
+  assert.equal(isShort(), false);
   file.models[0].effort = 'xhigh';
-  assert.deepEqual(hints(file), ['warning time_limit_exceeded']);
+  assert.equal(isShort(), true);
 
   const next = (computer: typeof READY) =>
     describe(example(), computer).hints.find(({ code }) => code === 'subscription_not_personal')!;
