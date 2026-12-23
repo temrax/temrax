@@ -95,7 +95,7 @@ test('a protected main without a merge queue is named before the tests, with wha
   assert.equal(world.last().outcome, 'passed');
 
   // Protected only while the tests ran: the landing asks again and says the same.
-  assert.equal(await deliverProject(github(open, closed), target), EXIT.domainBlocked);
+  assert.equal(await deliverProject(github(open, closed), target), EXIT.jobBlocked);
   const late = world.last();
   assert.deepEqual([late.merge.refused, late.hint], ['queue_required', cures.queueRequired]);
   assert.deepEqual(service.advances(), []);
