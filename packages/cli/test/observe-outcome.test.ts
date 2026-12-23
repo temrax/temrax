@@ -1392,6 +1392,87 @@ test('a number that the history of a fork had already does not take the own chan
   assert.equal(figures.unattributed.valued, 0);
 });
 
+test('work that landed without the name of a pull request does not go to the next change of its session', async (t) => {
+  const { at, main, session, says, change, mark, squash, landed, report } = byHand(t);
+  // Somebody merged it with a title of their own, so only main holds the marked commit.
+  const unnamed = change('unnamed', at('10:00'), main());
+  await mark(unnamed, '10:01', session(1));
+  const next = change('next', at('10:03'), main());
+  const head = git(unnamed, null, 'rev-parse', 'HEAD');
+  landed('Bring it', '10:04', head, head);
+  await mark(next, '10:05', session(1));
+  squash(next, at('10:06'), 12);
+  // A commit that somebody put on main directly says nothing about the work before it.
+  const plain = change('plain', at('10:10'), main());
+  await mark(plain, '10:11', session(2));
+  landed('Write a note', '10:12', git(plain, null, 'rev-parse', 'HEAD'));
+  const last = change('last', at('10:20'), main());
+  await mark(last, '10:21', session(2));
+  squash(last, at('10:22'), 13);
+  says(session(1), { '10:00': 1, '10:03': 2 });
+  says(session(2), { '10:10': 4, '10:20': 8 });
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(2), 0], 13: [priceOf(8), 0], none: priceOf(1 + 4) },
+  });
+});
+
+test('a landing that names no pull request leaves the commits of a branch above it open', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, report, ...hand } = byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  const upper = change('upper', at('10:05'), 'lower');
+  await mark(upper, '10:06', session(2));
+  // The lower branch was squashed under another title after main had moved.
+  squash(writes('others', '10:07', 'others.txt', 'Others'), at('10:07'), 40);
+  hand.landed('Bring it', '10:08', 'lower');
+  hand.landed('Bring the upper one (#11)', '10:12', 'upper');
+  hand.fetched(11, upper);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:05': 2 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 11: [priceOf(2), 0], none: priceOf(1) });
+  assert.deepEqual(doubted(shown), ['11']);
+});
+
+test('the changes before a delivery whose branch had merged main stay on the main line', async (t) => {
+  const { repository, at, main, session, says, change, mark, merge, decided, report } = byHand(t);
+  const deliver = (pull: number, folder: string, minute: string) => {
+    decided(pull, folder, minute);
+    const head = git(folder, null, 'rev-parse', 'HEAD');
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  };
+  const upper = change('upper', at('10:00'), main());
+  // The gate let this commit through for a pull request of its own, and only the next one landed it.
+  await mark(upper, '10:01', session(1));
+  decided(20, upper, '10:01');
+  const first = change('first', at('10:02'), main());
+  await mark(first, '10:03', session(2));
+  deliver(21, first, '10:04');
+  const second = change('second', at('10:05'), main());
+  await mark(second, '10:06', session(3));
+  merge(second, at('10:07'), 22);
+  git(upper, at('10:08'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main());
+  const head = commit(upper, at('10:09'), 'more.txt', 'Mention the wrong total (#8)');
+  await mark(upper, '10:10', session(1));
+  deliver(23, upper, '10:11');
+  assert.equal(main(), head);
+  says(session(1), { '10:00': 1, '10:09': 2 });
+  says(session(2), { '10:02': 4 });
+  says(session(3), { '10:05': 8 });
+  // Nobody collected before. The first parents of main lead along the last branch now.
+  const shown = await report();
+  assert.deepEqual(
+    shown.deliveries.map(({ delivery }) => delivery).filter((delivery) => delivery !== '8'),
+    ['21', '22', '23'],
+  );
+  assert.deepEqual(costsOf(shown), {
+    21: [priceOf(4), 0],
+    22: [priceOf(8), 0],
+    23: [priceOf(1 + 2), 0],
+    none: 0,
+  });
+});
+
 for (const gone of [false, true])
   test(`a commit that was written anew before the landing counts ${gone ? 'nowhere without its folder, and the change says so' : 'through its folder'}`, async (t) => {
     const { at, main, session, says, change, mark, squash, decided, remove, report } = byHand(t);

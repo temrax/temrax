@@ -1968,6 +1968,7 @@ async function collectProject(
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
       heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
+      line: merges.line,
       landed,
       sessions: collected.sessions,
       marks: [

@@ -89,6 +89,7 @@ export {
   type DeliverySettings,
   type LandedHead,
   type LandingDecision,
+  type LineEntry,
   type OutcomeLevel,
 } from './deliveries.ts';
 export type { PlacedMark } from './mark-windows.ts';

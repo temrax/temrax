@@ -1,7 +1,7 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
 import type { StoredDecision } from './decision-commits.ts';
-import { firstParentLog, GitReadFailure, refName } from './local-git.ts';
+import { firstParentLog, GitReadFailure, mainLog, refName } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
@@ -114,6 +114,14 @@ export async function readDeliveryMerges(
   return { merges, unregistered };
 }
 
+/** A commit that main once ended with. */
+export interface LineEntry {
+  readonly commit: string;
+  readonly mergedAt: string;
+  /** Whether a pull request is known that it landed. */
+  readonly named: boolean;
+}
+
 interface LineCommit {
   readonly commit: string;
   readonly tree: string;
@@ -165,17 +173,30 @@ function mergeDecisions(decisions: readonly StoredDecision[]) {
   return { byHead, byTree };
 }
 
-/** The commits that a landing brought below its last one: they are parts of it, no merges. */
-function partsOf(commits: readonly LineCommit[], byHead: ReadonlyMap<string, MergeDecision>) {
-  const place = new Map(commits.map((item, index) => [item.commit, index]));
-  const parts = new Set<string>();
-  for (const [index, { commit }] of commits.entries()) {
-    const base = byHead.get(commit)?.merge.base;
-    const first = base === undefined ? undefined : place.get(base);
-    if (first === undefined) continue;
-    for (const part of commits.slice(first + 1, index)) parts.add(part.commit);
+/**
+ * The commits that main ended with, one after the other, oldest first. A fast-forward puts the pull
+ * request's own commits there, and only its head is a landing. When the branch had merged main before, the
+ * first parents of its head lead along the branch. The base of the decision still names what main was.
+ */
+async function landedLine(
+  repository: string,
+  main: string,
+  byHead: ReadonlyMap<string, MergeDecision>,
+): Promise<readonly LineCommit[]> {
+  const commits = lineCommits(await firstParentLog(repository, main));
+  let held = new Map(commits.map((item) => [item.commit, item]));
+  const baseOf = ({ commit, parents }: LineCommit) => byHead.get(commit)?.merge.base ?? parents[0];
+  if (commits.some((item) => byHead.has(item.commit) && !held.has(baseOf(item)!)))
+    held = new Map(lineCommits(await mainLog(repository, main)).map((item) => [item.commit, item]));
+  const line: LineCommit[] = [];
+  const seen = new Set<string>();
+  for (let item = commits.at(-1); item !== undefined && !seen.has(item.commit);) {
+    line.push(item);
+    seen.add(item.commit);
+    // A base that this clone does not hold leaves the first parent.
+    item = held.get(baseOf(item) ?? '') ?? held.get(item.parents[0] ?? '');
   }
-  return parts;
+  return line.reverse();
 }
 
 /**
@@ -187,9 +208,11 @@ async function rebasedHeads(
   repository: string,
   commits: readonly LineCommit[],
   { byHead, byTree }: ReturnType<typeof mergeDecisions>,
-): Promise<ReadonlyMap<string, MergeDecision>> {
+) {
   const place = new Map(commits.map((item, index) => [item.commit, index]));
   const rebased = new Map<string, MergeDecision>();
+  /** The commits below the last one of each row: they are parts of it, no landings. */
+  const parts = new Set<string>();
   for (const decision of new Set(byTree.values())) {
     const { head, pullRequest, merge } = decision;
     const base = place.get(merge.base);
@@ -205,9 +228,11 @@ async function rebasedHeads(
     });
     const same = ({ tree, subject, parents }: LineCommit, index: number) =>
       parents.length === 1 && tree === row[index]?.tree && subject === row[index].subject;
-    if (own.length === row.length && own.every(same)) rebased.set(row.at(-1)!.commit, decision);
+    if (own.length !== row.length || !own.every(same)) continue;
+    rebased.set(row.at(-1)!.commit, decision);
+    for (const { commit } of row.slice(0, -1)) parts.add(commit);
   }
-  return rebased;
+  return { rebased, parts };
 }
 
 /** The pull request that the end of a subject names. */
@@ -244,16 +269,16 @@ export async function readMainLine(
   )
     throw new TypeError('main must be a branch ref');
   const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
-  const commits = lineCommits(await firstParentLog(repository, settings.main));
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
-  const rebased = await rebasedHeads(repository, commits, decided);
+  const commits = await landedLine(repository, settings.main, byHead);
+  const { rebased, parts } = await rebasedHeads(repository, commits, decided);
   const pulls = decidedPulls(decisions);
-  const parts = partsOf(commits, new Map([...rebased, ...byHead]));
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
   /** The heads whose landing is certain. */
   const heads: LandedHead[] = [];
+  const line: LineEntry[] = [];
   let unregistered = 0;
   for (const { commit, tree, parents, committedAt, subject } of commits) {
     if (parts.has(commit)) continue;
@@ -272,6 +297,7 @@ export async function readMainLine(
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = known ?? decision?.pullRequest;
+    line.push({ commit, mergedAt: committedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,
@@ -295,7 +321,7 @@ export async function readMainLine(
         ...(decision === undefined ? {} : { decision: landingDecision(decision, commit, parents) }),
       });
   }
-  return { merges, unregistered, landings, heads };
+  return { merges, unregistered, landings, heads, line };
 }
 
 /**

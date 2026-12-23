@@ -24,6 +24,7 @@ export class GitReadFailure extends Error {
 export const gitReadForms: ReadonlySet<string> = new Set([
   'branch-tips',
   'first-parent-log',
+  'main-log',
   'off-main-graph',
   'range-graph',
   'process-history',
@@ -179,6 +180,8 @@ export async function checkedOutCommit(
   return fullId.test(head.trim()) ? head.trim() : null;
 }
 
+const COMMIT_LINE = ['--no-show-signature', '--format=%H%x00%T%x00%cI%x00%s%x00%P'];
+
 /**
  * The commits of a line, oldest first: id, tree, committer time, subject, parents. The line is the main
  * line, or the one from `since` to a commit.
@@ -186,15 +189,16 @@ export async function checkedOutCommit(
 export function firstParentLog(repository: string, line: string, since?: string): Promise<string> {
   checked(since === undefined ? refName.test(line) : fullId.test(line) && fullId.test(since));
   return run(repository, 'first-parent-log', [
-    'log',
-    '--first-parent',
-    '--reverse',
-    '--no-show-signature',
-    '--format=%H%x00%T%x00%cI%x00%s%x00%P',
-    line,
+    ...['log', '--first-parent', '--reverse', ...COMMIT_LINE, line],
     ...(since === undefined ? [] : ['--not', since]),
     '--',
   ]);
+}
+
+/** Every commit that the main line holds, in the same form. */
+export function mainLog(repository: string, main: string): Promise<string> {
+  checked(refName.test(main));
+  return run(repository, 'main-log', ['log', ...COMMIT_LINE, main, '--']);
 }
 
 const LAST_SECOND = 253_402_300_799;

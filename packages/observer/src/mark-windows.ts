@@ -3,7 +3,7 @@
 // a session with several changes is divided at its marks. A mark whose commit leads to no landed
 // change divides as well, and the work before it stays without a delivery until that change lands.
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
-import type { DeliveryMerge, LandedHead } from './deliveries.ts';
+import type { DeliveryMerge, LandedHead, LineEntry } from './deliveries.ts';
 import { pseudonym, sha256 } from './digest.ts';
 import {
   changedFiles,
@@ -48,6 +48,8 @@ export interface MarkInput {
    * whether or not it landed. Never a commit below such a head: an earlier landing can have brought it.
    */
   readonly heads?: readonly LandedHead[];
+  /** The commits that main ended with one after the other, as `readMainLine` gives them. */
+  readonly line?: readonly LineEntry[];
   /** The worktrees Git lists, by their digest. */
   readonly roots: ReadonlyMap<string, string | null>;
 }
@@ -280,8 +282,12 @@ async function readAims(repository: string, input: MarkInput) {
   const asked = new Set(
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
   );
+  const line = new Map((input.line ?? []).map((entry) => [entry.commit, entry]));
   const doubtful = await perhapsEarlier(repository, asked, {
-    unknown: merges.filter((merge) => !explained.has(merge) && !merge.decision?.headOnMain),
+    unknown: [
+      ...merges.filter((merge) => !explained.has(merge) && !merge.decision?.headOnMain),
+      ...[...line.values()].filter(({ named }) => !named),
+    ],
     landings,
     parentsOf,
   });
@@ -291,8 +297,10 @@ async function readAims(repository: string, input: MarkInput) {
     const open = all.filter((merge) => !before(merge.mergedAt, at));
     if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
     if (open.length > 0) return open[0]!;
-    // Main held the commit already, or its change had landed: this is no work on another change.
-    return onMain.has(commit) || all.length > 0 || recordedFor(commit).length > 0 ? 'past' : null;
+    // Its change had landed, or main itself ended with the commit: this is no work on another change.
+    // Any other commit that main holds came there with a landing that names no pull request.
+    const known = all.length > 0 || recordedFor(commit).length > 0;
+    return known || (onMain.has(commit) && (line.size === 0 || line.has(commit))) ? 'past' : null;
   };
   /** The first commit of the branch that ends at `head`, and the state of main it was built on. */
   const branchOf = (head: string, merge: Merge) => {
@@ -401,7 +409,7 @@ async function perhapsEarlier(
     parentsOf,
   }: {
     /** The landings whose head nobody knows. */
-    readonly unknown: readonly Merge[];
+    readonly unknown: readonly Pick<Merge, 'commit' | 'mergedAt'>[];
     readonly landings: ReadonlyMap<string, Brought>;
     readonly parentsOf: (commit: string) => readonly string[] | undefined;
   },

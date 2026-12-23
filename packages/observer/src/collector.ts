@@ -102,6 +102,7 @@ export interface CollectOptions {
     readonly marks?: readonly PlacedMark[];
     /** Heads that a record names for a landed delivery, for the marks below them. */
     readonly heads?: MarkInput['heads'];
+    readonly line?: MarkInput['line'];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
