@@ -212,7 +212,7 @@ test('one model for both reviews, an unknown name and the general second list ar
   assert.match(same, /Check: Both reviews of work of Anthropic are by gpt-6\.1-sol\./u);
   assert.match(same, /Work of every other author gets its second review from the first of these/u);
   const other = await written(project, 'review', ...anthropic, '--second', 'google');
-  assert.doesNotMatch(other, /Both reviews|every other author/u);
+  assert.doesNotMatch(other, /Both reviews of work of Anthropic|every other author/u);
   const typo = await written(
     project,
     'review',

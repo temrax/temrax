@@ -237,9 +237,10 @@ In effect on origin/main (6691591c68ae, as last fetched):
 - **Cross-model review** shows who reviews whose work, by vendor. **Reviewed by** is the profile
   `review run` chooses for a change by one author, and **If unavailable** the next one of the same
   vendor. A change written by models of two families needs a reviewer of a third. A model with
-  [reviewers of its own](#temrax-agents-review) stands below its vendor. The table says `nobody` with
-  the code also where the file names a reviewer that Temrax never starts, for example with an effort
-  its client does not have.
+  [reviewers of its own](#temrax-agents-review) stands below its vendor, for the second review too when
+  its other first review leads to another second one. The table says `nobody` with the code also where
+  the file names a reviewer that Temrax never starts, for example with an effort its client does not
+  have.
 - **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
@@ -358,7 +359,8 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
 - `--by` lists who reviews it. A vendor stands for the agent it reviews with: the first of its models
   that the review agent has, else the one `temrax agents apply` suggests, and `gemini-4-neon:high` for
   Google. Temrax takes the first one that may review. When its model is unavailable, the next one of
-  the same vendor follows. The others review when you name their profile (`--profile`).
+  the same vendor follows. The others review when you name their profile (`--profile`). The vendor of the
+  work may stand in the list: the family rule skips it there, and it gets no release for that.
 - `--second` lists who gives the second review. It takes another model than the first review when its
   list has one, also of the family that wrote. Nothing asks for a second review until `review.second.tags` names the risks that need one.
 - `--expect` works as in `temrax agents apply`.
