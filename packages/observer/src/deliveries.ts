@@ -56,8 +56,10 @@ export type Landing = Pick<DeliveryMerge, 'commit' | 'base' | 'mergedAt'>;
 
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
-// GitHub's squash and merge subjects end with the pull request number.
+// The subject of "Squash and merge" on GitHub ends with the pull request number.
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
+// "Create a merge commit" is the preset button there. Its commit holds the branch as second parent.
+const MERGE_SUBJECT = /^Merge pull request #([1-9][0-9]{0,8}) from \S/u;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
@@ -91,8 +93,8 @@ function deliveryOf(subject: string, matcher: RegExp): string | null {
 
 /**
  * Reads the deliveries of the main line from Git: every first-parent commit whose subject ends in
- * ` (#<number>)`, with the delivery its subject's first word names. A merge whose first word names
- * none is counted, never guessed.
+ * ` (#<number>)`, with the delivery its subject's first word names, and without a pattern every merge
+ * commit with GitHub's preset subject. A merge whose first word names none is counted, never guessed.
  */
 export async function readDeliveryMerges(
   repository: string,
@@ -191,8 +193,10 @@ export async function readMainLine(
   let unregistered = 0;
   for (const { commit, tree, parents, committedAt, subject } of commits) {
     if (parts.has(commit)) continue;
-    const suffix = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
-    const titled = suffix === undefined ? null : Number.parseInt(suffix, 10);
+    // A project with a pattern of its own names a delivery by its first word, which says nothing here.
+    const preset = matcher === null && parents.length === 2 ? MERGE_SUBJECT.exec(subject) : null;
+    const number = (PULL_REQUEST_SUFFIX.exec(subject) ?? preset)?.[1];
+    const titled = number === undefined ? null : Number.parseInt(number, 10);
     const own = byHead.get(commit);
     const merged = byTree.get(treeKey(parents[0], tree));
     // The decision for this very commit outweighs its subject, which can name an issue. A tree alone

@@ -56,7 +56,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
   assert.deepEqual([...gitReadForms].sort(), [
     'blobs-at',
     'branch-graph',
-    'branch-tips',
+    'branches-holding',
     'changes-between',
     'checked-out',
     'commits-off-main',

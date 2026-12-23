@@ -55,7 +55,7 @@ test('a squash after the main line moved leads back to its branch, also a delete
   const landed = squash('work', 'Say what is new (#7)');
   assert.notEqual(run('rev-parse', `${landed}^{tree}`), run('rev-parse', `${last}^{tree}`));
   const stands = { [first]: '7', [last]: '7' };
-  assert.deepEqual(await heads({}), stands);
+  assert.deepEqual(await heads({ [last]: 'a' }), stands);
   // Nobody marked the last commit, and the branch goes on after the landing.
   run('checkout', '--quiet', 'work');
   const next = commit('Next idea', { 'more.txt': 'even more\n' });
@@ -63,8 +63,9 @@ test('a squash after the main line moved leads back to its branch, also a delete
   main();
   run('branch', '--quiet', '-D', 'work');
   assert.deepEqual(await heads({ [next]: 'a' }), stands);
+  // The first commit alone is not what landed, and nothing names the last one any more.
   assert.deepEqual(await heads({ [first]: 'a' }), {});
-  // The work is over when the branch is gone and no mark names a commit of it.
+  // Without a mark that leads nowhere there is nothing to look for.
   assert.deepEqual(await heads({}), {});
 });
 
@@ -90,9 +91,10 @@ test('a file that both sides changed counts when Git makes the landed content of
   });
   assert.deepEqual(await heads({ [mine]: 'a', [edited]: 'a' }), { [mine]: '8' });
   // The head of the pull request itself does, fetched once or named by GitHub.
-  assert.equal((await heads({}, [{ pullRequest: 9, head: edited }]))[edited], '9');
+  const marks = { [edited]: 'a' };
+  assert.deepEqual(await heads(marks, [{ pullRequest: 9, head: edited }]), { [edited]: '9' });
   run('update-ref', 'refs/pull/9/head', edited);
-  assert.equal((await heads({}))[edited], '9');
+  assert.deepEqual(await heads(marks), { [edited]: '9' });
 });
 
 test('two candidates stay unknown', async (t) => {
@@ -107,7 +109,8 @@ test('two candidates stay unknown', async (t) => {
   squash('one', 'Raise the version (#4)');
   // Two sessions made the very same change, and one of them landed.
   assert.deepEqual(await heads({ [one]: 'a', [two]: 'b' }), {});
-  assert.deepEqual(await heads({ [one]: 'a' }), {});
+  // A copy without a mark is not looked for: the content that landed is the one of the marked branch.
+  assert.deepEqual(await heads({ [one]: 'a' }), { [one]: '4' });
   // One session made both copies, for example with a rebase.
   assert.deepEqual(await heads({ [one]: 'a', [two]: 'a' }), { [one]: '4', [two]: '4' });
 
@@ -119,20 +122,48 @@ test('two candidates stay unknown', async (t) => {
   assert.deepEqual(await heads({ [one]: 'a' }), {});
 });
 
-test('a commit in two pull requests stays unknown, the others keep theirs', async (t) => {
+test('stacked branches keep their own heads, and a commit below both stays unknown', async (t) => {
   const { run, commit, branch, main, squash, heads } = project(t);
   branch('base');
-  const shared = commit('Lay the ground', { 'ground.txt': 'ground\n' });
+  const below = commit('Draft the ground', { 'ground.txt': 'draft\n' });
+  const base = commit('Lay the ground', { 'ground.txt': 'ground\n' });
   branch('top', 'base');
   const top = commit('Build on it', { 'house.txt': 'house\n' });
+  const marks = { [below]: 'a', [base]: 'a', [top]: 'a' };
   main();
   commit('Another change', { 'other.txt': 'two\n' });
   squash('base', 'Lay the ground (#10)');
-  assert.deepEqual(await heads({ [shared]: 'a', [top]: 'a' }), { [shared]: '10' });
+  assert.deepEqual(await heads(marks), { [below]: '10', [base]: '10' });
+  // The second landing brings the house only: the ground stands on the main line already.
+  commit('One more change', { 'other.txt': 'three\n' });
   squash('top', 'Build on it (#11)');
-  run('update-ref', 'refs/pull/10/head', shared);
+  const both = { [base]: '10', [top]: '11' };
+  assert.deepEqual(await heads(marks), both);
+  run('update-ref', 'refs/pull/10/head', base);
   run('update-ref', 'refs/pull/11/head', top);
-  assert.deepEqual(await heads({ [shared]: 'a', [top]: 'a' }), { [top]: '11' });
+  assert.deepEqual(await heads(marks), both);
+  // What the branch holds has to stand there as it is, not only a file of that name.
+  branch('third', 'top');
+  const third = commit('Paint it', { 'ground.txt': 'red\n', 'paint.txt': 'red\n' });
+  main();
+  commit('Paint it (#12)', { 'paint.txt': 'red\n' });
+  assert.deepEqual(await heads({ ...marks, [third]: 'a' }), both);
+});
+
+test('a landing that changes no content proves nothing', async (t) => {
+  const { run, commit, branch, main, heads } = project(t);
+  branch('work');
+  const empty = commit('Start the build again', {});
+  run('update-index', '--chmod=+x', 'other.txt');
+  run('commit', '--quiet', '--no-gpg-sign', '-m', 'Make it a program');
+  const mode = run('rev-parse', 'HEAD');
+  run('checkout', '--quiet', '--force', 'toy-main');
+  commit('Another change', { 'new.txt': 'new\n' });
+  run('commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Start the build again (#5)');
+  run('update-index', '--chmod=+x', 'other.txt');
+  run('commit', '--quiet', '--no-gpg-sign', '-m', 'Make it a program (#6)');
+  main();
+  assert.deepEqual(await heads({ [empty]: 'a', [mode]: 'a' }), {});
 });
 
 test('a branch that took the main line in is compared from its last merge on', async (t) => {
@@ -202,8 +233,12 @@ test('the search writes nothing into the project and survives missing commits', 
   const before = state();
   assert.deepEqual(await heads({ [mine]: 'a', ['0'.repeat(40)]: 'b' }), { [mine]: '8' });
   assert.deepEqual(state(), before);
-  // The content the branch started from is gone: no answer instead of a wrong one.
+  // The content the branch started from is gone, as in a partial clone. Nobody is asked for it.
   const blob = run('rev-parse', `${mine}^:shared.txt`);
   rmSync(join(root, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  run('config', 'extensions.partialClone', 'origin');
+  run('config', 'core.repositoryFormatVersion', '1');
+  run('config', 'remote.origin.promisor', 'true');
+  run('config', 'remote.origin.url', join(root, 'nowhere.git'));
   assert.deepEqual(await heads({ [mine]: 'a' }), {});
 });

@@ -38,7 +38,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'origin',
   'checked-out',
   'common-folder',
-  'branch-tips',
+  'branches-holding',
   'branch-graph',
   'merge-base',
   'changes-between',
@@ -404,34 +404,39 @@ export interface BranchTip {
   readonly pullRequest: number | null;
 }
 
-/** The branches and fetched pull request heads that the main line does not hold, newest first. */
-export async function branchTips(repository: string, main: string): Promise<readonly BranchTip[]> {
-  checked(refName.test(main));
-  const listing = await run(repository, 'branch-tips', [
-    'for-each-ref',
-    `--no-merged=${main}`,
-    '--sort=-committerdate',
-    '--count=1000',
-    '--format=%(objectname)%00%(refname)',
-    ...['refs/heads', 'refs/remotes', 'refs/pull'],
-  ]);
-  return listing.split('\n').flatMap((line) => {
-    const [commit, ref] = line.split('\0');
-    if (commit === undefined || ref === undefined || !fullId.test(commit)) return [];
-    const number = /^refs\/pull\/([1-9][0-9]{0,8})\/head$/u.exec(ref)?.[1];
-    return [{ commit, pullRequest: number === undefined ? null : Number(number) }];
-  });
+/** The branches and fetched pull request heads whose history holds one of the commits, newest first. */
+export async function branchesHolding(
+  repository: string,
+  commits: readonly string[],
+): Promise<readonly BranchTip[]> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const tips: BranchTip[] = [];
+  // Parts keep the command line below the system's limit.
+  for (let start = 0; start < commits.length; start += 400) {
+    const held = commits.slice(start, start + 400).map((commit) => `--contains=${commit}`);
+    const listing = await run(repository, 'branches-holding', [
+      ...['for-each-ref', ...held, '--sort=-committerdate', '--count=1000'],
+      ...['--format=%(objectname)%00%(refname)', 'refs/heads', 'refs/remotes', 'refs/pull'],
+    ]);
+    for (const line of listing.split('\n')) {
+      const [commit, ref] = line.split('\0');
+      if (commit === undefined || ref === undefined || !fullId.test(commit)) continue;
+      const number = /^refs\/pull\/([1-9][0-9]{0,8})\/head$/u.exec(ref)?.[1];
+      tips.push({ commit, pullRequest: number === undefined ? null : Number(number) });
+    }
+  }
+  return tips;
 }
 
 /** How many commits off the main line one collection looks at, the newest first. */
 export const GRAPH_COMMITS = 5000;
 
-/** The commits that the tips hold and the main line does not: id, parents and committer time. */
+/** The commits that the tips hold and the main line does not: id, parents, committer time and tree. */
 export function branchGraph(repository: string, tips: readonly string[], main: string) {
   checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
   const args = ['log', '--stdin', '--date-order', `--max-count=${GRAPH_COMMITS}`];
   const input = [...tips, `^${main}`, ''].join('\n');
-  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI'];
+  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI%x00%T'];
   return run(repository, 'branch-graph', [...args, ...format], 0, 'git', input);
 }
 

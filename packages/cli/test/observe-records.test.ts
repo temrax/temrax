@@ -23,6 +23,7 @@ import {
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
 import {
+  keepMark,
   gitMergeSource,
   localGateSource,
   queueGateSourceFor,
@@ -35,6 +36,7 @@ import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/te
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
 
@@ -524,8 +526,15 @@ test('Git shows the branch of a landing only where no record names its head', as
   const collect = projectWithRecords(t, 'required', 'provable');
   const { world, project, subject, options } = collect;
   const approve = ['--router-results', join(project.runs, 'approve')];
-  const alone = await collect(approve);
-  assert.deepEqual([alone.placed, alone.awaiting], [2, 0]);
+  assert.equal((await collect(approve)).awaiting, 1);
+  // Only a mark makes it a question whose work the commit was.
+  const marks = placesOf(world.home).sessionMarks;
+  mkdirSync(marks, { recursive: true });
+  keepMark(marks, {
+    ...{ schemaVersion: 1, kind: 'session-mark', client: 'claude-code', worktree: null },
+    ...{ session: sha('toy session'), head: subject.head, at: '2030-01-01T01:30:00Z' },
+  });
+  assert.equal((await collect(approve)).awaiting, 0);
   // The queue says that a later commit landed, so the session's own one stays open.
   const identity = ['-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid'];
   const tree = `${subject.head}^{tree}`;

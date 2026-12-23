@@ -31,6 +31,33 @@ observer records `attribution/missing_source` and assigns no cost. An unresolved
 head can be collected again after landing. Once bound, the job's measurements
 replace its provisional gap in the report. Branch names are never evidence.
 
+## A landing without a decision
+
+`temrax deliver` stores a decision that names the head of the branch. "Squash and merge" on GitHub stores
+none, and when the main line moved before, the landed commit has another tree than the branch. Then the
+observer looks for the branch in Git alone. It asks nobody and writes nothing. Two things prove it:
+
+1. The head of the pull request itself, fetched as `refs/pull/<number>/head`, or named by GitHub when the
+   call asks GitHub for that pull request anyway.
+2. The same change. The landing took the same files from the same content to the same content as the branch
+   since it left the main line. Where the main line had changed one of these files too, Git merges that file,
+   and the result has to be the landed content.
+
+The commits of that branch then belong to the change, also when the branch is deleted, as long as Git still
+holds them. These stay unknown:
+
+- two branches for one landing, unless one session marked both, as after a rebase;
+- one branch for two landings, for example after a revert;
+- a commit that stands in two pull requests, as in stacked branches;
+- a landing whose content somebody edited, and "Rebase and merge", which names no pull request.
+
+A record of the queue or a stored decision that names the head counts alone. This command fetches the heads of
+all pull requests at once. It settles two branches for one landing and an edited landing:
+
+```sh
+git fetch origin "+refs/pull/*/head:refs/pull/*/head"
+```
+
 ## What the journal retains
 
 The run and span identifier is SHA-256 of `work-job`, a newline and the job ID.

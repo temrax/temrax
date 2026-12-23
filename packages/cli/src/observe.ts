@@ -1641,7 +1641,8 @@ async function collectProject(
   // Where no record names it, Git shows which branch somebody squashed on GitHub by hand.
   const marked = new Map<string, Set<string>>();
   for (const { head, session, elsewhere } of marks)
-    if (!elsewhere) marked.set(head, (marked.get(head) ?? new Set()).add(session));
+    if (!elsewhere && !decided.has(head) && !witnesses.heads.has(head))
+      marked.set(head, (marked.get(head) ?? new Set()).add(session));
   const pull = github?.pull;
   const shown = await readLandedHeads(request.repository, {
     merges: merges.merges.filter(
