@@ -245,6 +245,7 @@ test('mixed repository: green Node root plus flavored Android subfolder refuses 
     'mobile/app/build.gradle.kts':
       'plugins { id("com.android.application") }\nandroid { productFlavors { create("free") {} } }',
     'mobile/app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+    'mobile/app/src/test/kotlin/OtherTest.kt': '@Test fun ok2() {}',
   });
   const exit = await run(['init', '--repository', folder], host);
   assert.equal(exit, EXIT.refused);

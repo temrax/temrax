@@ -764,10 +764,25 @@ test('init handles mixed repositories without confusing helper package.json file
       ...frontendFiles,
     });
     const res = await blocked.init();
-    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
-    assert.equal(res.answer.refusal, 'stack_unsupported', label);
-    assert.match(String(res.answer.message), /JavaScript in "frontend"/u, label);
-    assert.match(String(res.answer.message), pattern, label);
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.deepEqual(
+      blocked.stack().commands!.map(({ name, cwd }) => [name, cwd]),
+      [['python', 'backend']],
+      label,
+    );
+    assert.equal(res.answer.notRun?.length, 1, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.notRun[0].technology, 'JavaScript', label);
+    assert.equal(res.answer.notRun[0].folder, 'frontend', label);
+    assert.equal(res.answer.notRun[0].file, 'frontend/package.json', label);
+    assert.match(String(res.answer.notRun[0].reason), pattern, label);
+
+    // Without a larger covered backend, the same frontend refuses directly.
+    const solo = project(t, frontendFiles);
+    const soloRes = await solo.init();
+    assert.equal(soloRes.exit, EXIT.refused, `${label} solo: ${JSON.stringify(soloRes.answer)}`);
+    assert.equal(soloRes.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(soloRes.answer.message), /JavaScript in "frontend"/u, label);
+    assert.match(String(soloRes.answer.message), pattern, label);
   }
 });
 

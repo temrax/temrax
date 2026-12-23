@@ -258,7 +258,6 @@ function prepareConfiguration(
 const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
-const MAXIMUM_REFUSALS = 3;
 
 type SkillsLinkResolution =
   | { readonly kind: 'default' }
@@ -402,24 +401,19 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
     },
   }));
   try {
-    return { ...recognizedCommands(root, paths, adapter, tracked), notRun };
+    const result = recognizedCommands(root, paths, adapter, tracked);
+    return {
+      setup: result.setup,
+      notCovered: result.notCovered,
+      notes: result.notes,
+      notRun: [...notRun, ...(result.notRun ?? [])],
+    };
   } catch (error) {
     if (error instanceof CliRefusal && error.code === 'stack_unsupported') {
       const refused = observed.filter(
         (item): item is { readonly project: FoundProject; readonly answer: string } =>
           typeof item.answer === 'string',
       );
-      if (refused.length > MAXIMUM_REFUSALS) {
-        const shown = refused
-          .slice(0, MAXIMUM_REFUSALS)
-          .map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`)
-          .join(' ');
-        const rest = refused.length - MAXIMUM_REFUSALS;
-        throw new CliRefusal(
-          'stack_unsupported',
-          `${shown} And ${rest} more ${rest === 1 ? 'project' : 'projects'} could not be configured automatically.`,
-        );
-      }
       if (refused.length === 0) {
         const covered = observed.filter(
           (
