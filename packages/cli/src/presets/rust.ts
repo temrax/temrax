@@ -120,23 +120,24 @@ const outside = /(?:^|\/)(?:target|vendor|node_modules|\.[^/]*)\//u;
 const docTestToken =
   /^(?:rust|no_run|should_panic|compile_fail|allow_fail|standalone_crate|edition\d{4})$/iu;
 
-function hasDocTests(source: string): boolean {
-  let inDocFence = false;
-  for (const line of source.split(/\r?\n/u)) {
-    const doc = /^[ \t]*(?:\/\/[!/](.*)|\/\*[*!](.*)|\*[ \t]?(.*))$/u.exec(line);
-    if (!doc) {
-      inDocFence = false;
-      continue;
-    }
-    const body = (doc[1] ?? doc[2] ?? doc[3] ?? '').replace(/\*\/$/u, '').trim();
-    const fence = /^`{3,}(.*)$/u.exec(body);
+function hasMarkdownDocTests(lines: readonly string[]): boolean {
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (const raw of lines) {
+    const body = raw.trim();
+    const fence = /^(`{3,}|~{3,})(.*)$/u.exec(body);
     if (!fence) continue;
-    if (inDocFence) {
-      inDocFence = false;
+    const marker = fence[1]!;
+    if (fenceChar) {
+      if (marker[0] === fenceChar && marker.length >= fenceLen && fence[2]!.trim() === '') {
+        fenceChar = '';
+        fenceLen = 0;
+      }
       continue;
     }
-    inDocFence = true;
-    const attrs = fence[1]!
+    fenceChar = marker[0]!;
+    fenceLen = marker.length;
+    const attrs = fence[2]!
       .trim()
       .split(/[,\s]+/u)
       .filter(Boolean);
@@ -144,6 +145,50 @@ function hasDocTests(source: string): boolean {
   }
   return false;
 }
+
+function hasDocTests(source: string): boolean {
+  let docLines: string[] = [];
+  const flush = () => {
+    if (docLines.length === 0) return false;
+    const found = hasMarkdownDocTests(docLines);
+    docLines = [];
+    return found;
+  };
+  let inBlockDoc = false;
+  for (const line of source.split(/\r?\n/u)) {
+    if (inBlockDoc) {
+      const endIndex = line.indexOf('*/');
+      const chunk = endIndex >= 0 ? line.slice(0, endIndex) : line;
+      docLines.push(chunk.replace(/^[ \t]*\*?[ \t]?/u, ''));
+      if (endIndex >= 0) {
+        inBlockDoc = false;
+        if (flush()) return true;
+      }
+      continue;
+    }
+    const lineDoc = /^[ \t]*\/\/[!/](.*)$/u.exec(line);
+    if (lineDoc) {
+      docLines.push(lineDoc[1]!);
+      continue;
+    }
+    if (flush()) return true;
+    const blockStart = /^[ \t]*\/\*(\*(?!\*)|!)(.*)$/u.exec(line);
+    if (blockStart) {
+      const rest = blockStart[2]!;
+      const endIndex = rest.indexOf('*/');
+      if (endIndex >= 0) {
+        docLines.push(rest.slice(0, endIndex));
+        if (flush()) return true;
+      } else {
+        docLines.push(rest);
+        inBlockDoc = true;
+      }
+    }
+  }
+  return flush();
+}
+
+const includeDocPattern = /#!?\[\s*doc\s*=\s*include_str!\s*\(\s*"([^"]+)"\s*\)\s*\]/gu;
 
 function ownerFolder(path: string, tracked: ReadonlySet<string>): string {
   let folder = posix.dirname(path);
@@ -189,7 +234,14 @@ function libraryHasDocTests(
     const relative = path.slice(prefix.length);
     if (path !== libPath && /^(?:tests|benches|examples)\//u.test(relative)) continue;
     const source = project.read(path);
-    if (source !== null && hasDocTests(source)) return true;
+    if (source === null) continue;
+    if (hasDocTests(source)) return true;
+    for (const match of source.matchAll(includeDocPattern)) {
+      const included = posix.normalize(posix.join(posix.dirname(path), match[1]!));
+      if (included.startsWith('../')) continue;
+      const doc = project.read(included);
+      if (doc !== null && hasMarkdownDocTests(doc.split(/\r?\n/u))) return true;
+    }
   }
   return false;
 }

@@ -1679,6 +1679,32 @@ test('filterMembers matches scoped package names and globs before folders, and r
     ['./apps/web'],
   );
 
+  // pnpm wildcard package name filters like `*-utils` also match scoped names such as `@x/b-utils`.
+  const suffixGlob = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'pnpm --filter *-utils run unit' },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/b-utils/package.json': JSON.stringify({
+      name: '@x/b-utils',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@x/core',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  });
+  const suffixRes = await suffixGlob.init();
+  assert.equal(suffixRes.exit, EXIT.passed, JSON.stringify(suffixRes.answer));
+  assert.deepEqual(
+    suffixRes.answer.commands.map((cmd: { args: string[] }) => cmd.args[2]),
+    ['./packages/b-utils'],
+  );
+
   // Refusal advice matches the repository's runner: a Vitest repo never gets a Jest example.
   const vitestNx = project(t, {
     'package.json': JSON.stringify({

@@ -42,11 +42,15 @@ class Unclear extends Error {
   }
 }
 
-interface PropertyAssignment {
-  readonly name: string;
-  readonly raw: string;
-  readonly conditional: boolean;
-}
+type PropertyStep =
+  | {
+      readonly kind: 'property';
+      readonly name: string;
+      readonly raw: string;
+      readonly conditional: boolean;
+    }
+  | { readonly kind: 'parent-import'; readonly levels: number }
+  | { readonly kind: 'unread-import' };
 
 const xmlEntities: Readonly<Record<string, string>> = {
   lt: '<',
@@ -69,9 +73,28 @@ function decodeXmlText(raw: string): string {
   });
 }
 
-function propertyAssignmentsOf(source: string): readonly PropertyAssignment[] {
-  const assignments: PropertyAssignment[] = [];
-  const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*)?)(\/?)>/gu;
+function attributeValue(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'iu').exec(attrs);
+  if (!match) return undefined;
+  return decodeXmlText(match[1] ?? match[2] ?? '');
+}
+
+function parentImportLevels(
+  projectAttr: string | undefined,
+  condition: string | undefined,
+): number {
+  if (!projectAttr) return 0;
+  if (condition && condition.trim() !== "'' != " + projectAttr) return 0;
+  const match =
+    /^\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*('?)Directory\.Build\.props\1\s*,\s*('?)\$\(MSBuildThisFileDirectory\)(\.\.(?:\/\.\.)*)\/?\2\s*\)\)$/u.exec(
+      projectAttr.replaceAll('\\', '/'),
+    );
+  return match ? match[3]!.split('/').length : 0;
+}
+
+function propertyStepsOf(source: string): readonly PropertyStep[] {
+  const steps: PropertyStep[] = [];
+  const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
   const stack: {
     readonly name: string;
     readonly conditional: boolean;
@@ -90,7 +113,8 @@ function propertyAssignmentsOf(source: string): readonly PropertyAssignment[] {
       const frame = stack.pop();
       const parent = stack.at(-1);
       if (frame && parent?.name === 'propertygroup' && !frame.hasChildren) {
-        assignments.push({
+        steps.push({
+          kind: 'property',
           name: frame.name,
           raw: decodeXmlText(source.slice(frame.contentStart, start)).trim(),
           conditional: frame.conditional,
@@ -100,23 +124,32 @@ function propertyAssignmentsOf(source: string): readonly PropertyAssignment[] {
     }
     const parent = stack.at(-1);
     if (parent) parent.hasChildren = true;
-    const conditional =
-      (parent?.conditional ?? false) || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
+    const parentConditional = parent?.conditional ?? false;
+    if (local === 'import') {
+      const projectAttr = attributeValue(attrs, 'Project');
+      const condition = attributeValue(attrs, 'Condition');
+      const sdkAttr = attributeValue(attrs, 'Sdk');
+      const levels =
+        !parentConditional && !sdkAttr ? parentImportLevels(projectAttr, condition) : 0;
+      steps.push(levels > 0 ? { kind: 'parent-import', levels } : { kind: 'unread-import' });
+    }
+    const conditional = parentConditional || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
     if (selfClosing) {
       if (parent?.name === 'propertygroup') {
-        assignments.push({ name: local, raw: '', conditional });
+        steps.push({ kind: 'property', name: local, raw: '', conditional });
       }
       continue;
     }
     stack.push({ name: local, conditional, contentStart: end, hasChildren: false });
   }
-  return assignments;
+  return steps;
 }
 
 function expandProperty(
   raw: string,
   env: ReadonlyMap<string, string | '?'>,
   deps: ReadonlyMap<string, ReadonlySet<string>>,
+  tainted: ReadonlySet<string>,
 ): { readonly value: string | '?'; readonly refs: ReadonlySet<string> } {
   const refs = new Set<string>();
   if (!raw.includes('$')) return { value: raw.toLowerCase(), refs };
@@ -126,7 +159,7 @@ function expandProperty(
     refs.add(key);
     for (const nested of deps.get(key) ?? []) refs.add(nested);
     const resolved = env.get(key);
-    if (resolved === undefined || resolved === '?') {
+    if (resolved === undefined || resolved === '?' || tainted.has(key)) {
       failed = true;
       return '';
     }
@@ -136,31 +169,76 @@ function expandProperty(
   return { value: expanded.trim().toLowerCase(), refs };
 }
 
+function findPropsAtOrAbove(
+  folders: readonly string[],
+  startDepth: number,
+  pathSet: ReadonlySet<string>,
+): string | null {
+  for (let depth = startDepth; depth >= 0; depth--) {
+    const props =
+      depth === 0
+        ? 'Directory.Build.props'
+        : `${folders.slice(0, depth).join('/')}/Directory.Build.props`;
+    if (pathSet.has(props)) return props;
+  }
+  return null;
+}
+
 function resolveTargetProperties(
   own: ParsedDeclarations,
-  sources: readonly ParsedDeclarations[],
+  propsByFile: ReadonlyMap<string, ParsedDeclarations>,
+  nearestProps: ParsedDeclarations | undefined,
   late: ParsedDeclarations | undefined,
+  pathSet: ReadonlySet<string>,
 ): { readonly single: string | undefined; readonly multiple: string | undefined } {
-  // MSBuild evaluates outermost Directory.Build.props -> nearest props -> project file.
-  const propsChain = sources.filter((item) => item !== own && item !== late).reverse();
-  const ordered = [...propsChain, own];
   const env = new Map<string, string | '?'>();
   const deps = new Map<string, ReadonlySet<string>>();
+  const tainted = new Set<string>();
+  const seen = new Set<string>();
+
   const apply = (item: ParsedDeclarations) => {
-    for (const assignment of item.assignments) {
-      if (assignment.conditional) {
-        env.set(assignment.name, '?');
-        deps.delete(assignment.name);
+    if (seen.has(item.file)) return;
+    seen.add(item.file);
+    const itemFolders = item.file.split('/').slice(0, -1);
+    for (const step of item.steps) {
+      if (step.kind === 'parent-import') {
+        const startDepth = itemFolders.length - step.levels;
+        if (startDepth < 0) {
+          for (const key of env.keys()) tainted.add(key);
+          continue;
+        }
+        const parentPath = findPropsAtOrAbove(itemFolders, startDepth, pathSet);
+        const parentItem = parentPath ? propsByFile.get(parentPath) : undefined;
+        if (parentItem) apply(parentItem);
         continue;
       }
-      const { value, refs } = expandProperty(assignment.raw, env, deps);
-      env.set(assignment.name, value);
-      deps.set(assignment.name, refs);
+      if (step.kind === 'unread-import') {
+        for (const key of env.keys()) tainted.add(key);
+        continue;
+      }
+      if (step.conditional) {
+        env.set(step.name, '?');
+        deps.delete(step.name);
+        tainted.delete(step.name);
+        continue;
+      }
+      const { value, refs } = expandProperty(step.raw, env, deps, tainted);
+      env.set(step.name, value);
+      deps.set(step.name, refs);
+      tainted.delete(step.name);
     }
   };
-  for (const item of ordered) apply(item);
 
-  const lateNames = new Set(late?.assignments.map((entry) => entry.name) ?? []);
+  if (nearestProps) apply(nearestProps);
+  apply(own);
+
+  const lateNames = new Set(
+    (late?.steps ?? [])
+      .filter(
+        (step): step is Extract<PropertyStep, { kind: 'property' }> => step.kind === 'property',
+      )
+      .map((entry) => entry.name),
+  );
   const relevant = new Set<string>(['targetframework', 'targetframeworks']);
   for (const key of ['targetframework', 'targetframeworks']) {
     for (const ref of deps.get(key) ?? []) relevant.add(ref);
@@ -224,19 +302,7 @@ function solutionProjects(file: string, text: string): readonly string[] | null 
   return found.length > 0 ? found : null;
 }
 
-function solutionMembership(
-  project: PresetProject,
-): { readonly file: string; readonly members: ReadonlySet<string> } | null {
-  const solutions = project.paths.filter((file) => /\.slnx?$/iu.test(file) && projectPath(file));
-  if (solutions.length !== 1) return null;
-  const file = solutions[0]!;
-  const text = project.read(file);
-  if (!text) return null;
-  const members = solutionProjects(file, text);
-  return members ? { file, members: new Set(members) } : null;
-}
-
-function isTestProjectOutsideSolution(
+function isTestProjectCandidate(
   project: PresetProject,
   path: string,
   index: ProjectIndex,
@@ -251,22 +317,57 @@ function isTestProjectOutsideSolution(
       (sources.some((item) => item.testReference) || classicPackages(project, path, index.pathSet));
     const detected = mstest || classic || packages.length > 0;
     const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
-    const readBool = (key: string) => {
+    const marker = sourceOf('istestproject');
+    if (!detected && marker !== own && marker?.values.get('istestproject') === '?') return false;
+    const readBool = (key: string): boolean | 'unclear' | undefined => {
       const source = sourceOf(key);
-      if (!source || (late && source !== late && late.values.has(key))) return undefined;
+      if (!source) return undefined;
+      if (late && source !== late && late.values.has(key)) return 'unclear';
       const literal = source.values.get(key);
-      return literal === 'true' ? true : literal === 'false' ? false : undefined;
+      return literal === 'true' ? true : literal === 'false' ? false : 'unclear';
     };
     const explicit = readBool('istestproject');
+    if (explicit === 'unclear') return true;
     if (explicit === false) return false;
-    if (mstest && readBool('istestapplication') === false) return false;
-    if (!explicit && !mstest && packages.length === 1 && has('nunit') && readBool('ispackable'))
-      return false;
+    if (mstest) {
+      const app = readBool('istestapplication');
+      if (app === 'unclear') return true;
+      if (app === false) return false;
+    }
+    if (!explicit && !mstest && packages.length === 1 && has('nunit')) {
+      const packable = readBool('ispackable');
+      if (packable === 'unclear') return true;
+      if (packable === true) return false;
+    }
     return Boolean(explicit ?? detected);
   } catch (error) {
-    // A project referencing TUnit or conditional test packages is still a test project.
-    return error instanceof Unclear && /TUnit|conditional PackageReference/u.test(error.message);
+    if (error instanceof Unclear || error instanceof UnreadableReport) return true;
+    throw error;
   }
+}
+
+function solutionMembership(
+  project: PresetProject,
+  index: ProjectIndex,
+): { readonly file: string; readonly members: ReadonlySet<string> } | null {
+  const solutions = project.paths.filter(
+    (file) => !file.includes('/') && /\.slnx?$/iu.test(file) && projectPath(file),
+  );
+  if (solutions.length !== 1) return null;
+  const file = solutions[0]!;
+  const text = project.read(file);
+  if (!text) return null;
+  const parsed = solutionProjects(file, text);
+  if (!parsed) return null;
+  const members = new Set(parsed);
+  const hasTestMember = project.paths.some(
+    (entry) =>
+      /\.(?:cs|fs|vb)proj$/iu.test(entry) &&
+      projectPath(entry) &&
+      members.has(entry.toLowerCase()) &&
+      isTestProjectCandidate(project, entry, index),
+  );
+  return hasTestMember ? { file, members } : null;
 }
 
 interface ProjectIndex {
@@ -416,7 +517,7 @@ function declarations(text: string) {
     sdk,
     packages,
     values,
-    assignments: propertyAssignmentsOf(source),
+    steps: propertyStepsOf(source),
     testReference,
     parent: parentLevels(root),
   };
@@ -436,6 +537,8 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
   };
   const own = read(path, false);
   const sources = [own];
+  const propsByFile = new Map<string, ParsedDeclarations>();
+  let nearestProps: ParsedDeclarations | undefined;
   const folders = path.split('/').slice(0, -1);
   // The project overrides its nearest props, which can itself import defaults.
   for (let depth = folders.length; depth >= 0;) {
@@ -448,6 +551,8 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
       continue;
     }
     const item = read(props, true);
+    if (!nearestProps) nearestProps = item;
+    propsByFile.set(props, item);
     sources.push(item);
     if (!item.parent) break;
     depth -= item.parent;
@@ -459,13 +564,17 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
         : `${folders.slice(0, depth).join('/')}/Directory.Build.targets`;
     if (!index.pathSet.has(file)) continue;
     const late = read(file, true);
-    return { own, sources: [...sources, late], late };
+    return { own, sources: [...sources, late], propsByFile, nearestProps, late };
   }
-  return { own, sources, late: undefined };
+  return { own, sources, propsByFile, nearestProps, late: undefined };
 }
 
 function settings(project: PresetProject, path: string, index: ProjectIndex) {
-  const { own, sources, late } = projectDeclarations(project, path, index);
+  const { own, sources, propsByFile, nearestProps, late } = projectDeclarations(
+    project,
+    path,
+    index,
+  );
   const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
   function value(name: string): string | undefined {
     const key = name.toLowerCase();
@@ -507,14 +616,23 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     const profile = value('TestingExtensionsProfile') ?? 'default';
     const included = mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile));
     if (!included && !has('microsoft.testing.extensions.trxreport')) {
-      const target = /\s/u.test(path) ? `"${path}"` : path;
+      const plainPath = /^[A-Za-z0-9_./-]+$/u.test(path);
+      const installAdvice = plainPath
+        ? `Add it with \`dotnet add ${path} package Microsoft.Testing.Extensions.TrxReport\``
+        : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
       throw new Unclear(
         'Microsoft.Testing.Extensions.TrxReport',
-        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). Add it with \`dotnet add ${target} package Microsoft.Testing.Extensions.TrxReport\`, or name the command with --test-command, --test-format trx and --test-reports.`,
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}, or name the command with --test-command, --test-format trx and --test-reports.`,
       );
     }
   }
-  const { single, multiple } = resolveTargetProperties(own, sources, late);
+  const { single, multiple } = resolveTargetProperties(
+    own,
+    propsByFile,
+    nearestProps,
+    late,
+    index.pathSet,
+  );
   const targets = (single ?? multiple ?? '')
     .split(';')
     .map((target) => target.trim())
@@ -566,13 +684,13 @@ export function commands(project: PresetProject): PresetAnswer {
     pathSet: new Set(project.paths),
     declarationsCache: new Map(),
   };
-  const solution = solutionMembership(project);
+  const solution = solutionMembership(project, index);
   const commands: PresetCommand[] = [];
   const notRun: NotRun[] = [];
   for (const file of project.paths) {
     if (!/\.(?:cs|fs|vb)proj$/iu.test(file) || !projectPath(file)) continue;
     if (solution !== null && !solution.members.has(file.toLowerCase())) {
-      if (isTestProjectOutsideSolution(project, file, index)) {
+      if (isTestProjectCandidate(project, file, index)) {
         notRun.push({
           folder: posix.dirname(file),
           file: solution.file,

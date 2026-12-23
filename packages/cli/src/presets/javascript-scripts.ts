@@ -287,7 +287,12 @@ function expandRunAll(
 
 function matchMemberName(member: WorkspaceMember, expr: string): boolean {
   if (!member.name) return false;
-  return expr.includes('*') ? globToRegExp(expr).test(member.name) : member.name === expr;
+  if (!expr.includes('*')) return member.name === expr;
+  const pattern = new RegExp(
+    `^${expr.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&').replace(/\*+/gu, '.*')}$`,
+    'u',
+  );
+  return pattern.test(member.name);
 }
 
 function matchMemberFolder(member: WorkspaceMember, expr: string): boolean {

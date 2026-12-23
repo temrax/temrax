@@ -320,6 +320,54 @@ endif()
     );
   }
 
+  // Addition word matching respects real word borders (SPACESHIP, CHIP8, OWNERSHIP, SUPERFAST are
+  // never additions), and an addition-named option that is the only switch stays the switch.
+  for (const name of [
+    'SPACESHIP_BUILD_TESTS',
+    'CHIP8_BUILD_TESTS',
+    'OWNERSHIP_TESTS',
+    'SUPERFAST_BUILD_TESTS',
+    'VULKAN_BUILD_TESTS',
+  ]) {
+    const sole = commands(
+      project({
+        ...shop,
+        'CMakeLists.txt': `${TOP}${off(name)}if(${name})\nenable_testing()\nadd_subdirectory(billing)\nendif()\n`,
+      }),
+    );
+    assert.ok(typeof sole !== 'string', `${name}: ${String(sole)}`);
+    assert.deepEqual(
+      sole.commands[0]!.args,
+      [...buildWith('Unix Makefiles', `-D${name}=ON`), ...END],
+      name,
+    );
+    assert.equal(sole.notRun, undefined, name);
+  }
+
+  // An off option that reaches add_test or add_subdirectory of tests through a variable still
+  // refuses, both alone and beside an unconditional smoke test.
+  const viaVarBase =
+    `${TOP}${off('SHOP_BUILD_TESTS')}set(BUILD_TESTING \${SHOP_BUILD_TESTS})\n` +
+    'enable_testing()\nif(BUILD_TESTING)\nadd_subdirectory(billing)\nendif()\n';
+  for (const [label, cmake] of [
+    ['whole suite behind variable', viaVarBase],
+    [
+      'smoke test beside suite behind variable',
+      `${viaVarBase}add_test(NAME smoke COMMAND smoke)\n`,
+    ],
+  ] as const) {
+    const refused = refusalOf({ ...shop, 'CMakeLists.txt': cmake });
+    assert.match(refused, /SHOP_BUILD_TESTS/u, label);
+    assert.deepEqual(
+      linesOf(refused),
+      [
+        ['ctest', ...buildWith('Ninja'), ...END],
+        ['ctest', ...buildWith('Ninja', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      ],
+      label,
+    );
+  }
+
   // Without any tests running when all off options stay off, an unclear option still refuses.
   const blocked = refusalOf({
     'CMakeLists.txt': `${TOP}${off('SHOP_TESTS')}if(SHOP_TESTS STREQUAL "all")\nadd_test(NAME a COMMAND a)\nendif()\n`,

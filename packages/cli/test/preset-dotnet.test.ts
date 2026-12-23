@@ -713,7 +713,7 @@ test('large .NET repositories index paths and parse shared props once', () => {
   );
 });
 
-test('MTP refusal without TrxReport gives the exact dotnet add command', () => {
+test('MTP refusal without TrxReport gives the exact dotnet add command only for plain paths', () => {
   // Real-world khellang/Scrutor v7.0.0 shape: MTP v2 runner without TrxReport extension.
   const scrutor =
     '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
@@ -725,7 +725,109 @@ test('MTP refusal without TrxReport gives the exact dotnet add command', () => {
   assert.equal(typeof refusal, 'string');
   assert.match(
     refusal as string,
-    /dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport/u,
+    /`dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport`/u,
+  );
+
+  // A path with spaces or shell characters names the project instead of printing a shell line.
+  for (const tricky of ['test/Order Tests/Order Tests.csproj', 'test/$(id)/Bad.csproj']) {
+    const special = setup({ 'global.json': native, [tricky]: scrutor });
+    assert.equal(typeof special, 'string');
+    assert.ok((special as string).includes(tricky), String(special));
+    assert.doesNotMatch(special as string, /dotnet add/u);
+  }
+});
+
+test('self-closing MSBuild tags with spaces or attributes do not corrupt target resolution', () => {
+  const withSelfClosing =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ApplicationIcon /><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>';
+  assert.deepEqual(
+    configured({ 'Demo.csproj': withSelfClosing }).commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+
+  // Props net8.0;net9.0 + project <NoWarn /><TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks>.
+  const appendWithBlank = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks></PropertyGroup></Project>',
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><NoWarn /><TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.deepEqual(
+    appendWithBlank.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0', 'net10.0'],
+  );
+
+  // Props net8.0 + project <RootNamespace /><TargetFramework>net10.0</TargetFramework> overrides to net10.0.
+  const overrideWithBlank = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>',
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><RootNamespace /><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.deepEqual(
+    overrideWithBlank.commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+});
+
+test('unread imports invalidate earlier referenced properties and end-of-file parent imports evaluate in order', () => {
+  // Props sets Tfms then imports an unread file -> referenced $(Tfms) stays unclear and refuses.
+  const unreadRefusal = setup({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net8.0</Tfms></PropertyGroup><Import Project="eng/Versions.props" /></Project>',
+    'Demo.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.ok(
+    typeof unreadRefusal === 'string' && unreadRefusal.includes('TargetFramework'),
+    String(unreadRefusal),
+  );
+
+  // Valid counterpart: property set unconditionally after the unread import resolves cleanly,
+  // and literal TargetFramework values keep working alongside extra imports.
+  const afterImport = configured({
+    'Directory.Build.props':
+      '<Project><Import Project="eng/Versions.props" /><PropertyGroup><Tfms>net8.0</Tfms></PropertyGroup></Project>',
+    'Demo.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.deepEqual(
+    afterImport.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net10.0'],
+  );
+  const literalWithImport = configured({
+    'Demo.csproj': project('xunit').replace(
+      '</Project>',
+      '<Import Project="eng/Style.targets" /></Project>',
+    ),
+  });
+  assert.deepEqual(
+    literalWithImport.commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+
+  // Parent Directory.Build.props import at the end of a nested props file evaluates after earlier properties.
+  const parentAtEnd = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net8.0;net9.0</Tfms></PropertyGroup></Project>',
+    'tests/Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net10.0</Tfms></PropertyGroup>' +
+      "<Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))\" /></Project>",
+    'tests/Core/Core.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.deepEqual(
+    parentAtEnd.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0', 'net10.0'],
   );
 });
 
@@ -858,4 +960,49 @@ test('a test project outside the one solution file is named with notRun instead 
       reason: 'does not include "tests/AspireTests/AspireTests.csproj"',
     },
   ]);
+
+  // Unclear test projects outside the root solution (own conditional IsTestProject, unreadable XML)
+  // are named under notRun instead of vanishing silently, while unrelated plain libraries stay silent.
+  const unclearOutside = configured({
+    ...files,
+    'tests/ConditionalTests/ConditionalTests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup Condition="$(CI) == true"><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    'tests/BrokenTests/BrokenTests.csproj': '<Project><broken',
+    'Directory.Build.props':
+      '<Project><PropertyGroup Condition="$(CI) == true"><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    'tests/UnitTests/UnitTests.csproj': project('xunit').replace(
+      '<PropertyGroup>',
+      '<PropertyGroup><IsTestProject>true</IsTestProject>',
+    ),
+  });
+  assert.deepEqual(
+    unclearOutside.notRun?.map((entry) => entry.folder),
+    ['tests/AspireTests', 'tests/BrokenTests', 'tests/ConditionalTests'],
+  );
+
+  // A root solution with no test projects does not drop tests outside it, and a nested solution
+  // (tools/Gen/Gen.sln) never decides for the whole repository.
+  const appOnlySln = configured({
+    'Shop.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "src\\App\\App.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
+    'src/App/App.csproj': library,
+    'tests/UnitTests/UnitTests.csproj': project('xunit'),
+  });
+  assert.deepEqual(
+    appOnlySln.commands.map((c) => c.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj'],
+  );
+  assert.equal(appOnlySln.notRun, undefined);
+
+  const nestedSln = configured({
+    'tools/Gen/Gen.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GenTests", "Gen.Tests\\Gen.Tests.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
+    'tools/Gen/Gen.Tests/Gen.Tests.csproj': project('xunit'),
+    'tests/UnitTests/UnitTests.csproj': project('nunit'),
+  });
+  assert.deepEqual(
+    nestedSln.commands.map((c) => c.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj', './tools/Gen/Gen.Tests/Gen.Tests.csproj'],
+  );
+  assert.equal(nestedSln.notRun, undefined);
 });

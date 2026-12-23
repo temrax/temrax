@@ -262,6 +262,36 @@ test('library doc tests are named with notRun and init prints the cargo nextest 
   if (typeof nonDocAnswer === 'string') assert.fail(nonDocAnswer);
   assert.equal(nonDocAnswer.notRun, undefined);
 
+  // Tilde fences, block doc comments without leading stars, and #![doc = include_str!(...)] also count.
+  for (const [label, extra] of [
+    [
+      'tilde fence',
+      { 'src/lib.rs': '/// ~~~rust\n/// assert!(true);\n/// ~~~\n#[test] fn ok() {}' },
+    ],
+    [
+      'block doc without stars',
+      { 'src/lib.rs': '/**\n```\nlet x = 1;\n```\n*/\n#[test] fn ok() {}' },
+    ],
+    [
+      'include_str readme doc test',
+      {
+        'README.md': '# Demo\n\n```rust\nlet x = 1;\n```\n',
+        'src/lib.rs': '#![doc = include_str!("../README.md")]\n#[test] fn ok() {}',
+      },
+    ],
+  ] as const) {
+    const found = setup({ 'Cargo.toml': pkg('demo'), ...extra });
+    if (typeof found === 'string') assert.fail(`${label}: ${found}`);
+    assert.equal(found.notRun?.length, 1, label);
+  }
+  const plainReadme = setup({
+    'Cargo.toml': pkg('demo'),
+    'README.md': '# Demo\n\n~~~text\nnot code\n~~~\n',
+    'src/lib.rs': '#![doc = include_str!("../README.md")]\n#[test] fn ok() {}',
+  });
+  if (typeof plainReadme === 'string') assert.fail(plainReadme);
+  assert.equal(plainReadme.notRun, undefined);
+
   // `temrax init` reports notRun in JSON and prints both notRun and the --test-threads 1 note.
   const shown: string[] = [];
   const { root, host, lines } = makeHost(t);

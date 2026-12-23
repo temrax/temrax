@@ -11,9 +11,14 @@ const testsSwitchedOff =
   /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
 const aboutFramework = /(?:G|GOOGLE|DOC|C)TEST$/iu;
-/** An option for an optional addition (GPU, fuzzing, benchmarks), never the switch for all tests. */
-const additionOption =
-  /(?:^|_|(?<=[a-z]))(?:CUDA|HIP|SYCL|GPU|OPENCL|VULKAN|METAL|ROCM|FUZZ|BENCH|PERF|STRESS|VALGRIND|SANITIZER|[ATUM]SAN)(?:$|_|(?=[A-Z0-9])|S\b|ER|ING|MARK)/iu;
+/** Whole words identifying an optional addition (GPU, fuzzing, benchmarks), never the main test switch. */
+const additionWord =
+  /^(?:cuda|hip|sycl|gpu|gpus|opencl|vulkan|metal|rocm|fuzz|fuzzer|fuzzers|fuzzing|bench|benchmark|benchmarks|perf|stress|valgrind|sanitizer|sanitizers|[atum]san)$/u;
+const isAdditionOption = (name: string) =>
+  name
+    .split('_')
+    .flatMap((part) => part.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/u))
+    .some((word) => additionWord.test(word.toLowerCase()));
 /** A copy of a test framework inside the project. Its options are about its own tests. */
 const frameworkCopy = /\/(?:googletest|gtest|googlemock|gmock|doctest|catch2)[^/]*\//iu;
 
@@ -161,6 +166,41 @@ function read(calls: readonly Call[], option: string, isTest: (call: Call) => bo
   return { needs, blocks, used };
 }
 
+const variableAssignment = /^(?:set|option|cmake_dependent_option)$/u;
+const plainVariable = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
+
+function derivedVariables(
+  parsed: readonly { readonly path: string; readonly calls: readonly Call[] }[],
+  option: string,
+): ReadonlySet<string> {
+  const vars = new Set<string>([option]);
+  const indirect = new Set<string>();
+  const noop = () => false;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const patterns = [...vars].map(mentionOf);
+    for (const { calls } of parsed) {
+      const readings = [...vars].map((name) => read(calls, name, noop));
+      for (const [at, call] of calls.entries()) {
+        if (!variableAssignment.test(call.name)) continue;
+        const target = call.words[0];
+        if (!target || !plainVariable.test(target) || vars.has(target)) continue;
+        const mentioned = call.words
+          .slice(1)
+          .some((word) => patterns.some((pattern) => pattern.test(word)));
+        const guarded = readings.some(({ needs }) => needs[at]!.length > 0);
+        if (mentioned || guarded) {
+          vars.add(target);
+          indirect.add(target);
+          grew = true;
+        }
+      }
+    }
+  }
+  return indirect;
+}
+
 /**
  * The options that are off and named after the tests. No test is registered without the `deciding`
  * ones. `other` holds options that block setup because no tests would be built without them.
@@ -202,6 +242,11 @@ export function testOptions(
   const parsed = files.map(({ path, text }) => ({ path, calls: callsIn(text) }));
   const own = testFunctions(parsed.map(({ calls }) => calls));
   const registers = ({ name }: Call) => registersTest.test(name) || own.has(name);
+  const indirectByOption = new Map(
+    [...names].map((name) => [name, derivedVariables(parsed, name)] as const),
+  );
+  const allIndirect = new Set<string>();
+  for (const vars of indirectByOption.values()) for (const v of vars) allIndirect.add(v);
   const sources = new Map(
     parsed.map(({ path, calls }) => {
       const isTest = (call: Call) =>
@@ -209,9 +254,27 @@ export function testOptions(
       const readings = new Map(
         [...names].map((name) => [name, read(calls, name, isTest)] as const),
       );
-      return [path, { calls, readings }] as const;
+      const indirectReadings = new Map(
+        [...allIndirect].map((name) => [name, read(calls, name, isTest)] as const),
+      );
+      return [path, { calls, readings, indirectReadings, isTest }] as const;
     }),
   );
+  const variableReachesTests = (name: string): boolean => {
+    const vars = indirectByOption.get(name);
+    if (!vars || vars.size === 0) return false;
+    for (const v of vars) {
+      const mention = mentionOf(v);
+      for (const { calls, indirectReadings, isTest } of sources.values()) {
+        const reading = indirectReadings.get(v)!;
+        if (reading.blocks.some(({ tested }) => tested.size > 0)) return true;
+        if (calls.some((call) => isTest(call) && call.words.some((word) => mention.test(word))))
+          return true;
+        if (v === 'BUILD_TESTING' && calls.some(switches)) return true;
+      }
+    }
+    return false;
+  };
   /** Whether the file registers a test although every one of the options is off. */
   const runsWithout = (path: string, seen: ReadonlySet<string>): boolean => {
     const file = sources.get(path);
@@ -225,12 +288,13 @@ export function testOptions(
       if (defines) return false;
       const added = addedBy(call, path);
       if (!registers(call) && added === null) return false;
-      if (
-        [...file.readings.values()].some(({ needs }) =>
-          needs[at]!.some((need) => need === 'on' || need === 'unclear'),
-        )
-      )
-        return false;
+      const blockedByDirect = [...file.readings.values()].some(({ needs }) =>
+        needs[at]!.some((need) => need === 'on' || need === 'unclear'),
+      );
+      const blockedByIndirect = [...file.indirectReadings.values()].some(({ needs }) =>
+        needs[at]!.some((need) => need === 'on' || need === 'unclear'),
+      );
+      if (blockedByDirect || blockedByIndirect) return false;
       return added === null || runsWithout(added, new Set([...seen, path]));
     });
   };
@@ -240,32 +304,56 @@ export function testOptions(
     return { folder: posix.dirname(file), file, reason: `leaves option ${name} off` };
   };
   const deciding: string[] = [];
+  const decidingAdditions: string[] = [];
+  const blockedViaVariable: string[] = [];
   const other: string[] = [];
+  const otherAdditions: string[] = [];
   const additions: string[] = [];
   for (const name of names) {
     const readings = [...sources.values()].map(({ readings }) => readings.get(name)!);
     const blocks = readings.flatMap((reading) => reading.blocks);
     const adds = blocks.some(({ tested }) => tested.has('on') && tested.size === 1);
+    const viaVariable = !aboutFramework.test(name) && variableReachesTests(name);
     const active =
       adds ||
+      viaVariable ||
       (!aboutFramework.test(name) &&
         (readings.some(({ used }) => used) ||
           blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
     if (!active) continue;
-    if (some) {
-      additions.push(name);
-    } else if (additionOption.test(name)) {
+    if (viaVariable) {
+      blockedViaVariable.push(name);
+    } else if (some) {
       additions.push(name);
     } else if (adds) {
-      deciding.push(name);
+      if (isAdditionOption(name)) decidingAdditions.push(name);
+      else deciding.push(name);
+    } else if (isAdditionOption(name)) {
+      otherAdditions.push(name);
     } else {
       other.push(name);
     }
   }
+  if (blockedViaVariable.length > 0) {
+    return { deciding: [], other: [...blockedViaVariable, ...other], notRun: [] };
+  }
   if (some) return { deciding: [], other: [], notRun: additions.map(toNotRun) };
   if (deciding.length === 1) {
-    return { deciding, other: [], notRun: [...other, ...additions].map(toNotRun) };
+    return {
+      deciding,
+      other: [],
+      notRun: [...decidingAdditions, ...other, ...otherAdditions].map(toNotRun),
+    };
+  }
+  if (deciding.length === 0 && other.length === 0 && decidingAdditions.length === 1) {
+    return {
+      deciding: decidingAdditions,
+      other: [],
+      notRun: otherAdditions.map(toNotRun),
+    };
   }
   if (deciding.length > 1) return { deciding, other: [], notRun: [] };
-  return { deciding: [], other: other.length > 0 ? other : additions, notRun: [] };
+  const blocked =
+    other.length > 0 ? other : decidingAdditions.length > 0 ? decidingAdditions : otherAdditions;
+  return { deciding: [], other: blocked, notRun: [] };
 }
