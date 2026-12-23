@@ -117,6 +117,42 @@ test('a commit belongs to the landing that brought it first, or to none when tha
   assert.deepEqual(await aims(known, '10:30'), ['past', 'past', 'TOY.2']);
 });
 
+test('a merge commit does not take over the commits of a branch that had landed below it', async (t) => {
+  const repo = toy(t);
+  const lower = repo.worktree('lower', 'toy/lower', at('09:00'));
+  repo.commitIn(lower, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  const work = git(lower, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(lower, at('09:10'), 'more.txt', 'more\n', 'TOY.1 More');
+  const head = git(lower, null, 'rev-parse', 'HEAD').trim();
+  git(lower, at('09:20'), 'checkout', '--quiet', '-b', 'toy/upper');
+  repo.commitIn(lower, at('09:20'), 'two.txt', 'two\n', 'TOY.2 Work');
+  const top = git(lower, null, 'rev-parse', 'HEAD').trim();
+  // Somebody squashes the lower branch with an edit. The upper one lands as it is, so main holds both.
+  git(repo.repository, null, 'merge', '--squash', '--quiet', 'toy/lower');
+  repo.write(at('10:00'), 'one.txt', 'one, edited\n', 'TOY.1 The lower change (#1)');
+  const merge = ['merge', '--quiet', '--no-ff', '--no-gpg-sign', '-X', 'ours'];
+  git(repo.repository, at('11:00'), ...merge, '-m', 'TOY.2 The upper change (#2)', 'toy/upper');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  assert.deepEqual(
+    merges.map(({ delivery }) => delivery),
+    ['TOY.1', 'TOY.2'],
+  );
+  const aims = async (heads: readonly LandedHead[]) => {
+    const marks = [work, top].map((commit, index) => ({
+      ...{ session: `${index}`.repeat(64), worktree: null, head: commit, at: at('09:30') },
+    }));
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ marks, merges, main: MAIN, heads, roots: new Map() },
+    });
+    return marks.map(
+      ({ session }) => sessions.get(pseudonym('session', session))?.marks[0]!.aim?.delivery,
+    );
+  };
+  assert.deepEqual(await aims([{ head, pullRequest: 1 }]), ['TOY.1', 'TOY.2']);
+  // Nobody knows the head of the squash, and it changed a file of the lower commit.
+  assert.deepEqual(await aims([]), [undefined, 'TOY.2']);
+});
+
 test('a landing that touched none of its files does not cast doubt on a commit', async (t) => {
   const repo = toy(t);
   const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
