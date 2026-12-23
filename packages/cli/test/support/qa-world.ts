@@ -33,6 +33,7 @@ export async function setup(
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
   inventory = false,
   omissions = false,
+  defaultBranch = 'main',
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -101,20 +102,24 @@ export async function setup(
     draft: true,
     head: w.head,
     base: w.base,
-    ref: 'main',
+    ref: defaultBranch,
   };
   const order = { title, body: 'BODY-MARK' };
   const service = platform({
     read: () =>
       ok(
         pullAnswer(
-          { headRefOid: row.head, baseRef: { target: { oid: row.base } } },
-          { mergeQueue: null },
+          {
+            headRefOid: row.head,
+            baseRefName: row.ref,
+            baseRef: { target: { oid: row.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: defaultBranch } },
         ),
       ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
-    defaultBranch: () => ok(defaultBranchAnswer('main', row.base)),
+    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base)),
   });
   let platformCalls = 0;
   const host: typeof w.host = {

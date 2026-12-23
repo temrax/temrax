@@ -316,7 +316,7 @@ const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
 /** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
 export function staleBaseHint(main?: string): string {
   if (main !== undefined)
-    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin && git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
   return 'The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
 }
 
@@ -772,16 +772,20 @@ async function decide(
     ...source,
     qaOrder: orderReader(host, source.adapter, source.name, vcs),
   };
-  if (
-    expected &&
-    (pull.state !== 'ready' || pull.base !== expected.base || pull.head !== expected.head)
-  )
+  if (expected && (pull.state !== 'ready' || pull.head !== expected.head))
     throw new CliRefusal(
       'pull_changed',
-      pull.state === 'ready' && pull.head === expected.head && pull.base !== expected.base
-        ? `The default branch ${expected.main} moved during verification. Run "git fetch origin && git merge origin/${expected.main}", push the branch, and run "temrax deliver" again.`
-        : 'The verified pull request changed. Start delivery again.',
+      'The verified pull request changed. Start delivery again.',
     );
+  if (expected && pull.base !== expected.base) {
+    const knownBase =
+      (await resolveCommit(delivery.repository, pull.base).catch(() => null)) === pull.base;
+    if (!knownBase)
+      throw new CliRefusal(
+        'pull_changed',
+        `The default branch ${expected.main} moved during verification. Run "git fetch origin", then "git merge origin/${expected.main}" if needed, push the branch, and run "temrax deliver" again.`,
+      );
+  }
   if (expected) {
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');

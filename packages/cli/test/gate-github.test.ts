@@ -444,3 +444,74 @@ test('the merge step enqueues through the GitHub adapter only at the decided hea
   assert.equal(direct.exit, EXIT.jobBlocked);
   assert.equal(headTree.github.enqueues().length + noQueue.github.enqueues().length, 0);
 });
+
+test('T13: plain temrax gate merges a PR to develop and refuses a PR to main with zero mutations', async (t) => {
+  const world = await gateWorld(t, {
+    config: {
+      required: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    files: {
+      ...VERIFIED_PROJECT,
+      'test/a.test.mjs': "import test from 'node:test';\ntest('works', () => {});",
+    },
+  });
+  // Fast-forward on unprotected develop: PR to main refuses wrong_target with 0 mutations.
+  const wrongGithub = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          { headRefOid: world.head, baseRefName: 'main', baseRef: { target: { oid: world.base } } },
+          { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+        ),
+      ),
+    landing: () => {
+      const answer = landingAnswer(world.base, world.head, false, 'main');
+      answer.data.repository.defaultBranchRef.name = 'develop';
+      return ok(JSON.stringify(answer));
+    },
+    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+  });
+  const wrongArgs = githubArgs(world);
+  wrongArgs.splice(wrongArgs.indexOf('--green'), 2);
+  wrongArgs.splice(wrongArgs.indexOf('--contract'), 2);
+  const wrongExit = await world.run(
+    wrongArgs,
+    hostWith(world, () => wrongGithub.runner),
+  );
+  assert.equal(wrongExit, EXIT.jobBlocked, JSON.stringify(world.last()));
+  assert.equal(world.last().merge.refused, 'wrong_target');
+  assert.equal(wrongGithub.advances().length, 0);
+
+  // Twin: PR targeting default branch `develop` merges into `refs/heads/develop`.
+  const okGithub = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          {
+            headRefOid: world.head,
+            baseRefName: 'develop',
+            baseRef: { target: { oid: world.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+        ),
+      ),
+    landing: (n) => {
+      const answer = landingAnswer(world.base, world.head, n === 2, 'develop');
+      answer.data.repository.defaultBranchRef.name = 'develop';
+      return ok(JSON.stringify(answer));
+    },
+    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+  });
+  const okExit = await world.run(
+    wrongArgs,
+    hostWith(world, () => okGithub.runner),
+  );
+  assert.equal(okExit, EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'merged');
+  assert.deepEqual(
+    okGithub.advances().map((call) => call.variables.ref),
+    ['refs/heads/develop'],
+  );
+});

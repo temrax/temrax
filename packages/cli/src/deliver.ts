@@ -240,7 +240,7 @@ function genericPullRefusal(purpose: 'deliver' | 'qa', main: string) {
 export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
   const { name, branch, head } = target;
   // Bound before the pull request is read, so the pull request cannot choose where it lands.
-  const { name: main } = await defaultBranch(host, target);
+  const { name: main, tip } = await defaultBranch(host, target);
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
     host,
@@ -260,7 +260,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
       '[.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}]',
     ).catch(() => null);
     if (Array.isArray(closedRows)) {
-      const merged = closedRows.find(
+      const mergedRows = closedRows.filter(
         (entry): entry is ClosedPullRow & { number: number; commit: string } =>
           isRecord(entry) &&
           isPullNumber(entry.number) &&
@@ -273,13 +273,27 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
           typeof entry.commit === 'string' &&
           COMMIT_ID.test(entry.commit),
       );
-      if (merged) {
-        const targetRef = safeBranch(merged.ref);
+      const mergedToMain = mergedRows.find((entry) => entry.ref === main);
+      if (mergedToMain) {
         throw new CliRefusal(
           'pull_refused',
-          `Pull request #${merged.number}${targetRef ? ` to ${targetRef}` : ''} is already merged (commit ${merged.commit}). Nothing left to deliver.`,
+          `Pull request #${mergedToMain.number} to ${main} is already merged (commit ${mergedToMain.commit}). Nothing left to deliver.`,
         );
       }
+      const mergedElsewhere = mergedRows[0];
+      if (mergedElsewhere) {
+        const other = safeBranch(mergedElsewhere.ref);
+        throw new CliRefusal(
+          'pull_refused',
+          `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
+        );
+      }
+    }
+    if (branch === main) {
+      throw new CliRefusal(
+        'pull_refused',
+        `This checkout is on the default branch ${main}. Create a branch for your change, push it, and open a pull request to ${main} in the same repository.`,
+      );
     }
     throw new CliRefusal(
       'pull_refused',
@@ -314,7 +328,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     const other = safeBranch(pull.ref);
     throw new CliRefusal(
       'pull_refused',
-      `Pull request #${pull.number} targets ${other ?? 'another branch'}, not the default branch ${main}. Open or retarget a pull request to ${main} in this repository.`,
+      `Pull request #${pull.number} targets ${other ?? 'another branch'}, not the default branch ${main}. Retarget pull request #${pull.number} to ${main} in this repository.`,
     );
   }
   if (typeof pull.draft !== 'boolean') throw genericPullRefusal(purpose, main);
@@ -326,7 +340,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
   if (
     typeof pull.base !== 'string' ||
     !COMMIT_ID.test(pull.base) ||
-    (purpose === 'deliver' && pull.base === head)
+    (purpose === 'deliver' && (pull.base === head || tip === head))
   )
     throw genericPullRefusal(purpose, main);
   if (pull.head !== head)
@@ -334,7 +348,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
       'pull_refused',
       'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
     );
-  return { number: pull.number, base: pull.base, head, main };
+  return { number: pull.number, base: tip, pullBase: pull.base, head, main };
 }
 
 /**
@@ -396,20 +410,28 @@ export async function deliver(argv: readonly string[], host: Host) {
 }
 
 export async function deliverProject(host: Host, target: Project) {
-  let pullRequest: number | null = null;
-  const exit = await decide(host, target, (config, number) => {
-    if (collectsAfterDelivery(config)) pullRequest = number;
+  const delivered: { readonly pullRequest: number; readonly main: string }[] = [];
+  const exit = await decide(host, target, (config, pullRequest, main) => {
+    if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
   });
   const { repo, name, gh } = target;
-  if (pullRequest !== null)
-    startCollection(host, { checkout: repo.repository, name, pullRequest, git: repo.git, gh });
+  const completed = delivered[0];
+  if (completed !== undefined)
+    startCollection(host, {
+      checkout: repo.repository,
+      name,
+      pullRequest: completed.pullRequest,
+      main: `refs/remotes/origin/${completed.main}`,
+      git: repo.git,
+      gh,
+    });
   return exit;
 }
 
 async function decide(
   host: Host,
   target: Project,
-  configured: (config: EffectiveConfig, pullRequest: number) => void,
+  configured: (config: EffectiveConfig, pullRequest: number, main: string) => void,
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
@@ -479,8 +501,18 @@ async function decide(
       moved,
     );
     if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (pull.pullBase !== pull.base)
+      throw new CliRefusal(
+        'base_changed',
+        `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "temrax deliver" again.`,
+      );
+  } else if (pull.pullBase !== pull.base) {
+    throw new CliRefusal(
+      'base_changed',
+      `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "temrax deliver" again.`,
+    );
   }
-  configured(configuration.config, pull.number);
+  configured(configuration.config, pull.number, pull.main);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)

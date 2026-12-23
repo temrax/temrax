@@ -154,19 +154,23 @@ export async function setup(
     ref: main,
   };
   // What GitHub reports as the default branch of the repository; a test may switch it.
-  const remote = { main };
+  // When `tip` is set separately from `row.base`, the fixture reproduces GitHub leaving a PR's
+  // `.base.sha` / `baseRefOid` at an older commit after the default branch moved.
+  const remote: { main: string; tip?: string } = { main };
   let lastMerge = '';
   let hook: (() => void) | undefined;
   let landingHook: (() => void) | undefined;
   const service = platform({
     read: () => {
       hook?.();
+      const tip = remote.tip ?? row.base;
       return ok(
         pullAnswer(
           {
             headRefOid: row.head,
             baseRefName: row.ref,
-            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
+            baseRefOid: row.base,
+            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : tip } },
           },
           { ...(queue ? {} : { mergeQueue: null }), defaultBranchRef: { name: remote.main } },
         ),
@@ -176,15 +180,17 @@ export async function setup(
     landing: (n) => {
       landingHook?.();
       const after = n % 2 === 0;
-      const result = landingAnswer(row.base, row.head, after, row.ref);
+      const tip = remote.tip ?? row.base;
+      const result = landingAnswer(tip, row.head, after, row.ref);
       result.data.repository.defaultBranchRef.name = remote.main;
-      if (row.base !== base) {
-        const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
+      result.data.repository.pullRequest.baseRefOid = row.base;
+      if (tip !== base) {
+        const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);
         const oid = git(work, [
           'commit-tree',
           tree,
           '-p',
-          row.base,
+          tip,
           '-p',
           row.head,
           '-m',
@@ -200,7 +206,7 @@ export async function setup(
             potentialMergeCommit: {
               oid,
               tree: { oid: tree },
-              parents: { totalCount: 2, nodes: [{ oid: row.base }, { oid: row.head }] },
+              parents: { totalCount: 2, nodes: [{ oid: tip }, { oid: row.head }] },
             },
           });
         }
@@ -208,7 +214,7 @@ export async function setup(
       return ok(JSON.stringify(result));
     },
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
-    defaultBranch: () => ok(defaultBranchAnswer(remote.main, row.base)),
+    defaultBranch: () => ok(defaultBranchAnswer(remote.main, remote.tip ?? row.base)),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the

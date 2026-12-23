@@ -190,6 +190,28 @@ test('observe reads the default branch a clone recorded for origin, before origi
   assert.equal(events(), 1);
   assert.equal((await emit('--main', branch))[0], 0);
   assert.equal(events(), 2);
+
+  // When both `origin/main` and a stale `origin/HEAD` (e.g. `origin/master`) exist,
+  // standalone `observe` prefers `origin/main` and reports the choice on stderr.
+  const master = 'refs/remotes/origin/master';
+  git(repository, null, 'update-ref', master, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', master);
+  const mainCommit = git(repository, null, 'rev-parse', MAIN);
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'main-preferred' })),
+  );
+  git(repository, '2030-01-07T00:00:00Z', 'commit', '-qam', 'Rename default to main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repository, null, 'checkout', '--quiet', mainCommit);
+  const obsRoot = join(w.root, 'main-preferred-store');
+  mkdirSync(obsRoot);
+  assert.equal(await run(['observe', '--repository', repository, '--root', obsRoot], w.host), 0);
+  assert.equal(existsSync(join(obsRoot, '.temrax', 'main-preferred')), true);
+  assert.match(
+    w.output.stderr,
+    /Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)/u,
+  );
 });
 
 test('emit uses the default main ref and never writes below a checkout', async (t) => {

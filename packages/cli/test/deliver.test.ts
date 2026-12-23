@@ -117,9 +117,24 @@ test('a delivery lands on the default branch GitHub reports, whatever its name',
   }
   assert.deepEqual(writes(), []);
 
-  assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  // Post-delivery collection receives the bound default branch ref explicitly (`--main`).
+  accountHome(t, world.host.home);
+  let collectedArgs: readonly string[] | undefined;
+  assert.equal(
+    await deliverProject(
+      { ...hostFor([row]), background: (argv) => (collectedArgs = argv) },
+      target,
+    ),
+    EXIT.passed,
+  );
   assert.equal(world.last().outcome, 'merged');
   assert.deepEqual(writes(), [['refs/heads/develop', base, head]]);
+  assert.ok(collectedArgs, 'expected background collection to start');
+  assert.equal(
+    collectedArgs[collectedArgs.indexOf('--main') + 1],
+    'refs/remotes/origin/develop',
+    collectedArgs.join(' '),
+  );
   // A new delivery after the rename binds the new name and keeps the result of the same content.
   const { green } = world.last();
   // While the pull request still goes to the former one, a new delivery refuses it.
@@ -177,7 +192,7 @@ test('a project with its own test command goes into the merge queue of main, and
   git(world.work, ['checkout', '--quiet', row.branch]);
   await assert.rejects(deliverProject(hostFor([row]), target), {
     code: 'base_changed',
-    message: /behind main.*git fetch origin && git merge origin\/main/u,
+    message: /behind main.*git fetch origin", then "git merge origin\/main"/u,
   });
   assert.equal(service.enqueues().length, 1);
 
@@ -330,7 +345,7 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   const staleHost = hostFor([row]);
   await assert.rejects(deliverProject(staleHost, await project(staleHost, work, gitPath())), {
     code: 'base_changed',
-    message: /behind main .*git fetch origin && git merge origin\/main/u,
+    message: /behind main .*git fetch origin", then "git merge origin\/main"/u,
   });
   assert.equal(service.advances().length, advances);
   assert.equal(starts(), initial);
@@ -421,4 +436,106 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(starts(), count * 2);
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
+});
+
+test('T7: merge queue on non-main default branch develop enqueues, and rename or switch before entry refuses wrong_target', async (t) => {
+  const { world, service, target, row, remote, hostFor, onRead } = await setup(
+    t,
+    'command',
+    'develop',
+  );
+  let queueOnDevelop = true;
+  let enqueues = 0;
+  let beforeEnqueue: (() => void) | undefined;
+  const queuedHost = (rows: unknown) => {
+    const baseHost = hostFor(rows);
+    return {
+      ...baseHost,
+      github: () => ({
+        run: async (args: readonly string[], input: Uint8Array | null, limit: number) => {
+          const query = args.find((arg) => arg.startsWith('query=')) ?? '';
+          if (query.includes('enqueuePullRequest')) {
+            enqueues++;
+            return {
+              exit: 0,
+              stdout: Buffer.from(
+                JSON.stringify({
+                  data: { enqueuePullRequest: { mergeQueueEntry: { id: 'MQE_dev_1' } } },
+                }),
+              ),
+            };
+          }
+          const ans = await baseHost.github!(gitPath()).run(args, input, limit);
+          if (
+            args[1] === 'graphql' &&
+            ans.exit === 0 &&
+            !query.includes('defaultBranchRef { name target')
+          ) {
+            const doc = JSON.parse(new TextDecoder().decode(ans.stdout)) as {
+              data?: {
+                repository?: {
+                  mergeQueue?: unknown;
+                  defaultBranchRef?: { name: string };
+                  pullRequest?: { baseRefName?: string };
+                };
+              };
+            };
+            if (doc.data?.repository && 'mergeQueue' in doc.data.repository) {
+              beforeEnqueue?.();
+              doc.data.repository.defaultBranchRef = { name: remote.main };
+              if (doc.data.repository.pullRequest) {
+                doc.data.repository.pullRequest.baseRefName = row.ref;
+              }
+              doc.data.repository.mergeQueue = queueOnDevelop ? { id: 'MQ_dev' } : null;
+              return { exit: 0, stdout: Buffer.from(JSON.stringify(doc)) };
+            }
+          }
+          return ans;
+        },
+      }),
+    };
+  };
+
+  // Rename and replacement after gate's first read & report, right before enqueue -> wrong_target, 0 enqueues.
+  for (const mutate of [
+    () => {
+      remote.main = 'trunk';
+      row.ref = 'trunk';
+    },
+    () => {
+      remote.main = 'trunk';
+    },
+  ]) {
+    let reads = 0;
+    beforeEnqueue = () => {
+      reads++;
+      // Read 1 = gate.readPull, read 2 = vcs.report, read 3 = vcs.merge (right before enqueue).
+      if (reads === 3) mutate();
+    };
+    const exit = await deliverProject(queuedHost([row]), target);
+    assert.equal(exit, EXIT.jobBlocked, JSON.stringify(world.last()));
+    assert.equal(world.last().merge.refused, 'wrong_target', JSON.stringify(world.last()));
+    beforeEnqueue = undefined;
+    remote.main = 'develop';
+    row.ref = 'develop';
+  }
+  assert.equal(enqueues, 0);
+  assert.equal(service.advances().length, 0);
+
+  // Without a rename, queue on develop enqueues cleanly with 0 updateRefs.
+  assert.equal(await deliverProject(queuedHost([row]), target), EXIT.passed);
+  assert.equal(world.last().outcome, 'enqueued');
+  assert.equal(enqueues, 1);
+  assert.equal(service.advances().length, 0);
+
+  // Crossed-queue twin: no queue on develop -> fast-forward on refs/heads/develop, 0 new enqueues.
+  queueOnDevelop = false;
+  onRead();
+  assert.equal(await deliverProject(queuedHost([row]), target), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  assert.equal(enqueues, 1);
+  assert.deepEqual(
+    service.advances().map((c) => c.variables.ref),
+    ['refs/heads/develop'],
+  );
 });

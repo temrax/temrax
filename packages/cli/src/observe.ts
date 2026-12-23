@@ -327,7 +327,24 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
     );
-  return { ...base, main: main ?? (await originDefault(repository)) ?? DEFAULT_MAIN };
+  let chosenMain = main;
+  let mainNote: string | null = null;
+  if (chosenMain === undefined) {
+    const recorded = await originDefault(repository);
+    const git = await workingGit(host, options, repository);
+    const hasOriginMain =
+      git !== null &&
+      (await resolveCommit({ repository, git }, DEFAULT_MAIN).catch(() => null)) !== null;
+    if (hasOriginMain) {
+      chosenMain = DEFAULT_MAIN;
+      if (recorded !== null && recorded !== DEFAULT_MAIN) {
+        mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} or run "git remote set-head origin --auto" if another branch is the default.`;
+      }
+    } else {
+      chosenMain = recorded ?? DEFAULT_MAIN;
+    }
+  }
+  return { ...base, main: chosenMain, mainNote };
 }
 
 /** One name for all worktrees of a project: its main folder's own name and a key of its place. */
@@ -1559,6 +1576,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     await readProject(host, options, base),
   );
   host.write(JSON.stringify(line));
+  if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
 }

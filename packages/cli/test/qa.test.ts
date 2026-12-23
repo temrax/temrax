@@ -304,3 +304,27 @@ for (const old of [true, false])
       await w.judge('record_stale');
     },
   );
+
+test(
+  'T12: qa command plans a draft PR to non-main default branch develop and refuses a PR to main',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t, false, 2, ['src/'], undefined, undefined, false, false, 'develop');
+    // Wrong target `main` stops before any model call or record write.
+    w.row.ref = 'main';
+    const refused = await w.invoke('qa');
+    assert.equal(refused.exit, 3, JSON.stringify(refused.line));
+    assert.equal(refused.line.refusal, 'pull_refused');
+    assert.match(refused.line.message, /targets main, not the default branch develop/u);
+    assert.equal(w.calls().length, 0);
+    assert.equal((await w.records()).length, 0);
+
+    // Draft PR to `develop` succeeds and stores the QA plan bound to merge base.
+    w.row.ref = 'develop';
+    await w.finish();
+    assert.equal(w.calls().length, 1);
+    const [stored] = await w.records();
+    assert.equal(stored?.binding.base, w.row.base);
+    assert.equal(stored?.state, 'finished');
+  },
+);

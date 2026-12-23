@@ -35,7 +35,7 @@ const STDOUT_INSPECT_LIMIT = 16384;
 const AUTH_STDERR =
   /\b(?:not logged into|gh auth login|authentication required|bad credentials|http 401)\b/iu;
 const NETWORK_STDERR =
-  /\b(?:no such host|temporary failure in name resolution|name or service not known|network is unreachable|no route to host|connection refused|dial tcp|i\/o timeout|failed to connect|tls handshake timeout|could not resolve host|wsarecv|wsasend|getaddrinfo|connectex|unexpected eof)\b/iu;
+  /\b(?:error connecting to|check your internet connection|no such host|temporary failure in name resolution|name or service not known|network is unreachable|network is down|no route to host|connection refused|connection reset by peer|dial tcp|i\/o timeout|failed to connect|tls handshake timeout|could not resolve host|wsarecv|wsasend|getaddrinfo|connectex|unexpected eof)\b/iu;
 
 /** Classifies a non-zero `gh` result into a closed cause without exposing raw `gh` text. */
 export function classifyGhFailure(

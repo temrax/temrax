@@ -357,3 +357,86 @@ test('a platform that gives no answer blocks the check as platform_unavailable',
     ['blocked', 'platform_unavailable', { path: 'blocked' }],
   );
 });
+
+test('T14: doctor checks a merge queue and team workflow on non-main default branch develop', async () => {
+  const developRepo = {
+    id: 1477678189,
+    name: 'temrax',
+    full_name: 'temrax/temrax',
+    private: false,
+    default_branch: 'develop',
+  };
+  const developRulesPath = '/repos/temrax/temrax/rules/branches/develop?per_page=100';
+  const developWorkflow = workflowsRule();
+  developWorkflow.parameters.workflows[0]!.ref = 'refs/heads/develop';
+  const answers = configured();
+  answers.set(PATHS.repository, ok(developRepo));
+  answers.delete(PATHS.rules);
+  answers.set(developRulesPath, ok(rulesAnswer([developWorkflow])));
+
+  const developTarget = {
+    data: {
+      repository: {
+        viewerPermission: 'ADMIN',
+        mergeQueue: { id: 'MQ_develop' },
+        defaultBranchRef: {
+          name: 'develop',
+          target: { oid: 'a'.repeat(40) },
+          branchProtectionRule: null,
+          refUpdateRule: null,
+          rules: { totalCount: 1 },
+        },
+      },
+    },
+  };
+
+  // Single-user queue on develop passes and reads rules at develop.
+  const singleHost = hostWith(answers, true, developTarget);
+  const check = await singleUserCheck(singleHost.host);
+  assert.equal(check.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.path, 'queue');
+  assert.equal(check.detail.target, 'develop');
+  assert.ok(singleHost.calls.some((call) => call.includes(developRulesPath)));
+
+  // Team mode on develop: workflow bound to refs/heads/develop passes; bound to refs/heads/main blocks.
+  const teamPass = await platformChecks(hostWith(answers, true, developTarget).host, github, [
+    team,
+  ]);
+  assert.ok(
+    teamPass.every((entry) => entry.status === 'passed'),
+    JSON.stringify(teamPass),
+  );
+
+  const mainWorkflowAnswers = new Map(answers);
+  mainWorkflowAnswers.set(developRulesPath, ok(rulesAnswer([workflowsRule()])));
+  const teamUnbound = await platformChecks(
+    hostWith(mainWorkflowAnswers, true, developTarget).host,
+    github,
+    [team],
+  );
+  assert.equal(
+    teamUnbound.find((entry) => entry.id === 'team.required-check')?.reason,
+    'required_workflow_unbound',
+    JSON.stringify(teamUnbound),
+  );
+
+  // Protected develop without a queue (even if main had a queue) blocks.
+  const protectedNoQueue = {
+    data: {
+      repository: {
+        viewerPermission: 'WRITE',
+        mergeQueue: null,
+        defaultBranchRef: {
+          name: 'develop',
+          target: { oid: 'a'.repeat(40) },
+          branchProtectionRule: { id: 'rule' },
+          refUpdateRule: null,
+          rules: { totalCount: 0 },
+        },
+      },
+    },
+  };
+  const blocked = await singleUserCheck(hostWith(answers, true, protectedNoQueue).host);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.detail.path, 'blocked');
+});
