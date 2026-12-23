@@ -880,7 +880,10 @@ export const documentedInertRemoteKeys: ReadonlySet<string> = new Set([
   'skipdefaultupdate',
   'followremotehead',
   'promisor',
+  'advertisedas',
   'partialclonefilter',
+  'negotiationrestrict',
+  'negotiationinclude',
 ]);
 export const refusedRemoteKeys: ReadonlySet<string> = new Set([
   'uploadpack',
@@ -901,6 +904,7 @@ export const documentedInertBranchKeys: ReadonlySet<string> = new Set([
   'merge',
   'rebase',
   'description',
+  'deletemerged',
 ]);
 // `branch.<name>.mergeOptions` can pass `-s <strategy>` to invoke `git-merge-<strategy>`.
 export const refusedBranchKeys: ReadonlySet<string> = new Set(['mergeoptions']);
