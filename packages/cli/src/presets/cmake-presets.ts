@@ -7,10 +7,16 @@ import { posix } from 'node:path';
 /** How one run configures the project and which tests it starts. */
 export interface TestBuild {
   readonly generator: string;
+  /** Whether the generator already comes from a CMake configure preset. */
+  readonly presetGenerator?: boolean;
   readonly options: readonly string[];
   readonly configuration: string | null;
   /** The arguments of `ctest` that choose the tests. */
   readonly filter: readonly string[];
+  /** Explicit build job limit from `CMakePresets.json` `buildPresets`, or `null`. */
+  readonly buildJobs?: number | null;
+  /** Explicit test job limit from `CMakePresets.json` `testPresets.execution.jobs`, or `null`. */
+  readonly testJobs?: number | null;
 }
 
 export interface TestPreset extends TestBuild {
@@ -35,6 +41,8 @@ const fieldsOf = (value: unknown): Fields => (isFields(value) ? value : {});
 const listOf = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 const textOf = (value: unknown): string | null =>
   typeof value === 'string' && value !== '' ? value : null;
+const jobsOf = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null;
 
 function parsed(text: string): Fields | null {
   try {
@@ -75,7 +83,13 @@ function presetsOf(files: readonly Fields[], kind: string): ReadonlyMap<string, 
     const parents = typeof inherits === 'string' ? [inherits] : listOf(inherits).map(String);
     const inherited = parents.map((parent) => complete(parent, [...seen, name])).reverse();
     // A child of a hidden preset is visible unless it says otherwise itself.
-    return Object.assign({}, ...inherited, { hidden: false }, preset) as Fields;
+    const merged = Object.assign({}, ...inherited, { hidden: false }, preset) as Record<
+      string,
+      unknown
+    >;
+    const executions = [...inherited, preset].map((entry) => entry['execution']).filter(isFields);
+    if (executions.length > 0) merged['execution'] = Object.assign({}, ...executions);
+    return merged;
   };
   return new Map([...written.keys()].map((name) => [name, complete(name, [])]));
 }
@@ -95,6 +109,23 @@ function filterOf(preset: Fields): readonly string[] {
   ].flatMap(([option, value]) => (value === null ? [] : [option, value]));
 }
 
+function buildJobsOf(
+  buildPresets: ReadonlyMap<string, Fields>,
+  configureName: string,
+): number | null {
+  const same = buildPresets.get(configureName);
+  if (same && same['configurePreset'] === configureName) {
+    const direct = jobsOf(same['jobs']);
+    if (direct !== null) return direct;
+  }
+  const matching = visible(buildPresets)
+    .filter(([, preset]) => preset['configurePreset'] === configureName)
+    .map(([, preset]) => jobsOf(preset['jobs']))
+    .filter((jobs): jobs is number => jobs !== null);
+  const unique = new Set(matching);
+  return unique.size === 1 ? matching[0]! : null;
+}
+
 /**
  * The presets of the project, or the name of a file that cannot be read.
  *
@@ -110,19 +141,25 @@ export function readPresets(
   const files = readFiles(read);
   if (typeof files === 'string') return files;
   const configurePresets = presetsOf(files, 'configurePresets');
+  const buildPresets = presetsOf(files, 'buildPresets');
   const tests = visible(presetsOf(files, 'testPresets'));
   const usable = tests.filter(([name, preset]) => preset['configurePreset'] === name);
   const tested = new Set(tests.map(([, preset]) => preset['configurePreset']));
   return {
-    usable: usable.map(([name, preset]) => ({
-      name,
-      generator: textOf(configurePresets.get(name)?.['generator']) ?? commonGenerator,
-      // The preset names a build folder inside the project. The current folder, new for this run,
-      // takes its place.
-      options: [`--preset=${name}`, '-B.'],
-      configuration: textOf(preset['configuration']),
-      filter: filterOf(preset),
-    })),
+    usable: usable.map(([name, preset]) => {
+      const configured = textOf(configurePresets.get(name)?.['generator']);
+      return {
+        name,
+        generator: configured ?? commonGenerator,
+        presetGenerator: configured !== null,
+        // The preset names a build folder inside the project. The fresh run folder takes its place.
+        options: [`--preset=${name}`],
+        configuration: textOf(preset['configuration']),
+        filter: filterOf(preset),
+        buildJobs: buildJobsOf(buildPresets, name),
+        testJobs: jobsOf(fieldsOf(preset['execution'])['jobs']),
+      };
+    }),
     misnamed: tests
       .filter(([name, preset]) => preset['configurePreset'] !== name)
       .map(([name]) => name),

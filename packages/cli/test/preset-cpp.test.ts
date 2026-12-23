@@ -2,14 +2,18 @@
 // reports of CTest 3.28.3 (`docs/technologies/cpp.md`).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
-import { commands } from '../src/presets/cpp.ts';
+import { EXIT } from '../src/outcome.ts';
+import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
+import { makeRepository } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 type Files = Readonly<Record<string, string>>;
 
@@ -52,37 +56,71 @@ const buildWith = (generator: string, ...options: readonly string[]) => [
   ...(options.length > 0 ? ['--build-options', ...options] : []),
   ...['--test-command', 'ctest'],
 ];
+const scriptWith = (
+  generator: string | null,
+  extra: readonly string[] = [],
+  configure: readonly string[] = [],
+  testArgs: readonly string[] = [],
+) => [
+  '-P',
+  CTEST_SCRIPT,
+  '--',
+  '--build',
+  '{reports}/build',
+  ...(generator === null ? [] : ['--generator', generator]),
+  ...extra,
+  ...(configure.length > 0 ? ['--configure', ...configure] : []),
+  '--test',
+  ...testArgs,
+  ...END,
+];
 
 test('a CMake project is built in a new folder outside the checkout and then tested', () => {
   const { environment, ...command } = commandOf(shop);
   assert.deepEqual(command, {
     name: 'ctest',
-    tool: 'ctest',
-    args: [...buildWith('Unix Makefiles'), ...END],
+    tool: 'cmake',
+    args: scriptWith('Unix Makefiles'),
     format: 'junit-xml',
     reports: [{ files: '{reports}/ctest.xml' }],
   });
-  for (const name of ['CC', 'CXX', 'VCPKG_ROOT', 'GNUMAKEFLAGS'])
+  for (const name of ['CC', 'CXX', 'CMAKE_BUILD_PARALLEL_LEVEL', 'VCPKG_ROOT', 'GNUMAKEFLAGS'])
     assert.ok(environment.includes(name), name);
 });
 
-test('the only test preset gives the generator, the configuration and the choice of tests', () => {
+test('the only test preset gives the generator, the configuration, job limits and the choice of tests', () => {
   const presets = {
     version: 4,
     include: ['cmake/base.json'],
     configurePresets: [{ name: 'ci', inherits: 'base' }],
+    buildPresets: [{ name: 'ci', configurePreset: 'ci', jobs: 1 }],
     testPresets: [
-      { name: 'base', hidden: true, filter: { exclude: { name: '^slow', label: 'device' } } },
-      { name: 'ci', configurePreset: 'ci', inherits: ['base'], configuration: 'Release' },
+      {
+        name: 'base',
+        hidden: true,
+        filter: { exclude: { name: '^slow', label: 'device' } },
+        execution: { jobs: 1 },
+      },
+      {
+        name: 'ci',
+        configurePreset: 'ci',
+        inherits: ['base'],
+        configuration: 'Release',
+        execution: { stopOnFailure: true },
+      },
     ],
   };
   const base = { configurePresets: [{ name: 'base', hidden: true, generator: 'Ninja' }] };
   const files = { ...shop, ...presetFile(presets), 'cmake/base.json': JSON.stringify(base) };
-  assert.deepEqual(commandOf(files).args, [
-    ...buildWith('Ninja', '--preset=ci', '-B.'),
-    ...['-C', 'Release', '-E', '^slow', '-LE', 'device'],
-    ...END,
-  ]);
+  assert.deepEqual(
+    commandOf(files).args,
+    scriptWith(
+      null,
+      ['--config', 'Release', '--build-jobs', '1', '--test-jobs', '1'],
+      ['--preset=ci'],
+      ['-E', '^slow', '-LE', 'device'],
+    ),
+  );
 });
 
 test('a preset without a generator gets the common one', () => {
@@ -91,10 +129,10 @@ test('a preset without a generator gets the common one', () => {
     configurePresets: [{ name: 'ci' }, { name: 'untested' }],
     testPresets: [{ name: 'ci', configurePreset: 'ci' }],
   };
-  assert.deepEqual(commandOf({ ...shop, ...presetFile(presets) }).args, [
-    ...buildWith('Unix Makefiles', '--preset=ci', '-B.'),
-    ...END,
-  ]);
+  assert.deepEqual(
+    commandOf({ ...shop, ...presetFile(presets) }).args,
+    scriptWith('Unix Makefiles', [], ['--preset=ci']),
+  );
 });
 
 test('a test preset needs the name of its configure preset, or ctest does not find it', () => {
@@ -117,12 +155,10 @@ test('a generator with several configurations builds and tests the same one', ()
       configurePresets: [{ name: 'ci', generator }],
       testPresets: [{ name: 'ci', configurePreset: 'ci', configuration }],
     };
-    assert.deepEqual(commandOf({ ...shop, ...presetFile(presets) }).args, [
-      ...['-C', expected],
-      ...buildWith(generator, '--preset=ci', '-B.'),
-      ...['-C', expected],
-      ...END,
-    ]);
+    assert.deepEqual(
+      commandOf({ ...shop, ...presetFile(presets) }).args,
+      scriptWith(null, ['--config', expected], ['--preset=ci']),
+    );
   }
 });
 
@@ -162,7 +198,7 @@ test('presets that cannot be read are refused', () => {
 });
 
 const off = (name: string) => `option(${name} "Build them" OFF)\n`;
-const common = [...buildWith('Unix Makefiles'), ...END];
+const common = scriptWith('Unix Makefiles');
 
 test('an option without which no test runs is switched on, several are for a person', () => {
   const tests = 'enable_testing()\nadd_subdirectory(billing)\n';
@@ -181,11 +217,7 @@ test('an option without which no test runs is switched on, several are for a per
       'cmake/units.cmake': 'add_test(NAME a COMMAND a)\n',
     };
     const { args } = commandOf(files);
-    assert.deepEqual(
-      args,
-      [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END],
-      guard,
-    );
+    assert.deepEqual(args, scriptWith('Unix Makefiles', [], ['-DSHOP_BUILD_TESTS=ON']), guard);
   }
   const guarded = (name: string) => `${off(name)}if(${name})\n${tests}endif()\n`;
   const refusal = refusalOf({
@@ -232,10 +264,10 @@ endfunction()
   assert.deepEqual(commandOf(json).args, common);
   // The same project with its tests switched off needs the one option and not the other.
   const closed = json['CMakeLists.txt']!.replace('${JSON_BuildTests_INIT}', 'OFF');
-  assert.deepEqual(commandOf({ ...json, 'CMakeLists.txt': closed }).args, [
-    ...buildWith('Unix Makefiles', '-DJSON_BuildTests=ON'),
-    ...END,
-  ]);
+  assert.deepEqual(
+    commandOf({ ...json, 'CMakeLists.txt': closed }).args,
+    scriptWith('Unix Makefiles', [], ['-DJSON_BuildTests=ON']),
+  );
   for (const guard of [
     'if(NOT SKIP_TESTS)\nadd_subdirectory(billing)\nendif()\n',
     'if(SKIP_TESTS)\nreturn()\nendif()\nadd_subdirectory(billing)\n',
@@ -317,7 +349,7 @@ endif()
     assert.ok(typeof withSwitch !== 'string', addition);
     assert.deepEqual(
       withSwitch.commands[0]!.args,
-      [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      scriptWith('Unix Makefiles', [], ['-DSHOP_BUILD_TESTS=ON']),
       addition,
     );
     assert.deepEqual(
@@ -345,7 +377,7 @@ endif()
     assert.ok(typeof sole !== 'string', `${name}: ${String(sole)}`);
     assert.deepEqual(
       sole.commands[0]!.args,
-      [...buildWith('Unix Makefiles', `-D${name}=ON`), ...END],
+      scriptWith('Unix Makefiles', [], [`-D${name}=ON`]),
       name,
     );
     assert.equal(sole.notRun, undefined, name);
@@ -544,4 +576,76 @@ test('real reports: a run that tested nothing is no proof, although CTest succee
     assert.equal(passed, 0);
     assert.equal(problems.length, 1, `${run}: ${problems.join(' ')}`);
   }
+});
+
+test('init writes the CMake helper script once, keeps existing commands untouched, and refuses conflicts', async (t: TestContext) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, shop);
+  const args = ['init', '--repository', repository];
+  assert.equal(await run(args, host), EXIT.passed, lines.at(-1));
+  const first = JSON.parse(lines.at(-1)!);
+  assert.ok(first.changed.includes(CTEST_SCRIPT));
+  assert.equal(first.commands[0].tool, 'cmake');
+  assert.equal(first.commands[0].args[1], CTEST_SCRIPT);
+  assert.ok(existsSync(join(repository, CTEST_SCRIPT)));
+  const script = readFileSync(join(repository, CTEST_SCRIPT), 'utf8');
+  assert.match(
+    script,
+    /cmake_host_system_information\(RESULT _jobs QUERY NUMBER_OF_LOGICAL_CORES\)/u,
+  );
+  assert.match(script, /list\(APPEND _build_cmd --parallel "\$\{_jobs\}"\)/u);
+  assert.doesNotMatch(script, /--parallel\)/u);
+  assert.match(script, /string\(REPLACE ";" "\\\\;" _escaped/u);
+
+  // Second run leaves both temrax.config.json and the helper script untouched.
+  assert.equal(await run(args, host), EXIT.passed, lines.at(-1));
+  assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+
+  // An existing project with the earlier ctest --build-and-test command keeps it on a second init.
+  const existingHost = makeHost(t);
+  const legacyConfig = JSON.stringify(
+    {
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'ctest',
+              tool: 'ctest',
+              args: [...buildWith('Unix Makefiles'), ...END],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/ctest.xml' }],
+            },
+          ],
+          environment: ['CC', 'CXX'],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    },
+    null,
+    2,
+  );
+  const legacyRepo = makeRepository(existingHost.root, {
+    ...shop,
+    'temrax.config.json': `${legacyConfig}\n`,
+  });
+  assert.equal(
+    await run(['init', '--repository', legacyRepo], existingHost.host),
+    EXIT.passed,
+    existingHost.lines.at(-1),
+  );
+  assert.equal(readFileSync(join(legacyRepo, 'temrax.config.json'), 'utf8'), `${legacyConfig}\n`);
+  assert.ok(!existsSync(join(legacyRepo, CTEST_SCRIPT)));
+
+  // A conflicting untracked helper script stops setup before any file is written.
+  const conflictHost = makeHost(t);
+  const conflictRepo = makeRepository(conflictHost.root, shop);
+  mkdirSync(join(conflictRepo, '.cmake'), { recursive: true });
+  writeFileSync(join(conflictRepo, CTEST_SCRIPT), '# custom script\n');
+  assert.equal(await run(['init', '--repository', conflictRepo], conflictHost.host), EXIT.refused);
+  assert.match(JSON.parse(conflictHost.lines.at(-1)!).message, /temrax-ctest\.cmake/u);
+  assert.ok(!existsSync(join(conflictRepo, 'temrax.config.json')));
 });
