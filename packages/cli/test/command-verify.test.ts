@@ -207,9 +207,8 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
         // The report is read after the command ended and before anything of it is kept.
         if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
-        const [run] = readdirSync(join(verifying, 'journal', journal!)).filter((name) =>
-          /^[0-9a-f]{64}$/u.test(name),
-        );
+        const [written] = readdirSync(join(verifying, 'journal', journal!));
+        const [run] = /^[0-9a-f]{64}/u.exec(written!) ?? [];
         // Folders stand where the two files have to be.
         for (const name of ['output-tests.log', 'report-tests-1.xml'])
           mkdirSync(join(verifying, 'results', run!, name), { recursive: true });

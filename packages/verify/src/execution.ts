@@ -971,8 +971,15 @@ async function reuseOrDispatch(
           evidence: done.evidence,
         };
       case 'red':
-        // A failing test may run once more; a risk- or criterion-bound failure blocks at once.
-        if (context.casePlan === null && attempt === 1 && mayRetry(step)) continue;
+        // A failing test may run once more; a risk- or criterion-bound failure blocks at once. Beside
+        // something that cannot be read a second run could not pass and would only hide the red one.
+        if (
+          context.casePlan === null &&
+          attempt === 1 &&
+          mayRetry(step) &&
+          context.unread.size === 0
+        )
+          continue;
         context.stop = true;
         return {
           step: step.id,
