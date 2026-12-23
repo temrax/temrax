@@ -53,6 +53,7 @@ test('one model for both reviews is said whichever of the two lists changes', as
   await written(project, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'google');
   const changed = await written(project, 'review', ...ANTHROPIC, '--by', 'google');
   assert.match(changed, /Check: Both reviews of work of Anthropic are by gemini-4-neon\./u);
+  assert.doesNotMatch(changed, /is reviewed a second time/u);
   // The first list for a second review is that of every writer.
   const fresh = await reviewed(t, 'claude,codex');
   const general = await written(
