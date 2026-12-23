@@ -34,6 +34,14 @@ import { passedOverProjects } from './passed-over.ts';
 import { sha256 } from './qa-order.ts';
 import { unignoredReports } from './report-advice.ts';
 import {
+  applyLineEnding,
+  detectProjectStyle,
+  existingLineEnding,
+  normalizeLines,
+  stripLeadingLicenceHeader,
+  type LineEnding,
+} from './init-style.ts';
+import {
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
@@ -88,7 +96,7 @@ const layouts = (texts: readonly string[]) =>
   texts.flatMap((text) => [[start, text, end].join('\n'), [start, '', text, end].join('\n')]);
 const earlier = layouts(previousProcedures);
 const known = [...layouts([procedure]), ...earlier];
-const lines = (text: string) => text.replaceAll('\r\n', '\n');
+const lines = normalizeLines;
 const previousShip = new Map([
   [
     '.claude/skills/temrax-ship/SKILL.md',
@@ -133,7 +141,8 @@ function replaceEarlierProcedure(previous: string): string | null {
   const endAt = previous.indexOf(end);
   if (from < 0 || endAt < from) return null;
   const to = endAt + end.length;
-  const startsLine = from === 0 || previous[from - 1] === '\n';
+  const startsLine =
+    from === 0 || previous[from - 1] === '\n' || (from === 1 && previous[0] === '\uFEFF');
   const endsLine =
     to === previous.length ||
     previous[to] === '\n' ||
@@ -146,15 +155,28 @@ function replaceEarlierProcedure(previous: string): string | null {
   return previous.slice(0, from) + next + previous.slice(to);
 }
 
+function withHeader(content: string, header: string | null): string {
+  return header ? `${header}\n\n${content}` : content;
+}
+
 // Only append to project instructions. A partial or edited block needs a human decision.
-function addition(name: string, previous: string | undefined, content: string) {
-  if (previous === undefined) return content + '\n';
+function addition(
+  name: string,
+  previous: string | undefined,
+  content: string,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+) {
+  if (previous === undefined) return applyLineEnding(withHeader(content, header) + '\n', eol);
   if (content === block) {
     const state = procedureState(previous);
     if (state === 'changed') conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
     if (state === 'current') return '';
-  } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(previous)) return '';
-  return (previous.length === 0 ? '' : previous.endsWith('\n') ? '\n' : '\n\n') + content + '\n';
+  } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(lines(previous))) return '';
+  const targetEol = existingLineEnding(previous, eol);
+  const gap =
+    previous.length === 0 ? '' : previous.endsWith('\n') ? targetEol : targetEol + targetEol;
+  return gap + applyLineEnding(content + '\n', targetEol);
 }
 
 interface PreparedChange {
@@ -180,21 +202,39 @@ function checkDestination(root: string, name: string) {
   return { file, stat, previous };
 }
 
-function prepare(root: string, name: string, content: string, append = false): PreparedChange {
+function prepare(
+  root: string,
+  name: string,
+  content: string,
+  append = false,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
-  // Git can check the same file out with other line ends.
-  if (
-    !append &&
-    previous !== undefined &&
-    lines(previous) !== lines(content) &&
-    previousShip.get(name) !== sha256(lines(previous))
-  )
-    conflict(name);
-  const write = append ? addition(name, previous, content) : previous === undefined ? content : '';
+  // Git can check the same file out with other line ends, and root Markdown may carry a licence header.
+  if (!append && previous !== undefined) {
+    const prevLines = lines(previous);
+    const nextLines = lines(content);
+    const same =
+      prevLines === nextLines ||
+      (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines) ||
+      previousShip.get(name) === sha256(prevLines);
+    if (!same) conflict(name);
+  }
+  const write = append
+    ? addition(name, previous, content, eol, header)
+    : previous === undefined
+      ? applyLineEnding(content, eol)
+      : '';
   return { name, file, previous, stat, write, whole: false };
 }
 
-function prepareProcedure(root: string, name: string): PreparedChange {
+function prepareProcedure(
+  root: string,
+  name: string,
+  eol: LineEnding = '\n',
+  header: string | null = null,
+): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
   if (
     previous !== undefined &&
@@ -205,23 +245,28 @@ function prepareProcedure(root: string, name: string): PreparedChange {
     if (renewed === null) conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
     return { name, file, previous, stat, write: renewed, whole: true };
   }
-  const write = addition(name, previous, block);
+  const write = addition(name, previous, block, eol, header);
   return { name, file, previous, stat, write, whole: false };
 }
 
-function prepareConfiguration(root: string, settings: string, stack: string): PreparedChange {
+function prepareConfiguration(
+  root: string,
+  settings: string,
+  stack: string,
+  eol: LineEnding = '\n',
+): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && lines(previous) !== lines(settings)) {
     const untouchedDefault =
       lines(previous) === lines(nodeDefaultSettings) ||
       lines(previous) === lines(pythonDefaultSettings);
     if (stack === COMMAND_STACK && untouchedDefault) {
-      const write = previous.includes('\r\n') ? settings.replaceAll('\n', '\r\n') : settings;
+      const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
     conflict('temrax.config.json');
   }
-  const write = previous === undefined ? settings : '';
+  const write = previous === undefined ? applyLineEnding(settings, eol) : '';
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
@@ -303,9 +348,9 @@ export function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkR
 }
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
-function prepareSettings(root: string) {
+function prepareSettings(root: string, eol: LineEnding = '\n') {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
-  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }));
+  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }), false, eol);
   if (!stat.isFile() || stat.nlink !== 1) return null;
   const file = join(root, CLAUDE_SETTINGS);
   const bytes = readFileSync(file);
@@ -481,9 +526,9 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   };
 
   const named = namedCommands(options, files);
-  if (named) return withCommands(named);
+  if (named) return { ...withCommands(named), files };
   const kept = ownCommands(root);
-  if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept };
+  if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
   const { setup, notCovered, notes: presetNotes, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
@@ -504,11 +549,12 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       externalNote: javascriptExternalNote(setup.commands, paths, readFile),
       rustNote: nextestNote(setup.commands),
       notRun,
+      files,
       passedOver,
     };
   }
   if (committed && own === 'unknown') throw unknownProject();
-  return { ...standard, notCovered, notRun, passedOver, presetNotes };
+  return { ...standard, notCovered, notRun, passedOver, presetNotes, files };
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -517,13 +563,14 @@ export async function init(argv: readonly string[], host: Host) {
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
   const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, presetNotes, paths } = selected;
+  const { stack, settings, commands, notCovered, presetNotes, paths, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const passedOver = selected.passedOver.slice(0, 5);
   const morePassedOver = selected.passedOver.length - passedOver.length;
+  const style = detectProjectStyle(host, root, files);
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject();
@@ -544,9 +591,14 @@ export async function init(argv: readonly string[], host: Host) {
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepareProcedure(root, instructionFile(host.platform, root, 'AGENTS.md'));
+  const agents = prepareProcedure(
+    root,
+    instructionFile(host.platform, root, 'AGENTS.md'),
+    style.eol,
+    style.licenceHeader,
+  );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
-  const restrictions = prepareSettings(root);
+  const restrictions = prepareSettings(root, style.eol);
   const claudeSkills = resolveClaudeSkillsFolder(host, root);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
   const notInstalled: string[] = [];
@@ -559,20 +611,22 @@ export async function init(argv: readonly string[], host: Host) {
       }
       if (claudeSkills.kind === 'follow') {
         const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
         continue;
       }
     }
-    preparedSkills.push(prepare(root, name, text));
+    preparedSkills.push(prepare(root, name, text, false, style.eol));
   }
   const prepared = [
-    prepareConfiguration(root, settings, stack),
+    prepareConfiguration(root, settings, stack, style.eol),
     agents,
     // One text for all clients needs no import.
-    ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
+    ...(claude === agents.name
+      ? []
+      : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
     ...(restrictions ? [restrictions] : []),
     ...preparedSkills,
-    ...profiles.map(({ name, text }) => prepare(root, name, text)),
+    ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
   const older = prepared
     .filter(
@@ -646,6 +700,7 @@ export async function init(argv: readonly string[], host: Host) {
     }
   }
   const changed = changes.map((c) => c.name);
+  const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
@@ -654,6 +709,10 @@ export async function init(argv: readonly string[], host: Host) {
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
     : null;
+  const licenceGateNote =
+    style.hasLicenceOrFormatPlugin && created.length > 0
+      ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
+      : null;
   host.write(
     JSON.stringify({
       command: 'init',
@@ -728,6 +787,7 @@ export async function init(argv: readonly string[], host: Host) {
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
     ...(otherChangesNote ? [otherChangesNote] : []),
+    ...(licenceGateNote ? [licenceGateNote] : []),
     ...(changes.length > 0
       ? [
           `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,

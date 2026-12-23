@@ -78,7 +78,7 @@ test('init preserves project text and writes the same single-user files only onc
   assert.ok(p.read('AGENTS.md').startsWith(own));
   assert.match(p.read('AGENTS.md'), /<!-- temrax:start -->[\s\S]+<!-- temrax:end -->/u);
   assert.ok(p.read('CLAUDE.md').startsWith(own));
-  assert.match(p.read('CLAUDE.md'), /^@AGENTS\.md$/mu);
+  assert.match(p.read('CLAUDE.md'), /^@AGENTS\.md\r?$/mu);
   const { deny } = JSON.parse(p.read('.claude/settings.json')).permissions;
   for (const rule of [
     'Read(**/.env*)',

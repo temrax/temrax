@@ -60,7 +60,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
   const { redTestOfCommand, silentCommand, noReport, untracked } = cures;
   const rows: [ToolPlan, string, object, string][] = [
     [
-      { write: { 'target/a.xml': FAILED } },
+      { write: { 'target/a.xml': PASSED, 'target/b.xml': FAILED } },
       'red_evidence',
       { failed: ['keeps'], exit: 0 },
       redTestOfCommand,
@@ -88,7 +88,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.equal(line.hint, hint);
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
-      // The run has removed its copies. The report with the failed test is kept as it was written.
+      // The run has removed its copies. Only the report with the failed test is kept, as it was written.
       const { reports } = line.commands[0];
       if (hint !== redTestOfCommand) assert.equal(reports, undefined);
       else
