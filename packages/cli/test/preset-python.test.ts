@@ -168,31 +168,35 @@ test('init configures uv projects, uv workspaces, and uv projects with poetry-co
   }
 });
 
-test('init configures Poetry projects via poetry.lock, [tool.poetry], or poetry-core backend', async (t) => {
+test('init configures Poetry only with poetry.lock and never from poetry-core build-backend alone', async (t) => {
   const poetryLock: Files = {
     'pyproject.toml':
       '[project]\nname = "acme-poetry"\nversion = "0.1.0"\n[tool.poetry.group.dev.dependencies]\npytest = "9.2.0"\n',
     'poetry.lock': '[[package]]\nname = "pytest"\n',
     'tests/test_billing.py': 'def test_ok():\n    assert True\n',
   };
+  const world = project(t, poetryLock);
+  const { exit, answer } = await world.init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(JSON.parse(world.read()).schemaVersion, 10);
+  assert.deepEqual(world.stack(), {
+    adapter: 'command',
+    commands: [POETRY_COMMAND],
+    environment: POETRY_ENV,
+  });
+  assert.doesNotMatch(world.shown.join('\n'), /unittest/u);
+
+  // V1.114 N5 (lincolnloop/python-qrcode shape): poetry-core build-backend without poetry.lock
+  // stays on the plain Python adapter instead of emitting a broken `poetry run` command.
   const poetryBackendOnly: Files = {
     'pyproject.toml':
-      '[project]\nname = "acme-poetry"\n[build-system]\nrequires = ["poetry-core>=2.0.0"]\nbuild-backend = "poetry.core.masonry.api"\n',
+      '[project]\nname = "qrcode"\n[build-system]\nrequires = ["poetry-core>=2.0.0"]\nbuild-backend = "poetry.core.masonry.api"\n',
     'tests/test_billing.py': 'import pytest\ndef test_ok():\n    assert True\n',
   };
-
-  for (const files of [poetryLock, poetryBackendOnly]) {
-    const world = project(t, files);
-    const { exit, answer } = await world.init();
-    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
-    assert.equal(JSON.parse(world.read()).schemaVersion, 10);
-    assert.deepEqual(world.stack(), {
-      adapter: 'command',
-      commands: [POETRY_COMMAND],
-      environment: POETRY_ENV,
-    });
-    assert.doesNotMatch(world.shown.join('\n'), /unittest/u);
-  }
+  const plainWorld = project(t, poetryBackendOnly);
+  const plainRes = await plainWorld.init();
+  assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
+  assert.equal(plainWorld.read(), PYTHON_BEFORE);
 });
 
 test('plain pip/venv, helper modules, pdm.lock/Pipfile-with-pytest.ini, and unittest suites keep version 7', async (t) => {
@@ -263,7 +267,8 @@ test('plain pip/venv, helper modules, pdm.lock/Pipfile-with-pytest.ini, and unit
   assert.equal(utDeclared.read(), PYTHON_BEFORE);
   assert.doesNotMatch(utDeclared.shown.join('\n'), /unittest/u);
 
-  // uv project with pytest-collectible unittest test file (`test_tax.py`) gets uv command + note.
+  // V1.114 N5: locked uv project without pytest declared refuses instead of emitting a broken
+  // `uv run --offline --no-sync ... -m pytest` command.
   const uvUnittest: Files = {
     'pyproject.toml': '[project]\nname = "uv-ut"\n',
     'uv.lock': 'version = 1\n',
@@ -272,9 +277,9 @@ test('plain pip/venv, helper modules, pdm.lock/Pipfile-with-pytest.ini, and unit
   };
   const uvUt = project(t, uvUnittest);
   const uvUtInit = await uvUt.init();
-  assert.equal(uvUtInit.exit, EXIT.passed, JSON.stringify(uvUtInit.answer));
-  assert.equal(uvUt.stack().commands![0]!.tool, 'uv');
-  assert.match(uvUt.shown.join('\n'), /pytest.*installed/u);
+  assert.equal(uvUtInit.exit, EXIT.refused, JSON.stringify(uvUtInit.answer));
+  assert.equal(uvUtInit.answer.refusal, 'stack_unsupported');
+  assert.match(String(uvUtInit.answer.message), /without pytest declared/u);
 });
 
 test('pytest default naming collects only test_*.py and *_test.py and evaluates configured python_files', async (t) => {
@@ -296,7 +301,7 @@ test('pytest default naming collects only test_*.py and *_test.py and evaluates 
   // Beside a real test_*.py -> sets up uv AND names tests/testmodels.py in notRun.
   const alongside = project(t, {
     'pyproject.toml': '[project]\nname = "uv-models"\n',
-    'uv.lock': 'version = 1\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'tests/test_ok.py': 'def test_ok():\n    assert True\n',
     'tests/testmodels.py':
       'from unittest import TestCase\nclass ModelTests(TestCase):\n    def test_fail(self):\n        self.assertEqual(1, 2)\n',
@@ -586,7 +591,7 @@ test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfi
   // is ignored completely (Rule 4 — no refusal, no noisy notRun, no --ignore).
   const emptyNested = project(t, {
     'pyproject.toml': '[project]\nname = "root"\n',
-    'uv.lock': 'version = 1\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'tests/test_root.py': 'def test_root():\n    assert True\n',
     '.dagger/uv.lock': 'version = 1\n',
     '.dagger/main.py': 'def build():\n    return 1\n',
@@ -603,7 +608,7 @@ test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfi
   // sdk/python via --ignore=sdk/python and names sdk/python/uv.lock under notRun.
   const ragflow = project(t, {
     'pyproject.toml': '[project]\nname = "ragflow"\n',
-    'uv.lock': 'version = 1\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'test/test_core.py': 'def test_core():\n    assert True\n',
     'sdk/python/uv.lock': 'version = 1\n',
     'sdk/python/test/test_sdk.py': 'def test_sdk():\n    assert True\n',
@@ -635,6 +640,88 @@ test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfi
   assert.equal(nestedRes.answer.notRun, undefined);
   assert.deepEqual(nestedOnly.stack().commands, [{ ...UV_COMMAND, cwd: 'python/sdk' }]);
   assert.deepEqual(nestedOnly.stack().environment, UV_ENV);
+});
+
+test('V1.114 N5 and _vendored/: refuses Django manage.py without pytest, reads tox.ini --ds/--ignore, and ignores _vendored/', async (t) => {
+  // cmu-db/dbdb.io shape: uv + Django manage.py without pytest declared refuses with manage.py line.
+  const dbdb = project(t, {
+    'pyproject.toml': '[project]\nname = "dbdb"\ndependencies = ["django==6.0"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "django"\n',
+    'manage.py': '#!/usr/bin/env python\n',
+    'dbdb/core/test_views.py':
+      'from django.test import TestCase\nclass T(TestCase):\n    def test_ok(self):\n        pass\n',
+  });
+  const dbdbRes = await dbdb.init();
+  assert.equal(dbdbRes.exit, EXIT.refused, JSON.stringify(dbdbRes.answer));
+  assert.equal(dbdbRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(dbdbRes.answer.message), /Django manage\.py without pytest declared/u);
+  assert.match(
+    String(dbdbRes.answer.message),
+    /uv run --offline --no-sync python manage\.py test/u,
+  );
+  assert.ok(dbdb.untouched());
+
+  // jazzband/django-invitations shape: tox.ini defines multiple Django --ds/--ignore pytest variants
+  // while [pytest] has no DJANGO_SETTINGS_MODULE -> refuses naming both variants and a runnable line.
+  const djangoInvitations = project(t, {
+    'pyproject.toml': '[tool.poetry.group.dev.dependencies]\npytest = "^7.1.1"\n',
+    'poetry.lock': '[[package]]\nname = "pytest"\n',
+    'tox.ini': [
+      '[pytest]',
+      'python_files = tests.py test_*.py',
+      '[testenv]',
+      'commands =',
+      '    backendBasic: pytest --ignore=tests/allauth/ --ds=test_settings tests',
+      '    backendAllauth: pytest --ignore=tests/basic/ --ds=test_allauth_settings tests',
+    ].join('\n'),
+    'tests/basic/tests.py': 'def test_basic():\n    assert True\n',
+    'tests/allauth/tests.py': 'def test_allauth():\n    assert True\n',
+  });
+  const invRes = await djangoInvitations.init();
+  assert.equal(invRes.exit, EXIT.refused, JSON.stringify(invRes.answer));
+  assert.equal(invRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(invRes.answer.message), /--ds=test_settings/u);
+  assert.match(String(invRes.answer.message), /--ds=test_allauth_settings/u);
+  assert.match(String(invRes.answer.message), /--ignore=tests\/allauth/u);
+  assert.match(String(invRes.answer.message), /--test-command "poetry run python -B -m pytest/u);
+
+  // Single unambiguous tox.ini --ds and --ignore -> passes them to pytest and names ignored folder.
+  const singleTox = project(t, {
+    'pyproject.toml': '[project]\nname = "dj"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'tox.ini': [
+      '[pytest]',
+      'python_files = test_*.py',
+      '[testenv]',
+      'commands =',
+      '    pytest --ds=proj.test_settings --ignore=tests/slow/ tests',
+    ].join('\n'),
+    'tests/test_fast.py': 'def test_fast():\n    assert True\n',
+    'tests/slow/test_slow.py': 'def test_slow():\n    assert True\n',
+  });
+  const toxRes = await singleTox.init();
+  assert.equal(toxRes.exit, EXIT.passed, JSON.stringify(toxRes.answer));
+  assert.ok(singleTox.stack().commands![0]!.args?.includes('--ds=proj.test_settings'));
+  assert.ok(singleTox.stack().commands![0]!.args?.includes('--ignore=tests/slow'));
+  assert.deepEqual(toxRes.answer.notRun, [
+    {
+      technology: 'Python',
+      folder: 'tests/slow',
+      file: 'tox.ini',
+      reason: 'excludes this folder through --ignore in tox.ini',
+    },
+  ]);
+
+  // microsoft/debugpy shape: nested pytest.ini under _vendored/ is ignored cleanly.
+  const debugpy = project(t, {
+    'pyproject.toml': '[project]\nname = "debugpy"\n',
+    'pytest.ini': '[pytest]\n',
+    'tests/test_attach.py': 'def test_attach():\n    assert True\n',
+    'src/debugpy/_vendored/pydevd/pytest.ini': '[pytest]\n',
+    'src/debugpy/_vendored/pydevd/tests/test_pydevd.py': 'def test_pydevd():\n    assert True\n',
+  });
+  const dbgRes = await debugpy.init();
+  assert.equal(dbgRes.exit, EXIT.passed, JSON.stringify(dbgRes.answer));
+  assert.equal(dbgRes.answer.notRun, undefined);
 });
 
 test('real uv, Poetry and unittest-via-pytest JUnit reports yield the expected verdicts', async (t) => {

@@ -23,9 +23,9 @@ export const markers = [
 type PythonManager = 'pip' | 'uv' | 'poetry';
 
 const ignoredPath =
-  /(?:^|\/)(?:\.?venv|vendor|third_party|fixtures|examples?|samples?|docs|testdata)\//u;
+  /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|examples?|samples?|docs|testdata)\//u;
 const nonExampleIgnoredPath =
-  /(?:^|\/)(?:\.?venv|vendor|third_party|fixtures|samples?|docs|testdata)\//u;
+  /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
@@ -50,11 +50,17 @@ const unsupportedManagerFiles = [
 
 const requirementsFile = /(?:^|\/)requirements(?:[-_.][^/]*)?\.txt$/u;
 const pytestConfigFiles = new Set(['pytest.ini', '.pytest.ini', 'conftest.py']);
-const manifestFiles = new Set(['pyproject.toml', 'setup.cfg', 'tox.ini', 'uv.lock', 'poetry.lock']);
+const manifestFiles = new Set([
+  'pyproject.toml',
+  'setup.cfg',
+  'setup.py',
+  'tox.ini',
+  'uv.lock',
+  'poetry.lock',
+]);
 
 const uvSectionPattern = /^\s*\[tool\.uv(?:\.|\])/mu;
 const poetrySectionPattern = /^\s*\[tool\.poetry(?:\.|\])/mu;
-const poetryBackendPattern = /^\s*build-backend\s*=\s*["']poetry\.core\.masonry\.api["']/mu;
 const pytestMentionPattern = /(?:^|[^a-z0-9_-])pytest(?:[^a-z0-9_-]|$)/iu;
 
 // A file outside pytest's configured patterns counts as a test only when it defines one, never
@@ -78,6 +84,13 @@ interface PytestConfig {
   readonly testpaths: readonly string[];
   readonly ignorePaths: readonly string[];
   readonly addoptsFilters: readonly string[];
+  readonly hasDjangoSettings: boolean;
+}
+
+interface ToxPytestRun {
+  readonly factor: string | null;
+  readonly ds: string | null;
+  readonly ignores: readonly string[];
 }
 
 function definesPythonTest(text: string): boolean {
@@ -111,18 +124,18 @@ function classifyManager(
 
   const hasUvConfig = pyproject !== null && uvSectionPattern.test(pyproject);
   const hasPoetryConfig = pyproject !== null && poetrySectionPattern.test(pyproject);
-  const hasPoetryBackend = pyproject !== null && poetryBackendPattern.test(pyproject);
 
   const isUv = hasUvLock || hasUvConfig;
-  const isExplicitPoetry = hasPoetryLock || hasPoetryConfig;
-  if (isUv && isExplicitPoetry)
+  if (isUv && (hasPoetryLock || hasPoetryConfig))
     return {
       outcome: 'refused',
       message: `Competing Python package managers found (uv and Poetry). ${HOW_MANUAL}`,
     };
 
   if (isUv) return { outcome: 'found', manager: 'uv' };
-  if (isExplicitPoetry || hasPoetryBackend) return { outcome: 'found', manager: 'poetry' };
+  // Poetry is selected only when poetry.lock is tracked — never from poetry-core build-backend
+  // or [tool.poetry] metadata without a lockfile.
+  if (hasPoetryLock) return { outcome: 'found', manager: 'poetry' };
   return { outcome: 'found', manager: 'pip' };
 }
 
@@ -428,12 +441,16 @@ function parsePytestConfig(
     const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
     const addoptsArgs = parseAddoptsOption(map.get('addopts'), isToml);
     const { ignorePaths, filters } = inspectAddopts(addoptsArgs);
+    const hasDjangoSettings =
+      map.has('django_settings_module') ||
+      addoptsArgs.some((arg) => arg === '--ds' || arg.startsWith('--ds='));
     return {
       file,
       pythonFiles: customFiles.length > 0 ? customFiles : DEFAULT_PYTHON_FILES,
       testpaths,
       ignorePaths,
       addoptsFilters: filters,
+      hasDjangoSettings,
     };
   }
 
@@ -443,7 +460,90 @@ function parsePytestConfig(
     testpaths: [],
     ignorePaths: [],
     addoptsFilters: [],
+    hasDjangoSettings: false,
   };
+}
+
+function parseToxPytestSettings(text: string): readonly ToxPytestRun[] {
+  const lines = text.split(/\r\n|\n|\r/u);
+  const sections: { readonly name: string; readonly values: Map<string, string> }[] = [];
+  let current: { readonly name: string; readonly values: Map<string, string> } | null = null;
+  let currentKey: string | null = null;
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const header = /^\[([^\]]+)\]$/u.exec(trimmed);
+    if (header) {
+      const name = header[1]!.trim();
+      current =
+        name === 'testenv' || name.startsWith('testenv:') ? { name, values: new Map() } : null;
+      if (current) sections.push(current);
+      currentKey = null;
+      continue;
+    }
+    if (!current) continue;
+    if (/^[ \t]/u.test(raw) && currentKey !== null) {
+      const prev = current.values.get(currentKey) ?? '';
+      current.values.set(currentKey, prev.length > 0 ? `${prev}\n${trimmed}` : trimmed);
+      continue;
+    }
+    const pair = /^([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$/u.exec(trimmed);
+    if (!pair) {
+      currentKey = null;
+      continue;
+    }
+    currentKey = pair[1]!.toLowerCase();
+    current.values.set(currentKey, pair[2]!.trim());
+  }
+
+  const runs: ToxPytestRun[] = [];
+  for (const section of sections) {
+    const setenv = section.values.get('setenv') ?? '';
+    let envDs: string | null = null;
+    for (const line of setenv.split('\n')) {
+      const clean = line.trim();
+      const envMatch = /^(?:[A-Za-z0-9_!-]+:\s*)?DJANGO_SETTINGS_MODULE\s*=\s*(\S+)/u.exec(clean);
+      if (envMatch) envDs = envMatch[1]!;
+    }
+    const commandsRaw = section.values.get('commands') ?? '';
+    for (const line of commandsRaw.split('\n')) {
+      let clean = line.trim();
+      if (!clean) continue;
+      let factor: string | null = null;
+      const factorMatch = /^([A-Za-z0-9_!,.-]+):\s+(.+)$/u.exec(clean);
+      if (factorMatch) {
+        factor = factorMatch[1]!;
+        clean = factorMatch[2]!.trim();
+      }
+      const tokens = splitShellArgs(clean);
+      const pytestIndex = tokens.findIndex(
+        (token, i) =>
+          token === 'pytest' ||
+          token === 'py.test' ||
+          (token === 'pytest' && i > 0) ||
+          (i >= 2 && tokens[i - 1] === '-m' && token === 'pytest'),
+      );
+      if (pytestIndex === -1) continue;
+      let ds: string | null = envDs;
+      const ignores: string[] = [];
+      for (let i = pytestIndex + 1; i < tokens.length; i += 1) {
+        const token = tokens[i]!;
+        if (token === '--ds' && i + 1 < tokens.length) {
+          ds = tokens[i + 1]!;
+          i += 1;
+        } else if (token.startsWith('--ds=')) {
+          ds = token.slice('--ds='.length);
+        } else if (token === '--ignore' && i + 1 < tokens.length) {
+          ignores.push(normalizeRelativeFolder(tokens[i + 1]!));
+          i += 1;
+        } else if (token.startsWith('--ignore=')) {
+          ignores.push(normalizeRelativeFolder(token.slice('--ignore='.length)));
+        }
+      }
+      if (ds !== null) runs.push({ factor, ds, ignores });
+    }
+  }
+  return runs;
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -687,8 +787,9 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
 
   const hasTests = collectedTests.length > 0;
-  const unittestOnly =
-    hasTests && hasUnittestImport && !hasPytestImport && !hasPytestDeclaration(ownPaths, read);
+  const pytestDeclared = hasPytestDeclaration(ownPaths, read);
+  const hasManagePy = ownPaths.some((path) => path === 'manage.py' || path.endsWith('/manage.py'));
+  const unittestOnly = hasTests && hasUnittestImport && !hasPytestImport && !pytestDeclared;
   const notes = unittestOnly ? [UNITTEST_NOTE] : undefined;
 
   // Preserve every project main sets up today (e.g. pdm.lock beside pyproject.toml, or Pipfile
@@ -700,6 +801,71 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       return { commands: [], environment: [], keepAdapter: false };
     const [file, label] = unsupportedManager;
     return `Temrax has no preset for ${label} (${file}) yet. Name its test command with --test-command and --test-reports.`;
+  }
+
+  // N5: never emit a pytest command for a Django manage.py project or locked uv/Poetry environment
+  // where pytest is not declared or imported anywhere.
+  if (hasTests && !pytestDeclared && !hasPytestImport) {
+    if (hasManagePy) {
+      const prefix =
+        manager === 'uv'
+          ? 'uv run --offline --no-sync python'
+          : manager === 'poetry'
+            ? 'poetry run python'
+            : 'python';
+      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django or a JUnit XML runner and configure --test-command and --test-reports.`;
+    }
+    if (manager === 'uv' || manager === 'poetry') {
+      const label = manager === 'uv' ? 'uv' : 'Poetry';
+      return `Found ${label} without pytest declared in the project manifests. Add pytest to the project dependencies, or name its test command with --test-command and --test-reports.`;
+    }
+  }
+
+  // N5: check whether tox.ini supplies Django --ds settings that bare pytest does not know.
+  const toxExtraArgs: string[] = [];
+  if (hasTests && !config.hasDjangoSettings && tracked.has('tox.ini')) {
+    const toxText = read('tox.ini');
+    const toxRuns = toxText !== null ? parseToxPytestSettings(toxText) : [];
+    if (toxRuns.length > 0) {
+      const distinctByKey = new Map<string, ToxPytestRun>();
+      for (const run of toxRuns) {
+        const key = `${run.ds ?? ''}\0${run.ignores.join('\0')}`;
+        if (!distinctByKey.has(key)) distinctByKey.set(key, run);
+      }
+      const uniqueRuns = [...distinctByKey.values()];
+      if (uniqueRuns.length === 1 && uniqueRuns[0]!.factor === null) {
+        const only = uniqueRuns[0]!;
+        if (only.ds !== null) toxExtraArgs.push(`--ds=${only.ds}`);
+        for (const folder of only.ignores) {
+          toxExtraArgs.push(`--ignore=${folder}`);
+          addNotRun({
+            folder,
+            file: 'tox.ini',
+            reason: 'excludes this folder through --ignore in tox.ini',
+          });
+        }
+      } else {
+        const describeRun = (run: ToxPytestRun) => {
+          const parts = [
+            ...(run.ds ? [`--ds=${run.ds}`] : []),
+            ...run.ignores.map((dir) => `--ignore=${dir}`),
+          ];
+          return run.factor ? `${run.factor}: ${parts.join(' ')}` : parts.join(' ');
+        };
+        const first = uniqueRuns[0]!;
+        const prefix =
+          manager === 'uv'
+            ? 'uv run --offline --no-sync python -B -m pytest'
+            : manager === 'poetry'
+              ? 'poetry run python -B -m pytest'
+              : 'python -m pytest';
+        const firstFlags = [
+          ...(first.ds ? [`--ds=${first.ds}`] : []),
+          ...first.ignores.map((dir) => `--ignore=${dir}`),
+        ].join(' ');
+        return `tox.ini configures pytest with Django settings (${uniqueRuns.map(describeRun).join('; ')}) that bare pytest does not load automatically. Name the command that counts, for example --test-command "${prefix} ${firstFlags} -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".`;
+      }
+    }
   }
 
   // When the root has no tests of its own, configure each clean nested lockfile project directly
@@ -820,6 +986,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             'pytest',
             '-o',
             'cache_dir={reports}/pytest-cache',
+            ...toxExtraArgs,
             ...nestedIgnoreArgs,
             '--junitxml={reports}/pytest.xml',
           ],
@@ -847,6 +1014,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             'pytest',
             '-o',
             'cache_dir={reports}/pytest-cache',
+            ...toxExtraArgs,
             ...nestedIgnoreArgs,
             '--junitxml={reports}/pytest.xml',
           ],
@@ -875,6 +1043,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
           'pytest',
           '-o',
           'cache_dir={reports}/pytest-cache',
+          ...toxExtraArgs,
           ...nestedIgnoreArgs,
           '--junitxml={reports}/pytest.xml',
         ],
@@ -883,7 +1052,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       },
     ],
     environment: [],
-    keepAdapter: nestedIgnoreArgs.length === 0,
+    keepAdapter: nestedIgnoreArgs.length === 0 && toxExtraArgs.length === 0,
     ...(notes ? { notes } : {}),
     ...left,
   };

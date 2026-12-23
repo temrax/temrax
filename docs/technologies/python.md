@@ -8,7 +8,7 @@ Temrax supports Python repositories managed with **uv**, **Poetry**, or **pip / 
 | Project layout                                                                        | Adapter                         | Test command                                                                                                         |
 | ------------------------------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
-| **Poetry** (`poetry.lock`, `[tool.poetry]`, or `poetry-core` backend)                 | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
+| **Poetry** (`poetry.lock`)                                                            | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
 | **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -m pytest --rootdir=. --junitxml=<report>`)                                 |
 | **Mixed-language repository** (e.g. Node + Python)                                    | `command` (`schemaVersion: 10`) | The matching `uv`, `poetry`, or `python -m pytest` command beside the other stack's command                          |
 
@@ -18,10 +18,16 @@ package is required.
 
 - `temrax init` refuses repositories that track competing package managers (`uv.lock` together with
   `poetry.lock`, or conflicting `[tool.uv]` and `[tool.poetry]` configuration) or bare unsupported
-  managers without standard Python manifests (`Pipfile`, `pdm.lock`, `pixi.lock`). A `uv` project
-  that keeps `poetry-core` as its PEP 517 build backend is configured as `uv`, and projects with
-  standard Python manifests (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) stay
-  set up even if `pdm.lock` or `Pipfile` is also tracked.
+  managers without standard Python manifests (`Pipfile`, `pdm.lock`, `pixi.lock`). Poetry is
+  selected only when `poetry.lock` is tracked — never solely from a `poetry-core` build backend. A
+  `uv` project that keeps `poetry-core` as its PEP 517 build backend is configured as `uv`, and
+  projects with standard Python manifests (`pyproject.toml`, `pytest.ini`, `requirements.txt`,
+  `setup.py`) stay set up even if `pdm.lock` or `Pipfile` is also tracked.
+- `temrax init` refuses instead of emitting a broken `pytest` command when `manage.py` is tracked
+  without `pytest` declared (or when a locked `uv` or Poetry project does not declare `pytest`),
+  and reads Django `--ds` and `--ignore` flags from `tox.ini` `[testenv]` commands when the pytest
+  section itself sets no `DJANGO_SETTINGS_MODULE` (refusing with a runnable `--test-command` line
+  when `tox.ini` defines multiple settings variants).
 - Tests that pytest would not collect — non-matching test-defining files (outside `test_*.py`,
   `*_test.py`, and configured `python_files`), Django `tests.py`, nested lockfiles or nested pytest
   configurations **with Python test files** (empty nested lockfile/pytest folders without tests are
@@ -43,9 +49,9 @@ package is required.
   them (for example `tests/integration`) configure both commands explicitly with `--test-command`
   and `--test-reports`.
 - Folders holding environments, dependencies, examples, or test data (`.venv/`, `venv/`, `vendor/`,
-  `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when
-  looking for Python tests or nested lockfiles (except that a Python part whose only tests lie
-  under `examples/` is reported under `notRun`).
+  `_vendored/`, `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are
+  skipped when looking for Python tests or nested lockfiles (except that a Python part whose only
+  tests lie under `examples/` is reported under `notRun`).
 
 ## Environment and synchronization
 
