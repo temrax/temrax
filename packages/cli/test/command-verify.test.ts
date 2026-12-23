@@ -262,8 +262,9 @@ test('an output that cannot be kept changes nothing else of the answer', async (
     () => null,
   );
   const answer = (folder: string) => watch.answer({ folder, passed: new Set() }).commands![0]!;
-  const { output, ...kept } = answer(join(reports, 'kept'));
+  const { output, reports: red, ...kept } = answer(join(reports, 'kept'));
   assert.equal(readFileSync(output!, 'utf8'), 'an error');
+  assert.equal(readFileSync(red![0]!, 'utf8'), FAILED);
   assert.deepEqual([kept.exit, kept.failed], [1, ['keeps']]);
   // A file stands where the folder has to be.
   assert.deepEqual(answer(join(repository, 'plan.json')), kept);
