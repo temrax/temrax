@@ -379,28 +379,62 @@ test('a record or a known head counts alone, for its landing and for its commits
 });
 
 test('a head that came after a landing of the same number belongs to another project', async (t) => {
-  const { run, commit, branch, main, heads } = project(t);
-  main();
-  commit('Imported with its history (#12)', { 'old.txt': 'old\n' }, '--date=2020-01-01T00:00:00Z');
+  const { root, run, commit, branch, main, heads } = project(t);
+  commit('Imported with its history (#12)', { 'old.txt': 'old\n' });
   branch('new', 'toy-main~1');
   const mine = commit('New work', { 'new.txt': 'new\n' });
-  const { merges } = await readDeliveryMerges(run('rev-parse', '--show-toplevel'), {
-    main: MAIN,
-    idPattern: null,
-  });
-  const earlier = merges.map((merge) => ({ ...merge, mergedAt: '2020-01-01T00:00:00Z' }));
-  const input = {
-    main: MAIN,
-    marked: new Map([[mine, new Set(['a'])]]),
-    named: [{ pullRequest: 12, head: mine }],
-    recorded: [],
-  };
-  const root = run('rev-parse', '--show-toplevel');
-  assert.equal((await readLandedHeads(root, { ...input, merges: earlier })).size, 0);
-  assert.equal((await readLandedHeads(root, { ...input, merges })).get(mine), '12');
+  // Older work that leads nowhere either, so the landing is not too old to be looked at.
+  const file = join(root, '.git', 'older');
+  const text = run('cat-file', 'commit', mine).replace(/ \d+ \+/gu, ' 1500000000 +');
+  writeFileSync(file, `${text}\n`);
+  const older = run('hash-object', '-t', 'commit', '-w', file);
+  main();
+  const { merges } = await readDeliveryMerges(root, { main: MAIN, idPattern: null });
+  const marked = new Map([mine, older].map((id) => [id, new Set(['a'])]));
+  const named = [{ pullRequest: 12, head: mine }];
+  const read = async (list: typeof merges) =>
+    (await readLandedHeads(root, { main: MAIN, marked, named, recorded: [], merges: list })).get(
+      mine,
+    );
+  assert.equal(await read(merges), '12');
+  const mergedAt = '2020-01-01T00:00:00Z';
+  assert.equal(await read(merges.map((merge) => ({ ...merge, mergedAt }))), undefined);
   // Two landings of one number: the number alone does not say which.
-  assert.equal((await readLandedHeads(root, { ...input, merges: [...merges, ...merges] })).size, 0);
+  assert.equal(await read([...merges, ...merges]), undefined);
   assert.deepEqual(await heads({ [mine]: 'a' }), {});
+});
+
+test('a commit that stays open is not taken by a later landing of its branch', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  const end = [28, 'mine'] as const;
+  branch('twice');
+  const twice = commit('Change the end', { 'shared.txt': lines(end) });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('twice', 'Change the end (#12)');
+  run('revert', '--no-edit', '--no-gpg-sign', 'HEAD');
+  squash('twice', 'Change the end (#13)');
+  // The next landing changes the same file.
+  run('checkout', '--quiet', 'twice');
+  const next = commit('Change the middle', { 'shared.txt': lines(end, [15, 'middle']) });
+  squash('twice', 'Change the middle (#14)');
+  assert.deepEqual(await heads({ [twice]: 'a', [next]: 'a' }), { [next]: '14' });
+
+  // So it is with a copy: nobody knows which of the two landed.
+  const done = [end, [15, 'middle']] as const;
+  branch('one');
+  const one = commit('Change the start', { 'shared.txt': lines(...done, [2, 'start']) });
+  branch('two', 'toy-main');
+  const two = commit('Change the start, too', { 'shared.txt': lines(...done, [2, 'start']) });
+  main();
+  commit('One more change', { 'other.txt': 'three\n' });
+  squash('one', 'Change the start (#15)');
+  run('checkout', '--quiet', 'one');
+  const last = commit('Change line eight', {
+    'shared.txt': lines(...done, [2, 'start'], [8, 'eight']),
+  });
+  squash('one', 'Change line eight (#16)');
+  assert.deepEqual(await heads({ [one]: 'a', [two]: 'b', [last]: 'a' }), { [last]: '16' });
 });
 
 test('what could not be compared leaves the others open, too', async (t) => {
