@@ -140,7 +140,7 @@ test('a branch that took the main line in is compared from its last merge on', a
   branch('work');
   const mine = commit('Change the end', { 'shared.txt': lines([28, 'mine']) });
   main();
-  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']) });
+  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']), 'third.txt': 'x\n' });
   run('checkout', '--quiet', 'work');
   run('merge', '--quiet', '--no-gpg-sign', '--no-edit', 'toy-main');
   const merged = run('rev-parse', 'HEAD');
@@ -149,6 +149,32 @@ test('a branch that took the main line in is compared from its last merge on', a
   squash('work', 'Change the end (#12)');
   const found = await heads({ [mine]: 'a' });
   assert.deepEqual([found[mine], found[merged]], ['12', '12']);
+});
+
+test('work that began after a landing is not taken for its branch', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('work');
+  const mine = commit('Raise the version', { 'version.txt': '2\n' });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('work', 'Raise the version (#4)');
+  run('branch', '--quiet', '-D', 'work');
+  run('revert', '--no-edit', '--no-gpg-sign', 'HEAD');
+  // The same change once more, an hour later and not landed.
+  const tree = run('rev-parse', `${mine}^{tree}`);
+  const later = `${Math.floor(Date.now() / 1000) + 3600} +0000`;
+  const text = [
+    `tree ${tree}`,
+    `parent ${run('rev-parse', `${mine}^`)}`,
+    `author Toy <toy@example.invalid> ${later}`,
+    `committer Toy <toy@example.invalid> ${later}`,
+    ...['', 'Raise the version again', ''],
+  ].join('\n');
+  const file = join(run('rev-parse', '--absolute-git-dir'), 'again');
+  writeFileSync(file, text);
+  const again = run('hash-object', '-t', 'commit', '-w', file);
+  assert.deepEqual(await heads({ [again]: 'b' }), {});
+  assert.deepEqual(await heads({ [mine]: 'a', [again]: 'b' }), { [mine]: '4' });
 });
 
 test('a rebase merge names no pull request, so nothing is said about it', async (t) => {
