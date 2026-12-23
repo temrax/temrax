@@ -36,11 +36,14 @@ import {
 } from './init-style.ts';
 import {
   baseBranchMessage,
+  cloneSettingsAdvice,
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
+  isBelowRepositoryRoot,
   lowercaseFirst,
   runGit,
+  SUBFOLDER_ADVICE,
   uncommittedPaths,
   unknownProject,
 } from './init-advice.ts';
@@ -86,14 +89,22 @@ const deny = [
 
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
-const block = [start, '', procedure, end].join('\n');
-const layouts = (texts: readonly string[]) =>
-  texts.flatMap((text) => [[start, text, end].join('\n'), [start, '', text, end].join('\n')]);
-const earlier = layouts(previousProcedures);
-const known = [...layouts([procedure]), ...earlier];
+// Markdown formatters want a blank line on both sides of a comment that stands alone.
+const block = [start, '', procedure, '', end].join('\n');
 const lines = normalizeLines;
-const holds = (text: string, blocks: readonly string[]) =>
-  blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
+/**
+ * The words of a text. A formatter, or an earlier version of setup, sets blank lines and blanks at
+ * the end of a line differently, and the section is still the one that setup wrote.
+ */
+const wordsOf = (text: string) =>
+  lines(text)
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line !== '')
+    .join('\n');
+const earlier = previousProcedures.map(wordsOf);
+const known = [wordsOf(procedure), ...earlier];
+const edited = `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again`;
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
@@ -110,33 +121,37 @@ function conflict(name: string, detail?: string): never {
   );
 }
 
-export function procedureState(previous: string) {
-  if (!previous.includes(start) && !previous.includes(end)) return 'missing';
-  if (
-    previous.split(start).length !== 2 ||
-    previous.split(end).length !== 2 ||
-    !holds(previous, known)
-  )
-    return 'changed';
-  return 'current';
+interface Section {
+  readonly from: number;
+  readonly to: number;
+  readonly words: string;
 }
 
-function replaceEarlierProcedure(previous: string): string | null {
+/** The one section between the two marks, each on a line of its own; `null` for any other form. */
+function sectionOf(previous: string): Section | null {
+  if (previous.split(start).length !== 2 || previous.split(end).length !== 2) return null;
   const from = previous.indexOf(start);
-  const endAt = previous.indexOf(end);
-  if (from < 0 || endAt < from) return null;
-  const to = endAt + end.length;
+  const to = previous.indexOf(end) + end.length;
+  const inner = lines(previous.slice(from + start.length, Math.max(from, to - end.length)));
   const startsLine =
     from === 0 || previous[from - 1] === '\n' || (from === 1 && previous[0] === '\uFEFF');
   const endsLine =
     to === previous.length ||
     previous[to] === '\n' ||
     (previous[to] === '\r' && previous[to + 1] === '\n');
-  if (!startsLine || !endsLine) return null;
-  const current = previous.slice(from, to);
-  if (!earlier.includes(lines(current))) return null;
-  const eol = current.includes('\r\n') ? '\r\n' : '\n';
-  const next = eol === '\r\n' ? block.replaceAll('\n', '\r\n') : block;
+  if (!startsLine || !endsLine || !inner.startsWith('\n') || !inner.endsWith('\n')) return null;
+  return { from, to, words: wordsOf(inner) };
+}
+
+export function procedureState(previous: string) {
+  if (!previous.includes(start) && !previous.includes(end)) return 'missing';
+  const section = sectionOf(previous);
+  return section !== null && known.includes(section.words) ? 'current' : 'changed';
+}
+
+/** The text with the section of an earlier version replaced by today's, in the line ends it has. */
+function withRenewedProcedure(previous: string, { from, to }: Section): string {
+  const next = previous.slice(from, to).includes('\r\n') ? block.replaceAll('\n', '\r\n') : block;
   return previous.slice(0, from) + next + previous.slice(to);
 }
 
@@ -155,7 +170,7 @@ function addition(
   if (previous === undefined) return applyLineEnding(withHeader(content, header) + '\n', eol);
   if (content === block) {
     const state = procedureState(previous);
-    if (state === 'changed') conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
+    if (state === 'changed') conflict(name, edited);
     if (state === 'current') return '';
   } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(lines(previous))) return '';
   const targetEol = existingLineEnding(previous, eol);
@@ -220,14 +235,10 @@ function prepareProcedure(
   header: string | null = null,
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
-  if (
-    previous !== undefined &&
-    procedureState(previous) === 'current' &&
-    holds(previous, earlier)
-  ) {
-    const renewed = replaceEarlierProcedure(previous);
-    if (renewed === null) conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
-    return { name, file, previous, stat, write: renewed, whole: true };
+  const section = previous === undefined ? null : sectionOf(previous);
+  if (previous !== undefined && section !== null && earlier.includes(section.words)) {
+    const write = withRenewedProcedure(previous, section);
+    return { name, file, previous, stat, write, whole: true };
   }
   const write = addition(name, previous, block, eol, header);
   return { name, file, previous, stat, write, whole: false };
@@ -248,7 +259,10 @@ function prepareConfiguration(
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
-    conflict('temrax.config.json');
+    conflict(
+      'temrax.config.json',
+      'to change the test commands, edit "evidence.stack" in it on the default branch, or delete the file and run temrax init again with --test-command and --test-reports',
+    );
   }
   const write = previous === undefined ? applyLineEnding(settings, eol) : '';
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
@@ -526,11 +540,60 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   return { ...standard, notCovered, notRun, files };
 }
 
+/** Writes one prepared change. A file that changed since it was read stops the write. */
+function writeChange({ file, name, write, previous, stat, whole }: PreparedChange): void {
+  if (previous === undefined) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, write, { flag: 'wx' });
+    return;
+  }
+  if (whole) {
+    const draft = `${file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
+      const current = lstatSync(file);
+      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
+      renameSync(draft, file);
+    } finally {
+      rmSync(draft, { force: true });
+    }
+    return;
+  }
+  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = fstatSync(fd);
+    if (
+      !stat ||
+      current.dev !== stat.dev ||
+      current.ino !== stat.ino ||
+      current.nlink !== 1 ||
+      readFileSync(fd, 'utf8') !== previous
+    )
+      conflict(name);
+    writeFileSync(fd, write);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A file system error as a refusal with its code and the file; anything else as it is. */
+function unwritten(name: string, error: unknown): unknown {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (error instanceof CliRefusal || typeof code !== 'string') return error;
+  return new CliRefusal(
+    'init_unwritten',
+    `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run temrax init again.`,
+  );
+}
+
 export async function init(argv: readonly string[], host: Host) {
   const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
+  // A subfolder holds another project than the repository, so this comes before any look at it.
+  if (arg === undefined && isBelowRepositoryRoot(host, root))
+    throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
@@ -545,12 +608,14 @@ export async function init(argv: readonly string[], host: Host) {
     try {
       checkout = await project(host, root);
     } catch (error) {
-      if (error instanceof CliRefusal && error.code === 'checkout_refused')
-        throw new CliRefusal(
-          'checkout_refused',
-          diagnoseCheckoutRefusal(host, root, error.message),
-        );
-      throw error;
+      if (!(error instanceof CliRefusal) || error.code !== 'checkout_refused') throw error;
+      const diagnosed = diagnoseCheckoutRefusal(host, root, error.message);
+      throw new CliRefusal(
+        'checkout_refused',
+        diagnosed === error.message
+          ? ((await cloneSettingsAdvice(host, root)) ?? diagnosed)
+          : diagnosed,
+      );
     }
     try {
       await checkDefaultBranch(host, checkout);
@@ -615,11 +680,11 @@ export async function init(argv: readonly string[], host: Host) {
   if (dirty !== null && changes.length > 0) {
     const dirtyTargets = changes
       .filter(({ name, previous }) => {
+        // A file that is not there has nothing uncommitted to lose, also when it was deleted.
+        if (previous === undefined) return false;
         const key = norm(name);
         if (dirty.files.has(key)) return true;
-        if (previous !== undefined) {
-          for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
-        }
+        for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
         return false;
       })
       .map((change) => change.name);
@@ -632,38 +697,11 @@ export async function init(argv: readonly string[], host: Host) {
   const hasOtherUncommitted =
     dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
 
-  for (const { file, name, write, previous, stat, whole } of changes) {
-    if (previous === undefined) {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, write, { flag: 'wx' });
-      continue;
-    }
-    if (whole) {
-      const draft = `${file}.${randomUUID()}.tmp`;
-      try {
-        writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
-        const current = lstatSync(file);
-        if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
-        renameSync(draft, file);
-      } finally {
-        rmSync(draft, { force: true });
-      }
-      continue;
-    }
-    const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  for (const change of changes) {
     try {
-      const current = fstatSync(fd);
-      if (
-        !stat ||
-        current.dev !== stat.dev ||
-        current.ino !== stat.ino ||
-        current.nlink !== 1 ||
-        readFileSync(fd, 'utf8') !== previous
-      )
-        conflict(name);
-      writeFileSync(fd, write);
-    } finally {
-      closeSync(fd);
+      writeChange(change);
+    } catch (error) {
+      throw unwritten(change.name, error);
     }
   }
   const changed = changes.map((c) => c.name);
@@ -730,6 +768,11 @@ export async function init(argv: readonly string[], host: Host) {
         ]),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
+    ...(changed.includes(agents.name)
+      ? [
+          `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
+        ]
+      : []),
     ...(changes.length > 0
       ? [
           `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,

@@ -1,0 +1,308 @@
+// Setup in a project that existed before: its formatter, its Git settings, a second setup after a
+// change of mind, and what setup says when it stops.
+import assert from 'node:assert/strict';
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { withDenied } from '../src/claude-settings.ts';
+import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
+import { previousProcedures } from '../src/procedure.ts';
+import { git, NAME } from './support/gate-world.ts';
+import { makeHost } from './support/world.ts';
+
+const START = '<!-- temrax:start -->';
+const END = '<!-- temrax:end -->';
+const OWN_COMMAND = ['--test-command', 'mvn --batch-mode verify', '--test-reports', 'target/*.xml'];
+
+function repository(t: TestContext, name = 'project') {
+  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const client: Host = {
+    ...host,
+    terminal: () => ({
+      show: (text) => void shown.push(text),
+      ask: async () => assert.fail('setup never prompts'),
+    }),
+  };
+  const dir = join(root, name);
+  mkdirSync(dir);
+  git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+  writeFileSync(join(dir, 'package.json'), '{"name":"demo"}\n');
+  git(dir, ['add', 'package.json']);
+  git(dir, ['commit', '-qm', 'Initial']);
+  const path = (file: string) => join(dir, file);
+  return {
+    dir,
+    client,
+    shown,
+    path,
+    read: (file: string) => readFileSync(path(file), 'utf8'),
+    answer: () => JSON.parse(lines.at(-1)!),
+    init: (...options: string[]) => run(['init', '--repository', dir, ...options], client),
+    commit: (message: string) => {
+      git(dir, ['add', '--all']);
+      git(dir, ['commit', '-qm', message]);
+    },
+  };
+}
+
+/** Runs `act` in `folder` with a GitHub CLI that setup accepts as installed. */
+async function inFolder(folder: string, act: () => Promise<void>) {
+  const program =
+    process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
+  const before = process.cwd();
+  const original = fs.realpathSync;
+  fs.realpathSync = new Proxy(original, {
+    apply: (fn, self, args) =>
+      args[0] === program ? process.execPath : Reflect.apply(fn, self, args),
+  });
+  try {
+    syncBuiltinESMExports();
+    process.chdir(folder);
+    await act();
+  } finally {
+    fs.realpathSync = original;
+    syncBuiltinESMExports();
+    process.chdir(before);
+  }
+}
+
+test('a deleted configuration is no uncommitted change, and the refusal before it names this way', async (t) => {
+  for (const remove of ['from the folder', 'with git rm'] as const) {
+    const p = repository(t);
+    assert.equal(await p.init(), EXIT.passed);
+    const settings = JSON.parse(p.read('temrax.config.json'));
+    writeFileSync(
+      p.path('temrax.config.json'),
+      JSON.stringify({ ...settings, schemaVersion: 10, observation: {} }, null, 2) + '\n',
+    );
+    p.commit('Set up Temrax, with a setting of our own');
+
+    assert.equal(await p.init(...OWN_COMMAND), EXIT.refused);
+    assert.equal(p.answer().refusal, 'init_conflict', JSON.stringify(p.answer()));
+    assert.match(
+      p.answer().message,
+      /in temrax\.config\.json: .*delete the file and run temrax init again with --test-command/u,
+    );
+
+    if (remove === 'with git rm') git(p.dir, ['rm', '-q', 'temrax.config.json']);
+    else rmSync(p.path('temrax.config.json'));
+    assert.equal(await p.init(...OWN_COMMAND), EXIT.passed, JSON.stringify(p.answer()));
+    assert.deepEqual(p.answer().changed, ['temrax.config.json']);
+    const stack = JSON.parse(p.read('temrax.config.json')).evidence.stack;
+    assert.equal(stack.adapter, 'command');
+    assert.deepEqual(stack.commands[0].args, ['--batch-mode', 'verify']);
+  }
+});
+
+test('an edit of our own file that is still there stays an uncommitted change', async (t) => {
+  const p = repository(t);
+  writeFileSync(p.path('AGENTS.md'), '# Rules\n');
+  p.commit('Rules');
+  writeFileSync(p.path('AGENTS.md'), '# Rules\nA note that is not committed.\n');
+  assert.equal(await p.init(), EXIT.refused);
+  assert.match(p.answer().message, /Uncommitted changes exist in AGENTS\.md\./u);
+});
+
+test('the section has a blank line on both sides of each mark, as Markdown formatters write it', async (t) => {
+  const p = repository(t);
+  writeFileSync(p.path('AGENTS.md'), '# Rules\n');
+  p.commit('Rules');
+  assert.equal(await p.init(), EXIT.passed);
+  const text = p.read('AGENTS.md');
+  assert.ok(text.startsWith(`# Rules\n\n${START}\n\n## SHIP\n`));
+  assert.ok(text.endsWith(`\n\n${END}\n`));
+  assert.doesNotMatch(text, /\n\n\n/u);
+});
+
+test('the section stays ours whatever a formatter did to its blank lines', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  const written = p.read('AGENTS.md');
+  const forms = [
+    // What the version before wrote: no blank line before the end mark.
+    written.replace(`\n\n${END}`, `\n${END}`),
+    written.replaceAll('\n\n', '\n\n\n'),
+    written.replaceAll('\n\n', '\n'),
+    written.replaceAll('.\n', '. \n').replaceAll('\n', '\r\n'),
+  ];
+  for (const form of forms) {
+    assert.notEqual(form, written);
+    writeFileSync(p.path('AGENTS.md'), form);
+    assert.equal(await p.init(), EXIT.passed);
+    assert.equal(p.answer().message, 'Already set up.');
+    assert.equal(p.read('AGENTS.md'), form);
+  }
+});
+
+test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
+  for (const [index, earlier] of previousProcedures.entries()) {
+    const p = repository(t);
+    assert.equal(await p.init(), EXIT.passed);
+    const today = p.read('AGENTS.md').trimEnd();
+    // As 1.0.0 wrote it, after `prettier --write` put a blank line before the end mark.
+    const formatted = `${START}\n\n${earlier}\n\n${END}`;
+    for (const eol of ['\n', '\r\n']) {
+      const around = (section: string) =>
+        `# Rules\n\n${section}\n\nOur last line.\n`.replaceAll('\n', eol);
+      writeFileSync(p.path('AGENTS.md'), around(formatted));
+      p.commit('As an earlier version and the formatter left it');
+      assert.equal(await p.init(), EXIT.passed, `version ${index}: ${JSON.stringify(p.answer())}`);
+      assert.deepEqual(p.answer().changed, ['AGENTS.md']);
+      assert.equal(p.read('AGENTS.md'), around(today));
+    }
+  }
+});
+
+test('a section whose words were changed is refused with the two ways on, and both work', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  p.commit('Set up Temrax');
+  const written = p.read('AGENTS.md');
+  const edited = written.replace('Keep the main checkout clean.', 'Keep it tidy.');
+  assert.notEqual(edited, written);
+  writeFileSync(p.path('AGENTS.md'), edited);
+  p.commit('Our own words in the section');
+  assert.equal(await p.init(), EXIT.refused);
+  assert.equal(p.answer().refusal, 'init_conflict');
+  assert.match(
+    p.answer().message,
+    /was edited\. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again$/u,
+  );
+  assert.equal(p.read('AGENTS.md'), edited);
+
+  writeFileSync(p.path('AGENTS.md'), '# Rules\n');
+  p.commit('The section deleted');
+  assert.equal(await p.init(), EXIT.passed);
+  assert.deepEqual(p.answer().changed, ['AGENTS.md']);
+  assert.ok(p.read('AGENTS.md').includes(`${START}\n\n## SHIP`));
+});
+
+test('a list on one line that grows past 80 characters is written one entry per line', () => {
+  const long = ['Read(./.env*)', 'Read(**/.env*)', 'Read(**/*.pem)', 'Read(**/id_ed25519*)'];
+  const rows: [string, string, readonly string[], string][] = [
+    [
+      'spaces',
+      '{\n  "permissions": {\n    "allow": ["Bash(ls:*)"],\n    "deny": ["Read(./secrets/**)"]\n  },\n  "env": {}\n}\n',
+      long,
+      '{\n  "permissions": {\n    "allow": ["Bash(ls:*)"],\n    "deny": [\n      "Read(./secrets/**)",\n      "Read(./.env*)",\n      "Read(**/.env*)",\n      "Read(**/*.pem)",\n      "Read(**/id_ed25519*)"\n    ]\n  },\n  "env": {}\n}\n',
+    ],
+    [
+      'tabs and Windows line ends',
+      '{\r\n\t"permissions": {\r\n\t\t"deny": [ "Read(./secrets/**)" ]\r\n\t}\r\n}',
+      long,
+      '{\r\n\t"permissions": {\r\n\t\t"deny": [\r\n\t\t\t"Read(./secrets/**)",\r\n\t\t\t"Read(./.env*)",\r\n\t\t\t"Read(**/.env*)",\r\n\t\t\t"Read(**/*.pem)",\r\n\t\t\t"Read(**/id_ed25519*)"\r\n\t\t]\r\n\t}\r\n}',
+    ],
+    [
+      'a list that still fits stays on its line',
+      '{\n  "permissions": {\n    "deny": ["Read(./secrets/**)"]\n  }\n}\n',
+      ['Read(./.env*)'],
+      '{\n  "permissions": {\n    "deny": ["Read(./secrets/**)", "Read(./.env*)"]\n  }\n}\n',
+    ],
+    [
+      'a file that is one line stays one line',
+      '{"permissions":{"deny":["Read(./secrets/**)"]}}',
+      long,
+      `{"permissions":{"deny":["Read(./secrets/**)", ${long.map((entry) => JSON.stringify(entry)).join(', ')}]}}`,
+    ],
+  ];
+  for (const [what, before, added, after] of rows) {
+    assert.equal(withDenied(before, added), after, what);
+    assert.equal(withDenied(after, added), after, what);
+  }
+  // Exactly at the width the line stays; one character more and it is split.
+  const fits = (name: string) =>
+    withDenied(`{\n  "permissions": {\n    "deny": ["a"]\n  }\n}\n`, [name])!.split('\n')[2]!;
+  const filler = (length: number) => 'b'.repeat(length - '    "deny": ["a", ""]'.length);
+  assert.equal(fits(filler(80)).length, 80);
+  assert.equal(fits(filler(81)), '    "deny": [');
+});
+
+test('setup in a subfolder says so before it looks for a project there', async (t) => {
+  const p = repository(t);
+  mkdirSync(p.path('billing'));
+  writeFileSync(p.path('billing/build.gradle.kts'), '');
+  p.commit('A module');
+  await inFolder(p.path('billing'), async () => {
+    assert.equal(await run(['init'], p.client), EXIT.refused);
+    assert.equal(p.answer().refusal, 'checkout_refused');
+    assert.match(p.answer().message, /from the root folder of your Git repository, not a subfolder/u);
+  });
+});
+
+test('setup names the settings of the clone that stop it and the way to keep them', async (t) => {
+  const p = repository(t);
+  git(p.dir, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
+  const password = ['user', 'hidden'].join(':');
+  for (const [key, value] of [
+    ['pull.rebase', 'true'],
+    ['commit.gpgsign', 'true'],
+    [`url.https://${password}@github.com/.insteadOf`, 'gh:'],
+  ] as const)
+    git(p.dir, ['config', '--local', key, value]);
+  const github: Host = {
+    ...p.client,
+    github: () => ({
+      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
+    }),
+  };
+  await inFolder(p.dir, async () => {
+    assert.equal(await run(['init'], github), EXIT.refused);
+    const { refusal, message } = p.answer();
+    assert.equal(refusal, 'checkout_refused');
+    assert.match(message, /does not accept there: commit\.gpgsign, pull\.rebase, url\.\*\.insteadof\./u);
+    assert.match(message, /git config --global <name> <value>/u);
+    assert.match(message, /git config --local --unset-all <name>/u);
+    assert.doesNotMatch(message, /hidden/u);
+    assert.equal(existsSync(p.path('temrax.config.json')), false);
+  });
+});
+
+test(
+  'a file that cannot be written is named with the code, and the next setup completes the rest',
+  { skip: process.getuid?.() === 0 ? 'the administrator may write a read-only file' : false },
+  async (t) => {
+    const p = repository(t);
+    writeFileSync(p.path('AGENTS.md'), '# Rules\n');
+    p.commit('Rules');
+    chmodSync(p.path('AGENTS.md'), 0o444);
+    try {
+      assert.equal(await p.init(), EXIT.refused, JSON.stringify(p.answer()));
+      assert.equal(p.answer().refusal, 'init_unwritten');
+      assert.match(
+        p.answer().message,
+        /^Temrax could not write AGENTS\.md \((?:EACCES|EPERM)\)\. .* run temrax init again\.$/u,
+      );
+      assert.equal(p.read('AGENTS.md'), '# Rules\n');
+      assert.ok(existsSync(p.path('temrax.config.json')));
+    } finally {
+      // The folder of the test can only be removed again when the file can be written.
+      chmodSync(p.path('AGENTS.md'), 0o644);
+    }
+    assert.equal(await p.init(), EXIT.passed);
+    assert.ok(!p.answer().changed.includes('temrax.config.json'));
+    assert.ok(p.answer().changed.includes('AGENTS.md'));
+    assert.equal(await p.init(), EXIT.passed);
+    assert.equal(p.answer().message, 'Already set up.');
+  },
+);
+
+test('setup says once that the section holds for every agent in the repository', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  const note = /The section in AGENTS\.md holds for every agent that works in this repository/u;
+  assert.match(p.shown.join('\n'), note);
+  p.shown.length = 0;
+  assert.equal(await p.init(), EXIT.passed);
+  assert.doesNotMatch(p.shown.join('\n'), note);
+});
+
+test('the ship command tells an agent that a delivery is silent as long as the tests run', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  for (const file of ['.claude/skills/temrax-ship/SKILL.md', '.agents/skills/temrax-ship/SKILL.md'])
+    assert.match(p.read(file), /prints nothing until it ends\. Give the command as\nlong as the tests take/u);
+});
