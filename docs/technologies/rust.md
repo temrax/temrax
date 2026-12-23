@@ -1,7 +1,14 @@
 # Test Rust packages with Temrax
 
-The preset runs unit and integration tests. **Doctests are excluded.** Run
-`cargo test --workspace --doc` separately for documentation examples.
+The preset runs unit and integration tests with `cargo nextest` (one process per
+test). **Doctests are excluded** and named under `notRun` during `temrax init`
+because they write no report; run `cargo test --workspace --doc` separately for
+documentation examples. If a project is green with `cargo test` and red here
+because tests share process-wide state or temp names, pass `--test-threads 1`:
+
+```sh
+temrax init --test-command "cargo nextest run --profile ci --test-threads 1 --package example" --test-reports "target/nextest/ci/junit.xml"
+```
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
 alongside stable Cargo on PATH. Cargo's [JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages)
@@ -49,8 +56,9 @@ See the [nextest test selection options](https://nexte.st/docs/running/).
 Use ordinary `[package]` tables with literal names, one workspace root, standard
 target and report directories, and packages in the checkout. Setup looks for
 test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
-It lists packages without detected tests in `notCovered`, including separate
-`cargo-fuzz` workspaces without unit or integration tests. A configured package
+It lists packages without detected tests in `notCovered`, as well as standalone
+manifests beside the root crate that are not members of its workspace (such as
+`fuzz/Cargo.toml`). A configured package
 that later loses all its tests blocks verification. Review the commands after
 adding or moving members. For generated tests or other settings, select the
 packages yourself. Repeat both options for each
