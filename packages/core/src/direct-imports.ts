@@ -130,19 +130,19 @@ export function resolveDirectImports(
     const manifest = root + 'package.json';
     include(manifest);
     const json = files.get(manifest) ?? foldedFiles?.get(foldedPath(manifest));
+    let entry;
     if (json === undefined) {
       complete = false;
-      continue;
-    }
-    let entry;
-    try {
-      const pkg = JSON.parse(json);
-      entry =
-        typeof pkg.exports === 'string' && !workspace[2]
-          ? pkg.exports
-          : pkg.exports?.['.' + (workspace[2] ?? '')];
-    } catch {
-      /* Without a usable export map bind the package source conservatively. */
+    } else {
+      try {
+        const pkg = JSON.parse(json);
+        entry =
+          typeof pkg.exports === 'string' && !workspace[2]
+            ? pkg.exports
+            : pkg.exports?.['.' + (workspace[2] ?? '')];
+      } catch {
+        /* Without a usable export map bind the package source conservatively. */
+      }
     }
     if (typeof entry === 'string' && entry.startsWith('./')) include(posix.join(root, entry));
     else {
