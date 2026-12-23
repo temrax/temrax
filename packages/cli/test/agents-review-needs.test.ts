@@ -248,6 +248,15 @@ test('a misspelt model is said again when its list changes, and --json shows eac
     const text = await written(project, 'review', ...typo, vendor);
     assert.match(text, /Check: Temrax does not know the model claude-opuss-5-5\./u);
   }
+  const known = await written(
+    project,
+    'review',
+    '--written-by',
+    'claude-haiku-5-5',
+    ...typo.slice(2),
+    'openai',
+  );
+  assert.doesNotMatch(known, /does not know the model/u);
   const { text } = await project.show({}, '--json');
   const { matrix } = JSON.parse(text).workingFolder;
   const own = matrix.pairings.find(

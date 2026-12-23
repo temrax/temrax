@@ -104,6 +104,8 @@ test('the profile of a writer never becomes that of a reviewer, and stays withou
   await reviewed(project, '--written-by', 'openai', '--by', 'anthropic');
   assert.deepEqual(fileOf(project).review.writtenBy[0].profiles, ['anthropic-review']);
   assert.match(await apply(project, 'review'), /Nothing was written/u);
+  // It also stays when a list for its family leaves.
+  await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
   await apply(project, 'verify');
   assert.deepEqual(fileOf(project).models, [opus]);
 
@@ -155,7 +157,8 @@ test('an agent by hand gets no release because of its name', async (t) => {
     });
     await apply(project, 'review', '--reviewers', 'gpt-6.1-sol:high');
     assert.deepEqual(releases(project), start, role);
-    await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
+    const text = await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
+    assert.doesNotMatch(text, /a second time/u);
     assert.deepEqual(releases(project), start, role);
     await apply(project, 'verify');
     assert.deepEqual(releases(project), [], role);
@@ -363,8 +366,10 @@ test('both reviews by one model are said for a model with a list of its own, and
 test('the printed commands take the file alone, and say when a review comes first', async (t) => {
   const project = makeProject(t, verifyOnly);
   const first = await apply(project, 'review', '--writers', 'claude');
-  const commands = /in the top folder of the project:\n((?: {2}.*\n)+)/u.exec(first)![1]!;
-  assert.match(commands, /\n {2}git commit -m "Set who reviews changes" temrax\.config\.json\n/u);
+  assert.match(
+    first,
+    /\n {2}git add temrax\.config\.json\n {2}git commit -m "Set who reviews changes" temrax\.config\.json\n/u,
+  );
   assert.doesNotMatch(first, /ask for a review of this change/u);
   const inEffect = makeProject(t, example());
   assert.match(
@@ -404,6 +409,74 @@ test('a first setup commits the profile that nextest needs', async (t) => {
     await apply(project, 'review', '--writers', 'claude'),
     /\n {2}git add temrax\.config\.json .*\.config\/nextest\.toml\n/u,
   );
+});
+
+test('a model that only the project knows can review and write', async (t) => {
+  const house = profile('house', 'openai', 'gpt', 'house-model');
+  const project = projectWith(t, (file) => {
+    file.models.push(house);
+  });
+  await apply(project, 'review', '--reviewers', 'house-model:high');
+  assert.deepEqual(listOf(project, 'review'), ['house']);
+  await reviewed(project, '--written-by', 'house-model', '--by', 'anthropic');
+  assert.deepEqual(fileOf(project).review.writtenBy, [
+    { role: 'review', model: 'house-model', profiles: ['anthropic-review'] },
+  ]);
+});
+
+test('a refusal says where the reviewers of an author stand, and what a lone agent waits for', async (t) => {
+  const project = makeProject(t, example());
+  await reviewed(project, '--written-by', 'openai', '--by', 'google');
+  const own = fileOf(project);
+  own.review.writtenBy[0].profiles = ['openai-review'];
+  project.write(own);
+  const setup = ['--setup', 'review', '--writers', 'claude,codex'];
+  const answer = JSON.parse((await call(project, 'apply', ...setup)).text);
+  assert.equal(answer.refusal, 'no_eligible_profile');
+  assert.match(answer.message, /change them with temrax agents review/u);
+
+  project.write(example());
+  const waiting = fileOf(project);
+  waiting.review.familyPolicy[0].policy = 'other-model';
+  project.write(waiting);
+  const { refusal, message } = JSON.parse(
+    (await call(project, 'review', '--written-by', 'anthropic', '--by', 'google')).text,
+  );
+  assert.equal(refusal, 'first_review_missing');
+  assert.match(message, /reviews only after a first review, and none can run/u);
+});
+
+test('a reviewer that made an author known stays for that, and tags end the notice on them', async (t) => {
+  const project = makeProject(t, example());
+  await reviewed(project, '--written-by', 'anthropic', '--by', 'google');
+  await reviewed(project, '--written-by', 'gemini-4-neon', '--by', 'openai');
+  const text = await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
+  assert.ok(ids(project).includes('google-review'), text);
+
+  const file = fileOf(project);
+  file.review.second = { role: 'second-review', tags: ['security'] };
+  project.write(file);
+  const second = ['--written-by', 'anthropic', '--by', 'openai', '--second', 'google'];
+  assert.doesNotMatch(await reviewed(project, ...second), /Nothing asks for a second review/u);
+});
+
+test('an empty section stays, and the least indentation is the unit of the file', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const text = [
+    '{ "operation": {',
+    '      "mode": "single-user"',
+    '  },',
+    '  "schemaVersion": 7,',
+    '  "execution": {}',
+    '}',
+    '',
+  ].join('\n');
+  writeFileSync(join(project.folder, 'temrax.config.json'), text);
+  await apply(project, 'review', '--writers', 'claude');
+  assert.match(textOf(project), /\n {2}"execution": \{\},?\n/u);
+  assert.match(textOf(project), /\n {2}"router": \{\n {4}"/u);
+  await apply(project, 'verify');
+  assert.deepEqual(fileOf(project).execution, {});
 });
 
 test('a change that comes in between leaves no file of the command behind', async (t) => {

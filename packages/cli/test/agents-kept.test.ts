@@ -239,7 +239,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     assert.equal(exit, EXIT.passed, text);
     const answer = await apply(project, ...review, '--writers', 'claude');
     const [, files] = /\n {2}git add (.*)\n/u.exec(answer)!;
-    git('add', ...files!.split(' '));
+    git('add', ...files!.match(/"[^"]+"|\S+/gu)!.map((name) => name.replaceAll('"', '')));
     return answer;
   };
   const start = () => {
@@ -261,12 +261,13 @@ test('the printed commands run where Git ignores a folder, follows a link or has
 
   git('reset', '--quiet', '--hard');
   git('clean', '--quiet', '-dfx');
-  mkdirSync(join(folder, 'shared/skills'), { recursive: true });
+  mkdirSync(join(folder, 'shared/our skills'), { recursive: true });
   mkdirSync(join(folder, '.claude'));
-  symlinkSync(join(folder, 'shared/skills'), join(folder, '.claude/skills'), 'junction');
-  await setUp();
+  symlinkSync(join(folder, 'shared/our skills'), join(folder, '.claude/skills'), 'junction');
+  // Without the quotes a shell would take the name apart.
+  assert.match(await setUp(), /git add .*"shared\/our skills\/temrax-\*"/u);
   const staged = git('diff', '--cached', '--name-only').split('\n');
-  assert.ok(staged.includes('shared/skills/temrax-ship/SKILL.md'), staged.join(' '));
+  assert.ok(staged.includes('shared/our skills/temrax-ship/SKILL.md'), staged.join(' '));
 
   // The next setup finds the branch of the last one.
   git('commit', '--quiet', '--message', 'Set up Temrax');

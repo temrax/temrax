@@ -1,7 +1,6 @@
 // `temrax agents review`: writes who reviews the work of a vendor or of one model into
 // `temrax.config.json` in the working folder. All works named in one call are written at once.
 import { isDeepStrictEqual } from 'node:util';
-import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import type { Host } from '../host.ts';
@@ -174,10 +173,8 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
         'agents_unsupported',
         'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
       );
-    // In that mode the table has a line for each model, and a vendor stands for all of them.
-    const isWhole = reviewSettings(config).familyMode === 'single-family';
     const rowOf = ({ family, model }: Author) =>
-      rows.find((row) => row.family === family && (row.model === model || (isWhole && !row.model)));
+      rows.find((row) => row.family === family && row.model === model);
     return {
       next: withReviewers(file, rows),
       // A second review is asked about only where this call names it.
