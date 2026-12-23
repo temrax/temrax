@@ -7,13 +7,17 @@ import { pathToFileURL } from 'node:url';
 type Environment = Readonly<Record<string, string | undefined>>;
 type Program = readonly [file: string, argument: readonly string[]];
 
+/** What a program of the system answers. It throws where the program is missing or fails. */
+type Ask = (program: string, argument: readonly string[]) => string;
+const askSystem: Ask = (program, argument) =>
+  execFileSync(program, argument, { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
+
 /** The program that opens the page, or `null` where no browser of the user can be reached. */
 export function browserFor(
   file: string,
   platform: NodeJS.Platform,
   environment: Environment,
-  windowsPath: (file: string) => string = (path) =>
-    execFileSync('/usr/bin/wslpath', ['-w', path], { encoding: 'utf8', timeout: 5000 }).trim(),
+  ask: Ask = askSystem,
 ): Program | null {
   // The screen of a remote shell is not the one the user looks at.
   if (environment.SSH_CONNECTION || environment.SSH_TTY) return null;
@@ -24,13 +28,25 @@ export function browserFor(
   ];
   if (platform === 'win32') {
     const system = environment.SystemRoot ?? environment.SYSTEMROOT;
-    return system ? [win32.join(system, 'System32', 'rundll32.exe'), onWindows(file)] : null;
+    if (!system) return null;
+    const programs = win32.join(system, 'System32');
+    // Services run in session 0, which has no desktop. SESSIONNAME is often missing on a desktop,
+    // too, so the system is asked then.
+    const own = ['/fi', `PID eq ${process.pid}`, '/fo', 'csv', '/nh'];
+    const session = () =>
+      /^(?:"[^"]*",){3}"(\d+)"/mu.exec(ask(win32.join(programs, 'tasklist.exe'), own))?.[1] ?? '0';
+    if (!environment.SESSIONNAME && session() === '0') return null;
+    return [win32.join(programs, 'rundll32.exe'), onWindows(file)];
   }
-  if (platform === 'darwin') return ['/usr/bin/open', [file]];
+  // Only the session of somebody who is logged in at the screen has this name.
+  if (platform === 'darwin')
+    return ask('/bin/launchctl', ['managername']) === 'Aqua' ? ['/usr/bin/open', [file]] : null;
   // Windows opens the page of a WSL distribution, unless its interop is switched off. WSL puts the
   // Windows programs on the search path.
   if (environment.WSL_DISTRO_NAME)
-    return environment.WSL_INTEROP ? ['rundll32.exe', onWindows(windowsPath(file))] : null;
+    return environment.WSL_INTEROP
+      ? ['rundll32.exe', onWindows(ask('/usr/bin/wslpath', ['-w', file]))]
+      : null;
   return environment.DISPLAY || environment.WAYLAND_DISPLAY ? ['xdg-open', [file]] : null;
 }
 

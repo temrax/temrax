@@ -9,8 +9,9 @@ import { NotSetUp, observedProject, SOURCE_OPTIONS, type JournalView } from './o
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { createOwnFolder, placesOf } from './places.ts';
+import { createOwnFolder, placesOf, takeBack } from './places.ts';
 import { vcsChoice } from './pull-vcs.ts';
+import { gitExecutable } from './settings.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
@@ -65,8 +66,13 @@ function writePage(host: Host, name: string, html: string): string {
   const folder = join(state, 'ui');
   try {
     createOwnFolder(root, folder, host.platform, host.environment);
+    // On Windows the page has the rights of its folder.
+    takeBack(folder, host.platform, host.environment);
   } catch {
-    throw new CliRefusal('source_refused', `The page needs its own folder, and no link: ${folder}`);
+    throw new CliRefusal(
+      'source_refused',
+      `The page needs a folder of the user alone, and no link: ${folder}`,
+    );
   }
   const file = join(folder, `${name}.html`);
   const draft = join(folder, `${name}.${randomUUID()}.tmp`);
@@ -81,7 +87,8 @@ function writePage(host: Host, name: string, html: string): string {
 
 export async function ui(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
-  // GitHub answers one question only, whose account this is, and only where `--vcs github` asks it.
+  // Both are needed late and not always. A wrong one is refused all the same.
+  gitExecutable(host, options);
   vcsChoice(host, options);
   const project = await observedProject(host, options);
   const github = await githubOrigin(project.repository);

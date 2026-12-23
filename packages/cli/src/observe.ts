@@ -198,6 +198,7 @@ interface ObserveRequest {
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
+  readonly rootNamed: boolean;
   readonly stream: ObservationStream;
   readonly main: string;
   /** `null`: a delivery is named by its pull request number. */
@@ -418,6 +419,7 @@ async function observeRequest(
     platform: host.platform,
     repository,
     root,
+    rootNamed: named.given,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -465,12 +467,15 @@ async function observeRequest(
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
   requireExternalRoot(request.root);
-  if (!named.given) {
-    createPrivateFolder(root, host.platform, host.environment);
-    if (rootState(host.platform, root) !== 'folder')
-      throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
-  }
   return request;
+}
+
+/** The project's own place is created when it is missing. A named one has to exist. */
+function createOwnRoot(host: Host, { root, rootNamed }: ObserveRequest) {
+  if (rootNamed) return;
+  createPrivateFolder(root, host.platform, host.environment);
+  if (rootState(host.platform, root) !== 'folder')
+    throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
 }
 
 function requireExternalRoot(root: string) {
@@ -1331,6 +1336,7 @@ async function readProject(
     base,
     observationNamespace(settings).variablePrefix,
   );
+  createOwnRoot(host, request);
   const observedAt = new Date().toISOString();
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
@@ -1490,6 +1496,18 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   return exit;
 }
 
+/** A project that is not set up, or an option that names something which is not there. */
+function wrongSource(options: ParsedOptions, error: NotSetUp): CliRefusal {
+  if (options.value('--config-dir') !== undefined)
+    return new CliRefusal(
+      'source_missing',
+      'the folder of option --config-dir holds no configuration',
+    );
+  return error.code === 'repository_unreadable' && options.value('--main') !== undefined
+    ? new CliRefusal('source_missing', 'the ref of option --main does not exist')
+    : error;
+}
+
 /**
  * The project of a `temrax ui` call. `collect` does what `temrax observe` does without a network,
  * `stored` reads the journal as it is and writes nothing.
@@ -1502,7 +1520,12 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     repository: base.repository,
     /** Refuses what `temrax observe` refuses. */
     async open() {
-      const read = await readProject(host, options, base);
+      const read = await readProject(host, options, base).catch(async (error: unknown) => {
+        if (!(error instanceof CliRefusal)) throw error;
+        // Without a configuration nothing else has looked at the rest of the command line yet.
+        await observeRequest({ ...host, environment: {} }, options, base, '');
+        throw error instanceof NotSetUp ? wrongSource(options, error) : error;
+      });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...read.request, github: null };
       const project = { ...read, request };

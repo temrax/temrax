@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { rootState } from './observe-root.ts';
 
@@ -79,12 +79,39 @@ export function createPrivateFolder(
 ): void {
   const created = mkdirSync(path, { recursive: true, mode: 0o700 });
   if (created === undefined || platform !== 'win32') return;
-  const system = environment.SystemRoot ?? environment.SYSTEMROOT;
+  grantAlone(created, windowsUser(environment), environment);
+}
+
+const icacls = (
+  environment: Readonly<Record<string, string | undefined>>,
+  ...words: readonly string[]
+) =>
   execFileSync(
-    join(system!, 'System32', 'icacls.exe'),
-    [created, '/inheritance:r', '/grant:r', `*${windowsUser(environment)}:(OI)(CI)F`],
+    join((environment.SystemRoot ?? environment.SYSTEMROOT)!, 'System32', 'icacls.exe'),
+    words,
     { stdio: 'ignore', windowsHide: true, timeout: 15000 },
   );
+const grantAlone = (
+  folder: string,
+  user: string,
+  environment: Readonly<Record<string, string | undefined>>,
+) => icacls(environment, folder, '/inheritance:r', '/grant:r', `*${user}:(OI)(CI)F`);
+
+/**
+ * Takes a folder that exists back for the current user alone, whoever got a right to it since the CLI
+ * created it. A folder of somebody else cannot be taken, and then this throws.
+ */
+export function takeBack(
+  folder: string,
+  platform: NodeJS.Platform,
+  environment: Readonly<Record<string, string | undefined>>,
+): void {
+  if (platform !== 'win32') return chmodSync(folder, 0o700);
+  const user = windowsUser(environment);
+  icacls(environment, folder, '/setowner', `*${user}`);
+  // Only a reset removes what was granted to others by name.
+  icacls(environment, folder, '/reset');
+  grantAlone(folder, user, environment);
 }
 
 /**
