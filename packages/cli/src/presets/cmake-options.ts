@@ -265,12 +265,17 @@ export function testOptions(
     if (!vars || vars.size === 0) return false;
     for (const v of vars) {
       const mention = mentionOf(v);
-      for (const { calls, indirectReadings, isTest } of sources.values()) {
-        const reading = indirectReadings.get(v)!;
-        if (reading.blocks.some(({ tested }) => tested.size > 0)) return true;
-        if (calls.some((call) => isTest(call) && call.words.some((word) => mention.test(word))))
-          return true;
-        if (v === 'BUILD_TESTING' && calls.some(switches)) return true;
+      for (const { calls, readings, indirectReadings, isTest } of sources.values()) {
+        const directNeeds = readings.get(name)!.needs;
+        const indirectNeeds = indirectReadings.get(v)!.needs;
+        for (const [at, call] of calls.entries()) {
+          if (directNeeds[at]!.some((need) => need === 'on' || need === 'unclear')) continue;
+          if (isTest(call)) {
+            if (indirectNeeds[at]!.length > 0) return true;
+            if (call.words.some((word) => mention.test(word))) return true;
+          }
+          if (v === 'BUILD_TESTING' && switches(call)) return true;
+        }
       }
     }
     return false;

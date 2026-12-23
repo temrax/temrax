@@ -247,7 +247,8 @@ endfunction()
 });
 
 test('an option that only adds tests beside an active suite is named with notRun, and addition options never block the main switch', () => {
-  // Real-world fmtlib/fmt 12.2.1 shape: FMT_TEST is on while FMT_CUDA_TEST is off.
+  // Real-world fmtlib/fmt 12.2.1 shape: FMT_TEST is on while FMT_CUDA_TEST is off and sets a local
+  // CUDA_FOUND variable inside its own if(FMT_CUDA_TEST) block in test/CMakeLists.txt.
   const fmtFiles: Files = {
     'CMakeLists.txt': `${TOP}option(FMT_TEST "Generate the test target." \${FMT_MASTER_PROJECT})
 option(FMT_CUDA_TEST "Generate the cuda-test target." OFF)
@@ -255,12 +256,17 @@ if (FMT_TEST)
   enable_testing()
   add_subdirectory(test)
 endif()
+`,
+    'test/CMakeLists.txt': `add_test(NAME base-test COMMAND base-test)
 if (FMT_CUDA_TEST)
-  add_subdirectory(test/cuda-test)
+  set(CUDA_FOUND TRUE)
+  if (CUDA_FOUND)
+    add_subdirectory(cuda-test)
+    add_test(NAME cuda-test COMMAND fmt-in-cuda-test)
+  endif()
 endif()
 `,
-    'test/CMakeLists.txt': 'add_test(NAME base-test COMMAND base-test)\n',
-    'test/cuda-test/CMakeLists.txt': 'add_test(NAME cuda-test COMMAND cuda-test)\n',
+    'test/cuda-test/CMakeLists.txt': 'add_test(NAME cuda-inner COMMAND cuda-inner)\n',
   };
   const fmtAnswer = commands(project(fmtFiles));
   assert.ok(typeof fmtAnswer !== 'string', String(fmtAnswer));
