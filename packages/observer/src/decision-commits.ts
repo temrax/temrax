@@ -135,6 +135,30 @@ export async function readDecisions(
   return { decisions, refused };
 }
 
+/** The head of a pull request that is on the main line, as a record names it. */
+export interface LandedHead {
+  readonly head: string;
+  readonly pullRequest: number;
+}
+
+/** The heads that a gate decision names for a pull request on the main line. */
+export function decidedHeads(
+  merges: readonly DeliveryMerge[],
+  decisions: readonly StoredDecision[],
+): readonly (LandedHead & { readonly delivery: string })[] {
+  // A head on the main line is no sign of work: every later branch and pull holds it too.
+  // `readOutcomeWindows` binds its commits by when a worktree held them.
+  const byPull = new Map(
+    checkMerges(merges)
+      .filter((merge) => !merge.decision?.headOnMain)
+      .map((merge) => [merge.pullRequest, merge.delivery]),
+  );
+  return decisions.flatMap(({ pullRequest, head }) => {
+    const delivery = byPull.get(pullRequest);
+    return delivery === undefined ? [] : [{ head, pullRequest, delivery }];
+  });
+}
+
 /**
  * The commits of decided heads, by delivery: every gate decision whose pull request the main line
  * merged binds its head, and each commit off the main line that head holds, to that merge's
@@ -151,17 +175,8 @@ export async function readDecisionCommits(
 ): Promise<ReadonlyMap<string, string>> {
   if (typeof input?.main !== 'string' || !refName.test(input.main))
     throw new TypeError('main must be a branch ref');
-  // A head on the main line is no sign of work: every later branch and pull holds it too.
-  // `readOutcomeWindows` binds its commits by when a worktree held them.
-  const byPull = new Map(
-    checkMerges(input.merges)
-      .filter((merge) => !merge.decision?.headOnMain)
-      .map((merge) => [merge.pullRequest, merge.delivery]),
-  );
   const heads = new Map<string, Set<string>>();
-  for (const { pullRequest, head } of input.decisions) {
-    const delivery = byPull.get(pullRequest);
-    if (delivery === undefined) continue;
+  for (const { head, delivery } of decidedHeads(input.merges, input.decisions)) {
     const deliveries = heads.get(head) ?? new Set<string>();
     deliveries.add(delivery);
     heads.set(head, deliveries);

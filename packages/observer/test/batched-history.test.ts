@@ -254,7 +254,7 @@ test('readMarkedSessions aims at the earliest open merge when one delivery lande
     ],
     merges,
     main: MAIN,
-    decided: new Map([[head, 'TOY.1']]),
+    heads: [1, 2].map((pullRequest) => ({ head, pullRequest })),
     roots: new Map(),
   });
   const [session] = [...sessions.values()];

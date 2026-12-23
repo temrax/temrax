@@ -1065,13 +1065,14 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. So do the closing answers of a session after the merge,
-  because a change ends when it lands. Claude Code, Codex and Antigravity name their session
-  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  that did not land stays without an outcome. So does work before a session's first call that is older
+  than the branch, when the session was elsewhere or made other commits by then, and so do the closing
+  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
+  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
-  client can keep the note from being written. The answer then says `not_marked` and what to do. With another client,
-  or when one client started the other, a session counts as before, by the worktree it began in.
+  client can keep the note from being written. The answer then says `not_marked` and what to do. With
+  another client, or when one client started the other, a session counts as before, by the worktree it began in.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
