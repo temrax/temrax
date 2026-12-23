@@ -246,6 +246,61 @@ function libraryHasDocTests(
   return false;
 }
 
+function workspaceMembers(lines: readonly string[]): readonly string[] | null {
+  let collecting = false;
+  let buffer = '';
+  for (const line of lines) {
+    if (!collecting) {
+      const start = /^members\s*=\s*(.*)$/u.exec(line);
+      if (!start) continue;
+      collecting = true;
+      buffer = start[1]!;
+    } else {
+      buffer += ' ' + line;
+    }
+    const close = buffer.indexOf(']');
+    if (close >= 0) {
+      const trimmed = buffer.trim();
+      if (!trimmed.startsWith('[')) return null;
+      const last = trimmed.lastIndexOf(']');
+      if (trimmed.slice(last + 1).trim() !== '') return null;
+      const inner = trimmed.slice(1, last).trim();
+      if (!inner) return [];
+      const items: string[] = [];
+      for (const raw of inner.split(',')) {
+        const token = raw.trim();
+        if (!token) continue;
+        const quoted = /^(["'])([^"']+)\1$/u.exec(token);
+        if (!quoted) return null;
+        items.push(quoted[2]!);
+      }
+      return items;
+    }
+  }
+  return collecting ? null : [];
+}
+
+function matchesWorkspaceMember(folder: string, patterns: readonly string[]): boolean {
+  for (const raw of patterns) {
+    const clean = raw.replace(/^\.\/|\/+$/gu, '');
+    if (clean === '.' || clean === '') {
+      if (folder === '.') return true;
+      continue;
+    }
+    const regex = new RegExp(
+      `^${clean
+        .replace(/[\\^$+()[\]{}|.]/gu, '\\$&')
+        .replace(/\*\*/gu, '\0')
+        .replace(/\*/gu, '[^/]*')
+        .replace(/\?/gu, '[^/]')
+        .replaceAll('\0', '.*')}$`,
+      'u',
+    );
+    if (regex.test(folder)) return true;
+  }
+  return false;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const tracked = new Set(project.paths);
   const root = project.read('Cargo.toml');
@@ -257,14 +312,26 @@ export function commands(project: PresetProject): PresetAnswer {
     workspace.some((line) => /(?:^exclude\s*=|["'](?:\.\.|\/|[A-Za-z]:))/u.test(line))
   )
     return `Name the workspace members to cover in Cargo.toml. ${usage}`;
+  const members = workspace ? workspaceMembers(workspace) : [];
+  if (members === null) return `Name the workspace members to cover in Cargo.toml. ${usage}`;
 
   const commands: PresetCommand[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
+  const nonMembers: string[] = [];
   const notRun: NotRun[] = [];
   const tested = packagesWithTests(project, tracked);
   for (const file of project.paths) {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
+    const folder = posix.dirname(file);
+    if (file !== 'Cargo.toml') {
+      if (nonMembers.some((parent) => folder.startsWith(parent + '/'))) continue;
+      if (!workspace || !matchesWorkspaceMember(folder, members)) {
+        nonMembers.push(folder);
+        withoutTests.push(folder);
+        continue;
+      }
+    }
     const text = file === 'Cargo.toml' ? root : project.read(file);
     if (!text) return `Cannot read "${file}". ${usage}`;
     const lines = file === 'Cargo.toml' ? manifest : declarations(text);
@@ -278,22 +345,13 @@ export function commands(project: PresetProject): PresetAnswer {
       !lines?.some((line) => /^\[\s*["']?package["']?\s*\]/u.test(line))
     )
       continue;
-    const folder = posix.dirname(file);
     const nested = file !== 'Cargo.toml' && table(lines, '[workspace]');
-    if (
-      nested &&
-      !tested.has(folder) &&
-      table(lines, '[package.metadata]')?.some((line) => /^cargo-fuzz\s*=\s*true$/u.test(line))
-    ) {
-      withoutTests.push(folder);
-      continue;
-    }
     const name = pkg && literal(pkg, 'name');
     if (
       !name ||
       !/^[a-zA-Z0-9_-]+$/u.test(name) ||
       names.has(name) ||
-      (file !== 'Cargo.toml' && (!workspace || nested))
+      (file !== 'Cargo.toml' && nested)
     )
       return `Cannot select the package in "${file}" from Cargo.toml. ${usage}`;
     names.add(name);
@@ -316,6 +374,8 @@ export function commands(project: PresetProject): PresetAnswer {
     }
     commands.push(packageCommand(name, commands.length + 1, tracked.has('Cargo.lock')));
   }
+  if (names.size === 0)
+    return `Cannot select the package in "Cargo.toml" from Cargo.toml. ${usage}`;
   if (commands.length && tracked.has(profile)) {
     const config = project.read(profile);
     const junit = config && table(declarations(config), '[profile.ci.junit]');
