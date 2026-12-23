@@ -1025,7 +1025,8 @@ for (const recorded of [[], [42], [41, 42]])
     commit(edited, at('10:07'), 'second.txt', 'More of the lower change');
     squash(edited, at('10:08'), 41);
     squash(upper, at('10:15'), 42);
-    if (recorded.length > 0) {
+    const record = (pulls: readonly number[]) => {
+      if (pulls.length === 0) return;
       // Both heads hold the lower commits, and only the upper one was marked itself.
       const decided = (pullRequest: number, head: string) =>
         decisionText('tests', {
@@ -1033,18 +1034,27 @@ for (const recorded of [[], [42], [41, 42]])
           tree: git(repository, null, 'rev-parse', `${head}^{tree}`),
         });
       const above = git(upper, null, 'rev-parse', 'HEAD');
-      const texts = recorded.map((pull) => decided(pull, pull === 41 ? head : above));
+      const texts = pulls.map((pull) => decided(pull, pull === 41 ? head : above));
       store(repository, 'decisions', texts, at('10:15'));
-    }
+    };
+    record(recorded);
 
     sessionElsewhere(world, { '09:58': OUTPUT }, session(1));
     sessionElsewhere(world, { '10:04': 2 * OUTPUT, '10:09': 4 * OUTPUT }, session(2));
-    const { report } = await reported(t, world, repository);
-    assert.deepEqual(costsOf(report), {
-      ...(recorded.includes(41) ? { 41: [priceOf(1), 0] } : {}),
-      42: [priceOf(2 + 4), 0],
-      none: recorded.includes(41) ? 0 : priceOf(1),
-    });
+    /** The costs, and the work that the upper change does not get because of a doubt. */
+    const shown = async () => {
+      const { report } = await reported(t, world, repository);
+      const { coverage } = report.deliveries.find(({ delivery }) => delivery === '42')!;
+      return [costsOf(report), coverage.gapEvents['attribution/missing_source'] ?? 0];
+    };
+    const both = { 41: [priceOf(1), 0], 42: [priceOf(2 + 4), 0], none: 0 };
+    if (recorded.includes(41)) return assert.deepEqual(await shown(), [both, 0]);
+    // The amount can be too low, so the change says that a part of it may be missing.
+    const upperOnly = [{ 42: [priceOf(2 + 4), 0], none: priceOf(1) }, 1];
+    assert.deepEqual(await shown(), upperOnly);
+    assert.deepEqual(await shown(), upperOnly);
+    record([41, 42]);
+    assert.deepEqual(await shown(), [both, 0]);
   });
 
 test('a session counts however large its file is', async (t) => {

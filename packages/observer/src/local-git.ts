@@ -208,6 +208,17 @@ export function firstParentLog(repository: string, main: string): Promise<string
   ]);
 }
 
+const LAST_SECOND = 253_402_300_799;
+/**
+ * A commit's time in UTC from the seconds that Git gives. Its text form holds the offset as somebody
+ * wrote it, and an offset such as +051800 makes that no time at all. Without a usable number the
+ * commit counts as the oldest there is.
+ */
+export function commitTime(seconds: string | undefined): string {
+  const unix = /^[0-9]{1,12}$/u.test(seconds ?? '') ? Number(seconds) : 0;
+  return new Date((unix > LAST_SECOND ? 0 : unix) * 1000).toISOString();
+}
+
 export interface CommitNode {
   readonly commit: string;
   readonly tree: string;
@@ -233,7 +244,7 @@ export async function offMainGraph(
     const out = await run(repository, 'off-main-graph', [
       'rev-list',
       '--parents',
-      '--format=%H%x00%T%x00%cI%x00%P',
+      '--format=%H%x00%T%x00%ct%x00%P',
       ...part,
       '--not',
       main,
@@ -241,13 +252,11 @@ export async function offMainGraph(
     ]);
     for (const line of out.split('\n')) {
       if (!line.includes('\0')) continue;
-      const [commit, tree, committedAt, parentsText] = line.split('\0');
-      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      const [commit, tree, seconds, parentsText] = line.split('\0');
+      if (!commit || !tree || !fullId.test(commit) || !fullId.test(tree)) continue;
       if (nodes.has(commit)) continue;
       const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
-      // Git writes the time with the offset of the committer's clock.
-      const utc = new Date(committedAt).toISOString();
-      nodes.set(commit, { commit, tree, committedAt: utc, parents });
+      nodes.set(commit, { commit, tree, committedAt: commitTime(seconds), parents });
     }
   }
   return nodes;
@@ -426,14 +435,13 @@ export async function commitTimes(
 ): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
   checked(commits.every((commit) => fullId.test(commit)));
   const times = new Map<string, { written: string; placed: string }>();
-  const utc = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
     const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
     for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
       const [commit, written, placed] = line.split('\0');
-      if (commit && written && placed)
-        times.set(commit, { written: utc(written), placed: utc(placed) });
+      if (commit && placed !== undefined)
+        times.set(commit, { written: commitTime(written), placed: commitTime(placed) });
     }
   }
   return times;
@@ -490,7 +498,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%cI',
+    '--format=%H%x00%T%x00%ct',
     ...tips,
     '--not',
     main,

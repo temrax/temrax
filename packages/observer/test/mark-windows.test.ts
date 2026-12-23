@@ -1,11 +1,12 @@
 // From when the work before a session's first mark counts for the change of that mark. Every name,
 // time and value is invented.
 import assert from 'node:assert/strict';
-import { chmodSync, rmSync } from 'node:fs';
+import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
-import { readMainLine, type LandedHead } from '../src/index.ts';
+import { readLandedLines, readMainLine, type LandedHead } from '../src/index.ts';
+import { commitTime } from '../src/local-git.ts';
 import { markWindows, readMarkedSessions, type PlacedMark } from '../src/mark-windows.ts';
 import { pseudonym } from '../src/digest.ts';
 import type { SessionPlace } from '../src/work-windows.ts';
@@ -153,24 +154,110 @@ test('a merge commit does not take over the commits of a branch that had landed 
   assert.deepEqual(await aims([]), [undefined, 'TOY.2']);
 });
 
-test('a landing that touched none of its files does not cast doubt on a commit', async (t) => {
+for (const marked of [false, true])
+  test(`a lower branch that grew keeps what it shares with the upper one, its head ${marked ? 'marked' : 'recorded'}`, async (t) => {
+    const repo = toy(t);
+    const lower = repo.worktree('lower', 'toy/lower', at('09:00'));
+    repo.commitIn(lower, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+    const work = git(lower, null, 'rev-parse', 'HEAD').trim();
+    const upper = repo.worktree('upper', 'toy/upper', at('09:10'));
+    git(upper, at('09:10'), 'reset', '--quiet', '--hard', work);
+    repo.commitIn(upper, at('09:10'), 'two.txt', 'two\n', 'TOY.2 Work');
+    const top = git(upper, null, 'rev-parse', 'HEAD').trim();
+    repo.commitIn(lower, at('09:20'), 'more.txt', 'more\n', 'TOY.1 More');
+    const head = git(lower, null, 'rev-parse', 'HEAD').trim();
+    // The head of the lower branch never reaches main. Its first commit does, with the upper one.
+    repo.squash('toy/lower', at('10:00'), 'TOY.1 The lower change (#1)');
+    const merge = ['merge', '--quiet', '--no-ff', '--no-gpg-sign'];
+    git(repo.repository, at('11:00'), ...merge, '-m', 'TOY.2 The upper change (#2)', 'toy/upper');
+    const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+    const commits = marked ? [work, top, head] : [work, top];
+    const marks = commits.map((commit, index) => ({
+      ...{ session: `${index}`.repeat(64), worktree: null, head: commit, at: at('09:30') },
+    }));
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ marks, merges, main: MAIN, roots: new Map() },
+      heads: marked ? [] : [{ head, pullRequest: 1 }],
+    });
+    assert.deepEqual(
+      marks.map(
+        ({ session }) => sessions.get(pseudonym('session', session))?.marks[0]!.aim?.delivery,
+      ),
+      ['TOY.1', 'TOY.2', 'TOY.1'].slice(0, commits.length),
+    );
+  });
+
+test('a commit without a readable time ends nothing', async (t) => {
+  assert.equal(commitTime('1893456000'), '2030-01-01T00:00:00.000Z');
+  for (const none of [undefined, '', '-1', '%ct', '99999999999999', '999999999999'])
+    assert.equal(commitTime(none), '1970-01-01T00:00:00.000Z', none);
+
+  const repo = toy(t);
+  const base = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
+  repo.commitIn(branch, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  // Another program wrote this commit. Git keeps such an offset and prints it.
+  const seconds = Date.parse(at('09:00')) / 1000;
+  const text = git(branch, null, 'cat-file', 'commit', 'HEAD').replaceAll('+0000', '+051800');
+  assert.ok(text.includes(`${seconds} +051800`));
+  const file = join(repo.folder, 'commit');
+  writeFileSync(file, text);
+  const write = ['hash-object', '-t', 'commit', '-w', '--literally', file];
+  const broken = git(branch, null, ...write).trim();
+  git(branch, at('09:00'), 'reset', '--quiet', '--hard', broken);
+  repo.commitIn(branch, at('09:10'), 'two.txt', 'two\n', 'TOY.1 More');
+  const top = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.write(at('09:20'), 'other.txt', 'other\n', 'TOY.3 Another change (#3)');
+  repo.squash('toy/branch', at('10:00'), 'TOY.1 The change (#1)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const sessions = await readMarkedSessions(repo.repository, {
+    ...{ merges, main: MAIN, roots: new Map(), heads: [{ head: top, pullRequest: 1 }] },
+    marks: [{ session: SESSION, worktree: null, head: broken, at: at('09:05') }],
+  });
+  assert.equal(sessions.get(stored)?.marks[0]!.aim?.delivery, 'TOY.1');
+  // The same commit as the head of a landing that main holds itself.
+  const decision = { base, head: broken, headOnMain: true, verify: null, level: null };
+  const [line] = await readLandedLines(repo.repository, [{ ...merges[0]!, decision }]);
+  assert.equal(line?.committedAt, at('09:00'));
+});
+
+test('a landing that did not change every file of a commit casts no doubt on it', async (t) => {
   const repo = toy(t);
   const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
+  // Everybody writes to the list of changes.
+  writeFileSync(join(branch, 'CHANGES.md'), 'One\n');
+  git(branch, null, 'add', 'CHANGES.md');
   repo.commitIn(branch, at('09:00'), 'one.txt', 'one\n', 'TOY.2 Work');
   const first = git(branch, null, 'rev-parse', 'HEAD').trim();
+  git(
+    branch,
+    at('09:05'),
+    'commit',
+    '--quiet',
+    '--no-gpg-sign',
+    '--allow-empty',
+    '-m',
+    'TOY.2 Again',
+  );
+  const empty = git(branch, null, 'rev-parse', 'HEAD').trim();
   repo.commitIn(branch, at('09:10'), 'two.txt', 'two\n', 'TOY.2 More');
   const top = git(branch, null, 'rev-parse', 'HEAD').trim();
+  writeFileSync(join(repo.repository, 'CHANGES.md'), 'Other\n');
+  git(repo.repository, null, 'add', 'CHANGES.md');
   repo.write(at('09:30'), 'other.txt', 'other\n', 'TOY.1 Another change (#1)');
-  repo.squash('toy/branch', at('10:00'), 'TOY.2 The change (#2)');
+  git(repo.repository, null, 'checkout', '--quiet', 'toy/branch', '--', '.');
+  repo.write(at('10:00'), 'two.txt', 'two\n', 'TOY.2 The change (#2)');
   const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
-  const aim = async () => {
+  const aim = async (head = first) => {
     const sessions = await readMarkedSessions(repo.repository, {
       ...{ merges, main: MAIN, roots: new Map(), heads: [{ head: top, pullRequest: 2 }] },
-      marks: [{ session: SESSION, worktree: null, head: first, at: at('09:05') }],
+      marks: [{ session: SESSION, worktree: null, head, at: at('09:05') }],
     });
     return sessions.get(stored)?.marks[0]!.aim?.delivery;
   };
   assert.equal(await aim(), 'TOY.2');
+  // A commit without a file of its own can hide in any landing, and nothing of it is missing.
+  assert.equal(await aim(empty), 'TOY.2');
 
   // Without the files of that landing nobody can rule it out.
   const tree = git(repo.repository, null, 'rev-parse', 'main~1^{tree}').trim();
@@ -207,4 +294,29 @@ test('a landing from before a commit was made says nothing about it', async (t) 
     sessions.get(stored)?.marks.map(({ aim }) => aim?.delivery),
     [undefined, 'TOY.3'],
   );
+});
+
+test('a change says that work is left out only where the session did some', () => {
+  const doubtful = (minute: string) => ({
+    ...{ at: at(minute), aim: null, doubt: 'TOY.2', role: 'author', next: 'author', runsOn: true },
+    mark: { session: SESSION, worktree: null, head: 'd'.repeat(40), at: at(minute) },
+  });
+  const sessions = new Map([
+    [stored, { id: SESSION, marks: ['10:00', '11:00', '12:00'].map(doubtful) }],
+  ]);
+  const { doubts, settled } = markWindows(sessions, {
+    ...{ merges: [], visits: [], stream: 'operational', observedAt: at('13:00') },
+    events: ['09:00', '09:30', '11:30'].map((minute) =>
+      parseObserverEvent(
+        JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
+      ),
+    ),
+  });
+  // Nothing was done between ten and eleven.
+  assert.deepEqual(
+    doubts.map(({ context }) => context.delivery),
+    ['TOY.2', 'TOY.2'],
+  );
+  assert.equal(settled.size, 0);
+  for (const gap of doubts) assert.deepEqual(parseObserverEvent(JSON.stringify(gap)), gap);
 });

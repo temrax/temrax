@@ -54,7 +54,9 @@ The collector reads the marks of each session in time:
   worktree replaced by it, count as well.
 - A commit below several landed heads counts for the landing that brought it first. A branch can also
   stand on another one that somebody merged by hand, so that nobody here knows its head. When such a
-  landing came in between and changed a file of the commit, the commit stays without a change.
+  landing came in between and changed every file of the commit, the commit stays without a change. The upper
+  change then counts as partly measured, with the gap `attribution/missing_source`, until a record names the
+  lower head.
 - The work before a session's first mark counts from the state of main that the branch of its commit was
   built on, because the branch cannot be older. After a rebase it counts from the last landing before the
   first commit of the branch was written. What the session did before belongs to no change. The report

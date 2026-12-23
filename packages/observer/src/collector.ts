@@ -415,6 +415,10 @@ async function readInbox(
       observedAt,
     });
     place(byMarks.lines);
+    // A change without some of its work says so, until the head of the other landing is known.
+    for (const gap of byMarks.doubts) if (!known.has(gap.eventId)) add(gap);
+    for (const note of readLaterNotes(stored, byMarks.settled, observedAt))
+      if (!known.has(note.eventId)) add(note);
     read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
     const all = [...stored, ...read.events];
     for (const edge of [

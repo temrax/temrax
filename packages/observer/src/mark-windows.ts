@@ -5,7 +5,7 @@
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
 import type { LandedHead } from './decision-commits.ts';
 import type { DeliveryMerge } from './deliveries.ts';
-import { pseudonym } from './digest.ts';
+import { pseudonym, sha256 } from './digest.ts';
 import {
   changedFiles,
   commitTimes,
@@ -164,7 +164,14 @@ async function readAims(repository: string, input: MarkInput) {
     );
   }
   const graph = windowGraph;
-  const headsByPull = Map.groupBy(input.heads ?? [], ({ pullRequest }) => pullRequest);
+  const headsOf = new Map<Merge, Set<string>>();
+  const knownAs = (head: string, merge: Merge | undefined) => {
+    if (merge) headsOf.set(merge, (headsOf.get(merge) ?? new Set()).add(head));
+  };
+  for (const { head, pullRequest } of input.heads ?? [])
+    if (known.has(head))
+      for (const merge of mergesByPull.get(pullRequest) ?? []) knownAs(head, merge);
+  for (const { head, merges: landed } of landedHeads) knownAs(head, landed[0]);
   if (graph !== null) {
     // In the order of main: what it held before a landing belongs to none, then what the landing brought.
     // The commits of a squashed branch reach main when a branch above it lands as it is.
@@ -172,18 +179,21 @@ async function readAims(repository: string, input: MarkInput) {
     const sweep = (from: string, landing: Brought | null) => {
       const open = [from];
       for (let commit = open.pop(); commit !== undefined; commit = open.pop()) {
-        const parents = graph.get(commit);
+        const held = graph.get(commit);
+        const parents = held ?? offGraph.get(commit)?.parents;
         if (!parents || passed.has(commit)) continue;
         passed.add(commit);
-        if (landing) landings.set(commit, landing);
+        if (landing && held) landings.set(commit, landing);
+        // Main held it before, whatever the walk above took it for.
+        else if (held) landings.delete(commit);
         open.push(...parents);
       }
     };
     for (const merge of input.merges) {
       const before = baseOf(merge);
       if (before) sweep(before, null);
-      for (const { head } of headsByPull.get(merge.pullRequest) ?? [])
-        sweep(head, { merges: [merge], head });
+      // The lower branch can have grown since the upper one began, so its head may be off main.
+      for (const head of headsOf.get(merge) ?? []) sweep(head, { merges: [merge], head });
       sweep(merge.commit, { merges: [merge], head: merge.commit });
     }
   } else
@@ -215,15 +225,8 @@ async function readAims(repository: string, input: MarkInput) {
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
   );
   // A landing is explained when its head is known here, or when main holds the branch itself.
-  const explained = new Set<Merge>(landedHeads.flatMap((landing) => landing.merges));
-  for (const merge of merges)
-    if (
-      merge.decision?.headOnMain ||
-      headsByPull.get(merge.pullRequest)?.some(({ head }) => known.has(head))
-    )
-      explained.add(merge);
   const doubtful = await perhapsEarlier(repository, asked, {
-    unknown: merges.filter((merge) => !explained.has(merge)),
+    unknown: merges.filter((merge) => !headsOf.has(merge) && !merge.decision?.headOnMain),
     landings,
     parentsOf: (commit) => offGraph.get(commit)?.parents ?? graph?.get(commit),
   });
@@ -285,13 +288,23 @@ async function readAims(repository: string, input: MarkInput) {
       .find((found) => found !== null && found !== 'past');
     return next ?? null;
   };
-  return { aimOf, branchOf, folderOf };
+  /** The delivery whose head holds the commit of a mark, where an earlier landing may have brought it. */
+  const doubtOf = (mark: PlacedMark): string | null => {
+    if (mark.elsewhere || mark.pullRequest != null) return null;
+    const commit = [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])].find((item) =>
+      doubtful.has(item),
+    );
+    const open = commit && landings.get(commit)!.merges.find((m) => !before(m.mergedAt, mark.at));
+    return open ? open.delivery : null;
+  };
+  return { aimOf, branchOf, folderOf, doubtOf };
 }
 
 /**
  * Those of the commits that an earlier landing may have brought whose head nobody knows. A branch
  * can stand on another one that somebody merged by hand. Then the commits of the lower one are no
- * work on the upper one. A landing that changed none of the files of a commit did not bring it.
+ * work on the upper one. Such a landing changed every file of each commit. One that shares only some
+ * of them, as a list of changes that everybody writes to, is somebody else's.
  */
 async function perhapsEarlier(
   repository: string,
@@ -337,7 +350,8 @@ async function perhapsEarlier(
       .filter(
         ([, { work, earlier }]) =>
           files === null ||
-          earlier.some((landing) => !files.get(landing)!.isDisjointFrom(files.get(work)!)),
+          (files.get(work)!.size > 0 &&
+            earlier.some((landing) => files.get(work)!.isSubsetOf(files.get(landing)!))),
       )
       .map(([commit]) => commit),
   );
@@ -374,6 +388,8 @@ export interface MarkedSession {
 
 interface TimedMark {
   readonly mark: PlacedMark;
+  /** The change that does not get the work before this mark, because it may be of an earlier one. */
+  readonly doubt: string | null;
   readonly at: string;
   readonly aim: Merge | null;
   /** The role of the work before this mark, and of the work after it. */
@@ -385,7 +401,10 @@ interface TimedMark {
 
 // A session keeps the role it named until it names another one. Its work before the first name was
 // in that role, unless a command of its own shows that it was writing a change by then.
-function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Aim) {
+function withRoles(
+  marks: readonly PlacedMark[],
+  { aimOf, doubtOf }: Pick<Awaited<ReturnType<typeof readAims>>, 'aimOf' | 'doubtOf'>,
+) {
   let current: string | undefined;
   return marks
     .toSorted((a, b) => (before(a.at, b.at) ? -1 : 1))
@@ -393,7 +412,8 @@ function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Ai
       const role = current ?? mark.role ?? UNNAMED;
       current = mark.role ?? role;
       const runsOn = mark.pullRequest == null;
-      return { mark, at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
+      const [aim, doubt] = [aimOf(mark), doubtOf(mark)];
+      return { mark, at: mark.at, aim, doubt, role, next: current, runsOn };
     });
 }
 // Not `implementer`: that one is always the session's own word.
@@ -406,10 +426,11 @@ export async function readMarkedSessions(
 ): Promise<ReadonlyMap<string, MarkedSession>> {
   const sessions = new Map<string, MarkedSession>();
   if (input.marks.length === 0) return sessions;
-  const { aimOf, branchOf, folderOf } = await readAims(repository, input);
+  const aims = await readAims(repository, input);
+  const { branchOf, folderOf } = aims;
   const branches = new Map<string, { readonly first: string; readonly main: string }>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
-    const marks = withRoles(own, aimOf).filter((mark): mark is TimedMark => mark.aim !== 'past');
+    const marks = withRoles(own, aims).filter((mark): mark is TimedMark => mark.aim !== 'past');
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
     const { mark, aim, runsOn } = marks[0]!;
@@ -490,17 +511,26 @@ export function markWindows(
   },
 ) {
   const lines: string[] = [];
+  /** Work that a change does not get because of a doubt, and the ids of such gaps that are settled. */
+  const doubts: Extract<ObserverEvent, { kind: 'gap' }>[] = [];
+  const settled = new Set<string>();
   const visits = Map.groupBy(input.visits, (visit) =>
     visit.hook === undefined ? pseudonym('session', visit.session) : visit.session,
   );
   const since = new Map<string, string>();
   const landed = new Map(input.merges.map((merge) => [merge.delivery, merge.mergedAt]));
   const starts = new Map<string, string>();
+  const usages = new Map<string, string[]>();
   const landings = new Map<string, string[]>();
   for (const event of input.events) {
     const { session, delivery } = event.context;
     if (session === undefined || event.occurredAt === null || !sessions.has(session)) continue;
     const start = starts.get(session);
+    if (event.kind === 'usage') {
+      const own = usages.get(session) ?? [];
+      own.push(event.occurredAt);
+      usages.set(session, own);
+    }
     const works =
       event.kind === 'usage' || (event.kind === 'time_span' && event.payload.phase === 'turn');
     if (works && (start === undefined || before(event.occurredAt, start)))
@@ -535,7 +565,18 @@ export function markWindows(
         windowEdge(input, { ...both, edge: 'end', at: end }),
       );
     };
-    for (const [index, { at, aim, role, next, runsOn }] of marks.entries()) {
+    for (const [index, { mark, at, aim, doubt, role, next, runsOn }] of marks.entries()) {
+      const eventId = sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt'].join('\n'));
+      if (aim) settled.add(eventId);
+      const since = from;
+      if (doubt && usages.get(name)?.some((when) => !before(when, since) && !before(at, when)))
+        doubts.push({
+          ...{ schemaVersion: 1, kind: 'gap', eventId, occurredAt: null },
+          ...{ observedAt: input.observedAt, stream: input.stream },
+          source: { adapter: WINDOW_SOURCE, adapterVersion: 1, formatVersion: '1' },
+          context: { delivery: doubt },
+          payload: { dimension: 'attribution', reason: 'missing_source', records: 1 },
+        });
       if (aim) window(aim.delivery, role, at);
       from = later(from, at);
       // The command that lands a change runs on after its mark, and so does the session.
@@ -544,5 +585,5 @@ export function markWindows(
         window(aim.delivery, next, aim.mergedAt);
     }
   }
-  return { lines, since };
+  return { lines, since, doubts, settled };
 }
