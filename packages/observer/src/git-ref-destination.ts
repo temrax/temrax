@@ -7,6 +7,8 @@ import { observationNamespace } from '@temrax/core/observation';
 import { readTeamEntry, teamAccount } from '@temrax/schema/observer-event';
 import { sha256 } from './digest.ts';
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { installedGit } from './git-program.ts';
 import {
   checkLines,
   DestinationBroken,
@@ -50,9 +52,8 @@ const identity = {
   GIT_COMMITTER_EMAIL: 'observer@temrax.invalid',
 };
 
-// A hooks folder that never exists: the repository's own hooks (such as `reference-transaction`,
-// which `update-ref` runs) never start.
-const noHooks = '/dev/null/temrax-no-hooks';
+// A regular file cannot contain a reference-transaction hook, even on Windows.
+const noHooks = join(import.meta.filename, 'hooks');
 
 function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
@@ -84,8 +85,10 @@ export function runGit(
   if (subcommand === undefined || !gitSubcommands.has(subcommand))
     return Promise.reject(new TypeError('Git subcommand not allowed'));
   return new Promise((resolve, reject) => {
+    const git = installedGit();
+    if (!git) throw new GitFailure(subcommand);
     const child = execFile(
-      'git',
+      git,
       ['-c', 'protocol.allow=never', '-c', `core.hooksPath=${noHooks}`, ...args],
       {
         cwd: repository,

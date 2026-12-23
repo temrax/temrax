@@ -2,8 +2,9 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
 // talks to a remote.
-import { isAbsolute } from 'node:path';
+import { isAbsolute, parse } from 'node:path';
 import { execFile } from 'node:child_process';
+import { installedGit } from './git-program.ts';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -61,17 +62,28 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
+function isGitPath(git: string): boolean {
+  return (
+    !git.includes('\0') &&
+    isAbsolute(git) &&
+    (process.platform !== 'win32' || parse(git).root.length > 1)
+  );
+}
+
 function run(
   folder: string,
   form: string,
   args: readonly string[],
   timeout = 0,
-  git = 'git',
+  git?: string,
   input?: string,
 ) {
+  if (git !== undefined) checked(isGitPath(git));
   return new Promise<string>((resolve, reject) => {
+    const program = git ?? installedGit();
+    if (!program) throw new GitReadFailure(form, null);
     const child = execFile(
-      git,
+      program,
       [
         // Neither a watcher of files nor the program that checks signatures starts here.
         ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
@@ -128,7 +140,7 @@ function githubPath(address: string): string | null {
 }
 
 /** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string, git = 'git'): Promise<string | null> {
+export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
   const args = ['config', '--null', '--get-all', 'remote.origin.url'];
   const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
   const [address, ...others] = answer.split('\0');
@@ -139,7 +151,7 @@ export async function githubOrigin(repository: string, git = 'git'): Promise<str
 }
 
 /** The Git folder that all worktrees of the project share. */
-export async function commonGitFolder(repository: string, git = 'git'): Promise<string> {
+export async function commonGitFolder(repository: string, git?: string): Promise<string> {
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
 }
@@ -150,7 +162,7 @@ export async function checkedOutCommit(
   git: string,
   timeout: number,
 ): Promise<string | null> {
-  checked(isAbsolute(git));
+  checked(isGitPath(git));
   const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
   const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
   return fullId.test(head.trim()) ? head.trim() : null;
@@ -282,7 +294,7 @@ export async function blobsAt(
   if (commits.length === 0) return [];
   const args = ['cat-file', '--batch-check=%(objecttype) %(objectname)'];
   const input = commits.map((commit) => `${commit}:${file}\n`).join('');
-  const answers = (await run(repository, 'blobs-at', args, 0, 'git', input)).split('\n');
+  const answers = (await run(repository, 'blobs-at', args, 0, undefined, input)).split('\n');
   return commits.map((_, index) => /^blob ([0-9a-f]+)$/u.exec(answers[index] ?? '')?.[1] ?? null);
 }
 
@@ -338,7 +350,7 @@ export function recordBlob(repository: string, blob: string): Promise<string> {
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,
 // even when the ref has moved since.
 export function recordAdditions(repository: string, git: string, tip: string) {
-  checked(isAbsolute(git) && fullId.test(tip));
+  checked(isGitPath(git) && fullId.test(tip));
   return additions(repository, tip, git);
 }
 
