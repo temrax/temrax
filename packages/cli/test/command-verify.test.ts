@@ -95,14 +95,20 @@ test('a run without a change against the base says so and starts nothing', async
   const witness = join(makeHost(t).root, 'runs');
   const world = commandWorld(t, plan({ write: { 'target/a.xml': PASSED }, witness }), own);
   git(world.repository, ['checkout', '--quiet', world.base]);
-  const { exit, line } = await world.verify();
-  assert.equal(exit, EXIT.domainBlocked);
-  assert.deepEqual(
-    [line.outcome, line.reason, line.detail],
-    ['blocked', 'no_change', { hint: cures.noChange }],
-  );
-  assert.equal(line.green ?? null, null);
-  assert.equal(existsSync(witness), false);
+  const refused = async () => {
+    const { exit, line } = await world.verify();
+    assert.equal(exit, EXIT.domainBlocked);
+    assert.deepEqual(
+      [line.outcome, line.reason, line.detail],
+      ['blocked', 'no_change', { hint: cures.noChange }],
+    );
+    assert.equal(line.green ?? null, null);
+    assert.equal(existsSync(witness), false);
+  };
+  await refused();
+  // An empty commit is another commit with the same files.
+  git(world.repository, ['commit', '--allow-empty', '--quiet', '--message', 'nothing']);
+  await refused();
   git(world.repository, ['checkout', '--quiet', world.head]);
   const changed = await world.verify();
   assert.equal(changed.exit, EXIT.passed, JSON.stringify(changed.line));
