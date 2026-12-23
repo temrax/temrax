@@ -2262,6 +2262,22 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
     /src\/frontend.*vitest run.*--test-folder src\/frontend/u,
   );
 
+  // Refusal twin for root wrapper (career-ops shape): when root has MORE uncovered test files than
+  // an adoptable nested subproject, refuse speaking about root tests instead of silently dropping both.
+  const wrapperRootLarger = project(t, {
+    'package.json': JSON.stringify({ name: 'career-ops-shape', private: true }),
+    'tests/one.test.mjs': '',
+    'tests/two.test.mjs': '',
+    'web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'node --test "tests/*.test.mjs"' },
+    }),
+    'web/tests/web.test.mjs': '',
+  });
+  const rootLargerRes = await wrapperRootLarger.init();
+  assert.equal(rootLargerRes.exit, EXIT.refused, JSON.stringify(rootLargerRes.answer));
+  assert.match(String(rootLargerRes.answer.message), /tests\/one\.test\.mjs/u);
+
   // 6. Nested deno.json with fewer/equal test files goes to notRun; root deno.json still refuses.
   const nestedDeno = project(t, {
     'package.json': JSON.stringify({

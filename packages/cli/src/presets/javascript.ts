@@ -1095,7 +1095,15 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   if (!result.length) {
     if (!isRealTestScript(rawTestScript)) {
       if (depth === 0 && nested.length > 0) {
-        return planNestedSubprojects(paths, read, nested, mainTestFiles, notRun);
+        return planNestedSubprojects(
+          paths,
+          read,
+          nested,
+          mainTestFiles,
+          nestedDirs,
+          memberFolders,
+          notRun,
+        );
       }
       const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
       return testFile
@@ -1206,6 +1214,8 @@ function planNestedSubprojects(
   read: PresetProject['read'],
   nested: readonly NestedProject[],
   mainTestFiles: number,
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
   notRun: NotRun[],
 ): PresetAnswer {
   const adopted: PresetCommand[] = [];
@@ -1274,6 +1284,15 @@ function planNestedSubprojects(
       keepAdapter: false,
       ...(notRun.length ? { notRun } : {}),
     };
+  }
+  const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
+    const testFile = findMainJsTestFile(paths, nestedDirs, members);
+    if (testFile) {
+      return refuse(
+        `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
+      );
+    }
   }
   if (skipped.length > 0) {
     const largest = [...skipped].sort(
