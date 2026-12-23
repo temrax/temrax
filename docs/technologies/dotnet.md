@@ -98,9 +98,10 @@ configurations stay in place. The limit is 32 commands across the repository.
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.
 If a project references TUnit or a TUnit component, setup names the project
-and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`,
-`vendor`, `fixtures`, `example`, `examples`, `sample`, `samples`, `third_party`,
-`testdata`, `__tests__` and `docs`.
+and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`, `vendor`, `fixtures`,
+`example`, `examples`, `sample`, `samples`, `third_party`, `testdata`,
+`__tests__`, `docs`, and `.github`, and skips `templates/` unless a solution
+explicitly lists the project.
 
 Setup reads `global.json` in the detected project folder. Keep the runner
 selection there. A malformed file, unknown `test.runner`, missing native TRX

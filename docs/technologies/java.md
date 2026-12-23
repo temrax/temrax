@@ -57,8 +57,10 @@ this does not start, with the folder, the build file and the reason, under `notR
 - Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
   `maven.test.skip.exec` to `true`, or switches Surefire or Failsafe off, also through a property of
   your own such as `skipE2E`.
-- Gradle: a build added with `includeBuild` has tests, a Cucumber task is not part of `check`, or a
-  folder such as `src/integrationTest` is not.
+- Gradle: a build added with `includeBuild` has tests, a folder with `src/test/` is omitted from or
+  only conditionally included in `settings.gradle(.kts)`, a Cucumber task is not part of `check`,
+  or a folder such as `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules
+  dynamically, `temrax init` keeps them required and prints a note naming them.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.
@@ -102,3 +104,7 @@ there, download the libraries before Temrax runs.
   show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
   name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to
   `.gitignore`.
+- When Maven configures `frontend-maven-plugin` or an included Gradle module configures frontend
+  tasks alongside a detected JavaScript test command, `temrax init` prints a one-line note so you
+  can pass skip flags (such as `-x :ui:test`) in `--test-command` if the build would otherwise run
+  the same frontend tests twice.

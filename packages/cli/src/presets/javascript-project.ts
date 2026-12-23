@@ -2,6 +2,7 @@
 // (`docs/technologies/javascript.md`). Reads tracked files only and never starts processes.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { javaSetupNotes } from './java-gradle-settings.ts';
 import type { PresetProject } from './types.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
@@ -85,7 +86,7 @@ export function splitFlag(arg: string): [string, string | undefined] {
 }
 
 export const IGNORED_DIR =
-  /(?:^|\/)(?:node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)(?:\/|$)/u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|third_party|testdata|fixtures|examples?|samples?|docs)(?:\/|$)/u;
 export const JEST_CONFIG = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
 export const VITEST_CONFIG = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u;
 export const PLAYWRIGHT_CONFIG = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
@@ -343,27 +344,33 @@ export function nestedProjectProblem(
   return null;
 }
 
-/** One-line `temrax init` note when JavaScript test scripts expect `.env` or local services. */
+/** One-line `temrax init` notes for JavaScript external prerequisites and Java/Gradle overlaps. */
 export function javascriptExternalNote(
   configured: readonly TestCommandConfig[],
   paths: readonly string[],
   read: (path: string) => string | null,
 ): string | null {
-  if (!configured.some((entry) => /^(?:npm|pnpm|yarn|bun)$/u.test(entry.tool))) return null;
-  const usesDotenv = paths.some(
-    (entry) =>
-      posix.basename(entry) === 'package.json' &&
-      !IGNORED_DIR.test(posix.dirname(entry)) &&
-      Object.values(scriptsOf(readManifest(read, entry))).some((value) =>
-        /\bdotenv(?:-cli)?\b/u.test(value),
+  const lines: string[] = [];
+  if (configured.some((entry) => /^(?:npm|pnpm|yarn|bun)$/u.test(entry.tool))) {
+    const usesDotenv = paths.some(
+      (entry) =>
+        posix.basename(entry) === 'package.json' &&
+        !IGNORED_DIR.test(posix.dirname(entry)) &&
+        Object.values(scriptsOf(readManifest(read, entry))).some((value) =>
+          /\bdotenv(?:-cli)?\b/u.test(value),
+        ),
+    );
+    const hasServiceConfig = paths.some((entry) =>
+      /(?:^|\/)(?:(?:docker-)?compose\.ya?ml|prisma\/schema\.prisma|drizzle\.config\.[cm]?[jt]s)$/u.test(
+        entry,
       ),
-  );
-  const hasServiceConfig = paths.some((entry) =>
-    /(?:^|\/)(?:(?:docker-)?compose\.ya?ml|prisma\/schema\.prisma|drizzle\.config\.[cm]?[jt]s)$/u.test(
-      entry,
-    ),
-  );
-  return usesDotenv || hasServiceConfig
-    ? 'Some JavaScript test scripts expect an untracked .env file or local database/services and will fail loudly without them.'
-    : null;
+    );
+    if (usesDotenv || hasServiceConfig) {
+      lines.push(
+        'Some JavaScript test scripts expect an untracked .env file or local database/services and will fail loudly without them.',
+      );
+    }
+  }
+  lines.push(...javaSetupNotes(configured, paths, read));
+  return lines.length > 0 ? lines.join('\n') : null;
 }

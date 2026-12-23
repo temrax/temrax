@@ -3,8 +3,11 @@
 // It decides from tracked paths and small build files alone and starts no process.
 
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
+import { gradleModuleCoverage } from './java-gradle-settings.ts';
 import { gradleNotRun, mavenNotRun } from './java-not-run.ts';
-import type { PresetAnswer, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+
+export { javaSetupNotes } from './java-gradle-settings.ts';
 
 export const title = 'Java or Kotlin';
 
@@ -148,13 +151,34 @@ const surefireClass = /\bclass\s+(?:Test\w*|\w*(?:Test|Tests|TestCase))\b/u;
 const isUnitTest = ({ read }: PresetProject, tool: BuildTool, path: string) =>
   tool.testFile.test(path) || (kotlinTestFile.test(path) && surefireClass.test(read(path) ?? ''));
 
+const distinctNotRun = (entries: readonly NotRun[]) => [
+  ...new Map(entries.map((entry) => [JSON.stringify(entry), entry])).values(),
+];
+
 /** The tests the build leaves out, and whether anything is left for a command. */
 function testsOf(project: PresetProject, tool: BuildTool) {
   const isUnit = (path: string) => isUnitTest(project, tool, path);
   const found = project.paths.some(isUnit);
-  if (tool === gradle) return { notRun: gradleNotRun(project), runs: found };
+  if (tool === gradle) {
+    const buildNotRun = gradleNotRun(project);
+    const unaskedIncluded = new Set(
+      buildNotRun
+        .filter((entry) => entry.reason.includes('includeBuild'))
+        .map((entry) => entry.folder),
+    );
+    const settings = gradleModuleCoverage(project, isUnit, unaskedIncluded);
+    return {
+      notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
+      excludedModules: settings.excludedModules,
+      runs: found && settings.runs,
+    };
+  }
   const { notRun, runs } = mavenNotRun(project, isUnit);
-  return { notRun, runs: found && (runs || notRun.length === 0) };
+  return {
+    notRun,
+    excludedModules: [] as readonly string[],
+    runs: found && (runs || notRun.length === 0),
+  };
 }
 
 export function commands(project: PresetProject): PresetAnswer {
@@ -168,10 +192,17 @@ export function commands(project: PresetProject): PresetAnswer {
       baseArgs: gradleBaseArgs,
     });
   }
-  const { notRun, runs } = testsOf(project, tool);
+  const { notRun, excludedModules, runs } = testsOf(project, tool);
   const left = notRun.length > 0 ? { notRun } : {};
   if (!runs) return { commands: [], environment: [], ...left };
   const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
+  const reports =
+    tool === gradle && excludedModules.length > 0
+      ? [
+          { ...gradle.reports[0], modules: [...gradle.reports[0].modules, ...excludedModules] },
+          gradle.reports[1],
+        ]
+      : tool.reports;
   return {
     commands: [
       {
@@ -180,7 +211,7 @@ export function commands(project: PresetProject): PresetAnswer {
         ...(wrapper ? { wrapper } : {}),
         args: tool.args,
         format: 'junit-xml',
-        reports: tool.reports,
+        reports,
       },
     ],
     environment: tool.environment,

@@ -290,3 +290,155 @@ test('a module with tests but without a report is no proof', () => {
   const { 'tax/src/test/kotlin/example/tax/VatTest.kt': _, ...withoutTax } = mavenFiles;
   assert.deepEqual(judged('maven-green', withoutTax).problems, []);
 });
+
+test('Gradle excludes modules omitted from static settings.gradle(.kts) and names conditional or dynamic ones', () => {
+  // Real resilience4j v2.4.0 shape: static settings.gradle omits legacy modules that still hold src/test/.
+  const resilience4j: Readonly<Record<string, string>> = {
+    'settings.gradle': [
+      "rootProject.name = 'resilience4j'",
+      "include 'resilience4j-core'",
+      "include 'resilience4j-retry'",
+      "include ':platform:plugin'",
+      "include ':custom'",
+      "project(':custom').projectDir = file('nested/custom-dir')",
+      "// include 'resilience4j-spring'",
+    ].join('\n'),
+    'build.gradle': '',
+    'resilience4j-core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'resilience4j-retry/src/test/java/RetryTest.java': '@Test void ok() {}',
+    'platform/plugin/src/test/java/PluginTest.java': '@Test void ok() {}',
+    'nested/custom-dir/src/test/java/CustomTest.java': '@Test void ok() {}',
+    'buildSrc/src/test/groovy/ConventionTest.groovy': 'class ConventionTest {}',
+    'resilience4j-spring/src/test/java/SpringTest.java': '@Test void ok() {}',
+    'resilience4j-spring-boot2/src/test/java/Boot2Test.java': '@Test void ok() {}',
+    'resilience4j-spring-cloud2/src/test/java/Cloud2Test.java': '@Test void ok() {}',
+  };
+  const r4jAnswer = commands(project(resilience4j));
+  assert.ok(typeof r4jAnswer !== 'string');
+  assert.equal(r4jAnswer.commands.length, 1);
+  assert.deepEqual(requiredBy(resilience4j), [
+    ['buildSrc', 'nested/custom-dir', 'platform/plugin', 'resilience4j-core', 'resilience4j-retry'],
+    [],
+  ]);
+  assert.deepEqual(r4jAnswer.notRun, [
+    {
+      folder: 'resilience4j-spring',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+    {
+      folder: 'resilience4j-spring-boot2',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+    {
+      folder: 'resilience4j-spring-cloud2',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+  ]);
+
+  // Kotlin settings.gradle.kts with multi-line include and File(rootDir, ...) remapping.
+  const kts: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'include(',
+      '  ":core",',
+      '  ":remapped",',
+      ')',
+      'project(":remapped").projectDir = File(rootDir, "modules/remapped")',
+    ].join('\n'),
+    'core/src/test/kotlin/CoreTest.kt': '',
+    'modules/remapped/src/test/kotlin/RemappedTest.kt': '',
+    'retired/src/test/kotlin/RetiredTest.kt': '',
+  };
+  const ktsAnswer = commands(project(kts));
+  assert.ok(typeof ktsAnswer !== 'string');
+  assert.deepEqual(requiredBy(kts), [['core', 'modules/remapped'], []]);
+  assert.deepEqual(ktsAnswer.notRun, [
+    { folder: 'retired', file: 'settings.gradle.kts', reason: 'does not include this module' },
+  ]);
+
+  // When every test folder is omitted by static settings.gradle, no command is emitted.
+  const allOmitted = commands(
+    project({
+      'settings.gradle': "include 'api'",
+      'legacy/src/test/java/LegacyTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.ok(typeof allOmitted !== 'string');
+  assert.deepEqual(allOmitted.commands, []);
+  assert.deepEqual(allOmitted.notRun, [
+    { folder: 'legacy', file: 'settings.gradle', reason: 'does not include this module' },
+  ]);
+
+  // Conditional includes are excluded from required modules AND explicitly named in notRun;
+  // when a conditional module DOES run and fails, judgeReports still catches its red XML.
+  const conditional: Readonly<Record<string, string>> = {
+    'settings.gradle': [
+      'if (providers.environmentVariable("CI").present)',
+      '  println("ci")',
+      "include 'billing'",
+      'if (JavaVersion.current() < JavaVersion.VERSION_21) {',
+      "  include 'tax'",
+      '}',
+      "if (providers.environmentVariable('EXTRA').present) include 'extra'",
+    ].join('\n'),
+    'billing/src/test/java/example/billing/InvoiceTest.java': '',
+    'tax/src/test/kotlin/example/tax/VatTest.kt': '',
+    'extra/src/test/java/ExtraTest.java': '',
+  };
+  const condAnswer = commands(project(conditional));
+  assert.ok(typeof condAnswer !== 'string');
+  assert.deepEqual(requiredBy(conditional), [['billing'], []]);
+  assert.deepEqual(condAnswer.notRun, [
+    {
+      folder: 'extra',
+      file: 'settings.gradle',
+      reason: 'includes this module only conditionally, so it may not run',
+    },
+    {
+      folder: 'tax',
+      file: 'settings.gradle',
+      reason: 'includes this module only conditionally, so it may not run',
+    },
+  ]);
+  // If tax DID run and failed (gradle-red-exit-0), judgeReports still fails on its XML report.
+  assert.deepEqual(judged('gradle-red-exit-0', conditional).failed, [
+    'example.billing.InvoiceTest multiplies()',
+  ]);
+
+  // Dynamic settings.gradle (loops / variables / apply from) NEVER silently leaves out modules.
+  for (const [label, script] of [
+    ['each loop', 'file(\'modules\').listFiles().each { include ":${it.name}" }'],
+    ['apply from', "apply from: 'modules.gradle'"],
+    ['variable include', 'def mods = ["billing", "tax"]\ninclude(mods)'],
+    ['dynamic projectDir', 'include(":billing")\nproject(":billing").projectDir = file(customDir)'],
+  ] as const) {
+    const dynFiles: Readonly<Record<string, string>> = {
+      'settings.gradle': script,
+      'billing/src/test/java/BillingTest.java': '',
+      'tax/src/test/java/TaxTest.java': '',
+    };
+    const dynAnswer = commands(project(dynFiles));
+    assert.ok(typeof dynAnswer !== 'string', label);
+    assert.deepEqual(requiredBy(dynFiles), [['billing', 'tax'], []], label);
+    assert.equal(dynAnswer.notRun, undefined, label);
+  }
+
+  // An unasked includeBuild with unit tests is excluded from required modules without duplicating notRun.
+  const withIncludeBuild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include 'billing'\nincludeBuild('codegen')",
+    'billing/src/test/java/BillingTest.java': '@Test void ok() {}',
+    'codegen/src/test/java/PluginTest.java': '@Test void ok() {}',
+  };
+  const ibAnswer = commands(project(withIncludeBuild));
+  assert.ok(typeof ibAnswer !== 'string');
+  assert.deepEqual(requiredBy(withIncludeBuild), [['billing'], []]);
+  assert.deepEqual(ibAnswer.notRun, [
+    {
+      folder: 'codegen',
+      file: 'settings.gradle',
+      reason: 'adds it with includeBuild, and check does not start the tests of an included build',
+    },
+  ]);
+});

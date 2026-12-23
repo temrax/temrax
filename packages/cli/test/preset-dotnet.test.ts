@@ -1006,3 +1006,60 @@ test('a test project outside the one solution file is named with notRun instead 
   );
   assert.equal(nestedSln.notRun, undefined);
 });
+
+test('templates/ projects are skipped unless listed in a solution, and .github/ is ignored', async (t) => {
+  const brokenTemplate =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup Condition="$(UseXunit) == true"><PackageReference Include="xunit" /></ItemGroup></Project>';
+
+  // Template skeletons alone do not introduce a .NET project.
+  assert.deepEqual(
+    findProjects([
+      'templates/AppTemplate/AppTemplate.csproj',
+      'src/Templates/templates/Demo/Demo.csproj',
+      '.github/scripts/Helper.csproj',
+    ]),
+    [],
+  );
+
+  // Unlisted templates/ (like fluentui-blazor / jhipster-dotnetcore) and .github/ are ignored
+  // beside real projects without refusing or polluting notRun.
+  const unlisted = configured({
+    'App.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UnitTests", "tests\\UnitTests\\UnitTests.csproj", "{22222222-2222-2222-2222-222222222222}"\nEndProject\n',
+    'tests/UnitTests/UnitTests.csproj': project('xunit'),
+    'src/Templates/templates/Demo/Demo.csproj': brokenTemplate,
+    'generators/server/templates/Test/Fake.csproj': project('nunit'),
+    '.github/tools/Check.csproj': project('xunit'),
+  });
+  assert.deepEqual(
+    unlisted.commands.map((entry) => entry.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj'],
+  );
+  assert.equal(unlisted.notRun, undefined);
+
+  // Valid counterpart: a templates/ test project explicitly listed in a .sln or .slnx runs.
+  const listedSln = configured({
+    'App.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TemplateTests", "templates\\MyTemplate.Tests\\MyTemplate.Tests.csproj", "{33333333-3333-3333-3333-333333333333}"\nEndProject\n',
+    'templates/MyTemplate.Tests/MyTemplate.Tests.csproj': project('xunit'),
+    'templates/Unlisted/Unlisted.csproj': brokenTemplate,
+  });
+  assert.deepEqual(
+    listedSln.commands.map((entry) => entry.args?.[1]),
+    ['./templates/MyTemplate.Tests/MyTemplate.Tests.csproj'],
+  );
+  assert.equal(listedSln.notRun, undefined);
+
+  const listedSlnx = await initialize(t, {
+    'App.slnx':
+      '<Solution><Project Path="templates/MyTemplate.Tests/MyTemplate.Tests.csproj" /></Solution>',
+    'templates/MyTemplate.Tests/MyTemplate.Tests.csproj': project('xunit'),
+    'templates/Unlisted/Unlisted.csproj': brokenTemplate,
+  });
+  const slnxCommands = JSON.parse(listedSlnx).evidence.stack.commands;
+  assert.deepEqual(
+    slnxCommands.map((entry: { args: string[] }) => entry.args[1]),
+    ['./templates/MyTemplate.Tests/MyTemplate.Tests.csproj'],
+  );
+});

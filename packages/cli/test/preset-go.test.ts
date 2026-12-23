@@ -8,8 +8,14 @@ import { commands } from '../src/presets/go.ts';
 import { commitAll, makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
+const goTest = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n';
 const setup = (...paths: string[]) =>
-  commands({ paths: paths.sort(), read: () => assert.fail('unexpected read') });
+  commands({
+    paths: paths.sort(),
+    read: (file) => (file.endsWith('_test.go') ? goTest : assert.fail(`unexpected read: ${file}`)),
+  });
+const setupFiles = (files: Readonly<Record<string, string | null>>) =>
+  commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
 const testArgs = ['test', '-json', '-count=1', '-run=.', '-skip=', '-short=false', './...'];
 
 test('a root module and its nested module each run all their own tests once', () => {
@@ -74,7 +80,7 @@ test('a Maven test cannot stand in for a Go module that setup cannot run', async
     'app/src/test/java/OrderTest.java': 'class OrderTest {}',
     'go.work': 'go 1.24\nuse ./' + folder + '\n',
     [folder + '/go.mod']: 'module example.com/orders',
-    [folder + '/order_test.go']: 'package orders',
+    [folder + '/order_test.go']: 'package orders\nfunc TestOrder(t *testing.T) {}\n',
   });
   const { root, host, lines } = makeHost(t);
   const repository = makeRepository(root, mixed('{reports}'));
@@ -95,9 +101,9 @@ test('init adds the workspace folder once and keeps each module path as one argu
   const { settings } = await initialize(t, {
     'server/go.work': 'go 1.24\nuse (\n "./Order API"\n ./tax\n)\n',
     'server/Order API/go.mod': 'module example.com/orders',
-    'server/Order API/order_test.go': 'package orders',
+    'server/Order API/order_test.go': 'package orders\nfunc TestOrder(t *testing.T) {}\n',
     'server/tax/go.mod': 'module example.com/tax',
-    'server/tax/rate_test.go': 'package tax',
+    'server/tax/rate_test.go': 'package tax\nfunc TestRate(t *testing.T) {}\n',
   });
   assert.deepEqual(
     settings.evidence.stack.commands,
@@ -117,7 +123,7 @@ test('init names untested modules while configuring the tested ones', async (t) 
     'server/go.mod': 'module example.com/server',
     'server/lib/go.mod': 'module example.com/lib',
     'server/api/go.mod': 'module example.com/api',
-    'server/api/api_test.go': 'package api',
+    'server/api/api_test.go': 'package api\nfunc TestApi(t *testing.T) {}\n',
   });
   assert.deepEqual(answer.notCovered, [
     { technology: 'Go', folder: 'server' },
@@ -148,7 +154,7 @@ test('an existing adapter names the whole Go project once, even with testless mo
       'go.mod': 'module example.com/app',
       'lib/go.mod': 'module example.com/lib',
       'api/go.mod': 'module example.com/api',
-      'api/api_test.go': 'package api',
+      'api/api_test.go': 'package api\nfunc TestApi(t *testing.T) {}\n',
     });
     assert.equal(await init(), EXIT.passed);
     assert.equal(readFileSync(join(folder, 'temrax.config.json'), 'utf8'), before);
@@ -161,9 +167,63 @@ test('a Go file, go.sum or vendored module leaves a Node project alone', async (
     'package.json': '{}',
     'go.sum': '',
     'vendor/demo/go.mod': 'module demo',
-    'vendor/demo/demo_test.go': 'package demo',
+    'vendor/demo/demo_test.go': 'package demo\nfunc TestDemo(t *testing.T) {}\n',
     'main.go': 'package main',
   });
   assert.equal(settings.schemaVersion, 7);
   assert.equal(settings.evidence.stack, undefined);
+});
+
+test('Go lists benchmark-only and helper-only modules under notCovered and counts Test, Example and Fuzz', async (t) => {
+  // Real uber-go/zap shape: root module has tests, benchmarks/ holds only Benchmark* functions.
+  const { answer, settings } = await initialize(t, {
+    'go.mod': 'module go.uber.org/zap\n',
+    'zap_test.go': 'package zap\nimport "testing"\nfunc TestLogger(t *testing.T) {}\n',
+    'benchmarks/go.mod': 'module go.uber.org/zap/benchmarks\n',
+    'benchmarks/zap_bench_test.go':
+      'package benchmarks\nimport "testing"\nfunc BenchmarkZap(b *testing.B) {}\n',
+    'helpers/go.mod': 'module go.uber.org/zap/helpers\n',
+    'helpers/helper_test.go': [
+      'package helpers',
+      'import "testing"',
+      '// func TestCommented(t *testing.T) {}',
+      '/* func ExampleBlocked() {} */',
+      'const raw = `',
+      'func FuzzInRawString(f *testing.F) {}',
+      '`',
+      'func TestMain(m *testing.M) {}',
+      'func Testhelper(t *testing.T) {}',
+      'func (s *Suite) TestMethod(t *testing.T) {}',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    settings.evidence.stack.commands.map((c: { args: string[] }) => c.args),
+    [testArgs],
+  );
+  assert.deepEqual(answer.notCovered, [
+    { technology: 'Go', folder: 'benchmarks' },
+    { technology: 'Go', folder: 'helpers' },
+  ]);
+
+  // A solo benchmark-only module has no runnable tests and refuses init cleanly.
+  const soloBench = setupFiles({
+    'go.mod': 'module example.com/bench\n',
+    'bench_test.go': 'package bench\nfunc BenchmarkOnly(b *testing.B) {}\n',
+  });
+  assert.deepEqual(soloBench, { commands: [], environment: [], withoutTests: ['.'] });
+
+  // Valid counterparts: Test, TestMaintenance (not TestMain), Example, Fuzz, and unreadable files.
+  for (const [label, body] of [
+    ['bare Test', 'package p\nfunc Test(t *testing.T) {}\n'],
+    ['TestMaintenance', 'package p\nfunc TestMaintenance(t *testing.T) {}\n'],
+    ['Example', 'package p\nfunc Example() {}\n'],
+    ['Example named', 'package p\nfunc ExampleLogger_Info() {}\n'],
+    ['Fuzz', 'package p\nfunc FuzzParse(f *testing.F) {}\n'],
+    ['unreadable large test file', null],
+  ] as const) {
+    const res = setupFiles({ 'go.mod': 'module example.com/p\n', 'p_test.go': body });
+    if (typeof res === 'string') assert.fail(`${label}: ${res}`);
+    assert.equal(res.commands.length, 1, label);
+    assert.equal(res.withoutTests, undefined, label);
+  }
 });
