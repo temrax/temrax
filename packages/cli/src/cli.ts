@@ -11,7 +11,7 @@ import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
-import { roles } from './roles.ts';
+import { agents } from './agents.ts';
 import { route } from './route.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
@@ -20,7 +20,7 @@ const COMMANDS = {
   init,
   deliver,
   qa,
-  roles,
+  agents,
   route,
   doctor,
   observe,
@@ -38,8 +38,8 @@ const HELP = {
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
-  roles:
-    'temrax roles [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of a role instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax roles apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.',
+  agents:
+    'temrax agents [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
@@ -92,7 +92,7 @@ export const USAGE = [
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
-  '  roles    show who reviews whom, with which model at which effort',
+  '  agents   show who reviews whom, with which model at which effort',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
@@ -139,9 +139,9 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
-  if (name === 'roles' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
+  if (name === 'agents' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
     // Its part of the help above, behind the empty line.
-    host.write(HELP.roles.split('\n\n')[1]!);
+    host.write(HELP.agents.split('\n\n')[1]!);
     return EXIT.passed;
   }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {

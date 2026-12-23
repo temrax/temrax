@@ -148,13 +148,13 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-// The role sentence is paid for with words elsewhere: the whole text keeps to 500.
+// The sentence on agents is paid for with words elsewhere: the whole text keeps to 500.
 const ship = firstStable
   .slice(0, firstStable.indexOf('## SPEC'))
   .replace(
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
-Take each role's model and effort from \`clientRoles\` in \`temrax.config.json\`, if set.
+Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
   )
   .replace('from a different family than the authors', 'from another family than the authors')

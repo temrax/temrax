@@ -15,8 +15,8 @@ Works with Codex, Claude Code and Antigravity.
 - `init` sets up a single-user project.
 - `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
-- `roles` shows who reviews whom, with which model at which effort, and what would stop a review;
-  `roles apply` turns review on or off in `temrax.config.json`.
+- `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
+  `agents apply` turns review on or off in `temrax.config.json`.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -34,7 +34,7 @@ Works with Codex, Claude Code and Antigravity.
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
 
-Help prints plain text, and so do `roles` without `--json` and `roles apply`. Every other command writes one JSON
+Help prints plain text, and so do `agents` without `--json` and `agents apply`. Every other command writes one JSON
 line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
@@ -198,25 +198,26 @@ again after resolving the cause. See [plan validity](../../docs/design/gate.md#t
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
 blocked, so the cost and time of every run count at the change they were for.
 
-## `temrax roles`
+## `temrax agents`
 
 ```text
-temrax roles [--all | --json] [--repository <checkout>] [--git <file>]
+temrax agents [--all | --json] [--repository <checkout>] [--git <file>]
 ```
 
-Type `temrax roles` in the project folder to see who reviews whom before the first review runs. It
+Type `temrax agents` in the project folder to see who reviews whom before the first review runs. It
 changes nothing, uses no network and starts no client. The command is experimental.
 
 ```text
 In effect on origin/main (6691591c68ae, as last fetched):
   Review before merge.
 
+  Cross-model review
   Written by            Reviewed by                   If unavailable
   Claude Code (claude)  gpt-6.1-sol:xhigh             -
   Codex (gpt)           nobody (no_eligible_profile)  -
   Antigravity (gemini)  nobody (author_unknown)       -
 
-  Role    Model:effort       What it does          Provider  Paid by       On this computer
+  Agent   Model:effort       What it does          Provider  Paid by       On this computer
   review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
   Each job: at most 30 minutes.
 
@@ -227,15 +228,15 @@ In effect on origin/main (6691591c68ae, as last fetched):
 - **Two states.** A review reads the configuration of the main branch, so that part is in effect. The
   working folder is shown beside it and changes nothing until it lands. The main branch is the one
   Git recorded for `origin`, whatever its name, as of the last `git fetch`.
-- **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
+- **Cross-model review** shows who reviews whose work. **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
   models of two families needs a reviewer of a third.
-- **Role** shows the model that is tried first. The others follow below it in their order. `--all`
+- **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
   over only when the provider reports the credit used up or, for OpenAI and Anthropic, itself
   unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
   provider (`--caller-provider`) uses the subscription alone.
-- **On this computer** compares the role with the clients found, the subscriptions you allowed with
+- **On this computer** compares the agent with the clients found, the subscriptions you allowed with
   `temrax host` and the keys that are set. It does not check whether a client is signed in.
 - **Keys** appear by name only. A key that is not in the shell is `unknown` when
   `~/.temrax/keys.env` exists, because only a job opens that file.
@@ -243,39 +244,40 @@ In effect on origin/main (6691591c68ae, as last fetched):
   review or every QA plan.
 
 Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
-are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `matrix`, `roles`,
+are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `matrix`, `agents`,
 `pairings`, `shares`, `limits` and `hints`.
 
-### The whole role matrix
+### All agents of a project
 
-Temrax starts reviewers, QA engineers and routed workers. An architect, an implementer, an advisor or
+Temrax starts reviewers, QA engineers and routed workers itself, with its **Smart API Router**. An architect, an implementer, an advisor or
 a helper works in a client that you or an agent start. From configuration version 10 on, a project
 can write these down too:
 
 ```json
-"clientRoles": [
-  { "role": "architect", "client": "claude-code", "profiles": ["claude-planner"] },
-  { "role": "helper", "client": "claude-code", "callerModel": true, "profiles": ["claude-small"] },
-  { "role": "helper", "client": "codex", "profiles": ["openai-small"] }
+"agents": [
+  { "agent": "architect", "client": "claude-code", "profiles": ["claude-planner"] },
+  { "agent": "helper", "client": "claude-code", "callerModel": true, "profiles": ["claude-small"] },
+  { "agent": "helper", "client": "codex", "profiles": ["openai-small"] }
 ]
 ```
 
-- `role` is a name of your choice. Each role stands once for a client.
+- `agent` is a name of your choice. Each agent stands once for a client.
 - `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
-  session that calls the role before them.
+  session that calls the agent before them.
 - It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
   instructions that `temrax init` installs tell an agent to take model and effort from here.
-- A role in `router.assignments` is not repeated here (`client_role_routed`): Temrax starts it itself.
+- An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
 
-`temrax roles` then shows one table with every role, a column for each client and one for Temrax.
-Words of the name decide its place: architect, define, QA, implementer, advisor, co-author, helper,
-runner, review and image. Other roles follow in the order of the file. With `--json` the same table is
+`temrax agents` then shows one table with every agent, a column for each client and one for the Smart API
+Router. The first word of the name that stands in this list decides its place: architect, define,
+harness, QA, implementer, advisor, co-author, helper, runner, review and image. Other agents follow in
+the order of the file. With `--json` the same table is
 `matrix` in `inEffect` and `workingFolder`.
 
-## `temrax roles apply`
+## `temrax agents apply`
 
 ```text
-temrax roles apply --setup verify|review|review-and-qa [--writers <names>]
+temrax agents apply --setup verify|review|review-and-qa [--writers <names>]
                    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
                    [--scope repository|<paths>] [--pay subscription|api]
                    [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
@@ -297,11 +299,11 @@ experimental.
   accepted, and its cost is shown as unknown. Over an API key its jobs do not start.
 - `--qa` takes a model of Anthropic. Only those write a QA plan.
 - `--scope` takes paths separated by commas. `temrax.config.json` is added, so that a later change
-  of these roles is reviewed too.
+  of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost.
-- `--expect` takes the fingerprint `temrax roles` shows. The command stops when the file has changed
+- `--expect` takes the fingerprint `temrax agents` shows. The command stops when the file has changed
   since then (`config_changed`).
 
 An option you leave out keeps what the file says. Without an earlier choice every change is reviewed
@@ -311,12 +313,12 @@ QA plan comes from `claude-fable-5-2:high`.
 The command also writes what the setup needs: the family rule, the data release for each provider,
 `review.rounds` with 4 when the file has no number, so that a correction can be reviewed again, and a
 time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
-A provider gets no more than its role needs: base and candidate for a review, the base for a QA plan.
+A provider gets no more than its agent needs: base and candidate for a review, the base for a QA plan.
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`). Other sections stay as they are. A file that asks for several review
-or QA roles is refused (`roles_unsupported`). The command changes nothing in Git, and nothing is in
+or QA agents is refused (`agents_unsupported`). The command changes nothing in Git, and nothing is in
 effect until the file is on the main branch.
 
 ## `temrax route`
@@ -508,13 +510,13 @@ Without an installed copy, write `npx temrax` for `temrax`.
 2. Turn review on in the project folder:
 
    ```sh
-   temrax roles apply --setup review --writers claude
+   temrax agents apply --setup review --writers claude
    ```
 
    The command changes `temrax.config.json`, shows what it changed and names the commands that
    bring the file to the main branch. Do that before you open the pull request to be reviewed: a
    review reads the configuration of the base commit. For other models, paths or a QA plan see
-   [`temrax roles apply`](#temrax-roles-apply).
+   [`temrax agents apply`](#temrax-agents-apply).
 
 3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
    until a review is recorded. For the review the agent writes two files outside the checkout:
@@ -542,7 +544,7 @@ Without an installed copy, write `npx temrax` for `temrax`.
    format to the prompt. Exit 1 means the reviewer asks for changes. The findings are in the
    `--answer` file: fix, push and review again with the new head in the author declaration.
 
-To see who would review whom and what is missing on this computer, run [`temrax roles`](#temrax-roles)
+To see who would review whom and what is missing on this computer, run [`temrax agents`](#temrax-agents)
 after step 2.
 
 This is the file after step 2, for a project of Node.js:

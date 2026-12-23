@@ -3,7 +3,7 @@
 import { enforcingCovers } from '@temrax/verify';
 import { labelOf, providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
-import type { Hint, Pairing, RoleEntry, RoleMatrix } from './matrix.ts';
+import type { Hint, Pairing, AgentEntry, AgentMatrix } from './matrix.ts';
 
 const FILE = 'temrax.config.json';
 export const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
@@ -25,18 +25,18 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
 
 /** `apply` is the command that makes the writer of this pairing known and finds it a reviewer. */
 function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' | 'next'> {
-  const { role, author, code, reviewer } = pairing;
+  const { agent, author, code, reviewer } = pairing;
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
     case 'role_without_policy':
       return {
-        cause: `The role ${role} has no family rule.`,
-        next: `Add ${role} with the policy "other-family" to review.familyPolicy.`,
+        cause: `The agent ${agent} has no family rule.`,
+        next: `Add ${agent} with the policy "other-family" to review.familyPolicy.`,
       };
     case 'role_unassigned':
       return {
-        cause: `No model is assigned to the role ${role}.`,
-        next: `Add ${role} with a profile to router.assignments.`,
+        cause: `No model is assigned to the agent ${agent}.`,
+        next: `Add ${agent} with a profile to router.assignments.`,
       };
     case 'author_unknown':
       return {
@@ -45,13 +45,13 @@ function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' |
       };
     default:
       return {
-        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the role ${role} is of its own family, ${author.family}.`,
-        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a model of another family to the role ${role}`}.`,
+        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the agent ${agent} is of its own family, ${author.family}.`,
+        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a model of another family to the agent ${agent}`}.`,
       };
   }
 }
 
-// The code that explains why a role reviews nobody's work, the most basic one first.
+// The code that explains why a agent reviews nobody's work, the most basic one first.
 const LEADING = [
   'role_without_policy',
   'role_unassigned',
@@ -62,10 +62,10 @@ const LEADING = [
 const writerNameOf = ({ author }: Pairing) =>
   Object.values(PROVIDERS).find(({ family }) => family === author.family)?.writer;
 
-function reviewHints({ pairings, setup }: Omit<RoleMatrix, 'hints'>): Hint[] {
+function reviewHints({ pairings, setup }: Omit<AgentMatrix, 'hints'>): Hint[] {
   // A second review waits for the first one. Its file is not at fault.
   const judged = pairings.filter(({ code }) => code !== 'first_review_missing');
-  return [...Map.groupBy(judged, ({ role }) => role)].flatMap(([role, rows]): Hint[] => {
+  return [...Map.groupBy(judged, ({ agent }) => agent)].flatMap(([agent, rows]): Hint[] => {
     const stopped = rows.filter(({ code }) => code !== null);
     const applyFor = (row: Pairing) => {
       const writer = writerNameOf(row);
@@ -73,7 +73,7 @@ function reviewHints({ pairings, setup }: Omit<RoleMatrix, 'hints'>): Hint[] {
       const known = rows.filter(({ author }) => author.named).flatMap((r) => writerNameOf(r) ?? []);
       const writers = [...new Set([...known, writer])].join(',');
       const chosen = setup === 'review-and-qa' ? setup : 'review';
-      return `temrax roles apply --setup ${chosen} --writers ${writers}`;
+      return `temrax agents apply --setup ${chosen} --writers ${writers}`;
     };
     if (stopped.length < rows.length)
       return stopped.map((row) => ({
@@ -91,23 +91,23 @@ function reviewHints({ pairings, setup }: Omit<RoleMatrix, 'hints'>): Hint[] {
       {
         level: 'blocking',
         code: 'author_unknown',
-        cause: `Only the reviewers of the role ${role} have a profile, so every author is unknown or of their family.`,
-        next: `Name who writes here, for example with temrax roles apply --setup ${setup === 'review-and-qa' ? setup : 'review'} --writers claude.`,
+        cause: `Only the reviewers of the agent ${agent} have a profile, so every author is unknown or of their family.`,
+        next: `Name who writes here, for example with temrax agents apply --setup ${setup === 'review-and-qa' ? setup : 'review'} --writers claude.`,
       },
     ];
   });
 }
 
-function qaHints(matrix: Omit<RoleMatrix, 'hints'>, required: readonly string[]): Hint[] {
-  return required.flatMap((role): Hint[] => {
-    const planner = matrix.roles.find((entry) => entry.role === role);
+function qaHints(matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]): Hint[] {
+  return required.flatMap((agent): Hint[] => {
+    const planner = matrix.agents.find((entry) => entry.agent === agent);
     if (planner?.provider !== 'anthropic')
       return [
         {
           level: 'blocking',
           code: 'role_unassigned',
-          cause: `The first model of the role ${role} must be one of Anthropic. Only those write a QA plan.`,
-          next: `Put a profile of the provider anthropic first in the role ${role}.`,
+          cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
+          next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
         },
       ];
     const share = matrix.shares.find(({ provider }) => provider === planner.provider);
@@ -117,7 +117,7 @@ function qaHints(matrix: Omit<RoleMatrix, 'hints'>, required: readonly string[])
   });
 }
 
-function accessHint(entry: RoleEntry, computer: Computer, wanted: readonly string[]) {
+function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly string[]) {
   const label = labelOf(entry.provider);
   const client = providerOf(entry.provider)?.client;
   switch (entry.access.code) {
@@ -150,8 +150,8 @@ function accessHint(entry: RoleEntry, computer: Computer, wanted: readonly strin
   }
 }
 
-function accessHints(roles: readonly RoleEntry[], computer: Computer): Hint[] {
-  const refused = roles.filter(({ access }) => access.code !== null);
+function accessHints(agents: readonly AgentEntry[], computer: Computer): Hint[] {
+  const refused = agents.filter(({ access }) => access.code !== null);
   // The mark names every provider at once; a second call replaces the first.
   const wanted = new Set([
     ...computer.subscriptions,
@@ -167,28 +167,28 @@ function accessHints(roles: readonly RoleEntry[], computer: Computer): Hint[] {
     return {
       level: 'warning',
       code: entries[0]!.access.code,
-      cause: `${cause} It stops ${listOf(entries.map(({ role }) => role))} here.`,
+      cause: `${cause} It stops ${listOf(entries.map(({ agent }) => agent))} here.`,
       next,
     };
   });
 }
 
 /** The router starts no attempt over an API key once the budget is spent, and 0 is spent at once. */
-function budgetHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
-  const paid = roles.filter(({ access }) => access.payments[0] === 'api');
+function budgetHints({ agents, limits }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  const paid = agents.filter(({ access }) => access.payments[0] === 'api');
   if (paid.length === 0 || limits.maxBudgetUsd > 0 || limits.budgetPolicy === 'warn') return [];
   return [
     {
       level: 'blocking',
       code: 'budget_exceeded',
-      cause: `The budget of a job is 0 USD, so nothing starts over an API key. It stops ${listOf(paid.map(({ role }) => role))}.`,
+      cause: `The budget of a job is 0 USD, so nothing starts over an API key. It stops ${listOf(paid.map(({ agent }) => agent))}.`,
       next: 'Set router.maxBudgetUsd to what one job may cost, for example 10, or router.route to subscription-only.',
     },
   ];
 }
 
-function modelHints({ roles }: Omit<RoleMatrix, 'hints'>): Hint[] {
-  const units = [...Map.groupBy(roles, (entry) => unitOf(entry)).values()].map(
+function modelHints({ agents }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  const units = [...Map.groupBy(agents, (entry) => unitOf(entry)).values()].map(
     (group) => group[0]!,
   );
   return units.flatMap((entry): Hint[] => {
@@ -226,8 +226,8 @@ function modelHints({ roles }: Omit<RoleMatrix, 'hints'>): Hint[] {
   });
 }
 
-function limitHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
-  const long = roles.filter(({ duty, effort }) => duty !== 'work' && LONG_EFFORTS.has(effort));
+function limitHints({ agents, limits }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  const long = agents.filter(({ duty, effort }) => duty !== 'work' && LONG_EFFORTS.has(effort));
   if (long.length === 0 || limits.timeoutMs >= LONG_REVIEW_MS) return [];
   return [
     {
@@ -239,8 +239,8 @@ function limitHints({ roles, limits }: Omit<RoleMatrix, 'hints'>): Hint[] {
   ];
 }
 
-function scopeHints(roles: readonly RoleEntry[]): Hint[] {
-  const scopes = roles.filter(({ duty }) => duty === 'review').map(({ required }) => required);
+function scopeHints(agents: readonly AgentEntry[]): Hint[] {
+  const scopes = agents.filter(({ duty }) => duty === 'review').map(({ required }) => required);
   const named = scopes.filter((paths) => paths !== null);
   if (
     named.length === 0 ||
@@ -253,7 +253,7 @@ function scopeHints(roles: readonly RoleEntry[]): Hint[] {
     {
       level: 'warning',
       code: null,
-      cause: `A change of these roles needs no review, because ${FILE} is not among the reviewed paths.`,
+      cause: `A change of these agents needs no review, because ${FILE} is not among the reviewed paths.`,
       next: `Add ${FILE} to the paths of review.required.`,
     },
   ];
@@ -261,20 +261,20 @@ function scopeHints(roles: readonly RoleEntry[]): Hint[] {
 
 const ORDER = ['blocking', 'warning', 'info'] as const;
 
-/** `plans` are the roles that must write a QA plan. */
+/** `plans` are the agents that must write a QA plan. */
 export function hintsOf(
-  matrix: Omit<RoleMatrix, 'hints'>,
+  matrix: Omit<AgentMatrix, 'hints'>,
   plans: readonly string[],
   computer: Computer,
 ): Hint[] {
   const hints = [
     ...reviewHints(matrix),
     ...qaHints(matrix, plans),
-    ...accessHints(matrix.roles, computer),
+    ...accessHints(matrix.agents, computer),
     ...budgetHints(matrix),
     ...modelHints(matrix),
     ...limitHints(matrix),
-    ...scopeHints(matrix.roles),
+    ...scopeHints(matrix.agents),
   ];
   return ORDER.flatMap((level) => hints.filter((hint) => hint.level === level));
 }

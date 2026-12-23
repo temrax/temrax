@@ -1,22 +1,22 @@
-// `temrax roles`: who reviews whom, with which model at which effort, in effect on the main branch
+// `temrax agents`: who reviews whom, with which model at which effort, in effect on the main branch
 // and in the working folder. It reads both files and this computer, and changes nothing. The
-// writing command, `temrax roles apply`, lies beside it.
+// writing command, `temrax agents apply`, lies beside it.
 import type { Host } from './host.ts';
 import { configuredKeyNames } from './keys.ts';
 import { parseOptions } from './options.ts';
 import { EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { applyRoles } from './roles/apply.ts';
-import { readComputer } from './roles/computer.ts';
-import type { Computer } from './roles/computer.ts';
-import { describeRoles } from './roles/matrix.ts';
-import { checkout, readFile, readMain } from './roles/read.ts';
-import type { FileRead } from './roles/read.ts';
-import { rolesText } from './roles/text.ts';
-import type { Reading, RolesReport } from './roles/text.ts';
+import { applyAgents } from './agents/apply.ts';
+import { readComputer } from './agents/computer.ts';
+import type { Computer } from './agents/computer.ts';
+import { describeAgents } from './agents/matrix.ts';
+import { checkout, readFile, readMain } from './agents/read.ts';
+import type { FileRead } from './agents/read.ts';
+import { agentsText } from './agents/text.ts';
+import type { Reading, AgentsReport } from './agents/text.ts';
 import { gitExecutable } from './settings.ts';
 
-const ROLES_OPTIONS = {
+const AGENTS_OPTIONS = {
   '--all': 'flag',
   '--json': 'flag',
   '--repository': 'value',
@@ -28,7 +28,7 @@ const readingOf = (file: FileRead, computer: Computer): Reading =>
     ? {
         state: 'read',
         fingerprint: file.fingerprint,
-        matrix: describeRoles(file.config, computer),
+        matrix: describeAgents(file.config, computer),
       }
     : file;
 
@@ -36,7 +36,7 @@ const blocks = (reading: Reading) =>
   reading.state === 'refused' ||
   (reading.state === 'read' && reading.matrix.hints.some(({ level }) => level === 'blocking'));
 
-async function report(repository: string, git: string, host: Host): Promise<RolesReport> {
+async function report(repository: string, git: string, host: Host): Promise<AgentsReport> {
   const main = await readMain(repository, git);
   const folder = await readFile(
     { kind: 'installation', directory: repository },
@@ -51,24 +51,26 @@ async function report(repository: string, git: string, host: Host): Promise<Role
   const working = readingOf(folder, computer);
   const both = inEffect.state === 'read' && working.state === 'read';
   return {
-    command: 'roles',
+    command: 'agents',
     exit: blocks(inEffect) || blocks(working) ? EXIT.domainBlocked : EXIT.passed,
     inEffect: { branch: main.branch, commit: main.commit, ...inEffect },
     workingFolder: {
       ...working,
       differs: both ? inEffect.fingerprint !== working.fingerprint : null,
-      rolesDiffer: both ? JSON.stringify(inEffect.matrix) !== JSON.stringify(working.matrix) : null,
+      agentsDiffer: both
+        ? JSON.stringify(inEffect.matrix) !== JSON.stringify(working.matrix)
+        : null,
     },
     computer,
   };
 }
 
-export async function roles(argv: readonly string[], host: Host): Promise<ExitCode> {
-  if (argv[0] === 'apply') return applyRoles(argv.slice(1), host);
-  const options = parseOptions(argv, ROLES_OPTIONS);
+export async function agents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv[0] === 'apply') return applyAgents(argv.slice(1), host);
+  const options = parseOptions(argv, AGENTS_OPTIONS);
   const answer = await report(checkout(host, options), gitExecutable(host, options), host);
   host.write(
-    options.flag('--json') ? JSON.stringify(answer) : rolesText(answer, options.flag('--all')),
+    options.flag('--json') ? JSON.stringify(answer) : agentsText(answer, options.flag('--all')),
   );
   return answer.exit;
 }
