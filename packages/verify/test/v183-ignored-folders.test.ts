@@ -233,6 +233,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('deep-file/x/a.pyc');
   write('deep-file/x/y/notes.txt');
   write('link/a.pyc');
+  // An ignored link beside it does not cover it.
+  link(outside, 'link/out.pyc');
   link(outsideIgnored, 'link/escape');
   write('dangling/a.pyc');
   link(gone, 'dangling/escape');
