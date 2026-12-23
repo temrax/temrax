@@ -114,7 +114,8 @@ async function addWorktree(
   if ((await git(target.git, target.repository, args)).code !== 0) return false;
   const links = await symlinkSetting({ repository: folder, git: target.git }).catch(() => null);
   if (links === null) return false;
-  return (await git(target.git, folder, [...links, 'reset', '--hard', '--quiet'])).code === 0;
+  const write = [...links, 'reset', '--hard', '--no-recurse-submodules', '--quiet'];
+  return (await git(target.git, folder, write)).code === 0;
 }
 
 /** The worktree's administrative folder in the repository, as its `.git` file names it. */

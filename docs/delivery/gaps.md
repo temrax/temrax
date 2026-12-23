@@ -195,7 +195,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   planned separately.
 - **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
   (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
-  configuring Git LFS filters or non-inert `lfs.*` keys (`unsafe_git_configuration`). Clean Windows
+  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys (`unsafe_git_configuration`). Clean Windows
   checkouts with tracked symlinks (`core.symlinks=false` text stubs or plain relative Windows NTFS
   symlinks) and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
 - **More than 32 test commands and very long histories:** Automatic setup stops above 32 test

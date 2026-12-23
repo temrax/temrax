@@ -252,7 +252,15 @@ export async function addCheckout(
     throw new LocalGitFailure('Git could not add the checkout');
   const checkout = { ...local, repository: folder };
   const written = await symlinkSetting(checkout)
-    .then((links) => runGit(checkout, ['reset', '--hard', '--quiet'], '', environment(), links))
+    .then((links) =>
+      runGit(
+        checkout,
+        ['reset', '--hard', '--no-recurse-submodules', '--quiet'],
+        '',
+        environment(),
+        links,
+      ),
+    )
     .catch(() => null);
   if (written?.code === 0) return;
   await removeCheckout(local, folder);

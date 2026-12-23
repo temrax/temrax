@@ -4,10 +4,10 @@
 // and folders holding special files stay `dirty_tree`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { appendFileSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, parse, relative } from 'node:path';
 import test from 'node:test';
-import { commitIndex, isWorkingTreeClean, workingTreeDifference } from '../src/git.ts';
+import { commitIndex, isWorkingTreeClean, openedName, workingTreeDifference } from '../src/git.ts';
 import { admitPlan, executePlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { ends, executionWorld } from './support/execution.ts';
@@ -254,12 +254,40 @@ test('one listing names every folder that holds more than ignored files, and no 
   write(`own-hidden/${hidden}`, '*\n');
   write('own-hidden-git/a.pyc');
   write('own-hidden-git/.g\u200dit/b.pyc');
+  // Rules that no commit holds, in a folder that is tracked.
+  write('toy/.gitignore', '.gitignore\n*.tmp\n');
+  write('toy/fresh/a.tmp');
   write('own-git/a.pyc');
   write('own-git/.git/b.pyc');
   const expected = [
     ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
     ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
+  expected.push('toy/fresh/');
+  if (process.platform === 'win32') {
+    // Windows opens `dotted` for this name, so Git finds nothing there.
+    write('dotted./payload.txt');
+    // A junction that names its target by volume, not by drive. Node takes it for a folder.
+    const system = join(process.env.SystemRoot!, 'System32');
+    const { root: drive } = parse(outsideIgnored);
+    const volume = execFileSync(join(system, 'mountvol.exe'), [drive, '/L'], { encoding: 'utf8' });
+    for (const path of ['volume', 'volume-below/inner']) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      const place = join(root, ...path.split('/'));
+      const words = [
+        '/d',
+        '/c',
+        'mklink',
+        '/J',
+        place,
+        volume.trim() + relative(drive, outsideIgnored),
+      ];
+      execFileSync(join(system, 'cmd.exe'), words, { stdio: 'pipe' });
+      assert.equal(lstatSync(place).isDirectory(), true, path);
+    }
+    write('volume-below/a.pyc');
+    expected.push('dotted./', 'volume/', 'volume-below/');
+  }
   if (process.platform !== 'win32') {
     write('pipe/a.pyc');
     execFileSync('mkfifo', [join(root, 'pipe', 'b.pyc')]);
@@ -280,6 +308,21 @@ test('one listing names every folder that holds more than ignored files, and no 
   } finally {
     await index.close();
   }
+});
+
+test('a name is read past exactly the characters that Git passes over for HFS+', () => {
+  const ranges = [
+    [0x200c, 0x200f],
+    [0x202a, 0x202e],
+    [0x206a, 0x206f],
+    [0xfeff, 0xfeff],
+  ] as const;
+  for (const [first, last] of ranges)
+    for (let code = first - 1; code <= last + 1; code += 1) {
+      const isPassed = code >= first && code <= last;
+      const name = `.Git${String.fromCharCode(code)}Ignore`;
+      assert.equal(openedName(name) === '.gitignore', isPassed, code.toString(16));
+    }
 });
 
 test('executePlan (verify run / deliver) passes when ignored-only folders exist before or are created during a run', async (t) => {

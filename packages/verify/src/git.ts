@@ -8,7 +8,7 @@ import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, readdir, readFile, readlink, rm } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
@@ -619,26 +619,17 @@ const passedOver = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
 export const openedName = (name: string): string =>
   name.replace(passedOver, '').normalize('NFC').toLowerCase();
 
-function isRepoGitignoreSource(source: string): boolean {
-  return (
-    (source === '.gitignore' || source.endsWith('/.gitignore')) &&
-    !source.startsWith('.git/') &&
-    !source.includes('/.git/') &&
-    !isAbsolute(source)
-  );
-}
+const isIgnoreFile = (path: string) => path === '.gitignore' || path.endsWith('/.gitignore');
 
 /**
- * Whether every repository-relative link/junction path in `links` is explicitly ignored by a
- * `.gitignore` file in the checkout (never `.git/info/exclude` or global excludes, and never
- * matching a negated `!` rule). Fails closed on any Git error.
+ * Those of the paths that a rule of the commit ignores: one in a `.gitignore` file of `committed`, never
+ * in the repository's or the user's own exclude files, nor a negated one (`!`). None on an error of Git.
  */
-async function allLinksIgnoredByGitignore(
+async function ignoredByCommit(
   target: GitRepository,
-  links: readonly string[],
-): Promise<boolean> {
-  if (!isAbsolute(target.git) || !isAbsolute(target.repository))
-    throw new VerifyRefusal('unresolvable_source');
+  committed: ReadonlySet<string>,
+  paths: readonly string[],
+): Promise<ReadonlySet<string>> {
   // `git check-ignore` treats paths literally and refuses `GIT_LITERAL_PATHSPECS=1`.
   const env = gitEnvironment();
   delete env.GIT_LITERAL_PATHSPECS;
@@ -646,72 +637,61 @@ async function allLinksIgnoredByGitignore(
     target,
     ['check-ignore', '--no-index', '-v', '-z', '--stdin'],
     env,
-    Buffer.from(links.map((link) => './' + link).join('\0') + '\0', 'utf8'),
+    Buffer.from(paths.map((path) => './' + path).join('\0') + '\0', 'utf8'),
   );
-  if (answer.code === 1) return false;
-  if (answer.code !== 0) return false;
-  const parts = decodeText(answer.stdout).split('\0');
   const ignored = new Set<string>();
-  for (let i = 0; i + 3 < parts.length; i += 4) {
-    const source = parts[i]!;
-    const pattern = parts[i + 2]!;
-    const path = parts[i + 3]!.replace(/^\.\//u, '');
-    if (isRepoGitignoreSource(source) && !pattern.startsWith('!')) ignored.add(path);
+  if (answer.code !== 0) return ignored;
+  // Four fields for each path: the file of the rule, its line, the rule and the path.
+  const fields = decodeText(answer.stdout).split('\0');
+  for (let index = 0; index + 3 < fields.length; index += 4) {
+    const [source, , rule, path] = fields.slice(index, index + 4) as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    if (isIgnoreFile(source) && committed.has(source) && !rule.startsWith('!'))
+      ignored.add(path.replace(/^\.\//u, ''));
   }
-  return links.every((link) => ignored.has(link));
+  return ignored;
 }
 
 /**
- * Whether an untracked folder that Git dropped under `--no-empty-directory` holds only ignored
- * files or explicitly `.gitignore`-ignored links (no truly empty folder, no uncommitted
- * `.gitignore`, no `.git`, no overlong path Git could miss, and no special file). Never follows
- * symbolic links or NTFS junctions; fails closed on any error or budget limit.
+ * Every file and link in an untracked folder, without following a link, or `null` when it holds what no
+ * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long that
+ * Git could miss it, or a folder that lies somewhere else. That Git lists nothing in a folder is no
+ * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
  */
-async function isIgnoredOnlyFolder(target: GitRepository, entry: string): Promise<boolean> {
-  const prefix = entry.slice(0, -1);
-  const parts = prefix.split('/');
-  if (parts.length === 0 || parts.some((part) => part === '' || part === '.' || part === '..'))
-    return false;
-  const root = join(target.repository, ...parts);
-  if (Buffer.byteLength(root, 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
+async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
+  const found: string[] = [];
   let budget = 100_000;
-  try {
-    if (!(await lstat(root)).isDirectory()) return false;
-  } catch {
-    return false;
-  }
-  const links: string[] = [];
-  const walk = async (folder: string, relPrefix: string): Promise<boolean> => {
-    let entries;
-    try {
-      entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
-    } catch {
-      return false;
-    }
+  const walk = async (path: string): Promise<boolean> => {
+    const folder = join(top, ...path.split('/'));
+    // `lstat` takes a junction that names its target by volume for a folder. Its real path does not.
+    const real = await realpath(folder);
+    if (real.normalize('NFC') !== folder.normalize('NFC')) return false;
+    if (!(await lstat(folder)).isDirectory()) return false;
+    const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
     if (entries.length === 0) return false;
-    for (const dirent of entries) {
-      if ((budget -= 1) < 0) return false;
-      if (!isUtf8(dirent.name)) return false;
-      const name = dirent.name.toString('utf8');
+    for (const child of entries) {
+      if ((budget -= 1) < 0 || !isUtf8(child.name)) return false;
+      const name = child.name.toString('utf8');
       if (['.gitignore', '.git'].includes(openedName(name))) return false;
-      const relPath = relPrefix + '/' + name;
-      const childPath = join(folder, name);
-      if (Buffer.byteLength(childPath, 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
-      if (dirent.isDirectory()) {
-        if (!(await walk(childPath, relPath))) return false;
-      } else if (dirent.isSymbolicLink()) {
-        // Never treat "Git did not list this link/junction" as ignored (on Windows Git walks
-        // through junctions and omits empty/ignored targets). Verify every link via check-ignore.
-        links.push(relPath);
-      } else if (!dirent.isFile()) {
-        return false;
-      }
+      if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
+      if (child.isDirectory()) {
+        if (!(await walk(`${path}/${name}`))) return false;
+      } else if (child.isFile() || child.isSymbolicLink()) found.push(`${path}/${name}`);
+      else return false;
     }
     return true;
   };
-  if (!(await walk(root, prefix))) return false;
-  if (links.length === 0) return true;
-  return allLinksIgnoredByGitignore(target, links);
+  let top: string;
+  try {
+    top = await realpath(target.repository);
+    return (await walk(entry.replace(/\/$/u, ''))) ? found : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -725,8 +705,9 @@ export interface CommitIndex {
   /**
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
    * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
-   * tracked is one entry ending in `/`, including truly empty folders, while a folder whose entire
-   * contents are ignored files (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as ignored.
+   * tracked is one entry ending in `/`, including truly empty folders, while a folder in which a rule
+   * of the commit ignores every file and link (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as
+   * ignored.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -785,12 +766,16 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
       const nonEmpty = new Set(
         await others(['--directory', '--no-empty-directory', '--exclude-per-directory=.gitignore']),
       );
-      const ignoredOnly = new Set<string>();
+      const contents = new Map<string, readonly string[]>();
       for (const entry of candidates) {
-        if (!nonEmpty.has(entry) && (await isIgnoredOnlyFolder(target, entry)))
-          ignoredOnly.add(entry);
+        const own = nonEmpty.has(entry) ? null : await contentsOf(target, entry);
+        if (own !== null) contents.set(entry, own);
       }
-      return ignoredOnly.size === 0 ? raw : raw.filter((entry) => !ignoredOnly.has(entry));
+      if (contents.size === 0) return raw;
+      const tracked = await gitText(target, ['ls-files', '-z'], undefined, await indexFile());
+      const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
+      const ignored = await ignoredByCommit(target, committed, [...contents.values()].flat());
+      return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),
     async close() {

@@ -355,11 +355,11 @@ decides:
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, a truly empty
    one included, is there that the `.gitignore` files in the working tree do not ignore (named
-   against a fresh index read from the head's tree; an untracked folder holding only ignored files
-   or links explicitly matched by a repository `.gitignore` via `check-ignore` (never
-   `.git/info/exclude` or negated rules), with no truly empty subfolder, no uncommitted
-   `.gitignore` or `.git`, no path approaching Git's 4096-byte limit, and no special file, counts
-   as ignored; the repository's exclude file and configured exclude files
+   against a fresh index read from the head's tree; an untracked folder counts as ignored when a rule
+   in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
+   (never `.git/info/exclude` or a negated rule), and it holds no truly empty subfolder, no
+   `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no special file, no
+   folder that lies elsewhere and at most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original
    path still resolves and the new name is ignored. The repository's own index is not trusted for
