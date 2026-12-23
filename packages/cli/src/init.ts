@@ -43,6 +43,7 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
@@ -197,6 +198,12 @@ function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResoluti
       reason: `${CLAUDE_SKILLS} is a link that does not point to a folder`,
     };
   const folder = relative(realRoot, realTarget).split(sep).join('/');
+  const lowered = folder.toLowerCase();
+  if (lowered === '.git' || lowered.startsWith('.git/'))
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that points into .git`,
+    };
   if (folder === AGENTS_SKILLS)
     return {
       kind: 'skip',
@@ -263,7 +270,7 @@ const placeOf = ({ preset, folder }: FoundProject) =>
 const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx;LogFileName=tests.trx" --test-format trx --test-reports "{reports}/tests.trx".',
+    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
   'Java or Kotlin':
     'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
@@ -397,8 +404,20 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     readFileSync(file, 'utf8') === standard.settings;
-  if (setup && !isSetUp)
-    return { ...withCommands(setup), profiles: nextestProfiles(setup.commands, paths), notRun };
+  if (setup && !isSetUp) {
+    const readFile = (relative: string) => {
+      const full = join(root, relative);
+      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(full, 'utf8')
+        : null;
+    };
+    return {
+      ...withCommands(setup),
+      profiles: nextestProfiles(setup.commands, paths),
+      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      notRun,
+    };
+  }
   if (committed && own === 'unknown') throw noProject();
   return { ...standard, notCovered, notRun };
 }
@@ -411,6 +430,7 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
+  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
@@ -521,6 +541,7 @@ export async function init(argv: readonly string[], host: Host) {
     ...(notInstalled.length > 0 && claudeSkills.kind === 'skip'
       ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
       : []),
+    ...(externalNote ? [externalNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,

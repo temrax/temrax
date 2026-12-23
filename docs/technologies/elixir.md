@@ -2,8 +2,10 @@
 
 Elixir's built-in test runner (`mix test` / `ExUnit`) ships only `ExUnit.CLIFormatter`, which
 prints human-readable text to the terminal. Because `ExUnit` writes no built-in JUnit XML or JSON
-report without an external Hex package, `temrax init` does not guess a command for Elixir projects
-that have tests.
+report without an external Hex package, `temrax init` lists each tested Elixir package under
+`notRun` with the `junit_formatter` command line to copy. Standalone Elixir repositories stop with
+that reason; mixed repositories still configure their other technologies and keep Elixir visible in
+`notRun`.
 
 ## Setup
 

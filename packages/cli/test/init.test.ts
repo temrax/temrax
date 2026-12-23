@@ -512,10 +512,12 @@ test('init follows a tracked .claude/skills link inside the repository and skips
     assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
   }
 
-  // 2. Link pointing outside the repository (or to .agents/skills): go on and name what was skipped.
-  for (const [label, target, createOutside] of [
-    ['outside', '../../outside-skills', true],
-    ['shared-agents', '../.agents/skills', false],
+  // 2. Link pointing outside the repository, into .git, or to .agents/skills: go on and name what was skipped.
+  for (const [label, target, mode] of [
+    ['outside', '../../outside-skills', 'outside'],
+    ['dot-git', '../.git', 'dot-git'],
+    ['dot-git-sub', '../.git/hooks', 'dot-git'],
+    ['shared-agents', '../.agents/skills', 'agents'],
   ] as const) {
     const { root, host, lines } = makeHost(t);
     const shown: string[] = [];
@@ -529,11 +531,13 @@ test('init follows a tracked .claude/skills link inside the repository and skips
     const dir = join(root, `skip-${label}`);
     mkdirSync(join(dir, '.claude'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), '{}');
-    if (createOutside) {
+    if (mode === 'outside') {
       mkdirSync(join(root, 'outside-skills'), { recursive: true });
-    } else {
+    } else if (mode === 'agents') {
       mkdirSync(join(dir, '.agents', 'skills'), { recursive: true });
       writeFileSync(join(dir, '.agents', 'skills', '.gitkeep'), '');
+    } else if (process.platform !== 'win32') {
+      mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
     }
     if (process.platform === 'win32') {
       git(dir, ['init', '--quiet', '--initial-branch', 'main']);
@@ -542,7 +546,7 @@ test('init follows a tracked .claude/skills link inside the repository and skips
       git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.claude/skills`]);
       writeFileSync(join(dir, '.claude', 'skills'), target);
       git(dir, ['add', 'package.json']);
-      if (!createOutside) git(dir, ['add', '.agents/skills/.gitkeep']);
+      if (mode === 'agents') git(dir, ['add', '.agents/skills/.gitkeep']);
       git(dir, ['commit', '-qm', `Track ${label} link`]);
     } else {
       symlinkSync(target, join(dir, '.claude', 'skills'));
@@ -556,7 +560,12 @@ test('init follows a tracked .claude/skills link inside the repository and skips
     ]);
     assert.ok(existsSync(join(dir, 'temrax.config.json')));
     assert.ok(existsSync(join(dir, '.agents', 'skills', 'temrax-ship', 'SKILL.md')));
-    if (createOutside) assert.equal(readdirSync(join(root, 'outside-skills')).length, 0);
+    if (mode === 'outside') assert.equal(readdirSync(join(root, 'outside-skills')).length, 0);
+    if (mode === 'dot-git') {
+      assert.equal(existsSync(join(dir, '.git', 'temrax-ship')), false);
+      assert.equal(existsSync(join(dir, '.git', 'hooks', 'temrax-ship')), false);
+      assert.match(shown.join('\n'), /points into \.git/u);
+    }
     assert.match(shown.join('\n'), /did not install \.claude\/skills\/temrax-spec\/SKILL\.md/u);
   }
 });
