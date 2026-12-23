@@ -1,9 +1,19 @@
 // The watch over a review folder on a system that reports changes late, as macOS does. A stand-in
 // plays the system, so every case runs everywhere.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildView, CheckoutRefusal, openCheckout } from '../src/index.ts';
 import type { WatchSystem } from '../src/view/folder-watch.ts';
 import { memoryObjects } from './support/objects.ts';
@@ -16,6 +26,9 @@ function system(played: {
   readonly platform?: NodeJS.Platform;
   readonly beforeSign?: (root: string, inside: Listener, ancestor: Listener) => void;
   readonly sign?: 'reported' | 'silent' | 'fails';
+  /** The sign is reported when this settles. */
+  readonly hold?: Promise<void>;
+  readonly onSignWatch?: (parent: string) => void;
 }) {
   const listeners: { folder: string; recursive: boolean; listener: Listener }[] = [];
   const errors: (() => void)[] = [];
@@ -31,7 +44,11 @@ function system(played: {
       listeners.some((entry) => entry.folder === folder);
     if (forSign) {
       signs += 1;
+      played.onSignWatch?.(folder);
+      let held = played.hold !== undefined;
+      void played.hold?.then(() => (held = false));
       const look = setInterval(() => {
+        if (held || !existsSync(folder)) return;
         const name = readdirSync(folder).find((entry) => entry.startsWith('sign-'));
         if (name === undefined) return;
         clearInterval(look);
@@ -41,7 +58,7 @@ function system(played: {
         if (played.sign === 'fails') errors.at(-1)!();
         else if (played.sign !== 'silent') listener('rename', name);
       }, 1);
-      if (played.sign === 'silent') setTimeout(() => clearInterval(look), 40);
+      if (played.sign === 'silent' || played.onSignWatch) setTimeout(() => clearInterval(look), 40);
     } else listeners.push({ folder, recursive, listener });
     return {
       close: () => {
@@ -53,9 +70,12 @@ function system(played: {
       },
     } as ReturnType<WatchSystem['watch']>;
   };
+  const signLimitMs = played.hold === undefined ? 50 : 60_000;
   return {
-    watch: { platform: played.platform ?? 'darwin', watch, signLimitMs: 50 } satisfies WatchSystem,
-    inside: (name: string) => listeners[0]!.listener('rename', name),
+    watch: { platform: played.platform ?? 'darwin', watch, signLimitMs } satisfies WatchSystem,
+    inside: (name: string, event = 'rename') => listeners[0]!.listener(event, name),
+    beside: (root: string, event: string, name: string | null) =>
+      listeners.find(({ folder }) => folder === dirname(root))!.listener(event, name),
     ancestor: (root: string) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener('rename', basename(root)),
     fail: () => errors[0]!(),
@@ -123,6 +143,27 @@ test('a folder moved away and back while the watch waits refuses the checkout', 
   );
 });
 
+test('a parent folder replaced while the watch waits refuses the checkout', async (t) => {
+  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  const parent = join(outer, 'parent');
+  const gone = join(outer, 'gone');
+  mkdirSync(parent);
+  t.after(() => {
+    for (const name of readdirSync(outer, { recursive: true, encoding: 'utf8' }))
+      chmodSync(join(outer, name), 0o755);
+  });
+  const during = system({
+    beforeSign() {
+      renameSync(parent, gone);
+      cpSync(gone, parent, { recursive: true, preserveTimestamps: true });
+    },
+  });
+  await assert.rejects(
+    openCheckout(await smallView(), parent, during.watch),
+    /changed before its use/u,
+  );
+});
+
 test('after the sign a move in the checkout, of the checkout or a failed watch counts', async (t) => {
   for (const change of ['inside', 'ancestor', 'fail'] as const) {
     const quiet = system({});
@@ -157,6 +198,43 @@ test('without a report of the sign the checkout is refused and nothing stays ope
   }
 });
 
+test('the checkout opens only with its own sign, also beside another one', async (t) => {
+  const parent = checkoutRoot();
+  const view = await smallView();
+  let report = () => undefined as void;
+  const waiting = system({ hold: new Promise((resolve) => (report = resolve)) });
+  let opened = false;
+  const second = openCheckout(view, parent, waiting.watch).finally(() => (opened = true));
+  const first = await openCheckout(view, parent, system({}).watch);
+  t.after(() => first.remove());
+  assert.equal(opened, false, 'the sign of the first one opens the first one only');
+  report();
+  const checkout = await second;
+  t.after(() => checkout.remove());
+  // What happens to the neighbour and its sign is none of this checkout.
+  waiting.beside(checkout.path, 'rename', basename(first.path));
+  waiting.beside(checkout.path, 'rename', 'sign-of-the-neighbour');
+  waiting.beside(checkout.path, 'change', basename(checkout.path));
+  waiting.inside('candidate/a.txt', 'change');
+  assert.equal(await checkout.intact(), true);
+  assert.equal(await first.intact(), true);
+  waiting.beside(checkout.path, 'rename', null);
+  assert.equal(await checkout.intact(), false, 'an event without a name counts');
+});
+
+test('a sign that cannot be written refuses the checkout at once', async (t) => {
+  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  const parent = join(outer, 'parent');
+  mkdirSync(parent);
+  t.after(() => {
+    for (const name of readdirSync(outer, { recursive: true, encoding: 'utf8' }))
+      chmodSync(join(outer, name), 0o755);
+  });
+  const blocked = system({ onSignWatch: () => renameSync(parent, join(outer, 'gone')) });
+  await assert.rejects(openCheckout(await smallView(), parent, blocked.watch), CheckoutRefusal);
+  assert.equal(blocked.open(), 0);
+});
+
 test('Linux and Windows ask for no sign, and every event since the start counts', async (t) => {
   for (const platform of ['linux', 'win32'] as const) {
     const direct = system({ platform });
@@ -174,7 +252,7 @@ test('untouched one-file checkouts stay intact on this system, and a moved folde
     Array.from({ length: 10 }, async (_, index) => {
       const checkout = await openCheckout(view, checkoutRoot());
       t.after(() => checkout.remove());
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await delay(200);
       const untouched = await checkout.intact();
       if (index % 2 === 0) {
         chmodSync(checkout.path, 0o755);
