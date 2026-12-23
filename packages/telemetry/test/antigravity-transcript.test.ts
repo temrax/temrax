@@ -224,11 +224,15 @@ test('each answer counts once with its model, effort and every input token', () 
     { output_tokens: 1.5 },
     { cache_read_tokens: undefined },
     { model: 'unknown-model-high' },
-    { created_at: 'yesterday' },
     { example_member: 1 },
     { step_index: 'four' },
   ])
     assert.deepEqual(facts({ ...step, ...change }), [gap('usage', 'invalid_record')]);
+  // Without its time the answer is no usage, and the turn it stands in has no end there.
+  assert.deepEqual(facts({ ...step, created_at: 'yesterday' }), [
+    gap('usage', 'invalid_record'),
+    gap('time', 'missing_time'),
+  ]);
   assert.deepEqual(facts(step, { ...step, output_tokens: 41 }), [gap('usage', 'invalid_record')]);
   const { model: _, thinking, ...counted } = step;
   assert.deepEqual(facts({ ...counted, type: 'CHECKPOINT', source: 'SYSTEM' }), [
@@ -249,7 +253,7 @@ test('a turn lasts from the prompt to the answer without a call, and the owner i
   const call = (index: number, second: number, name = 'run_command') =>
     step(index, second, { ...model, ...answers, tool_calls: [{ name, args: {} }] });
   const answer = (index: number, second: number) => step(index, second, { ...model, ...answers });
-  const resumed = (index: number, second: number) =>
+  const message = (index: number, second: number) =>
     step(index, second, { type: 'SYSTEM_MESSAGE', source: 'SYSTEM' });
   const spans = (...steps: object[]) => {
     const edges = readAll(...steps).filter(
@@ -266,7 +270,7 @@ test('a turn lasts from the prompt to the answer without a call, and the owner i
     prompt(0, 1),
     call(1, 3),
     answer(2, 9),
-    resumed(3, 20),
+    message(3, 20),
     call(4, 21),
     answer(5, 30),
   ];
@@ -286,9 +290,39 @@ test('a turn lasts from the prompt to the answer without a call, and the owner i
     [null, at(1), at(5)],
     [null, at(40), at(42)],
   ]);
-  // Copies in any order are one step. Two that disagree about the time prove no end.
+  // An answer that was cancelled ends its turn. The message at the next opening does not go on with it.
+  const cancelled = step(2, 6, { ...model, status: 'CANCELED' });
+  assert.deepEqual(spans(prompt(0, 1), call(1, 5), cancelled, message(3, 50), answer(4, 52)), [
+    [null, at(1), at(6)],
+    [null, at(50), at(52)],
+  ]);
+  assert.deepEqual(spans(prompt(0, 1), cancelled, prompt(3, 50)), [
+    [null, at(1), at(6)],
+    [null, at(50), null],
+  ]);
+  // Nor does it when the client was closed in the middle of a turn, which leaves no answer at all.
+  assert.deepEqual(spans(prompt(0, 1), call(1, 5), message(2, 50), call(3, 51), answer(4, 55)), [
+    [null, at(1), at(5)],
+    [null, at(50), at(55)],
+  ]);
+  // Copies in any order are one step. Without a time, or with two, a step is a gap and its turn stays.
   assert.deepEqual(spans(...steps.toReversed(), ...steps), own);
-  assert.deepEqual(spans(prompt(0, 1), answer(1, 9), answer(1, 8)), []);
+  const timeless = (item: object) => ({ ...item, created_at: undefined });
+  const gapsOf = (...items: object[]) =>
+    readAll(...items).filter((event) => event.kind === 'gap' && event.payload.dimension === 'time')
+      .length;
+  for (const doubt of [[timeless(answer(2, 9))], [answer(2, 9), answer(2, 8)]]) {
+    const items = [prompt(0, 1), call(1, 5), ...doubt, prompt(3, 40), answer(4, 42)];
+    assert.deepEqual(spans(...items), [
+      [null, at(1), at(5)],
+      [null, at(40), at(42)],
+    ]);
+    assert.equal(gapsOf(...items), 1);
+  }
+  const middle = [prompt(0, 1), timeless(call(1, 5)), answer(2, 9)];
+  assert.deepEqual([spans(...middle), gapsOf(...middle)], [[[null, at(1), at(9)]], 1]);
+  assert.deepEqual(spans(timeless(prompt(0, 1)), call(1, 5), answer(2, 9)), [[null, at(5), at(9)]]);
+  assert.equal(gapsOf(...steps), 0);
 });
 
 test('the call of a helper leaves a gap, because its answers stand in another file', () => {

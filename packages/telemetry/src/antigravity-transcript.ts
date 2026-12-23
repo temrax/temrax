@@ -134,65 +134,80 @@ function answerOf(frame: RecordFrame, json: JsonRecord, index: number) {
   return { place, line: eventLine(frame, 'usage', place, usage, step.created_at) };
 }
 
-/** What a step says about the turns: who began one, or that the model answered or went on. */
+/** What a step says about the turns: who began one, or how the model went on. */
 interface TurnStep {
-  readonly kind: 'prompt' | 'resumed' | 'answered' | 'working';
-  readonly at: string;
+  readonly kind: 'prompt' | 'message' | 'answered' | 'cancelled' | 'working';
+  /** `null`: the step has no readable time, or its copies disagree. */
+  readonly at: string | null;
 }
 
-// The client itself goes on with a turn when a task in the background has ended. An answer that calls
-// no tool is the last one of its turn.
-function turnStepOf({ document: step }: JsonRecord): TurnStep | null {
-  const at = step.created_at;
-  if (!isUtcTimestamp(at)) return null;
+// An answer that calls no tool is the last one of its turn, and so is one that was cancelled. The
+// client writes a message when a task in the background has ended and when somebody opens the
+// conversation again.
+function turnStepOf({ document: step }: JsonRecord): TurnStep {
+  const at = isUtcTimestamp(step.created_at) ? step.created_at : null;
   if (step.type === 'USER_INPUT') return { kind: 'prompt', at };
-  if (step.type === 'SYSTEM_MESSAGE') return { kind: 'resumed', at };
+  if (step.type === 'SYSTEM_MESSAGE') return { kind: 'message', at };
+  if (step.type !== 'PLANNER_RESPONSE') return { kind: 'working', at };
+  if (step.status === 'CANCELED') return { kind: 'cancelled', at };
   const calls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
-  const answered = step.type === 'PLANNER_RESPONSE' && step.status === 'DONE' && !calls;
-  return { kind: answered ? 'answered' : 'working', at };
+  return { kind: step.status === 'DONE' && !calls ? 'answered' : 'working', at };
 }
 
 /**
  * The turns, from the step that began one to the last answer, and the waits from there to the next
  * prompt. A step has only the time it began, so the seconds of the last answer itself are missing. A
- * turn that was broken off ends with the last step before the next prompt, and nobody waited then.
+ * turn without such an answer ends with its last step before the next prompt or message, because
+ * nothing says that the model still worked in between, and nobody was waited for then. A step without
+ * a time is a gap. Its turn stays, up to the nearest step that has one.
  */
-function turnLines(frame: RecordFrame, steps: ReadonlyMap<number, TurnStep | null>): string[] {
+function turnLines(frame: RecordFrame, steps: ReadonlyMap<number, TurnStep>): string[] {
   const out: string[] = [];
-  const span = (id: number, from: string, to: string | null, wait: boolean) => {
+  const edge = (id: number, side: 'start' | 'end', at: string, wait: boolean) => {
     const name = wait ? 'wait' : 'turn';
     const activity = wait
       ? ({ activity: 'wait', waitReason: 'owner' } as const)
       : ({ activity: 'work', waitReason: null } as const);
-    const edge = (side: 'start' | 'end', at: string) => {
-      const marker = pseudonym(`antigravity-${name}`, frame.recordDigest, String(id));
-      const payload = { span: marker, edge: side, phase: 'turn', ...activity } as const;
-      out.push(eventLine(frame, 'time_span', `${name}-${side}\n${id}`, payload, at));
-    };
-    edge('start', from);
-    if (to !== null) edge('end', to);
+    const marker = pseudonym(`antigravity-${name}`, frame.recordDigest, String(id));
+    const payload = { span: marker, edge: side, phase: 'turn', ...activity } as const;
+    out.push(eventLine(frame, 'time_span', `${name}-${side}\n${id}`, payload, at));
   };
-  let open: { id: number; at: string } | null = null;
-  let last: TurnStep | null = null;
-  for (const [id, step] of [...steps].sort(([a], [b]) => a - b)) {
-    // Two copies that disagree prove neither what began here nor what ended.
-    if (step === null) open = last = null;
-    else if (step.kind === 'prompt' || step.kind === 'resumed') {
-      if (step.kind === 'prompt') {
-        if (open !== null && last !== null) span(open.id, open.at, last.at, false);
-        else if (last?.kind === 'answered') span(id, last.at, step.at, true);
-        open = null;
+  let open: { readonly id: number; from: string | null; last: string | null } | null = null;
+  let answered: string | null = null;
+  const close = () => {
+    if (open?.from && open.last) edge(open.id, 'end', open.last, false);
+    open = null;
+  };
+  for (const [id, { kind, at }] of [...steps].sort(([a], [b]) => a - b)) {
+    // The reading of the prompts names this gap for them.
+    if (at === null && kind !== 'prompt')
+      out.push(
+        gapLine(frame, `step\n${id}`, {
+          dimension: 'time',
+          reason: 'missing_time',
+          records: 1,
+        }),
+      );
+    if (kind === 'prompt' || kind === 'message') {
+      close();
+      if (kind === 'prompt' && answered !== null && at !== null) {
+        edge(id, 'start', answered, true);
+        edge(id, 'end', at, true);
       }
-      open ??= { id, at: step.at };
-      last = step;
-    } else {
-      last = step;
-      if (step.kind !== 'answered' || open === null) continue;
-      span(open.id, open.at, step.at, false);
-      open = null;
+      answered = null;
+      open = { id, from: null, last: null };
     }
+    const turn: typeof open = open;
+    if (turn === null) continue;
+    if (at !== null) {
+      if (turn.from === null) edge(turn.id, 'start', at, false);
+      turn.from ??= at;
+      turn.last = at;
+    }
+    if (kind !== 'answered' && kind !== 'cancelled') continue;
+    close();
+    answered = kind === 'answered' ? at : null;
   }
-  if (open !== null) span(open.id, open.at, null, false);
   return out;
 }
 
@@ -210,7 +225,7 @@ function decodeTranscript(
   const inputs = new Map<string, string | null>();
   // The same holds for an answer: copies count once, and two different ones prove neither.
   const answers = new Map<string, string>();
-  const turns = new Map<number, TurnStep | null>();
+  const turns = new Map<number, TurnStep>();
   // The helpers of a conversation have files of their own, which are not read.
   const helpers = new Set<number>();
   // A file that is refused in the middle reports no line of it.
@@ -221,8 +236,10 @@ function decodeTranscript(
       const id = json.document.step_index as number;
       const turn = turnStepOf(json);
       const known = turns.get(id);
-      const same = known === undefined || (known?.kind === turn?.kind && known?.at === turn?.at);
-      turns.set(id, same ? turn : null);
+      // Copies that disagree about the time have none, and about the kind they say nothing of the turn.
+      const kind = known === undefined || known.kind === turn.kind ? turn.kind : 'working';
+      const same = known === undefined || (kind === known.kind && known.at === turn.at);
+      turns.set(id, { kind, at: same ? turn.at : null });
       if (callsHelper(json)) helpers.add(id);
     }
     const answer = json === null ? null : answerOf(frame, json, index);

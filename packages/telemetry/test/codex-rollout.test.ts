@@ -664,11 +664,11 @@ test('an answer of the reviewer of the client keeps the chain, in its measured s
   };
   const lineOf = (payload: object) =>
     textOf(between({ timestamp: '2030-01-02T04:00:05.000Z', type: 'event_msg', payload }));
-  // Its tokens stand in the rollout of the reviewer. Here they are neither counted nor missing.
+  // One file cannot show that the reviewer's own rollout holds it, so it is a gap. No total is lost.
   assert.deepEqual(usageTimes(read(lineOf(answer))), usageTimes(read(fixtureText(name))));
-  assert.deepEqual(clientGapsOf(read(lineOf(answer))), []);
+  assert.deepEqual(clientGapsOf(read(lineOf(answer))), [gap('usage', 'invalid_record')]);
   assert.deepEqual(outsideOf(lineOf(answer)), []);
-  // An older reader left a gap for it and one for the next total. Both can retire, and no other gap.
+  // An older reader lost the next total as well. Only that gap can retire here.
   const readable = new Set<string>();
   const text = lineOf(answer);
   const caller = { ...unattributed, readable } as typeof unattributed;
@@ -678,12 +678,13 @@ test('an answer of the reviewer of the client keeps the chain, in its measured s
   const next = all.findIndex((line, index) => index > at && line.includes('"token_count"'));
   assert.deepEqual(
     [...readable],
-    [at, next].map((index) => sha256(`codex-rollout\n${thread}\ngap\nusage\n${index}`)),
+    [next].map((index) => sha256(`codex-rollout\n${thread}\ngap\nusage\n${index}`)),
   );
   // An answer of the thread itself, or one in another form, may hold what nothing else records.
   const { guardian, ...own } = answer;
   for (const other of [
     own,
+    { ...answer, response_id: null },
     { ...answer, guardian: null },
     { ...answer, extra: 1 },
     { ...answer, guardian: { ...guardian, extra: 1 } },
