@@ -18,6 +18,7 @@ import {
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
+import { imageStop } from './commands/image-delivery.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -292,6 +293,19 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+  const stop = await imageStop(host, target, pull, base, configuration.config, green, own);
+  if (stop) {
+    host.write(
+      JSON.stringify({
+        command: 'deliver',
+        exit: EXIT.domainBlocked,
+        outcome: 'blocked',
+        ...stop,
+        ...found,
+      }),
+    );
+    return EXIT.domainBlocked;
+  }
   const answering: Host =
     commands === undefined
       ? host

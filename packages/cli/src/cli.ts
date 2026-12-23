@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { qa } from './qa.ts';
+import { image } from './commands/image.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
@@ -21,6 +22,7 @@ const COMMANDS = {
   init,
   deliver,
   qa,
+  image,
   route,
   doctor,
   observe,
@@ -39,6 +41,8 @@ const HELP = {
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
+  image:
+    'temrax image check --image <file> [--image <file> ...] --expect <text|@file> [--before <file>] [--repository <dir>] [--base <commit>] [--route api-first|subscription-only] [--codex <file>] [--codex-home <dir>]\nCheck visual claims without a pull request.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
@@ -91,6 +95,7 @@ export const USAGE = [
   'Commands:',
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
+  '  image    check visual expectations on screenshots',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',

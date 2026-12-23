@@ -67,10 +67,15 @@ export async function setup(
     | 'counted' = 'pass',
   /** Whether main has a merge queue. */
   queue = false,
+  given?: { configText: string; files: Files },
 ) {
   const own = mode === 'command' || mode === 'failing-command';
   const world = await gateWorld(t, {
-    ...(own ? { configText: await setUp(t, commandProject()) } : {}),
+    ...(given
+      ? { configText: given.configText }
+      : own
+        ? { configText: await setUp(t, commandProject()) }
+        : {}),
     config: {
       required: [],
       gateEffect: 'required',
@@ -89,39 +94,40 @@ export async function setup(
           },
         }
       : {}),
-    files: own
-      ? commandProject(mode === 'failing-command')
-      : mode === 'python'
-        ? {
-            '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
-            'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
-          }
-        : {
-            ...VERIFIED_PROJECT,
-            ...(mode === 'counted'
-              ? {
-                  '.gitignore': '.temrax/\nnode_modules/\n',
-                  'list.mjs':
-                    "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
-                  // Vitest writes its JSON results next to the JUnit report.
-                  'runner.mjs':
-                    "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
-                    "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
-                    "writeFileSync(json,'{}');\n" +
-                    "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
-                }
-              : {}),
-            'test/a.test.mjs':
-              "import test from 'node:test';\n" +
-              (mode === 'counted'
-                ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
-                  // Vitest rewrites an ignored cache like this one on every run.
-                  "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
-                : '') +
-              (mode === 'red'
-                ? "test('fails',()=>{throw Error('failed')});"
-                : "test('passes',()=>{});"),
-          },
+    files:
+      own || given
+        ? (given?.files ?? commandProject(mode === 'failing-command'))
+        : mode === 'python'
+          ? {
+              '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
+              'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
+            }
+          : {
+              ...VERIFIED_PROJECT,
+              ...(mode === 'counted'
+                ? {
+                    '.gitignore': '.temrax/\nnode_modules/\n',
+                    'list.mjs':
+                      "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                    // Vitest writes its JSON results next to the JUnit report.
+                    'runner.mjs':
+                      "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
+                      "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
+                      "writeFileSync(json,'{}');\n" +
+                      "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
+                  }
+                : {}),
+              'test/a.test.mjs':
+                "import test from 'node:test';\n" +
+                (mode === 'counted'
+                  ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
+                    // Vitest rewrites an ignored cache like this one on every run.
+                    "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
+                  : '') +
+                (mode === 'red'
+                  ? "test('fails',()=>{throw Error('failed')});"
+                  : "test('passes',()=>{});"),
+            },
   });
   const { work, head, base } = world;
   git(work, ['branch', '-m', 'feature/first']);

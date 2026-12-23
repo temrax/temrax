@@ -179,6 +179,9 @@ the draft lacks the acceptance or the QA plan that the DEFINE section asks for, 
 First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
 a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
 
+Use \`temrax image check --image <file> --expect <claim>\` for a visible risk that assertions cannot cover.
+For a QA image demand, have the test record the exact claim and run \`temrax image check --from-tests\` after verification.
+
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when

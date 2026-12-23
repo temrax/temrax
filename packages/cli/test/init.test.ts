@@ -515,6 +515,29 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.equal(hints.length, 1);
 });
 
+test('setup preserves the previous SHIP files and refuses edited copies', async (t) => {
+  const p = project(t);
+  assert.equal(await p.init(), 0);
+  const previous = readFileSync(
+    new URL('./support/previous-ship.txt', import.meta.url),
+    'utf8',
+  ).replaceAll('\r\n', '\n');
+  const names = ['.claude/skills/temrax-ship/SKILL.md', '.agents/skills/temrax-ship/SKILL.md'];
+  for (const name of names)
+    writeFileSync(
+      p.path(name),
+      name.startsWith('.claude')
+        ? previous.replace('\n---\n', '\ndisable-model-invocation: true\n---\n')
+        : previous,
+    );
+  assert.equal(await p.init(), 0);
+  assert.deepEqual(p.answer().outdated, names);
+  assert.equal(p.read(names[1]!), previous);
+  writeFileSync(p.path(names[1]!), previous + 'Edited');
+  assert.equal(await p.init(), 3);
+  assert.equal(p.answer().refusal, 'init_conflict');
+});
+
 test('init follows a tracked .claude/skills link inside the repository and skips links elsewhere', async (t) => {
   // 1. Link to a folder inside the repository: follow it and write Claude skills there.
   {

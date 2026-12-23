@@ -72,6 +72,7 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
+      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images') },
       // The output of a large build would exceed what the supervisor keeps; nothing reads it.
       stdio: ['ignore', output ?? 'ignore', 'ignore'],
       windowsHide: true,
@@ -126,6 +127,7 @@ export async function runCommand(
 
   rmSync(own, { recursive: true, force: true });
   mkdirSync(fresh, { recursive: true });
+  mkdirSync(join(fresh, 'images'));
   mkdirSync(copies);
   if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);
 

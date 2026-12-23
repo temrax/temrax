@@ -70,6 +70,11 @@ For each obligation, state:
 
 The implementer chooses files and case counts.
 
+When appearance matters and no assertion already covers it, require one image check per distinct visual claim.
+Reserve lines starting with IMAGE followed by a space for a demand in this exact form.
+
+IMAGE {"id":"hero","picture":"hero.png","expectation":"The full heading is visible"}
+
 For each addition, write one QA reasoning sentence that names the fault only it catches.
 
 ## The existing suite

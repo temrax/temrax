@@ -89,7 +89,7 @@ If the summary disagrees with the cases, the report is unreadable.
 | `cwd`     | The folder the command runs in. The repository root by default.                                                                                                 |
 | `tool`    | A plain program name found on `PATH` outside the checkout, or `./name` for a wrapper script in `cwd`. Never a command line.                                     |
 | `wrapper` | Required with `./name`: the files that make up the wrapper, relative to the repository root. An entry ending in `/` covers a folder. The script is one of them. |
-| `args`    | The arguments. `{reports}` stands for a new, empty folder outside the checkout.                                                                                 |
+| `args`    | The arguments. `{reports}` stands for a fresh folder outside the checkout with an empty [images folder](../image-checks.md).                                    |
 | `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
 | `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
 

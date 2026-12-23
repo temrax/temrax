@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { changesText } from './read-functions.ts';
 import { SIDES } from './view.ts';
 import type { ReviewView } from './view.ts';
+import type { Picture } from './pictures.ts';
 
 // The read-only modes of the checkout; the router restores write modes only to remove it.
 const FILE_MODE = 0o444;
@@ -116,13 +117,24 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
 }
 
-export async function openCheckout(view: ReviewView, parent: string): Promise<Checkout> {
+export async function openCheckout(
+  view: ReviewView,
+  parent: string,
+  pictures: readonly Picture[] = [],
+): Promise<Checkout> {
   if (!isAbsolute(parent) || (await realpath(parent)) !== resolve(parent))
     throw new CheckoutRefusal('the checkout root must be an absolute canonical directory');
   const root = await mkdtemp(join(parent, 'view-'));
   let watchers: FSWatcher[] = [];
   try {
     await writeView(view, root);
+    for (const [index, picture] of pictures.entries()) {
+      if (!new RegExp(`^image-${index + 1}\\.(png|jpeg|webp)$`, 'u').test(picture.name))
+        throw new CheckoutRefusal('invalid picture name');
+      await writeFile(join(root, picture.name), Buffer.from(picture.base64, 'base64'), {
+        flag: 'wx',
+      });
+    }
     await setModes(root, FILE_MODE, DIRECTORY_MODE);
     const expected = await fingerprint(root);
     const lineage = await ancestry(root);
