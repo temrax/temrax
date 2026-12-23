@@ -45,6 +45,7 @@ export {
 } from './destination.ts';
 export { fileDestination } from './file-destination.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
+export { observerProgram } from './git-program.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
