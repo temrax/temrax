@@ -13,7 +13,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -49,6 +48,7 @@ import {
 } from '../pinned-review.ts';
 import type { StarterInput } from '../pinned-review.ts';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
+import { temporary } from '../../packages/supervisor/test/support/temporary.ts';
 
 const STARTER_FILE = fileURLToPath(new URL('../pinned-review.ts', import.meta.url));
 const STARTER = readFileSync(STARTER_FILE);
@@ -219,7 +219,7 @@ function fixture(
   } = {},
 ): Fixture {
   const tag = options.pin ?? 'pin-1';
-  const root = mkdtempSync(join(tmpdir(), 'pinned-review-'));
+  const root = mkdtempSync(join(temporary(), 'pinned-review-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
   const source = join(root, 'source');
