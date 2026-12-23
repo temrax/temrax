@@ -24,8 +24,9 @@ import {
 } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
-const sentence = (version: string, file: string) =>
-  `Temrax needs Git 2.41 or newer; this is ${version} (${file}).`;
+const WAY = process.platform === 'linux' ? ' Ubuntu gets one from ppa:git-core/ppa.' : '';
+const sentence = (needed: string, version: string, file: string) =>
+  `Temrax needs Git ${needed} or newer; this is ${version} (${file}).${WAY}`;
 const NO_SCRIPT = process.platform === 'win32' && 'Windows starts no script in the place of Git';
 
 function olderGit(folder: string, version = '2.39.5'): string {
@@ -46,7 +47,7 @@ exec '${gitPath()}' "$@"
 /** Its file has other line ends in the checkout than in the commit. */
 const WITH_CRLF: Files = { '.gitattributes': '*.txt text eol=crlf\n', 'notes.txt': 'one\r\n' };
 
-test('only a version before 2.41 is too old', () => {
+test('a version is too old before the one that brought the command', () => {
   for (const [answer, old] of [
     ['git version 2.34.1', '2.34.1'],
     ['git version 2.39.5 (Apple Git-154)', '2.39.5'],
@@ -57,7 +58,9 @@ test('only a version before 2.41 is too old', () => {
     ['git version 3.0.0', null],
     ['something else', null],
   ] as const)
-    assert.equal(tooOld(answer), old, answer);
+    assert.equal(tooOld(answer, [2, 41]), old, answer);
+  assert.equal(tooOld('git version 2.37.9', [2, 38]), '2.37.9');
+  assert.equal(tooOld('git version 2.38.0', [2, 38]), null);
   // A failure of a Git that is new enough has another cause.
   assert.match(gitCure(gitPath()), /^Git ended with an error\. Run "git fsck"/u);
 });
@@ -72,7 +75,11 @@ test(
       const program = older ? olderGit(world.root) : gitPath();
       const place = ['--repository', world.repository, '--base', world.base, '--git', program];
       const exit = await run(['verify', 'run', ...place], world.host);
-      return { exit, line: JSON.parse(world.lines.at(-1)!), text: sentence('2.39.5', program) };
+      return {
+        exit,
+        line: JSON.parse(world.lines.at(-1)!),
+        text: sentence('2.41', '2.39.5', program),
+      };
     };
     const { exit, line, text } = await verify(WITH_CRLF, true);
     assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
@@ -91,13 +98,13 @@ test(
     const repo = { ...target.repo, git: olderGit(world.world.root) };
     assert.equal(await deliverProject(host, { ...target, repo }), EXIT.domainBlocked);
     const { reason, hint } = world.last();
-    assert.deepEqual([reason, hint], ['git_failed', sentence('2.39.5', repo.git)]);
+    assert.deepEqual([reason, hint], ['git_failed', sentence('2.41', '2.39.5', repo.git)]);
     // Before 2.38 no delivery can land, so it is said before a test runs.
     const oldest = { ...repo, git: olderGit(world.world.root, '2.34.1') };
     const waiting = { ...host, execution: () => assert.fail('started a test') };
     await assert.rejects(deliverProject(waiting, { ...target, repo: oldest }), {
       code: 'git_failed',
-      message: `The merge of main and this branch could not be computed: Git could not merge base and head. ${sentence('2.34.1', oldest.git)}`,
+      message: `The merge of main and this branch could not be computed: Git could not merge base and head. ${sentence('2.38', '2.34.1', oldest.git)}`,
     });
     // With a Git that is new enough the version is no cause.
     mkdirSync(join(world.work, '.git', 'info'), { recursive: true });
@@ -121,19 +128,29 @@ test('doctor looks at the Git that the other commands take', async (t) => {
   );
 });
 
-test('doctor names a Git that is too old', { skip: NO_SCRIPT }, async (t) => {
-  const { root, host, lines } = makeHost(t);
-  const checked = async (program: string) => {
-    const exit = await run(['doctor', '--git', program], host);
-    const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
-    const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
-    const [step = null] = operatorSteps.filter((text: string) => text.includes('needs Git'));
-    return [exit, status, reason, step];
-  };
-  const older = olderGit(root);
-  assert.deepEqual(await checked(older), [
-    ...[EXIT.domainBlocked, 'blocked', 'git_too_old'],
-    sentence('2.39.5', older),
-  ]);
-  assert.deepEqual(await checked(gitPath()), [EXIT.passed, 'passed', null, null]);
-});
+test(
+  'doctor blocks a Git that cannot deliver and names one that some projects cannot use',
+  { skip: NO_SCRIPT },
+  async (t) => {
+    const { root, host, lines } = makeHost(t);
+    const checked = async (program: string) => {
+      const exit = await run(['doctor', '--git', program], host);
+      const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
+      const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
+      const [step = null] = operatorSteps.filter((text: string) => text.includes('needs Git'));
+      return [exit, status, reason, step];
+    };
+    const [older, oldest] = [olderGit(root), olderGit(root, '2.34.1')];
+    assert.deepEqual(await checked(oldest), [
+      ...[EXIT.domainBlocked, 'blocked', 'git_too_old'],
+      sentence('2.38', '2.34.1', oldest),
+    ]);
+    const only =
+      'Only a project with other line ends in its checkout than in its commits needs it.';
+    assert.deepEqual(await checked(older), [
+      ...[EXIT.passed, 'passed', null],
+      `${sentence('2.41', '2.39.5', older)} ${only}`,
+    ]);
+    assert.deepEqual(await checked(gitPath()), [EXIT.passed, 'passed', null, null]);
+  },
+);

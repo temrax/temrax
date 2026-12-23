@@ -68,15 +68,25 @@ export function pythonProgram(host: Host, root: string) {
   );
 }
 
-function githubProgram(host: Host) {
-  const gh = installedProgram(
-    host.platform === 'win32'
+/** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */
+const SNAP_GH = '/snap/bin/gh';
+
+/** GitHub CLI at one of its usual places. `installed` looks for the file; tests replace it. */
+export function githubProgram({ platform }: Pick<Host, 'platform'>, installed = installedProgram) {
+  const places =
+    platform === 'win32'
       ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
-      : ['/usr/bin/gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh'],
+      : ['/usr/bin/gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh'];
+  const gh = installed(places);
+  if (gh !== undefined) return gh;
+  if (platform !== 'win32') {
+    if (installed([SNAP_GH]) !== undefined) return SNAP_GH;
+    places.push(SNAP_GH);
+  }
+  throw new CliRefusal(
+    'missing_gh',
+    `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places.join(', ')}.`,
   );
-  if (!gh)
-    throw new CliRefusal('missing_gh', 'Install GitHub CLI in its standard location and sign in.');
-  return gh;
 }
 
 export async function project(host: Host, root: string, gh = githubProgram(host)) {
@@ -119,7 +129,10 @@ async function readGithub(
   } catch {
     /* Use a fixed diagnostic below. */
   }
-  throw new CliRefusal('github_unavailable', 'Check GitHub CLI sign-in and repository access.');
+  throw new CliRefusal(
+    'github_unavailable',
+    'Check GitHub CLI sign-in and repository access. Run "gh auth login".',
+  );
 }
 
 export async function checkDefaultBranch(host: Host, target: Project) {

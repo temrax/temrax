@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
-import { deliverProject, pythonProgram } from '../src/deliver.ts';
+import { deliverProject, githubProgram, pythonProgram } from '../src/deliver.ts';
 import type { Host } from '../src/host.ts';
 import { type CliRefusal, EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
@@ -102,6 +102,37 @@ test('a protected main without a merge queue is named before the tests, with wha
   // An open main is delivered as before.
   assert.equal(await deliverProject(github(open, open, twin), twin.target), EXIT.passed);
   assert.equal(twin.service.advances().length, 1);
+});
+
+test('GitHub CLI is found at its usual places, and a missing one or a missing sign-in says what to do', async (t) => {
+  /** A computer on which the links at `links` lead to the files beside them. */
+  const at = (links: Readonly<Record<string, string>>) => (paths: readonly string[]) =>
+    paths.map((path) => links[path]).find((file) => file !== undefined);
+  const linux = { platform: 'linux' } as const;
+  const snap = { '/snap/bin/gh': '/usr/bin/snap' };
+  const brew = { '/usr/local/bin/gh': '/usr/local/Cellar/gh/2.80.0/bin/gh' };
+  assert.equal(githubProgram(linux, at(brew)), '/usr/local/Cellar/gh/2.80.0/bin/gh');
+  // Called by its real name snap would start itself and not GitHub CLI.
+  assert.equal(githubProgram(linux, at(snap)), '/snap/bin/gh');
+  assert.equal(githubProgram(linux, at({ ...snap, ...brew })), brew['/usr/local/bin/gh']);
+  for (const [platform, places] of [
+    ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
+    ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
+  ] as const)
+    assert.throws(() => githubProgram({ platform }, at({})), {
+      code: 'missing_gh',
+      message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
+    });
+
+  const { target, row, hostFor } = await setup(t);
+  const signedOut: Host = {
+    ...hostFor([row]),
+    github: () => ({ run: async () => ({ exit: 4, stdout: new Uint8Array() }) }),
+  };
+  await assert.rejects(deliverProject(signedOut, target), {
+    code: 'github_unavailable',
+    message: /Run "gh auth login"\.$/u,
+  });
 });
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
