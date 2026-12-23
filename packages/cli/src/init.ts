@@ -7,12 +7,19 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
+  type Stats,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { join, delimiter, dirname, isAbsolute } from 'node:path';
+import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import type { PresetAnswer, PresetCommand } from './presets/types.ts';
+import type { FoundProject } from './presets/index.ts';
+import { gitExecutable } from './settings.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -120,6 +127,90 @@ function prepare(root: string, name: string, content: string, append = false) {
 }
 
 const CLAUDE_SETTINGS = '.claude/settings.json';
+const CLAUDE_SKILLS = '.claude/skills';
+const AGENTS_SKILLS = '.agents/skills';
+const MAXIMUM_REFUSALS = 3;
+const MAXIMUM_COMMANDS = 32;
+
+type SkillsLinkResolution =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'follow'; readonly folder: string }
+  | { readonly kind: 'skip'; readonly reason: string };
+
+function isTrackedSymlink(host: Host, root: string, path: string): boolean {
+  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return false;
+  try {
+    const git = gitExecutable(host, parseOptions([], {}));
+    const output = execFileSync(git, ['ls-tree', 'HEAD', '--', path], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    return output.startsWith('120000 ');
+  } catch {
+    return false;
+  }
+}
+
+function readLinkTarget(host: Host, root: string, name: string, stat: Stats): string | null {
+  const full = join(root, name);
+  if (stat.isSymbolicLink()) return readlinkSync(full);
+  if (host.platform === 'win32' && stat.isFile() && isTrackedSymlink(host, root, name)) {
+    const text = readFileSync(full, 'utf8');
+    if (text.length > 0 && !/[\r\n\0]/u.test(text)) return text;
+  }
+  return null;
+}
+
+/**
+ * `.claude/skills` may be a tracked symlink in repositories that share skills across clients.
+ * Follow it only when it resolves to an existing directory strictly inside the repository that
+ * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
+ */
+function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+  if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
+    return { kind: 'default' };
+  const full = join(root, CLAUDE_SKILLS);
+  const stat = lstatSync(full, { throwIfNoEntry: false });
+  if (!stat || stat.isDirectory()) return { kind: 'default' };
+  const target = readLinkTarget(host, root, CLAUDE_SKILLS, stat);
+  if (target === null) return { kind: 'conflict' };
+  const realRoot = realpathSync.native(root);
+  const candidate = resolve(dirname(full), target);
+  let realTarget: string;
+  try {
+    realTarget = realpathSync.native(candidate);
+  } catch {
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link whose target "${target}" does not exist`,
+    };
+  }
+  if (!realTarget.startsWith(realRoot + sep))
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that points outside the repository`,
+    };
+  if (!statSync(realTarget).isDirectory())
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that does not point to a folder`,
+    };
+  const folder = relative(realRoot, realTarget).split(sep).join('/');
+  const lowered = folder.toLowerCase();
+  if (lowered === '.git' || lowered.startsWith('.git/'))
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} is a link that points into .git`,
+    };
+  if (folder === AGENTS_SKILLS)
+    return {
+      kind: 'skip',
+      reason: `${CLAUDE_SKILLS} links directly to ${AGENTS_SKILLS}, which already receives the shared skill files`,
+    };
+  return { kind: 'follow', folder };
+}
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
 function prepareSettings(root: string) {
@@ -173,13 +264,97 @@ function stackOf(root: string) {
 const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
   `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
 
+const placeOf = ({ preset, folder }: FoundProject) =>
+  `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
+
+const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
+  Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
+  '.NET':
+    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+  'Java or Kotlin':
+    'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".',
+  Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
+  JavaScript:
+    'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
+  Python:
+    'Name the test command, for example: temrax init --test-command "pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+  PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
+  Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
+  'C or C++':
+    'Name the test command, for example: temrax init --test-command "ctest --output-junit {reports}/ctest.xml" --test-reports "{reports}/ctest.xml".',
+  Scala:
+    'Name the test command, for example: temrax init --test-command "sbt test" --test-reports "**/target/test-reports/TEST-*.xml".',
+};
+
+function hintForTechnology(title: string, sample?: PresetCommand): string {
+  const knownHint = TECHNOLOGY_HINTS[title];
+  if (knownHint) return knownHint;
+  if (sample) {
+    const line = [sample.tool, ...(sample.args ?? [])].join(' ');
+    const reports =
+      sample.reports === 'stdout' ? 'stdout' : (sample.reports[0]?.files ?? '{reports}/tests.xml');
+    const format = sample.format === 'junit-xml' ? '' : ` --test-format ${sample.format}`;
+    return `Name the test command, for example: temrax init --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
+  }
+  return 'Name the test command with --test-command and --test-reports.';
+}
+
 /** The commands of the presets, and the tests they see but do not start. */
 function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
   const notRun: TestsNotRun[] = [];
+  const observed: { readonly project: FoundProject; readonly answer: PresetAnswer }[] = [];
+  const tracked = notingNotRun(findProjects(paths), notRun).map((entry): FoundProject => ({
+    folder: entry.folder,
+    preset: {
+      ...entry.preset,
+      commands: (project) => {
+        const answer = entry.preset.commands(project);
+        observed.push({ project: entry, answer });
+        return answer;
+      },
+    },
+  }));
   try {
-    const projects = notingNotRun(findProjects(paths), notRun);
-    return { ...recognizedCommands(root, paths, adapter, projects), notRun };
+    return { ...recognizedCommands(root, paths, adapter, tracked), notRun };
   } catch (error) {
+    if (error instanceof CliRefusal && error.code === 'stack_unsupported') {
+      const refused = observed.filter(
+        (item): item is { readonly project: FoundProject; readonly answer: string } =>
+          typeof item.answer === 'string',
+      );
+      if (refused.length > MAXIMUM_REFUSALS) {
+        const shown = refused
+          .slice(0, MAXIMUM_REFUSALS)
+          .map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`)
+          .join(' ');
+        const rest = refused.length - MAXIMUM_REFUSALS;
+        throw new CliRefusal(
+          'stack_unsupported',
+          `${shown} And ${rest} more ${rest === 1 ? 'project' : 'projects'} could not be configured automatically.`,
+        );
+      }
+      if (refused.length === 0) {
+        const covered = observed.filter(
+          (
+            item,
+          ): item is {
+            readonly project: FoundProject;
+            readonly answer: Exclude<PresetAnswer, string>;
+          } => typeof item.answer !== 'string' && item.answer.commands.length > 0,
+        );
+        const total = covered.reduce((sum, item) => sum + item.answer.commands.length, 0);
+        if (total > MAXIMUM_COMMANDS) {
+          const titles = [...new Set(covered.map(({ project }) => project.preset.title))];
+          const primary = titles[0]!;
+          const sample = covered[0]?.answer.commands[0];
+          const label = titles.length === 1 ? `${primary} ` : '';
+          throw new CliRefusal(
+            'stack_unsupported',
+            `Found ${total} ${label}test commands, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${hintForTechnology(primary, sample)}`,
+          );
+        }
+      }
+    }
     // Without any other test the reason is what helps.
     if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown' || notRun.length === 0)
       throw error;
@@ -280,13 +455,31 @@ export async function init(argv: readonly string[], host: Host) {
   const agents = prepare(root, instructionFile(host.platform, root, 'AGENTS.md'), block, true);
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
   const restrictions = prepareSettings(root);
+  const claudeSkills = resolveClaudeSkillsFolder(host, root);
+  if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
+  const notInstalled: string[] = [];
+  const preparedSkills = [];
+  for (const { name, text } of skillFiles) {
+    if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
+      if (claudeSkills.kind === 'skip') {
+        notInstalled.push(name);
+        continue;
+      }
+      if (claudeSkills.kind === 'follow') {
+        const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
+        preparedSkills.push(prepare(root, targetName, text));
+        continue;
+      }
+    }
+    preparedSkills.push(prepare(root, name, text));
+  }
   const changes = [
     prepare(root, 'temrax.config.json', settings),
     agents,
     // One text for all clients needs no import.
     ...(claude === agents.name ? [] : [prepare(root, claude, '@AGENTS.md', true)]),
     ...(restrictions ? [restrictions] : []),
-    ...skillFiles.map(({ name, text }) => prepare(root, name, text)),
+    ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text)),
   ].filter((change) => change.write);
   const outdated = holds(agents.previous ?? '', earlier);
@@ -339,6 +532,7 @@ export async function init(argv: readonly string[], host: Host) {
       hostChecked: arg === undefined,
       changed: changes.map((c) => c.name),
       ...(extended.length > 0 ? { extended } : {}),
+      ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(outdated ? { outdated: [agents.name] } : {}),
     }),
@@ -355,6 +549,9 @@ export async function init(argv: readonly string[], host: Host) {
           ]
         : []),
     ...notRun.map(notRunText),
+    ...(notInstalled.length > 0 && claudeSkills.kind === 'skip'
+      ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
+      : []),
     ...(externalNote ? [externalNote] : []),
     ...(scripts.length > 0
       ? [
@@ -375,6 +572,11 @@ export async function init(argv: readonly string[], host: Host) {
     ...(outdated
       ? [
           `The Temrax section in ${agents.name} is from an earlier version. To renew it, delete it from ${start} to ${end} and run temrax init again.`,
+        ]
+      : []),
+    ...(changes.length > 0
+      ? [
+          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
         ]
       : []),
     changes.length

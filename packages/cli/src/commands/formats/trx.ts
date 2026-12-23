@@ -72,8 +72,10 @@ function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
   const passed = cases.filter((entry) => entry.outcome === 'passed').length;
   const failed = cases.filter((entry) => entry.outcome === 'failed').length;
   const skipped = cases.length - passed - failed;
-  if (summary.attributes.get('outcome') !== (failed ? 'Failed' : 'Completed'))
-    refuse('summary disagrees with results');
+  const outcome = summary.attributes.get('outcome');
+  if (outcome === 'Failed' && cases.length === 0 && counters.attributes.get('total') === '0')
+    refuse('run failed without test results. Check the test host and target runtime');
+  if (outcome !== (failed ? 'Failed' : 'Completed')) refuse('summary disagrees with results');
   const expected = new Map([
     ['total', cases.length],
     ['executed', passed + failed],

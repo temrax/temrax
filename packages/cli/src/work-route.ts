@@ -10,6 +10,7 @@ import {
   workGitExecutable,
   writeResultFile,
 } from '@temrax/router';
+import { ROUTED_WORKER } from '@temrax/telemetry';
 import { commonDirectory, resolveCommit, VerifyRefusal } from '@temrax/verify';
 import { personalHostPlace, type Host } from './host.ts';
 import { jobRecordPath } from './job-record.ts';
@@ -19,6 +20,7 @@ import { CliRefusal, type ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { cliBaseEnvironment } from './providers.ts';
 import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
+import { markJob } from './session-mark.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 
 const WORK_OPTIONS = {
@@ -155,7 +157,10 @@ async function execute(
       onStart: () => host.output('stderr', Buffer.from(job + '\n')),
       priceCatalog: PRICE_CATALOG,
       personalHost: readPersonalHost(personalHostPlace(host)),
-      environment: cliBaseEnvironment(host.platform, host.environment),
+      environment: {
+        ...cliBaseEnvironment(host.platform, host.environment),
+        [ROUTED_WORKER]: '1',
+      },
     },
     agy ? 'agy-cli' : 'codex-cli',
   );
@@ -178,6 +183,7 @@ async function execute(
     },
     'strict',
   );
+  markJob(host, job, request.role);
   if (answerFile && text !== null) writeFileSync(answerFile, text, { flag: 'wx', mode: 0o600 });
   const exit = resultExit(result);
   host.write(
