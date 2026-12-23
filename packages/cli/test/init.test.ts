@@ -478,3 +478,94 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.equal(JSON.parse(lines[2]!).refusal, 'init_conflict');
   assert.equal(hints.length, 1);
 });
+
+test('init follows a tracked .claude/skills link inside the repository and skips links elsewhere', async (t) => {
+  // 1. Link to a folder inside the repository: follow it and write Claude skills there.
+  {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, 'inside-link');
+    mkdirSync(join(dir, 'shared', 'skills'), { recursive: true });
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, 'shared', 'skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../shared/skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.claude/skills`]);
+      writeFileSync(join(dir, '.claude', 'skills'), '../shared/skills');
+      git(dir, ['add', 'package.json', 'shared/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track .claude/skills link']);
+    } else {
+      symlinkSync('../shared/skills', join(dir, '.claude', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.notInstalled, undefined);
+    for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
+      assert.ok(existsSync(join(dir, 'shared', 'skills', name, 'SKILL.md')));
+      assert.ok(answer.changed.includes(`shared/skills/${name}/SKILL.md`));
+      assert.ok(existsSync(join(dir, '.agents', 'skills', name, 'SKILL.md')));
+    }
+    // Second run is idempotent with zero changes.
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 2. Link pointing outside the repository, into .git, or to .agents/skills: go on and name what was skipped.
+  for (const [label, target, mode] of [
+    ['outside', '../../outside-skills', 'outside'],
+    ['dot-git', '../.git', 'dot-git'],
+    ['dot-git-sub', '../.git/hooks', 'dot-git'],
+    ['shared-agents', '../.agents/skills', 'agents'],
+  ] as const) {
+    const { root, host, lines } = makeHost(t);
+    const shown: string[] = [];
+    const client: Host = {
+      ...host,
+      terminal: () => ({
+        show: (text) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const dir = join(root, `skip-${label}`);
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    if (mode === 'outside') {
+      mkdirSync(join(root, 'outside-skills'), { recursive: true });
+    } else if (mode === 'agents') {
+      mkdirSync(join(dir, '.agents', 'skills'), { recursive: true });
+      writeFileSync(join(dir, '.agents', 'skills', '.gitkeep'), '');
+    } else if (process.platform !== 'win32') {
+      mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
+    }
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], target).trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.claude/skills`]);
+      writeFileSync(join(dir, '.claude', 'skills'), target);
+      git(dir, ['add', 'package.json']);
+      if (mode === 'agents') git(dir, ['add', '.agents/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', `Track ${label} link`]);
+    } else {
+      symlinkSync(target, join(dir, '.claude', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(answer.notInstalled, [
+      '.claude/skills/temrax-spec/SKILL.md',
+      '.claude/skills/temrax-define/SKILL.md',
+      '.claude/skills/temrax-ship/SKILL.md',
+    ]);
+    assert.ok(existsSync(join(dir, 'temrax.config.json')));
+    assert.ok(existsSync(join(dir, '.agents', 'skills', 'temrax-ship', 'SKILL.md')));
+    if (mode === 'outside') assert.equal(readdirSync(join(root, 'outside-skills')).length, 0);
+    if (mode === 'dot-git') {
+      assert.equal(existsSync(join(dir, '.git', 'temrax-ship')), false);
+      assert.equal(existsSync(join(dir, '.git', 'hooks', 'temrax-ship')), false);
+      assert.match(shown.join('\n'), /points into \.git/u);
+    }
+    assert.match(shown.join('\n'), /did not install \.claude\/skills\/temrax-spec\/SKILL\.md/u);
+  }
+});
