@@ -3,7 +3,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { claudeHookSource, projectClaudeHookInput, readTelemetryRecord } from '../src/index.ts';
+import {
+  antigravityTranscriptSourceFor,
+  callingSession,
+  claudeHookSource,
+  claudeTranscriptSource,
+  codexRolloutSource,
+  projectClaudeHookInput,
+  readTelemetryRecord,
+} from '../src/index.ts';
 import { eventsOf, fixtureObject, fixtureText, gapsOf, recordOf, telemetry } from './support.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -126,4 +134,44 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
     gapsOf(read(twin((record) => delete record.schemaVersion))),
     gap('unknown_format_version', null),
   );
+});
+
+test("a mark names a session exactly as the client's own file does", () => {
+  const id = '0a1b2c3d-0000-4000-8000-00000000000a';
+  const input = {
+    ...{ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE' },
+    created_at: at,
+  };
+  for (const [client, variable, source, text] of [
+    [
+      ...['claude-code', 'CLAUDE_CODE_SESSION_ID'],
+      claudeTranscriptSource,
+      fixtureText('claude-transcript-2.1.334.jsonl').replaceAll('example-session-1', id),
+    ],
+    [
+      ...['codex', 'CODEX_THREAD_ID'],
+      codexRolloutSource,
+      fixtureText('codex-rollout-0.171.0.jsonl').replaceAll('example-thread-1', id),
+    ],
+    [
+      ...['antigravity', 'ANTIGRAVITY_CONVERSATION_ID'],
+      antigravityTranscriptSourceFor(id),
+      JSON.stringify(input) + '\n',
+    ],
+  ] as [string, string, typeof claudeTranscriptSource, string][]) {
+    const events = eventsOf(
+      readTelemetryRecord(source, recordOf(text), { ...telemetry, context: {} }),
+    );
+    const session = events.find((event) => event.context.session)!.context.session;
+    assert.deepEqual(callingSession({ [variable]: id }), { client, session });
+    // Empty, malformed, or beside the name of another client: nobody can tell who called. The
+    // result of a routed worker counts its session already.
+    for (const environment of [
+      { [variable]: id, ROUTED_BY_TEMRAX: '1' },
+      { [variable]: '' },
+      { [variable]: `${id} ` },
+      { CLAUDE_CODE_SESSION_ID: id, CODEX_THREAD_ID: id, [variable]: id },
+    ])
+      assert.equal(callingSession(environment), null);
+  }
 });

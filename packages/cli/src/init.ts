@@ -661,6 +661,11 @@ export async function init(argv: readonly string[], host: Host) {
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
     ...(otherChangesNote ? [otherChangesNote] : []),
+    ...(changes.length > 0
+      ? [
+          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
+        ]
+      : []),
     changes.length
       ? 'Next, review the setup files with your client before committing them.'
       : 'Already set up. Next, open the project in your client and ask it to deliver a change.',
