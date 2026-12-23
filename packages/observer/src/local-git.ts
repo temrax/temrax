@@ -41,6 +41,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'known-commits',
   'commit-times',
   'changed-files',
+  'changed-blobs',
   'pull-heads',
   'blobs-at',
   'origin',
@@ -496,6 +497,26 @@ export async function changedFiles(
     else if (line) own?.add(line);
   }
   return files;
+}
+
+/** What each commit holds otherwise than another one: its files with their mode and content. */
+export async function changedBlobs(
+  repository: string,
+  pairs: readonly { readonly commit: string; readonly since: string }[],
+): Promise<readonly ReadonlyMap<string, string>[]> {
+  checked(pairs.every(({ commit, since }) => fullId.test(commit) && fullId.test(since)));
+  const changes: Map<string, string>[] = [];
+  if (pairs.length === 0) return changes;
+  const args = ['diff-tree', '--stdin', '--always', '-r', '--no-renames', '--raw', '--no-abbrev'];
+  const input = pairs.map(({ commit, since }) => `${commit} ${since}\n`).join('');
+  const out = await run(repository, 'changed-blobs', args, 0, undefined, input);
+  for (const line of out.split('\n')) {
+    const [, mode, blob, file] = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t(.+)$/u.exec(line) ?? [];
+    if (file !== undefined) changes.at(-1)?.set(file, `${mode} ${blob}`);
+    else if (fullId.test(line)) changes.push(new Map());
+  }
+  if (changes.length !== pairs.length) throw new GitReadFailure('changed-blobs', null);
+  return changes;
 }
 
 /**

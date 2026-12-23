@@ -1335,12 +1335,12 @@ for (const [what, name] of [
     says(session(1), { '10:00': 1, '10:03': 2 });
     says(session(2), { '10:06': 4 });
 
-    // The commit after that head may have been in either landing, so it is in none.
+    // The commit after that head may have been in either landing, so it is in none, and both say so.
     const open = await report();
     assert.deepEqual(costsOf(open), {
       ...{ 10: [priceOf(1), 0], 11: [priceOf(4), 0], none: priceOf(2) },
     });
-    assert.deepEqual(doubted(open), ['11']);
+    assert.deepEqual(doubted(open), ['10', '11']);
     fetched(10, lower);
     const known = await report();
     assert.deepEqual(costsOf(known), { 10: [priceOf(3), 0], 11: [priceOf(4), 0], none: 0 });
@@ -1491,6 +1491,50 @@ for (const gone of [false, true])
     );
     assert.deepEqual(doubted(shown), gone ? ['12'] : []);
   });
+
+test('a change says that work may be missing when the branch went on after the head that is known', async (t) => {
+  const {
+    at,
+    main,
+    session,
+    says,
+    change,
+    writes,
+    mark,
+    squash,
+    landed,
+    decided,
+    report,
+    ...hand
+  } = byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  decided(12, branch, '10:02');
+  // Another branch goes on from the head of a pull request that landed exactly so.
+  const other = change('other', at('10:03'), main());
+  await mark(other, '10:04', session(2));
+  decided(13, other, '10:05');
+  const above = change('above', at('10:06'), 'other');
+  await mark(above, '10:07', session(3));
+  commit(branch, at('10:08'), 'more.txt', 'More');
+  await mark(branch, '10:09', session(1));
+  squash(writes('others', '10:10', 'others.txt', 'Others'), at('10:10'), 40);
+  landed('Bring it (#12)', '10:11', 'branch');
+  landed('Bring the other (#13)', '10:12', 'other');
+  // An empty landing has the files of the one before it and proves nobody.
+  landed('Bring the other again (#14)', '10:13', 'other');
+  says(session(1), { '10:00': 1, '10:08': 2 });
+  says(session(2), { '10:03': 4 });
+  says(session(3), { '10:06': 8 });
+  const open = await report();
+  const known = { 12: [priceOf(1), 0], 13: [priceOf(4), 0] };
+  assert.deepEqual(costsOf(open), { ...known, none: priceOf(2 + 8) });
+  assert.deepEqual(doubted(open), ['12']);
+  hand.fetched(12, branch);
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { ...known, 12: [priceOf(3), 0], none: priceOf(8) });
+  assert.deepEqual(doubted(shown), []);
+});
 
 test('a session counts however large its file is', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);

@@ -117,6 +117,7 @@ export async function readDeliveryMerges(
 /** A commit that main once ended with. */
 export interface LineEntry {
   readonly commit: string;
+  readonly tree: string;
   readonly mergedAt: string;
   /** Whether a pull request is known that it landed. */
   readonly named: boolean;
@@ -297,7 +298,7 @@ export async function readMainLine(
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = known ?? decision?.pullRequest;
-    line.push({ commit, mergedAt: committedAt, named: pullRequest !== undefined });
+    line.push({ commit, tree, mergedAt: committedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,

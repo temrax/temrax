@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseObserverEvent } from '@temrax/schema/observer-event';
+import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
 import { readLandedLines, readMainLine, type LandedHead } from '../src/index.ts';
 import { commitTime } from '../src/local-git.ts';
 import { markWindows, readMarkedSessions, type PlacedMark } from '../src/mark-windows.ts';
@@ -323,7 +323,7 @@ test('a file that came and went on the lower branch does not hide its landing', 
     marks: [{ session: SESSION, worktree: null, head: work, at: at('09:30') }],
   });
   const [mark] = sessions.get(stored)!.marks;
-  assert.deepEqual([mark!.aim, mark!.doubt], [null, 'TOY.2']);
+  assert.deepEqual([mark!.aim, mark!.doubts], [null, ['TOY.2']]);
 });
 
 test('a landing that leaves a file of a commit to the upper one casts no doubt on it', async (t) => {
@@ -403,20 +403,30 @@ test('a landing from before a commit was made says nothing about it', async (t) 
 
 test('a change says that work is left out only where the session did some', () => {
   const doubtful = (minute: string) => ({
-    ...{ at: at(minute), aim: null, doubt: 'TOY.2', role: 'author', next: 'author', runsOn: true },
+    ...{
+      at: at(minute),
+      aim: null,
+      doubts: ['TOY.2'],
+      role: 'author',
+      next: 'author',
+      runsOn: true,
+    },
     mark: { session: SESSION, worktree: null, head: 'd'.repeat(40), at: at(minute) },
   });
   const sessions = new Map([
     [stored, { id: SESSION, marks: ['10:00', '11:00', '12:00'].map(doubtful) }],
   ]);
-  const { doubts, settled } = markWindows(sessions, {
-    ...{ merges: [], visits: [], stream: 'operational', observedAt: at('13:00') },
-    events: ['09:00', '09:30', '11:30'].map((minute) =>
-      parseObserverEvent(
-        JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
-      ),
+  const work = ['09:00', '09:30', '11:30'].map((minute) =>
+    parseObserverEvent(
+      JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
     ),
-  });
+  );
+  const read = (events: readonly ObserverEvent[], marked = sessions) =>
+    markWindows(marked, {
+      ...{ merges: [], visits: [], stream: 'operational', observedAt: at('13:00') },
+      events: [...work, ...events],
+    });
+  const { doubts, settled } = read([]);
   // Nothing was done between ten and eleven.
   assert.deepEqual(
     doubts.map(({ context }) => context.delivery),
@@ -424,6 +434,23 @@ test('a change says that work is left out only where the session did some', () =
   );
   assert.equal(settled.size, 0);
   for (const gap of doubts) assert.deepEqual(parseObserverEvent(JSON.stringify(gap)), gap);
+
+  // The same doubt stays, and one that is gone or belongs to another change now retires.
+  assert.equal(read(doubts).settled.size, 0);
+  const seen = (names: string[]) =>
+    new Map([
+      [
+        stored,
+        {
+          id: SESSION,
+          marks: sessions.get(stored)!.marks.map((mark) => ({ ...mark, doubts: names })),
+        },
+      ],
+    ]);
+  const ids = new Set(doubts.map(({ eventId }) => eventId));
+  assert.deepEqual(read(doubts, seen([])).settled, ids);
+  const moved = read(doubts, seen(['TOY.3']));
+  assert.deepEqual([moved.settled, moved.doubts.length], [ids, 2]);
 });
 
 test('a recorded head with a damaged history costs only what it would have said', async (t) => {
