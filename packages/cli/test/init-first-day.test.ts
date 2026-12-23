@@ -229,7 +229,10 @@ test('setup in a subfolder says so before it looks for a project there', async (
   await inFolder(p.path('billing'), async () => {
     assert.equal(await run(['init'], p.client), EXIT.refused);
     assert.equal(p.answer().refusal, 'checkout_refused');
-    assert.match(p.answer().message, /from the root folder of your Git repository, not a subfolder/u);
+    assert.match(
+      p.answer().message,
+      /from the root folder of your Git repository, not a subfolder/u,
+    );
   });
 });
 
@@ -253,7 +256,10 @@ test('setup names the settings of the clone that stop it and the way to keep the
     assert.equal(await run(['init'], github), EXIT.refused);
     const { refusal, message } = p.answer();
     assert.equal(refusal, 'checkout_refused');
-    assert.match(message, /does not accept there: commit\.gpgsign, pull\.rebase, url\.\*\.insteadof\./u);
+    assert.match(
+      message,
+      /does not accept there: commit\.gpgsign, pull\.rebase, url\.\*\.insteadof\./u,
+    );
     assert.match(message, /git config --global <name> <value>/u);
     assert.match(message, /git config --local --unset-all <name>/u);
     assert.doesNotMatch(message, /hidden/u);
@@ -304,5 +310,8 @@ test('the ship command tells an agent that a delivery is silent as long as the t
   const p = repository(t);
   assert.equal(await p.init(), EXIT.passed);
   for (const file of ['.claude/skills/temrax-ship/SKILL.md', '.agents/skills/temrax-ship/SKILL.md'])
-    assert.match(p.read(file), /prints nothing until it ends\. Give the command as\nlong as the tests take/u);
+    assert.match(
+      p.read(file),
+      /prints nothing until it ends\. Give the command as\nlong as the tests take/u,
+    );
 });

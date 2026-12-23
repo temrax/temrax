@@ -142,13 +142,29 @@ for the other options and the rules.
 
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
-An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
-renewed automatically while keeping every surrounding line. A different configuration, conflicting
-settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
-setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
-of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
-the listed setup files belong in the setup commit.
+renewed automatically while keeping every surrounding line. Blank lines and blanks at the end of a
+line do not count, so the section stays the one of setup after a Markdown formatter ran over it. A
+section whose words were changed stops setup with `init_conflict`: restore it from Git, or delete it
+from the start mark to the end mark, and run setup again. A different configuration, conflicting
+settings or uncommitted changes in a file setup wants to write stop it the same way before any file
+changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
+unrelated files do not stop setup; the output notes that only the listed setup files belong in the
+setup commit.
+
+To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
+and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
+
+Setup writes what the usual formatters accept: a blank line on both sides of the two marks, and a
+`deny` list that would pass 80 characters with one entry per line. A file that cannot be written
+stops setup with `init_unwritten`, the file and the code of the file system; what was written before
+stays, and the next run completes it. A setting in the clone's own Git configuration that Temrax
+does not accept is named with the way to keep it: `git config --global`, which Temrax never reads.
+
+The section in `AGENTS.md` holds for every agent that works in the repository, also for a
+colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
+later commands leave, and how to take it out again.
 
 ## `temrax deliver`
 

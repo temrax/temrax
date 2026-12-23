@@ -103,8 +103,7 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   if (top === null)
     return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
-      return SUBFOLDER_ADVICE;
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
   } catch {
     /* Fall through to remote check. */
   }
