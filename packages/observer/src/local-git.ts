@@ -37,6 +37,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blobs',
   'record-additions',
   'known-commits',
+  'commit-times',
   'blobs-at',
   'origin',
   'checked-out',
@@ -413,6 +414,26 @@ export async function knownCommits(
       if (fullId.test(commit)) known.add(commit);
   }
   return known;
+}
+
+/** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
+export async function commitTimes(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const times = new Map<string, { written: string; placed: string }>();
+  const utc = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
+  for (let start = 0; start < commits.length; start += 400) {
+    const part = commits.slice(start, start + 400);
+    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
+    for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
+      const [commit, written, placed] = line.split('\0');
+      if (commit && written && placed)
+        times.set(commit, { written: utc(written), placed: utc(placed) });
+    }
+  }
+  return times;
 }
 
 /**

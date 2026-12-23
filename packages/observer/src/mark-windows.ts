@@ -6,6 +6,7 @@ import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-e
 import type { DeliveryMerge } from './deliveries.ts';
 import { pseudonym } from './digest.ts';
 import {
+  commitTimes,
   GitReadFailure,
   isAncestor,
   isDescendantInGraph,
@@ -16,7 +17,13 @@ import {
   type CommitNode,
 } from './local-git.ts';
 import { instant, markSpan } from './visits.ts';
-import { timedStretches, windowEdge, WINDOW_SOURCE, type SessionPlace } from './work-windows.ts';
+import {
+  folderKey,
+  timedStretches,
+  windowEdge,
+  WINDOW_SOURCE,
+  type SessionPlace,
+} from './work-windows.ts';
 
 /** What a mark tells here; the file it was read from holds the client, too. */
 export interface PlacedMark {
@@ -50,7 +57,7 @@ type Aim = Merge | null | 'past';
 const before = (a: string, b: string) => instant(a) < instant(b);
 const later = (a: string, b: string) => (before(a, b) ? b : a);
 
-/** Answers for one repository which merge the work at a commit went into. */
+/** Answers for one repository which merge the work at a commit went into, and where that work began. */
 async function readAims(repository: string, input: MarkInput) {
   const merges = input.merges.toSorted((a, b) => (before(a.mergedAt, b.mergedAt) ? -1 : 1));
   const mergeIndex = new Map<Merge, number>();
@@ -173,7 +180,41 @@ async function readAims(repository: string, input: MarkInput) {
     if (root && !lines.has(mark.worktree!))
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
-  return (mark: PlacedMark): Aim => {
+  /** The first commit of the branch that ends at `head`, and the state of main it was built on. */
+  const branchOf = (head: string, { base, decision }: Merge) => {
+    // A branch that landed as it was is on main now. Main did not hold it before that landing.
+    const before = decision?.headOnMain ? decision.base : base;
+    const parentsOf = (commit: string) =>
+      offGraph.has(head)
+        ? offGraph.get(commit)?.parents
+        : before && !(windowGraph && isDescendantInGraph(windowGraph, commit, before))
+          ? windowGraph?.get(commit)
+          : undefined;
+    let first: string | null = null;
+    let main = head;
+    for (let own = parentsOf(main); own; own = parentsOf(main)) {
+      // A branch without a root on main has no beginning there.
+      if (own[0] === undefined) return null;
+      first = main;
+      main = own[0];
+    }
+    return first === null ? null : { first, main };
+  };
+  const landed = new Set(merges.map((merge) => merge.commit));
+  /** The folder of a mark that still stands, and when commits were made in it. */
+  const folderOf = (mark: PlacedMark) => {
+    const folder = mark.worktree && input.roots.get(mark.worktree);
+    const text = mark.worktree && lines.get(mark.worktree);
+    if (!folder || !text) return null;
+    // The oldest entry of a stretch is the move that began it. Main can also move without work.
+    const made = timedStretches(text).flatMap(({ held }) =>
+      held
+        .slice(0, -1)
+        .filter(({ commit }, index) => commit !== held[index + 1]!.commit && !landed.has(commit)),
+    );
+    return { folder, made: made.map(({ at }) => at) };
+  };
+  const aimOf = (mark: PlacedMark): Aim => {
     if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
       const own = mergesByPull.get(mark.pullRequest) ?? [];
@@ -195,6 +236,7 @@ async function readAims(repository: string, input: MarkInput) {
       .find((found) => found !== null && found !== 'past');
     return next ?? null;
   };
+  return { aimOf, branchOf, folderOf };
 }
 
 /** The first merge whose commit holds `head`. Each later one holds it as well. */
@@ -229,9 +271,14 @@ async function brought(
 export interface MarkedSession {
   readonly id: string;
   readonly marks: readonly TimedMark[];
+  /** Before this time the branch of the first mark cannot have existed. */
+  readonly begun?: string;
+  /** Where the first mark was left, and when commits were made there. */
+  readonly place?: { readonly folder: string; readonly made: readonly string[] };
 }
 
 interface TimedMark {
+  readonly mark: PlacedMark;
   readonly at: string;
   readonly aim: Merge | null;
   /** The role of the work before this mark, and of the work after it. */
@@ -251,7 +298,7 @@ function withRoles(marks: readonly PlacedMark[], aimOf: (mark: PlacedMark) => Ai
       const role = current ?? mark.role ?? UNNAMED;
       current = mark.role ?? role;
       const runsOn = mark.pullRequest == null;
-      return { at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
+      return { mark, at: mark.at, aim: aimOf(mark), role, next: current, runsOn };
     });
 }
 // Not `implementer`: that one is always the session's own word.
@@ -264,12 +311,59 @@ export async function readMarkedSessions(
 ): Promise<ReadonlyMap<string, MarkedSession>> {
   const sessions = new Map<string, MarkedSession>();
   if (input.marks.length === 0) return sessions;
-  const aimOf = await readAims(repository, input);
+  const { aimOf, branchOf, folderOf } = await readAims(repository, input);
+  const branches = new Map<string, { readonly first: string; readonly main: string }>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const marks = withRoles(own, aimOf).filter((mark): mark is TimedMark => mark.aim !== 'past');
-    if (marks.length > 0) sessions.set(pseudonym('session', id), { id, marks });
+    if (marks.length === 0) continue;
+    const name = pseudonym('session', id);
+    const { mark, aim, runsOn } = marks[0]!;
+    // Who names a pull request steers it, and that work begins before the branch.
+    const branch = aim && runsOn ? branchOf(mark.head, aim) : null;
+    if (branch) branches.set(name, branch);
+    const place = own.some((item) => before(item.at, mark.at)) ? null : folderOf(mark);
+    sessions.set(name, { id, marks, ...(place ? { place } : {}) });
+  }
+  const times = await commitTimes(repository, [
+    ...new Set([...branches.values()].flatMap(({ first, main }) => [first, main])),
+  ]);
+  for (const [name, { first, main }] of branches) {
+    const { written } = times.get(first)!;
+    const { placed } = times.get(main)!;
+    // After a rebase main is younger than the work. Then its last landing before that work counts.
+    const begun = before(written, placed)
+      ? input.merges
+          .map((merge) => merge.mergedAt)
+          .filter((mergedAt) => !before(written, mergedAt))
+          .reduce<string | undefined>((a, b) => (a === undefined ? b : later(a, b)), undefined)
+      : placed;
+    if (begun !== undefined) sessions.set(name, { ...sessions.get(name)!, begun });
   }
   return sessions;
+}
+
+/**
+ * Whether nothing but its first mark is known of a session: up to that mark it stayed in the folder
+ * of the mark, and no commit was made there before the branch began.
+ */
+function onlyOneChange(
+  { marks, begun, place }: MarkedSession,
+  from: string,
+  visits: readonly SessionPlace[],
+) {
+  const first = visits[0];
+  const until = visits.at(-1)?.until;
+  if (!place || !begun || !first || before(from, first.since)) return false;
+  const folder = folderKey(place.folder);
+  return (
+    folder !== null &&
+    (!until || !before(until, marks[0]!.at)) &&
+    visits.every(
+      ({ worktree, since }, index) =>
+        folderKey(worktree) === folder && (index === 0 || visits[index - 1]!.until === since),
+    ) &&
+    !place.made.some((at) => !before(at, from) && before(at, begun))
+  );
 }
 
 /** Any other evidence places a marked session up to its first mark only. */
@@ -294,11 +388,16 @@ export function markWindows(
   input: Pick<MarkInput, 'merges'> & {
     /** The events the journal holds with this collection. */
     readonly events: readonly ObserverEvent[];
+    /** Where each session was at work, in time. */
+    readonly visits: readonly SessionPlace[];
     readonly observedAt: string;
     readonly stream: ObservationStream;
   },
 ) {
   const lines: string[] = [];
+  const visits = Map.groupBy(input.visits, (visit) =>
+    visit.hook === undefined ? pseudonym('session', visit.session) : visit.session,
+  );
   const since = new Map<string, string>();
   const landed = new Map(input.merges.map((merge) => [merge.delivery, merge.mergedAt]));
   const starts = new Map<string, string>();
@@ -315,7 +414,8 @@ export function markWindows(
     if (event.source.adapter === WINDOW_SOURCE && landing !== undefined)
       landings.set(session, [...(landings.get(session) ?? []), landing]);
   }
-  for (const [name, { id, marks }] of sessions) {
+  for (const [name, session] of sessions) {
+    const { id, marks, begun } = session;
     const start = starts.get(name);
     if (start === undefined) continue;
     // What the session did for changes that landed before its first mark is placed already.
@@ -326,6 +426,8 @@ export function markWindows(
     const decides = { place: { session: id, worktree: '', since: from }, ownEnd: true } as const;
     const span = markSpan(name, undefined, from);
     lines.push(windowEdge(input, { ...decides, span, edge: 'start', at: from }));
+    // What came before the branch could exist was for something else, and nobody can say for what.
+    if (begun && !onlyOneChange(session, from, visits.get(name) ?? [])) from = later(from, begun);
     const window = (delivery: string, role: string, end: string) => {
       const start = from;
       if (!before(start, end)) return;

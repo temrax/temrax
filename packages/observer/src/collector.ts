@@ -406,6 +406,7 @@ async function readInbox(
     place([...windows.lines, ...landed]);
     const byMarks = markWindows(marked, {
       merges: placement.merges,
+      visits: found.visits,
       events: [...stored, ...read.events],
       stream,
       observedAt,
