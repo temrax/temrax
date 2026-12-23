@@ -1,11 +1,23 @@
 // REQ-OBS-006 "send nothing" and dependency table row 10: the observer's modules import only the
 // shared kernel and local Node modules, and Git runs only the listed plumbing subcommands.
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { test } from 'node:test';
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import {
   checkedOutCommit,
+  commonGitFolder,
   githubOrigin,
   otherOrigin,
   blobsAt,
@@ -105,6 +117,55 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'remove',
   ])
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
+});
+
+test('the journal passes Git a hooks folder whose parent is a regular file', async (t) => {
+  const root = world(t);
+  const children: ChildProcess[] = [];
+  const starts = channel('child_process');
+  const capture = (message: unknown) =>
+    children.push((message as { process: ChildProcess }).process);
+  starts.subscribe(capture);
+  t.after(() => {
+    starts.unsubscribe(capture);
+  });
+  assert.equal((await runGit(root, ['for-each-ref'])).code, 0);
+  const prefix = 'core.hooksPath=';
+  const folder = children[0]?.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+  assert.ok(folder && isAbsolute(folder));
+  assert.ok(statSync(dirname(folder)).isFile());
+});
+
+test('readers honor explicit Git paths and refuse names that depend on the checkout', async (t) => {
+  const root = world(t);
+  const names = ['git', './git'];
+  if (process.platform === 'win32') names.push('C:git.exe', '\\git.exe');
+  for (const name of names) {
+    await assert.rejects(githubOrigin(root, name), TypeError);
+    await assert.rejects(commonGitFolder(root, name), TypeError);
+    await assert.rejects(checkedOutCommit(root, name, 1000), TypeError);
+  }
+  git(root, 'config', 'remote.origin.url', 'https://github.com/toy-org/toy-repo');
+  assert.equal(await githubOrigin(root, testGit), 'toy-org/toy-repo');
+  assert.equal(await githubOrigin(root, join(root, 'absent')), null);
+  assert.equal(
+    await commonGitFolder(root, testGit),
+    git(root, 'rev-parse', '--absolute-git-dir').trim(),
+  );
+});
+
+test('reads, batch input and journal updates work with an empty search path', async (t) => {
+  const root = world(t);
+  const head = git(root, 'rev-parse', 'HEAD').trim();
+  const path = process.env.PATH;
+  t.after(() => {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+  });
+  process.env.PATH = '';
+  assert.ok(await commonGitFolder(root));
+  assert.deepEqual(await blobsAt(root, [head], 'missing'), [null]);
+  assert.equal((await runGit(root, ['update-ref', 'refs/toy/probe', head])).code, 0);
 });
 
 test('reading a log starts no program that the configuration names for signatures', async (t) => {

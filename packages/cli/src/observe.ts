@@ -152,6 +152,7 @@ import {
   collectGitHub,
   githubObservation,
   githubProgram,
+  observationGit,
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
@@ -449,7 +450,7 @@ async function besideOwnRoot(
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const namedRecords =
     options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
-  const recordRepository = namedRecords ?? (await githubOrigin(repository));
+  const recordRepository = namedRecords ?? (await githubOrigin(repository, options.value('--git')));
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -458,7 +459,7 @@ async function besideOwnRoot(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request = {
-    github: githubObservation(host, options, prefix),
+    github: githubObservation(host, options, prefix, repository),
     platform: host.platform,
     repository,
     stream: choice(options, '--stream', STREAMS, 'operational'),
@@ -481,7 +482,7 @@ async function besideOwnRoot(
     verifyResults,
     sharedResults: namedResults.length === 0,
     keptRuns,
-    project: await projectIdentity(host.platform, repository, namedRecords),
+    project: await projectIdentity(host.platform, repository, namedRecords, options.value('--git')),
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -537,7 +538,7 @@ async function settingsSource(
   base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
-  const git = gitExecutable(host, options);
+  const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
   if (!commit) throw unresolvedMain(NotSetUp);
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
@@ -1296,7 +1297,7 @@ async function observerAccount(host: Host, options: ParsedOptions, repository: s
     const account = await actingAccount(
       approvalAccount(host, chosen, {
         repository,
-        git: chosen.vcs === 'local' ? gitExecutable(host, options) : '',
+        git: chosen.vcs === 'local' ? observationGit(host, options, repository) : '',
       }),
     );
     return teamAccount(account) ? account : null;
@@ -1365,7 +1366,10 @@ async function readProject(
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch')) {
-    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const programs = {
+      git: observationGit(host, options, base.repository),
+      gh: githubProgram(host, options, base.repository),
+    };
     const github = await githubOrigin(base.repository, programs.git);
     await fetchMain(base.repository, base.main, programs, github);
   }
@@ -1617,12 +1621,11 @@ const canRead = (repository: string, git: string) =>
 /** A Git that can read the project: the one of this call, else the one on the search path. */
 async function workingGit(host: Host, options: ParsedOptions, repository: string) {
   try {
-    const git = gitExecutable(host, options);
-    if (await canRead(repository, git)) return git;
+    const git = observationGit(host, options, repository);
+    return (await canRead(repository, git)) ? git : null;
   } catch {
-    // Git is not at its usual place, and the call names none.
+    return null;
   }
-  return (await canRead(repository, 'git')) ? 'git' : null;
 }
 
 function isFile(path: string): boolean {
@@ -1669,9 +1672,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
         'repository_unreadable',
         'Git could not read the project folder.',
       );
-      // The configuration is read with the Git of this call, everything else with the one on the path.
-      const own = base.configDir === null ? gitExecutable(host, options) : 'git';
-      if (!read || !(await canRead(base.repository, own))) throw unreadable;
+      if (!read || !(await workingGit(host, options, base.repository))) throw unreadable;
       const found = await readProject(host, options, base).catch((error: unknown) => {
         throw error instanceof GitReadFailure ? unreadable : error;
       });
@@ -1811,7 +1812,7 @@ async function collectProject(
     const activities = await collectActivities(
       config,
       request.repository,
-      () => gitExecutable(host, options),
+      () => observationGit(host, options, request.repository),
       telemetry,
       witnesses.activities,
       account,
