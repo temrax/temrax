@@ -548,9 +548,8 @@ function reviewsOf(
 function decisionsOf(
   events: readonly ObserverEvent[],
   verified: boolean,
-  decisions: JournalView['decisions'],
+  times: ReadonlyMap<string, string | null>,
 ) {
-  const times = new Map(decisions.map((item) => [item.digest, item.decidedAt]));
   const timed = only(events, 'gate_decision').map((event) => ({
     ...{ event, at: event.occurredAt ?? times.get(event.payload.digest) ?? null },
     passed: verified && /^(?:would-)?merge$/u.test(event.payload.decision),
@@ -563,13 +562,12 @@ function gateOf(
   events: readonly ObserverEvent[],
   collected: ReturnType<typeof decisionsOf>,
   landed: JournalView['deliveries'][number]['merges'],
-  decisions: JournalView['decisions'],
+  decisionsByHeadVerify: ReadonlyMap<string, JournalView['decisions'][number]>,
 ): Evidence['gate'] {
   if (collected.length === 0)
     return landed.flatMap(({ decision }) => {
-      const stored = decisions.find(
-        (item) => item.head === decision?.head && item.merge?.verify === decision.verify,
-      );
+      if (decision === undefined) return [];
+      const stored = decisionsByHeadVerify.get(`${decision.head}\0${decision.verify ?? ''}`);
       if (!stored) return [];
       return [{ decision: 'merge', reasons: [], digest: stored.digest, at: stored.decidedAt }];
     });
@@ -820,7 +818,11 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       ...whoOf(measured.part, name),
     };
     if (measured.delivery === undefined) unbound.push(usage);
-    else bound.set(measured.delivery, [...(bound.get(measured.delivery) ?? []), usage]);
+    else {
+      let own = bound.get(measured.delivery);
+      if (own === undefined) bound.set(measured.delivery, (own = []));
+      own.push(usage);
+    }
   }
   const unpaid = new Set(
     [...view.measurements.values()].flatMap(({ unknownPayment }) => unknownPayment ?? []),
@@ -858,6 +860,13 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       : [],
   );
   const recordsAt = absenceOf(view.runs, landings, routed, duties);
+  const decisionTimes = new Map(view.decisions.map((item) => [item.digest, item.decidedAt]));
+  const decisionsByHeadVerify = new Map<string, JournalView['decisions'][number]>();
+  for (const item of view.decisions) {
+    if (item.merge === null) continue;
+    const key = `${item.head}\0${item.merge.verify}`;
+    if (!decisionsByHeadVerify.has(key)) decisionsByHeadVerify.set(key, item);
+  }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
@@ -880,7 +889,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
     const missing = missingOf(item, unpaid);
-    const judged = decisionsOf(own, checked, view.decisions);
+    const judged = decisionsOf(own, checked, decisionTimes);
     return {
       id,
       pullRequest,
@@ -918,7 +927,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       evidence: {
         verification: verificationOf(own),
         reviews,
-        gate: gateOf(own, judged, landed, view.decisions),
+        gate: gateOf(own, judged, landed, decisionsByHeadVerify),
         merges: landed.map((merge) => ({
           commit: merge.commit,
           base: merge.base ?? null,
@@ -935,9 +944,10 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       cost.valued + Object.keys(cost.gaps).length > 0 ||
       verification.length + reviews.length + gate.length > 0,
   );
+  const recordedSet = new Set(recorded);
   const first = Math.min(...recorded.map((item) => Date.parse(item.landedAt ?? '') || Infinity));
   const counted = outcomes.filter(
-    (item) => recorded.includes(item) || Date.parse(item.landedAt ?? '') >= first,
+    (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
   const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
   return {

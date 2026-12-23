@@ -68,9 +68,15 @@ function refuse(
   collection.lines.push(recordGap(adapter, { ...collection.telemetry, context }, identity, reason));
 }
 
-function landingOf(merges: readonly DeliveryMerge[], pullRequest: number) {
-  const matches = merges.filter((merge) => merge.pullRequest === pullRequest);
-  return matches.length === 1 ? matches[0] : undefined;
+function indexMergesByPr(merges: readonly DeliveryMerge[]) {
+  const byPr = new Map<number, DeliveryMerge | null>();
+  for (const merge of merges)
+    byPr.set(merge.pullRequest, byPr.has(merge.pullRequest) ? null : merge);
+  return byPr;
+}
+
+function landingOf(byPr: ReadonlyMap<number, DeliveryMerge | null>, pullRequest: number) {
+  return byPr.get(pullRequest) ?? undefined;
 }
 
 const stores = {
@@ -116,7 +122,7 @@ interface Bindings {
   /** By the digest of the job's result. */
   readonly plans: Map<string, PlanWitness>;
   readonly reviews: Map<string, ReviewWitness | null>;
-  readonly merges: readonly DeliveryMerge[];
+  readonly mergesByPr: ReadonlyMap<number, DeliveryMerge | null>;
   readonly heads: Map<string, string | null>;
   readonly landingsByHead: Map<string, string | null>;
   readonly accounts?: Set<string>;
@@ -180,7 +186,7 @@ async function collectStore(
         continue;
       }
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
-      const landing = landingOf(bindings.merges, binding.pullRequest);
+      const landing = landingOf(bindings.mergesByPr, binding.pullRequest);
       const linesFor = (review: Verdict | RoleResult, delivery: string) => {
         const { role } = review.binding.assignment;
         const telemetry = { ...collection.telemetry, context: { delivery, role } };
@@ -345,7 +351,7 @@ function collectQueue(collection: Collection, input: RecordInput, bindings: Bind
       }
       const { decision, group, run } = binding;
       const { repository, pullRequest, base, tree, head } = decision.subject;
-      const merge = landingOf(bindings.merges, pullRequest);
+      const merge = landingOf(bindings.mergesByPr, pullRequest);
       if (!merge && repository === input.recordRepository) {
         bindings.awaiting++;
         collection.pending(entry.path);
@@ -396,12 +402,13 @@ export async function collectRecords(
   pull: LandedPull | null,
   accounts?: Set<string>,
 ) {
+  const mergesByPr = indexMergesByPr(merges);
   const bindings: Bindings = {
     activities: [],
     runs: { events: [], unread: new Set() },
     plans: new Map(),
     accounts,
-    merges,
+    mergesByPr,
     reviews: new Map(),
     heads: new Map(),
     landingsByHead: new Map(),
@@ -411,7 +418,7 @@ export async function collectRecords(
   if (
     pull &&
     pull.repository === input.recordRepository &&
-    landingOf(merges, pull.pullRequest)?.commit === pull.commit
+    landingOf(mergesByPr, pull.pullRequest)?.commit === pull.commit
   )
     bindHead(bindings, pull.commit, pull.head);
   // The stored decision that let a change land names the head it judged.
