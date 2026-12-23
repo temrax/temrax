@@ -109,6 +109,7 @@ test('only named transcripts are opened, without scanning the client home or pla
   const first = transcript(conversation, input, response);
   const sibling = transcript('unbound', input);
   const reads = t.mock.method(fs, 'readFileSync');
+  const opened = t.mock.method(fs, 'openSync');
   const listings = t.mock.method(fs, 'readdirSync');
   syncBuiltinESMExports();
   const belowBrain = (calls: readonly { arguments: readonly unknown[] }[]) =>
@@ -116,9 +117,9 @@ test('only named transcripts are opened, without scanning the client home or pla
   try {
     const off = await collect();
     assert.equal(off.source, undefined);
-    assert.deepEqual(belowBrain(reads.mock.calls), []);
+    assert.deepEqual(belowBrain([...reads.mock.calls, ...opened.mock.calls]), []);
     const on = await collect([option, first.directory], [sibling.directory]);
-    assert.deepEqual(belowBrain(reads.mock.calls), [first.file]);
+    assert.deepEqual(belowBrain([...reads.mock.calls, ...opened.mock.calls]), [first.file]);
     assert.deepEqual(belowBrain(listings.mock.calls), []);
     assert.deepEqual(on.source, {
       adapter,
@@ -145,6 +146,7 @@ test('only named transcripts are opened, without scanning the client home or pla
     assert.deepEqual(on.report.spec, off.report.spec);
   } finally {
     reads.mock.restore();
+    opened.mock.restore();
     listings.mock.restore();
     syncBuiltinESMExports();
   }
