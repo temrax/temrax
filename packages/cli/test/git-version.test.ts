@@ -82,12 +82,10 @@ test(
     const { world, hostFor, row, service } = await setup(t);
     row.head = commitAll(world.work, WITH_CRLF);
     git(world.work, ['checkout', '--quiet', '--', '.']);
-    const older = olderGit(world.world.root);
     const host = hostFor([row]);
-    assert.equal(
-      await deliverProject(host, await project(host, world.work, older)),
-      EXIT.domainBlocked,
-    );
+    const target = await project(host, world.work, gitPath());
+    const repo = { ...target.repo, git: olderGit(world.world.root) };
+    assert.equal(await deliverProject(host, { ...target, repo }), EXIT.domainBlocked);
     const { reason, hint } = world.last();
     assert.deepEqual([reason, hint], ['git_failed', SENTENCE]);
     assert.deepEqual(service.advances(), []);
