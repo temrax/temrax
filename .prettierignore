@@ -1,4 +1,5 @@
 pnpm-lock.yaml
 docs/brand/
+packages/cli/src/ui/page/brand/
 .claude/worktrees/
 .local/

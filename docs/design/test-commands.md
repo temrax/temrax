@@ -210,7 +210,9 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 | `report_tracked`       | a tracked file lies where a report is expected                                                    |
 | `wrapper_changed`      | a wrapper file changed together with another file                                                 |
 
-A merge queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+`temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
+your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
+Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
 
 ## Environment
 
@@ -230,10 +232,16 @@ Verification refuses these names, compared without case:
 
 `temrax init` recognizes a project by its committed files. It runs nothing of the project.
 
-- A repository with only a Node or only a Python project keeps its adapter and its configuration.
+- A repository with only a Node or only a Python project keeps its adapter and its configuration
+  unless its preset refuses or hands over to test commands.
 - A known technology, or several of them, gets one command each from a preset.
-- A project with Node or Python at its root keeps that adapter when another technology in it has no
-  preset yet. Setup then names what it leaves out as `notCovered`.
+- A refusal from any technology stops setup and names every refused technology before checking
+  whether a root adapter stays. When an earlier setup already uses the Node or Python adapter and
+  another covered technology is present, setup keeps that adapter and lists the other technology
+  under `notCovered`.
+- Tests a preset sees but its command does not start, because the build leaves them out, are listed
+  under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
+  left.
 - A project that already has test commands keeps them.
 - For everything else the caller names the command:
 

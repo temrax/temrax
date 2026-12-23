@@ -1,0 +1,34 @@
+<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="0.491357">
+<testsuite name="smoke.spec.ts" timestamp="2026-12-22T11:38:01.154Z" hostname="" tests="2" failures="1" skipped="0" time="0.007" errors="0">
+<testcase name="smoke › checks health calculation" classname="smoke.spec.ts" time="0.004">
+<system-out>
+<![CDATA[diagnostic stdout line from playwright test
+
+[[ATTACHMENT|test-results/smoke-smoke-checks-health-calculation/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  smoke.spec.ts:4:3 › smoke › checks health calculation ────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 5
+    Received: 4
+
+      4 |   test('checks health calculation', async () => {
+      5 |     console.log('diagnostic stdout line from playwright test');
+    > 6 |     expect(2 + 2).toBe(5);
+        |                   ^
+      7 |   });
+      8 |
+      9 |   test('validates formatting', async () => {
+        at /w/e2e/smoke.spec.ts:6:19
+
+    Error Context: ../test-results/smoke-smoke-checks-health-calculation/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="smoke › validates formatting" classname="smoke.spec.ts" time="0.003">
+</testcase>
+</testsuite>
+</testsuites>

@@ -1,0 +1,273 @@
+// The area "Cost per verified outcome": the key figures, which setup delivers, and what costs most.
+function keyFigures(figures, all) {
+  const { verified, priced, landed, open, allIn, direct, lost, unbound, recorded } = figures;
+  const { partial, unknown: none, measured } = figures;
+  const count = all.outcomes.length;
+  const outside = (text) => h('span', { class: 'ui-outside' }, text);
+  const hero =
+    verified === 0
+      ? keyFigure(
+          'All-in cost per verified outcome',
+          'none',
+          null,
+          'No verified outcome in this selection.',
+        )
+      : moneyFigure(
+          'All-in cost per verified outcome',
+          allIn,
+          // What the figure does not hold stands right below it, all of it in the same weight.
+          figures.unsure === 0
+            ? null
+            : outside(
+                count === 1
+                  ? 'A part of its cost is unknown.'
+                  : `Cost ${[
+                      none > 0 ? `unknown for ${none}` : null,
+                      partial > 0 ? `partly unknown for ${partial}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' and ')} of ${count} outcomes.`,
+              ),
+          unbound.valued === 0
+            ? null
+            : outside(`Not included: ${money(unbound)} USD of usage that belongs to no outcome.`),
+          count === 1
+            ? 'The recorded cost of this one outcome, with everything spent on the way.'
+            : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
+        );
+  hero.classList.add('ui-hero');
+  restsOn(hero, verified, 'verified outcome');
+  const whole = sizeOf(recorded);
+  const share = percent(sizeOf(lost), whole);
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'figures' },
+    h('h2', { id: 'figures', class: 'tx-sr' }, 'Key figures'),
+    h(
+      'dl',
+      { class: 'ui-figures' },
+      hero,
+      verified === 0
+        ? null
+        : restsOn(
+            moneyFigure(
+              'Direct cost per verified outcome',
+              direct,
+              priced === 0
+                ? 'No cost is recorded for the verified outcomes.'
+                : priced === 1
+                  ? 'Only the verified outcome with a recorded cost, with its own failed attempts and review rounds.'
+                  : `Only the ${priced} verified outcomes with a recorded cost, with their own failed attempts and review rounds.`,
+              figures.unnamed.direct === 0
+                ? null
+                : ` For ${figures.unnamed.direct} of them no implementer cost is recorded.`,
+            ),
+            priced,
+            'verified outcome',
+          ),
+      // With everything measured this would repeat the figures beside it.
+      measured.count === 0 || measured.count === count
+        ? null
+        : measured.verified < MINIMUM
+          ? keyFigure(
+              'All-in, fully measured outcomes only',
+              tooFew(),
+              null,
+              `The cost of ${plural(measured.count, 'outcome')} is fully measured, and ${measured.verified} landed verified. A figure needs ${MINIMUM}.`,
+            )
+          : moneyFigure(
+              'All-in, fully measured outcomes only',
+              measured.allIn,
+              `Over ${measured.count} outcomes in whose cost nothing is unknown, ${measured.verified} of them verified. Direct: ${money(measured.direct)} USD.`,
+            ),
+      keyFigure(
+        'Verified outcomes',
+        landed === 0 ? 'none landed' : `${verified} of ${landed} landed`,
+        null,
+        [
+          landed > verified ? `${landed - verified} landed without a proof recorded here.` : null,
+          open > 0 ? `${open} still open.` : null,
+        ]
+          .filter(Boolean)
+          .join(' '),
+      ),
+      lost.valued === 0 && gapsOf(lost).length === 0
+        ? keyFigure('Spent without a verified outcome', 'none recorded', null)
+        : moneyFigure(
+            'Spent without a verified outcome',
+            lost,
+            share === null ? null : `${share} of the recorded cost. `,
+            'Outcomes not verified or still open',
+            unbound.valued === 0
+              ? '.'
+              : `, and ${money(unbound)} USD of usage that belongs to no outcome.`,
+          ),
+    ),
+  );
+}
+
+function setupPanel({ outcomes }, figures) {
+  const rows = setupsOf(outcomes);
+  const peak = largest(rows.map((row) => row.size ?? 0n));
+  const cells = (row, allIn) => [
+    [
+      allIn,
+      row.unsure === 0 ? null : sub(`not fully known for ${row.unsure} of ${row.outcomes.length}`),
+    ],
+    each(row, row.direct),
+    figure(row.time, row.landed, lasted),
+    String(row.verified),
+    String(row.landed),
+    row.total.valued === 0 ? unknown() : money(row.total),
+  ];
+  return tablePanel({
+    id: 'setups',
+    title: 'Which setup delivers',
+    lead: 'Model and effort of the implementer, the cheapest verified outcome first. An outcome counts for the setup with more than half of its implementer cost. All amounts are recorded cost.',
+    columns: [
+      ['Implementer'],
+      ['All-in cost per verified outcome (USD)'],
+      ['Direct (USD)', true],
+      ['Median time to land', true],
+      ['Verified', true],
+      ['Landed', true],
+      ['Total cost (USD)', true],
+    ],
+    groups: [
+      setupRows(
+        rows,
+        (row, index) => {
+          const allIn = each(row, row.allIn);
+          const drawn =
+            row.size === null ? allIn : measure(shareOf(row.size, peak), allIn, index === 0);
+          return { head: implementerName(row), cells: cells(row, drawn) };
+        },
+        `fewer than ${MINIMUM} verified outcomes`,
+        (sum) => [...cells(sum, tooFew()).slice(0, 1), '', '', ...cells(sum, null).slice(3)],
+      ),
+    ],
+    foot:
+      rows.length < 2
+        ? null
+        : {
+            head: 'All outcomes',
+            cells: cells({ ...figures, outcomes }, each(figures, figures.allIn)),
+          },
+    note: rows.some((row) => row.implementer !== null && row.verified < MINIMUM) ? TOO_FEW : null,
+  });
+}
+
+const isCurrent = (role, { model, effort }) =>
+  COST.current.some((item) => item.role === role && item.model === model && item.effort === effort);
+
+function rolePanel({ outcomes }, figures) {
+  const roles = rolesOf(outcomes);
+  if (roles.length === 0) return null;
+  const whole = sizeOf(figures.total);
+  const peak = largest(roles.flatMap(({ setups }) => setups.map((row) => sizeOf(row.total) ?? 0n)));
+  const cells = (row, cost) => [
+    cost,
+    percent(sizeOf(row.total), whole) ?? unknown(),
+    String(row.outcomes),
+    tokenCount(row.tokens),
+  ];
+  return tablePanel({
+    id: 'roles',
+    title: 'Cost by role, model and effort',
+    lead: [
+      'An outcome counts for each setup that worked on it. Tests and the gate use no tokens, so they have no cost here.',
+      roles.some(({ role }) => role === 'architect')
+        ? ' The architect’s share is an estimate from time windows.'
+        : null,
+    ],
+    columns: [
+      ['Role, model and effort'],
+      ['Recorded cost (USD)'],
+      ['Share', true],
+      ['Outcomes', true],
+      ['Tokens', true],
+    ],
+    groups: roles.map((group) => [
+      {
+        group: true,
+        head: roleName(group.role),
+        cells: cells(group, money(group.total) ?? unknown()),
+      },
+      ...group.setups.map((row) => ({
+        head: [setup(row.setup), isCurrent(group.role, row.setup) ? [' ', tag('set now')] : null],
+        cells: cells(
+          row,
+          row.total.valued === 0
+            ? totalCell(row.total)
+            : measure(shareOf(sizeOf(row.total), peak), money(row.total)),
+        ),
+      })),
+    ]),
+  });
+}
+
+const ORDER = { complete: 0, partial: 1, unknown: 2 };
+const small = (text) => text.replace(/^[A-Z](?=[a-z])/u, (first) => first.toLowerCase());
+const names = (roles) => [...new Set(roles)].map((role) => small(roleName(role))).join(', ');
+/** Names at the start of a line: only the first keeps its capital. */
+const inOneLine = (list) =>
+  [...new Set(list)].map((text, index) => (index === 0 ? text : small(text))).join(', ');
+/** Those of the roles that have a figure in none of their runs. */
+const unrecorded = ({ work }, roles, known) =>
+  roles.filter((role) => !work.some((entry) => roleOf(entry) === role && entry[known] > 0));
+/** The roles that lack a figure in every run, or else those that lack it in some. */
+function lackingFor(outcome, roles, figure, known) {
+  const none = unrecorded(outcome, roles, known);
+  return sub(
+    none.length > 0
+      ? `no ${figure} recorded for ${names(none)}`
+      : `${figure} partly recorded for ${names(roles)}`,
+  );
+}
+/** What is missing in a cost, the roles without one first. */
+function lacking(item) {
+  const roles = openRoles(item);
+  const sure = item.work.every((entry) => entry.priced === entry.runs);
+  if (sure && roles.join() === 'review' && mayLackReviews(item))
+    return sub('reviews may be missing');
+  if (roles.length > 0) return lackingFor(item, roles, 'cost', 'priced');
+  const missing = Object.keys(item.missing);
+  return missing.length === 0 ? null : sub(plural(missing.length, 'kind'), ' of record missing');
+}
+const COST_COLUMNS = [
+  {
+    key: 'cost',
+    label: 'Cost (USD)',
+    number: true,
+    value: (item) => sizeOf(totalOf([item.cost])),
+    cell: (item) => amountCell(item.cost, isMeasured(item)),
+  },
+  {
+    key: 'measurement',
+    label: 'Measurement',
+    value: (item) => ORDER[measurementOf(item)],
+    cell: (item) => {
+      const measured = measurementOf(item);
+      return [
+        { complete: 'Complete', partial: 'Partial', unknown: 'Cost unknown' }[measured],
+        measured === 'partial' ? lacking(item) : null,
+      ];
+    },
+  },
+];
+
+function costPanels(shown) {
+  const figures = figuresOf(shown);
+  return [keyFigures(figures, shown), setupPanel(shown, figures), rolePanel(shown, figures)];
+}
+
+addArea({
+  id: 'cost',
+  title: 'Cost per verified outcome',
+  lead: 'Dollar amounts are API equivalents, calculated from the recorded tokens at list prices, and no invoice.',
+  table:
+    'One row for each change. Select a row to see every role that worked on it, with its cost, and the evidence.',
+  columns: COST_COLUMNS,
+  inside: costInside,
+  panels: costPanels,
+});

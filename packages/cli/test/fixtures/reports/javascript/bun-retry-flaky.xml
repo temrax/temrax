@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="5" assertions="5" failures="0" skipped="0" time="0.006400213">
+  <testsuite name="packages/tax/src/vat.test.ts" file="packages/tax/src/vat.test.ts" tests="3" assertions="3" failures="0" skipped="0" time="0.001897298" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.968Z">
+    <testsuite name="vatAmount" file="packages/tax/src/vat.test.ts" line="4" tests="3" assertions="3" failures="0" skipped="0" time="0" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.968Z">
+      <testcase name="calculates standard VAT" classname="vatAmount" time="0.000079" file="packages/tax/src/vat.test.ts" line="5" assertions="1" />
+      <testcase name="rounds half cents to nearest cent" classname="vatAmount" time="0.000013" file="packages/tax/src/vat.test.ts" line="9" assertions="1" />
+      <testcase name="rejects negative net amounts" classname="vatAmount" time="0.00004" file="packages/tax/src/vat.test.ts" line="13" assertions="1" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="packages/billing/src/invoice.test.ts" file="packages/billing/src/invoice.test.ts" tests="2" assertions="2" failures="0" skipped="0" time="0.00109903" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.971Z">
+    <testsuite name="invoiceTotal" file="packages/billing/src/invoice.test.ts" line="3" tests="2" assertions="2" failures="0" skipped="0" time="0" hostname="66f4c0ce9d90" timestamp="2026-12-22T11:37:57.971Z">
+      <testcase name="flaky passes on retry" classname="invoiceTotal" time="0.000007" file="packages/billing/src/invoice.test.ts" line="4" assertions="1">
+        <flakyFailure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;&#10;      at packages/billing/src/invoice.test.ts:6:22&#10;</flakyFailure>
+      </testcase>
+      <testcase name="stable pass" classname="invoiceTotal" time="0.00002" file="packages/billing/src/invoice.test.ts" line="8" assertions="1" />
+    </testsuite>
+  </testsuite>
+</testsuites>

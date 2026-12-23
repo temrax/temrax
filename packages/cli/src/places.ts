@@ -15,6 +15,9 @@ export interface Places {
   readonly state: string;
   // Every router result with its job record, one folder per job, for `temrax observe`.
   readonly routerResults: string;
+  // Which client session worked on which commit, for `temrax observe`. One folder for all projects,
+  // so a session that serves several is divided between them.
+  readonly sessionMarks: string;
   // The remembered qualifications of the `strict` read confinement, one file per key.
   readonly qualifications: string;
   // The supervisor's job directory of the Git reader (`slots` in its path names no slot).
@@ -38,6 +41,7 @@ export function placesOf(home: string): Places {
     nativeJobDirectory: join(state, 'slots', 'native'),
     checkouts: join(state, 'checkouts'),
     routerResults: join(state, 'router', 'results'),
+    sessionMarks: join(state, 'session-marks'),
     qualifications: join(state, 'qualifications'),
   };
 }

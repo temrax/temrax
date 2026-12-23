@@ -6,22 +6,33 @@ Read these limits alongside the [guarantees](guarantees.md). The
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML or TRX.
-  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX.
+  [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
+  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
+  including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
+  Classic .NET Framework projects need a rebuild and test wrapper.
   The whole suite then runs for every change. `temrax init` recognizes Java,
-  Kotlin, Go, Rust, C, C++, PHP and Ruby but has no preset for them yet,
-  so it asks for the command. No real project of these languages is qualified.
-- **Project test commands in a merge queue.** A merge queue refuses their plan
-  as `tool_missing`. Use `temrax deliver` without a queue. The answer names the
-  failed cases of a red command but does not show its output.
-- **Jest, Yarn and Bun.** None of them is supported today. See the
+  Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
+  refuse and ask for the command.
+- **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
+  [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
+  (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
+  (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
+  iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
+  matching host OS.
+- **Project test commands inside a merge queue.** `temrax deliver` works
+  [with your merge queue](your-merge-queue.md), and your own CI tests the project
+  there. The [server check](../design/queue-gate.md) that runs Temrax inside the
+  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
+  requires that check, so it does not support project test commands yet.
+- **Output of a red test command.** The answer names the failed cases of a red
+  command but does not show its output.
+- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
+  automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops the delivery. A project with only a
-  Yarn or Bun lockfile is refused when it has a TypeScript configuration or
-  requires a build, format check or lint. A plain JavaScript project that uses
-  `node --test` passes these checks, but no Yarn or Bun project is qualified.
-  For a project with only Node, `temrax init` reads neither the test script nor
-  the lockfile, so setup can succeed first.
+  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
+  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
+  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
+  checks, but no Yarn or Bun project is qualified yet.
 
 ## Qualification
 
@@ -107,7 +118,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
-- **Role matrix.** `temrax qa` takes only the first model of its role, and that must be one of
+- **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
   Anthropic. The rule for reviewers knows the family of an author's model, not the model, so it
   cannot choose different reviewers for two models of one family. A further reviewer of another
   provider runs only when `review run --profile` names it.
@@ -166,6 +177,29 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - A refused PostgreSQL container lease can leave a hold until recovery or
   operator release. An interruption during acquisition can leave a database
   and role behind. Check those resources before reusing the environment.
+
+## Large repositories
+
+We measured Temrax on six real monorepos (21,745 to 65,612 tracked files, up to 174,260 commits,
+on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file repository.
+
+- **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
+  end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
+  73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
+  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  follows or reports tracked `.claude/skills` links.
+- **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
+  full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
+  monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
+  planned separately.
+- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
+  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
+  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
+  `lfs.repositoryformatversion` into `.git/config`.
+- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
+  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
+  windowed history collection lands.
 
 ## Command line
 

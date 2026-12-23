@@ -49,8 +49,8 @@ A supplied executable is never evidence of a passed probe.
 | --- | --- |
 | `init` | `--repository --test-command --test-reports --test-folder --test-format --test-environment` |
 | `qa` | None |
-| `roles` | `--all --json --repository --git` |
-| `roles apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
+| `agents` | `--all --json --repository --git` |
+| `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
@@ -96,7 +96,7 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 
 All listed keys are **stable** within their schema version. Start with
 [`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
-commands or a written role matrix. The
+commands or a written list of its agents. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -104,7 +104,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 <!-- prettier-ignore -->
 | Object | Keys |
 | --- | --- |
-| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa clientRoles` |
+| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents` |
 | `router` | `route assignments maxBudgetUsd budgetPolicy timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |
@@ -138,7 +138,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
 | `execution.resources[]` | `name provider container port image` |
 | `work` | `roles timeoutMs maxConcurrentTurns` |
-| `clientRoles[]` | `role client callerModel profiles` |
+| `agents[]` | `agent client callerModel profiles` |
 
 `evaluation` and `pricing` are refused in every version. Omit both.
 A price catalog is a separate record.

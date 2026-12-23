@@ -11,24 +11,34 @@ import { project } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
-import { makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
+import { FAILED, makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  enqueueAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 
 /**
  * A project that is neither Node nor Python: a tool of its own writes a report for each of two
  * commands. Every start of a command leaves a line in a file outside the checkout.
  */
-const COMMAND_PROJECT: Files = {
+const commandProject = (failing = false): Files => ({
   '.gitignore': '.temrax/\n',
   'tool.mjs': TOOL,
   ...Object.fromEntries(
     ['unit', 'slow'].map((name) => [
       `${name}.json`,
-      JSON.stringify({ write: { [`{reports}/${name}.xml`]: PASSED }, witness: '../starts' }),
+      JSON.stringify({
+        write: { [`{reports}/${name}.xml`]: failing && name === 'slow' ? FAILED : PASSED },
+        witness: '../starts',
+        exit: failing && name === 'slow' ? 1 : 0,
+      }),
     ]),
   ),
-};
+});
 
 /** The configuration `temrax init` writes for a project whose test command the caller names. */
 async function setUp(t: TestContext, files: Files): Promise<string> {
@@ -44,10 +54,21 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
 
 export async function setup(
   t: TestContext,
-  mode: 'pass' | 'python' | 'command' | 'red' | 'observing' | 'moved' | 'counted' = 'pass',
+  mode:
+    | 'pass'
+    | 'python'
+    | 'command'
+    | 'failing-command'
+    | 'red'
+    | 'observing'
+    | 'moved'
+    | 'counted' = 'pass',
+  /** Whether main has a merge queue. */
+  queue = false,
 ) {
+  const own = mode === 'command' || mode === 'failing-command';
   const world = await gateWorld(t, {
-    ...(mode === 'command' ? { configText: await setUp(t, COMMAND_PROJECT) } : {}),
+    ...(own ? { configText: await setUp(t, commandProject()) } : {}),
     config: {
       required: [],
       gateEffect: 'required',
@@ -66,40 +87,39 @@ export async function setup(
           },
         }
       : {}),
-    files:
-      mode === 'command'
-        ? COMMAND_PROJECT
-        : mode === 'python'
-          ? {
-              '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
-              'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
-            }
-          : {
-              ...VERIFIED_PROJECT,
-              ...(mode === 'counted'
-                ? {
-                    '.gitignore': '.temrax/\nnode_modules/\n',
-                    'list.mjs':
-                      "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
-                    // Vitest writes its JSON results next to the JUnit report.
-                    'runner.mjs':
-                      "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
-                      "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
-                      "writeFileSync(json,'{}');\n" +
-                      "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
-                  }
-                : {}),
-              'test/a.test.mjs':
-                "import test from 'node:test';\n" +
-                (mode === 'counted'
-                  ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
-                    // Vitest rewrites an ignored cache like this one on every run.
-                    "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
-                  : '') +
-                (mode === 'red'
-                  ? "test('fails',()=>{throw Error('failed')});"
-                  : "test('passes',()=>{});"),
-            },
+    files: own
+      ? commandProject(mode === 'failing-command')
+      : mode === 'python'
+        ? {
+            '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
+            'pyproject.toml': '[project]\nname = "example"\nversion = "0.0.0"\n',
+          }
+        : {
+            ...VERIFIED_PROJECT,
+            ...(mode === 'counted'
+              ? {
+                  '.gitignore': '.temrax/\nnode_modules/\n',
+                  'list.mjs':
+                    "import {readdirSync} from 'node:fs'; console.log(JSON.stringify(readdirSync('test')));\n",
+                  // Vitest writes its JSON results next to the JUnit report.
+                  'runner.mjs':
+                    "import {spawnSync} from 'node:child_process';import {writeFileSync} from 'node:fs';\n" +
+                    "const [junit,json]=process.argv.slice(2).map((arg)=>arg.slice(arg.indexOf('=')+1));\n" +
+                    "writeFileSync(json,'{}');\n" +
+                    "process.exitCode=spawnSync(process.execPath,['--test','--test-reporter=junit','--test-reporter-destination='+junit,'test/a.test.mjs'],{stdio:'inherit'}).status;\n",
+                }
+              : {}),
+            'test/a.test.mjs':
+              "import test from 'node:test';\n" +
+              (mode === 'counted'
+                ? "import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';appendFileSync(new URL('../../starts',import.meta.url),'S');\n" +
+                  // Vitest rewrites an ignored cache like this one on every run.
+                  "const cache=new URL('../node_modules/.vite/',import.meta.url);mkdirSync(cache,{recursive:true});writeFileSync(new URL('results.json',cache),String(process.hrtime.bigint()));\n"
+                : '') +
+              (mode === 'red'
+                ? "test('fails',()=>{throw Error('failed')});"
+                : "test('passes',()=>{});"),
+          },
   });
   const { work, head, base } = world;
   git(work, ['branch', '-m', 'feature/first']);
@@ -126,10 +146,11 @@ export async function setup(
             headRefOid: row.head,
             baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
           },
-          { mergeQueue: null },
+          queue ? {} : { mergeQueue: null },
         ),
       );
     },
+    ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
     landing: (n) => {
       const after = n % 2 === 0;
       const result = landingAnswer(row.base, row.head, after);

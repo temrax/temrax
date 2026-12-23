@@ -17,7 +17,13 @@ import { commandWorld, commitAll, writeFiles, type Files } from './support/test-
 import { makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
-  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const { root, host: plain, lines } = makeHost(t);
+  const terminal = () => ({
+    show: (text: string) => void shown.push(text),
+    ask: async () => assert.fail('setup never prompts'),
+  });
+  const host = { ...plain, terminal };
   const folder = join(root, 'project');
   mkdirSync(folder);
   git(folder, ['init', '--quiet', '--initial-branch', 'main']);
@@ -26,6 +32,7 @@ function project(t: TestContext, files: Files) {
   return {
     folder,
     read,
+    shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
@@ -103,6 +110,71 @@ test('the configuration for Node and Python can be planned', async (t) => {
   assert.equal(line['outcome'], 'planned');
 });
 
+test('setup names untested folders once, relative to the project that owns them', () => {
+  const project = (folder: string, names: string[], withoutTests: string[], title = 'Example') => ({
+    folder,
+    preset: {
+      title,
+      markers: [],
+      commands: () => ({
+        commands: names.map((name) => ({
+          name,
+          tool: 'test',
+          format: 'go-json',
+          reports: 'stdout' as const,
+        })),
+        environment: [],
+        withoutTests,
+      }),
+    } satisfies Preset,
+  });
+  const api = project('services/api', ['unit', 'integration'], ['internal/db', 'cmd/tool']);
+  const root = project('.', ['root'], ['scripts']);
+  const empty = project('libs/old', [], ['pkg']);
+  const all = recognizedCommands('.', [], null, [api, root, empty]);
+  assert.deepEqual(
+    all.setup?.commands.map(({ name, cwd }) => [name, cwd]),
+    [
+      ['unit', 'services/api'],
+      ['integration', 'services/api'],
+      ['root', undefined],
+    ],
+  );
+  assert.deepEqual(all.setup?.withoutTests?.map(({ folder }) => folder).sort(), [
+    'libs/old/pkg',
+    'scripts',
+    'services/api/cmd/tool',
+    'services/api/internal/db',
+  ]);
+  assert.deepEqual(all.notCovered, all.setup?.withoutTests);
+
+  const node = project('.', [], [], 'JavaScript');
+  const service = project('service', ['check'], ['legacy', 'old']);
+  const mixed = recognizedCommands('.', [], 'node', [node, service]);
+  assert.deepEqual(mixed.setup?.withoutTests, [
+    { technology: 'Example', folder: 'service/legacy' },
+    { technology: 'Example', folder: 'service/old' },
+  ]);
+  assert.deepEqual(mixed.notCovered, [{ technology: 'Example', folder: 'service' }]);
+  assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
+    setup: null,
+    notCovered: [{ technology: 'Example', folder: 'libs/old/pkg' }],
+  });
+  assert.throws(() => recognizedCommands('.', [], null, [project('svc/api', [], ['pkg'])]), {
+    code: 'stack_unknown',
+    message: /no test in "svc\/api\/pkg"/u,
+  });
+
+  const declined = {
+    folder: 'b',
+    preset: { title: 'Third', markers: [], commands: () => 'Name its test command.' },
+  };
+  assert.throws(() => recognizedCommands('.', [], 'node', [node, api, declined]), {
+    code: 'stack_unsupported',
+    message: 'Found Third in "b". Name its test command.',
+  });
+});
+
 test('setup places the commands of each preset and joins their variables', () => {
   const preset = (title: string, answer: PresetAnswer): Preset => ({
     ...{ title, markers: [] },
@@ -121,6 +193,7 @@ test('setup places the commands of each preset and joins their variables', () =>
   const own = { folder: 'services/a', preset: toy('first', ['X', 'Y']) };
   const root = { folder: '.', preset: toy('second', ['Y', 'Z']) };
   const { setup } = recognizedCommands('.', [], null, [own, root]);
+  assert.equal(Object.hasOwn(setup!, 'withoutTests'), false);
   assert.deepEqual(setup!.environment, ['X', 'Y', 'Z']);
   assert.deepEqual(
     setup!.commands.map(({ name, cwd, wrapper }) => [name, cwd, wrapper]),
@@ -373,6 +446,34 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
+  const off = '<project><properties><skipTests>true</skipTests></properties></project>';
+  const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
+  const notRun = {
+    ...{ technology: 'Java or Kotlin', folder: 'e2e', file: 'e2e/pom.xml' },
+    reason: 'sets <skipTests>true</skipTests>',
+  };
+  const text =
+    'Java or Kotlin tests in "e2e" do not run: "e2e/pom.xml" sets <skipTests>true</skipTests>.';
+  // Below a build that runs, and beside another technology.
+  for (const files of [java('<project/>'), { ...NODE, ...PYTHON }]) {
+    const world = project(t, { ...files, ...moved('e2e', java(off)) });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(answer.notRun, [notRun]);
+    assert.ok(world.shown.join('\n').split('\n').includes(text), world.shown.join('\n'));
+  }
+  const alone = project(t, moved('e2e', java(off)));
+  const refused = await alone.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unknown');
+  assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.ok(alone.untouched());
+  const running = project(t, java('<project/>'));
+  assert.equal((await running.init()).answer.notRun, undefined);
+  assert.ok(!running.shown.join('\n').includes('do not run'));
+});
+
 // The exact files `temrax init` wrote before test commands existed.
 const before = (stack: string) => `{
   "schemaVersion": 7,
@@ -416,8 +517,185 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
-  // A technology without a preset does not take the adapter away either.
-  const other = project(t, { ...NODE, 'ios/Gemfile': '' });
-  assert.deepEqual((await other.init()).answer.notCovered, [{ technology: 'Ruby', folder: 'ios' }]);
-  assert.equal(other.read(), NODE_BEFORE);
+  // A refused second technology is never swallowed by a root Node or Python adapter.
+  for (const [label, rootFiles] of [
+    ['Node plus refused second technology', NODE],
+    ['Python plus refused second technology', PYTHON],
+  ] as const) {
+    const blocked = project(t, { ...rootFiles, 'ios/Gemfile': '' });
+    const res = await blocked.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), /Found Ruby in "ios"\./u, label);
+    assert.ok(
+      blocked.untouched() && !existsSync(join(blocked.folder, 'temrax.config.json')),
+      label,
+    );
+  }
+});
+
+test('recognizedCommands honors keepAdapter and lets root presets replace or refuse standard adapters', (t) => {
+  const { root } = makeHost(t);
+  const presetOf = (title: string, answer: PresetAnswer): Preset => ({
+    title,
+    markers: ['marker'],
+    commands: () => answer,
+  });
+  const sampleCommand = {
+    name: 'jest',
+    tool: 'npx',
+    args: ['--no-install', 'jest'],
+    format: 'jest-json',
+    reports: [{ files: '{reports}/jest.json' }],
+  };
+
+  // Explicit keepAdapter: true and omitted keepAdapter keep the root adapter.
+  for (const answer of [
+    { commands: [sampleCommand], environment: [], keepAdapter: true },
+    { commands: [sampleCommand], environment: [] },
+  ] as const) {
+    assert.deepEqual(
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', answer) },
+      ]),
+      { setup: null, notCovered: [] },
+    );
+  }
+
+  // keepAdapter: false hands over to the preset's commands without cwd for both Node and Python.
+  for (const [adapter, rootTitle] of [
+    ['node', 'JavaScript'],
+    ['python', 'Python'],
+  ] as const) {
+    const handedOver = recognizedCommands(root, [], adapter, [
+      {
+        folder: '.',
+        preset: presetOf(rootTitle, {
+          commands: [sampleCommand],
+          environment: ['PLAYWRIGHT_BROWSERS_PATH'],
+          keepAdapter: false,
+        }),
+      },
+    ]);
+    assert.deepEqual(
+      handedOver,
+      {
+        setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
+        notCovered: [],
+      },
+      `${adapter} keepAdapter: false hands over commands`,
+    );
+
+    // keepAdapter: false with empty commands refuses with stack_unknown instead of keeping the adapter.
+    assert.throws(
+      () =>
+        recognizedCommands(root, [], adapter, [
+          {
+            folder: '.',
+            preset: presetOf(rootTitle, { commands: [], environment: [], keepAdapter: false }),
+          },
+        ]),
+      { code: 'stack_unknown' },
+      `${adapter} keepAdapter: false with empty commands throws stack_unknown`,
+    );
+  }
+
+  // A refusal string from the root preset overrides the standard adapter and refuses directly.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'node', [
+        { folder: '.', preset: presetOf('JavaScript', 'Yarn PnP is not supported.') },
+      ]),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Yarn PnP is not supported/u.test(error.message),
+  );
+
+  // Refusals are always surfaced before checking whether a root adapter stays, for keepAdapter
+  // true, false, or omitted, and every refused technology is named.
+  for (const [adapter, rootTitle, keepAdapter] of [
+    ['node', 'JavaScript', true],
+    ['node', 'JavaScript', false],
+    ['node', 'JavaScript', undefined],
+    ['python', 'Python', true],
+    ['python', 'Python', false],
+  ] as const) {
+    assert.throws(
+      () =>
+        recognizedCommands(root, [], adapter, [
+          {
+            folder: '.',
+            preset: presetOf(rootTitle, {
+              commands: [sampleCommand],
+              environment: [],
+              ...(keepAdapter === undefined ? {} : { keepAdapter }),
+            }),
+          },
+          { folder: 'api', preset: presetOf('PHP', 'Found unstartable PHP tests.') },
+          { folder: 'core', preset: presetOf('.NET', 'Cannot resolve TargetFrameworks.') },
+        ]),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'stack_unsupported' &&
+        /Found PHP in "api"\. Found unstartable PHP tests\./u.test(error.message) &&
+        /Found \.NET in "core"\. Cannot resolve TargetFrameworks\./u.test(error.message),
+      `${adapter} root (keepAdapter=${String(keepAdapter)}) does not swallow refusals`,
+    );
+  }
+});
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+
+  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  const csproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
+  const dotnetFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const proj = `Proj${String(i).padStart(2, '0')}`;
+    dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
+    dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
+  }
+  const dotnetWorld = project(t, dotnetFiles);
+  const tooManyDotnet = await dotnetWorld.init();
+  assert.equal(tooManyDotnet.exit, EXIT.refused);
+  assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
+  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
+  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
 });

@@ -1,0 +1,401 @@
+// The three setups `temrax agents apply` can write, as a change of one configuration file. Pure. It
+// touches the review and QA agents and what those need, and nothing else.
+import type { ConfigLayer, FamilyPolicyEntry } from '@temrax/core/config';
+import { PROVIDERS } from './computer.ts';
+import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
+import type { Setup } from './matrix.ts';
+
+export type ConfigFile = Omit<Extract<ConfigLayer, { schemaVersion: 10 }>, 'schemaVersion'> & {
+  readonly schemaVersion: number;
+};
+type ModelProfile = NonNullable<ConfigFile['models']>[number];
+type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
+type Paths = 'repository' | readonly string[];
+
+/** A model at an effort, with the provider that runs it. */
+export interface Unit extends Setup {
+  readonly provider: string;
+  readonly family: string;
+}
+
+export const SETUPS = ['verify', 'review', 'review-and-qa'] as const;
+
+/** What the caller chose. What is absent stays as the file has it, or takes the suggestion. */
+export interface Choice {
+  readonly setup: (typeof SETUPS)[number];
+  /** The model families that write here. */
+  readonly writers: readonly string[];
+  readonly reviewers?: readonly Unit[] | undefined;
+  readonly qa?: Unit | undefined;
+  readonly scope?: Paths | undefined;
+  readonly pay?: 'subscription' | 'api' | undefined;
+  /** The model of `temrax image check`; `null` takes the role out. */
+  readonly image?: Unit | null | undefined;
+}
+
+export const OWN_FILE = 'temrax.config.json';
+/** What one job may cost over an API key, in USD, when the project has not said. */
+export const BUDGET_USD = 10;
+/**
+ * How often a role may review a change when the project has not said. The default of two holds one
+ * correction, and a single user has no approver who could allow another review.
+ */
+export const REVIEW_ROUNDS = 4;
+const SOL = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' };
+const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-5', effort: 'high' };
+const FABLE = { ...OPUS, model: 'claude-fable-5-2' };
+export const IMAGE_CHECKER: Unit = { ...SOL, model: 'gpt-6.1-terra', effort: 'max' };
+/** The profile that makes a writing family known. Temrax never calls it. */
+const AUTHORS: Readonly<Record<string, Unit>> = {
+  claude: OPUS,
+  gpt: { ...SOL, model: 'gpt-6.3-astra', effort: 'high' },
+  gemini: { provider: 'google', family: 'gemini', model: 'gemini-4-neon', effort: 'high' },
+};
+const authorId = (family: string) => `${family}-author`;
+const AUTHOR_IDS: ReadonlySet<string> = new Set(
+  Object.values(PROVIDERS).map(({ family }) => authorId(family)),
+);
+
+const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
+const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
+
+/** Whether the file asks for more than one review role and one QA role, which no setup covers. */
+export const exceedsSetups = (file: ConfigFile) =>
+  (file.review?.required?.length ?? 0) > 1 ||
+  (file.qa?.required.length ?? 0) > 1 ||
+  (file.review?.second?.tags?.length ?? 0) > 0;
+
+const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
+  (file.router?.assignments ?? [])
+    .filter((entry) => entry.role === role)
+    .flatMap(({ profiles }) => profiles)
+    .map((id) => file.models!.find((profile) => profile.id === id)!);
+
+const sameUnit = (a: Unit, b: Unit) =>
+  a.provider === b.provider &&
+  a.family === b.family &&
+  a.model === b.model &&
+  a.effort === b.effort;
+
+/** The given reviewers, or the present ones and a suggestion for each writer they may not review. */
+function reviewersFor(file: ConfigFile, choice: Choice): readonly Unit[] {
+  if (choice.reviewers) return choice.reviewers;
+  const reviewers: Unit[] = profilesOf(file, reviewRoleOf(file));
+  for (const writer of choice.writers)
+    if (!reviewers.some(({ family }) => family !== writer))
+      reviewers.push(writer === SOL.family ? OPUS : SOL);
+  return reviewers;
+}
+
+/** The list with the entry of a role replaced in its place, added at the end or taken out. */
+function withRole<T extends { readonly role: string }>(
+  list: readonly T[] = [],
+  role: string,
+  entry: T | null,
+): readonly T[] | undefined {
+  const at = list.findIndex((item) => item.role === role);
+  const next = entry === null ? [] : [entry];
+  if (at < 0) return entry === null && list.length === 0 ? undefined : [...list, ...next];
+  const changed = list.toSpliced(at, 1, ...next);
+  return changed.length === 0 ? undefined : changed;
+}
+
+/** The file with other profiles for some roles; `null` takes the role out. */
+function withProfiles(
+  file: ConfigFile,
+  roles: ReadonlyMap<string, { readonly units: readonly Unit[]; readonly job: string } | null>,
+  writers: readonly string[],
+): ConfigFile {
+  const assignments = file.router?.assignments ?? [];
+  const usedBy = (inside: boolean) =>
+    assignments
+      .filter(({ role }) => roles.has(role) === inside)
+      .flatMap(({ profiles }) => profiles);
+  const own = new Set(usedBy(true));
+  const others = new Set([
+    ...usedBy(false),
+    ...(file.agents ?? []).flatMap(({ profiles = [] }) => profiles),
+  ]);
+  const wanted = [...roles.values()].flatMap((entry) => entry?.units ?? []);
+  // Profiles that only these roles used leave with them, and the profile of a dropped writer.
+  const models = (file.models ?? []).filter((profile) => {
+    if (others.has(profile.id)) return true;
+    if (AUTHOR_IDS.has(profile.id)) return writers.includes(profile.family);
+    return !own.has(profile.id) || wanted.some((unit) => sameUnit(unit, profile));
+  });
+  const idOf = (unit: Unit, job: string): string => {
+    const known = models.find(
+      ({ id, ...profile }) => !AUTHOR_IDS.has(id) && sameUnit(unit, profile),
+    );
+    if (known) return known.id;
+    const { provider, family, model, effort } = unit;
+    const base = `${provider}-${job}`;
+    let id = base;
+    for (let next = 2; models.some((profile) => profile.id === id); next += 1)
+      id = `${base}-${next}`;
+    models.push({ id, provider, family, model, effort });
+    return id;
+  };
+  let changed = file.router?.assignments;
+  const reading = new Set<string>();
+  for (const [role, entry] of roles) {
+    const profiles = [...new Set((entry?.units ?? []).map((unit) => idOf(unit, entry!.job)))];
+    for (const id of profiles) reading.add(id);
+    changed = withRole(changed, role, entry && { role, profiles });
+  }
+  for (const { role, profiles } of changed ?? [])
+    if (!file.work?.roles?.includes(role)) for (const id of profiles) reading.add(id);
+  for (const family of writers)
+    if (!models.some((profile) => profile.family === family && !reading.has(profile.id)))
+      models.push({ id: authorId(family), ...AUTHORS[family]! });
+  return {
+    ...file,
+    router: { ...file.router, assignments: changed },
+    models: models.length > 0 ? models : undefined,
+  };
+}
+
+type Operation = 'review' | 'qa';
+
+/** What each provider may receive: what these jobs need more, and what they no longer need less. */
+function releasesOf(
+  before: ConfigFile,
+  after: ConfigFile,
+  roles: Readonly<Record<Operation, string>>,
+) {
+  const providers = (file: ConfigFile, operation: Operation) =>
+    new Set(profilesOf(file, roles[operation]).map(({ provider }) => provider));
+  // Roles for a review by hand. A worker needs another release.
+  const others = [...Object.values(roles), ...(after.work?.roles ?? [])];
+  const elsewhere = new Set(
+    (after.router?.assignments ?? [])
+      .filter(({ role }) => !others.includes(role))
+      .flatMap(({ role }) => profilesOf(after, role))
+      .map(({ provider }) => provider),
+  );
+  const old = { review: providers(before, 'review'), qa: providers(before, 'qa') };
+  const now = { review: providers(after, 'review'), qa: providers(after, 'qa') };
+  const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
+    const { provider } = release;
+    const ended = (['review', 'qa'] as const).filter(
+      (operation) =>
+        old[operation].has(provider) && !now[operation].has(provider) && !elsewhere.has(provider),
+    );
+    const operations = release.operations.filter((name) => !ended.some((other) => other === name));
+    if (operations.length === release.operations.length) return [release];
+    if (operations.length === 0) return [];
+    // A QA plan reads the base alone.
+    const planOnly = operations.every((name) => name === 'qa');
+    return [{ ...release, operations, sides: planOnly ? ['base'] : release.sides }];
+  });
+  const need = (provider: string, operation: Operation, sides: Release['sides']) => {
+    const at = releases.findIndex((release) => release.provider === provider);
+    const release = releases[at];
+    if (!release) {
+      releases.push({ provider, operations: [operation], sides, attachments: false });
+      return;
+    }
+    const joined = <T>(present: readonly T[], more: readonly T[]) => [
+      ...new Set([...present, ...more]),
+    ];
+    releases[at] = {
+      ...release,
+      operations: joined(release.operations, [operation]),
+      sides: joined(release.sides, sides),
+    };
+  };
+  for (const provider of now.review) need(provider, 'review', ['base', 'candidate']);
+  for (const provider of now.qa) need(provider, 'qa', ['base']);
+  return releases.length > 0 ? releases : undefined;
+}
+
+/** A name for the key of each provider an API job uses. The key itself never enters the file. */
+function credentialsOf(file: ConfigFile, profiles: readonly ModelProfile[]) {
+  const names = [...(file.credentials?.names ?? [])];
+  for (const { provider, credentialName } of profiles)
+    if (credentialName === undefined && !names.some((entry) => entry.provider === provider))
+      names.push({ provider, name: `TEMRAX_${provider.toUpperCase()}_API_KEY` });
+  return names.length > 0 ? { ...file.credentials, names } : file.credentials;
+}
+
+/** Without the members this change left undefined, and without sections it emptied. */
+function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
+  const plain = JSON.parse(JSON.stringify(after)) as Record<string, unknown>;
+  const old = before as unknown as Record<string, unknown>;
+  const isEmpty = (value: unknown) => JSON.stringify(value) === '{}';
+  return Object.fromEntries(
+    Object.entries(plain).filter(([key, value]) => !isEmpty(value) || isEmpty(old[key])),
+  ) as unknown as ConfigFile;
+}
+
+/** Verify only: the required roles leave, with everything that only they needed. */
+function withoutReview(file: ConfigFile): ConfigFile {
+  const roles = [...(file.review?.required ?? []), ...(file.qa?.required ?? [])].map(
+    ({ role }) => role,
+  );
+  if (roles.length === 0) return file;
+  const bare = withProfiles(file, new Map(roles.map((role) => [role, null])), []);
+  const policies = roles.reduce(
+    (list, role) => withRole(list, role, null),
+    file.review?.familyPolicy,
+  );
+  return {
+    ...bare,
+    security: {
+      ...file.security,
+      providerData: releasesOf(file, bare, { review: reviewRoleOf(file), qa: qaRoleOf(file) }),
+    },
+    review: {
+      ...file.review,
+      rounds: file.review?.rounds === REVIEW_ROUNDS ? undefined : file.review?.rounds,
+      familyPolicy: policies,
+      required: undefined,
+    },
+    qa: undefined,
+    mergeGovernance: { ...file.mergeGovernance, verdict: undefined },
+  };
+}
+
+/** What these jobs need to start: who pays, the names of the keys, a budget and enough time. */
+function startOf(
+  file: ConfigFile,
+  jobs: readonly ModelProfile[],
+  pay: Choice['pay'],
+  hadJobs: boolean,
+): Pick<ConfigFile, 'router' | 'credentials'> {
+  const route = pay
+    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
+    : (file.router?.route ?? (hadJobs ? undefined : 'subscription-only'));
+  const byKey = route !== 'subscription-only';
+  const limit = file.router?.timeoutMs;
+  const tooShort =
+    limit !== undefined &&
+    limit < LONG_REVIEW_MS &&
+    jobs.some(({ effort }) => LONG_EFFORTS.has(effort));
+  return {
+    router: {
+      ...file.router,
+      ...(route ? { route } : {}),
+      ...(tooShort ? { timeoutMs: LONG_REVIEW_MS } : {}),
+      // Without a budget the router starts nothing over an API key.
+      ...(byKey && file.router?.maxBudgetUsd === undefined ? { maxBudgetUsd: BUDGET_USD } : {}),
+    },
+    ...(byKey ? { credentials: credentialsOf(file, jobs) } : {}),
+  };
+}
+
+/** The image checker beside any setup. Pictures count as attachments, which a release names apart. */
+function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): ConfigFile {
+  if (image === undefined) return file;
+  const writers = (file.models ?? [])
+    .filter(({ id }) => AUTHOR_IDS.has(id))
+    .map(({ family }) => family);
+  const next = withProfiles(
+    file,
+    new Map([[IMAGE_ROLE, image && { units: [image], job: 'image' }]]),
+    writers,
+  );
+  const familyPolicy = withRole<FamilyPolicyEntry>(
+    file.review?.familyPolicy,
+    IMAGE_ROLE,
+    image && { role: IMAGE_ROLE, policy: 'any' },
+  );
+  const old = new Set(profilesOf(file, IMAGE_ROLE).map(({ provider }) => provider));
+  const plans = (file.qa?.required ?? []).map(({ role }) => role);
+  const reads = new Set(
+    (next.router?.assignments ?? [])
+      .filter(({ role }) => !plans.includes(role) && !file.work?.roles?.includes(role))
+      .flatMap(({ role }) => profilesOf(next, role))
+      .map(({ provider }) => provider),
+  );
+  // What the role leaves behind: no pictures for its provider, and no review nobody asks for.
+  const releases = (file.security?.providerData ?? []).flatMap((release): Release[] => {
+    if (image !== null || !old.has(release.provider)) return [release];
+    const operations = reads.has(release.provider)
+      ? release.operations
+      : release.operations.filter((name) => name !== 'review');
+    return operations.length === 0 ? [] : [{ ...release, operations, attachments: false }];
+  });
+  if (image !== null) {
+    const at = releases.findIndex(({ provider }) => provider === image.provider);
+    const present = releases[at];
+    const operations = present?.operations ?? [];
+    const release: Release = {
+      // The check reads its rules from the main branch and no change.
+      ...(present ?? { provider: image.provider, sides: ['base'] }),
+      operations: operations.includes('review') ? operations : [...operations, 'review'],
+      attachments: true,
+    };
+    releases.splice(at < 0 ? releases.length : at, at < 0 ? 0 : 1, release);
+  }
+  return {
+    ...next,
+    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), pay, hadJobs)),
+    security: { ...file.security, providerData: releases.length > 0 ? releases : undefined },
+    review: { ...file.review, familyPolicy },
+  };
+}
+
+function withReview(file: ConfigFile, choice: Choice): ConfigFile {
+  const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
+  const plans = choice.setup === 'review-and-qa';
+  const isOn = (file.review?.required?.length ?? 0) > 0;
+  // A later change of these agents must meet the review it could switch off.
+  const paths = Array.isArray(choice.scope)
+    ? [...new Set([...choice.scope, OWN_FILE])].sort()
+    : (choice.scope ??
+      file.review?.required?.[0]?.paths ??
+      file.qa?.required[0]?.paths ??
+      'repository');
+  const units = reviewersFor(file, choice);
+  const planner = choice.qa ?? profilesOf(file, roles.qa)[0] ?? FABLE;
+  const next = withProfiles(
+    file,
+    new Map([
+      [roles.review, { units, job: 'review' }],
+      ...(plans || file.qa
+        ? [[roles.qa, plans ? { units: [planner], job: 'qa' } : null] as const]
+        : []),
+    ]),
+    choice.writers,
+  );
+  const jobs = [...profilesOf(next, roles.review), ...(plans ? profilesOf(next, roles.qa) : [])];
+  const reviewed = withRole<FamilyPolicyEntry>(file.review?.familyPolicy, roles.review, {
+    role: roles.review,
+    policy: 'other-family',
+  });
+  return {
+    ...next,
+    // Version 8 brought the QA plan.
+    schemaVersion: plans ? Math.max(file.schemaVersion, 8) : file.schemaVersion,
+    ...startOf(next, jobs, choice.pay, isOn),
+    security: { ...file.security, providerData: releasesOf(file, next, roles) },
+    review: {
+      ...file.review,
+      ...(file.review?.familyMode === 'single-family' ? { familyMode: 'cross-family' } : {}),
+      familyPolicy: plans
+        ? withRole(reviewed, roles.qa, { role: roles.qa, policy: 'any' })
+        : file.qa
+          ? withRole(reviewed, roles.qa, null)
+          : reviewed,
+      required: [{ role: roles.review, paths }],
+      rounds: file.review?.rounds ?? REVIEW_ROUNDS,
+    },
+    qa: plans ? { required: [{ role: roles.qa, paths }] } : undefined,
+    // Once review is on, the levels are the project's own decision.
+    mergeGovernance: isOn
+      ? file.mergeGovernance
+      : {
+          ...file.mergeGovernance,
+          gate: { effectLevel: 'required' },
+          verdict: { effectLevel: 'required' },
+        },
+  };
+}
+
+/** The file with the chosen setup. The same input gives the same answer. */
+export function applyTemplate(file: ConfigFile, choice: Choice): ConfigFile {
+  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice);
+  const hadJobs = (file.router?.assignments?.length ?? 0) > 0;
+  return tidy(file, withImage(next, choice, hadJobs));
+}

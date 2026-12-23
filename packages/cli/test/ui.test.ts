@@ -1,0 +1,830 @@
+// The page of `temrax ui` says what the observation report says and draws every value as text. Every
+// name and value is invented.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import {
+  analysisEvents,
+  analyze,
+  buildReport,
+  mergedWithRouterApprovalPredicate,
+  type UsageMeasurement,
+} from '@temrax/observer';
+import { resolveConfig, reviewSettings, workSettings } from '@temrax/core/config';
+import { checkCatalog } from '@temrax/pricing';
+import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  event,
+  journal,
+  reviewRound,
+  routerResult,
+  sha256,
+} from '../../observer/test/support/events.ts';
+import {
+  costModel,
+  type Amount,
+  type CostModel,
+  type Outcome,
+  type Setup,
+} from '../src/ui/cost-model.ts';
+import type { ConfigHistory } from '../src/ui/config-history.ts';
+import { renderPage, type PageData } from '../src/ui/page.ts';
+import { dataOf } from './support/page.ts';
+
+const PAGE = new URL('../src/ui/page/', import.meta.url);
+const read = (name: string) => readFileSync(new URL(name, PAGE), 'utf8');
+
+interface Total {
+  readonly valued: number;
+  readonly method: string | null;
+  readonly min: bigint | null;
+  readonly max: bigint | null;
+  readonly gaps: Readonly<Record<string, number>>;
+}
+interface PageFigures {
+  totalOf(amounts: readonly Amount[]): Total;
+  money(total: Total): string | null;
+  select(model: CostModel, filters: object, now: number): object;
+  openRoles(outcome: Outcome): readonly string[];
+  linesOf(
+    outcome: Outcome,
+    matrix?: CostModel['matrix'],
+  ): readonly {
+    readonly role: string;
+    readonly name: string | null;
+    readonly entry: Outcome['work'][number] | null;
+    readonly gap: 'unused' | 'cost' | 'unrecorded' | null;
+    readonly why: string | null;
+  }[];
+  figuresOf(selection: object): Record<'allIn' | 'direct' | 'total' | 'unbound', Total> & {
+    readonly unsure: number;
+    readonly measured: { readonly count: number; readonly verified: number; readonly allIn: Total };
+  };
+  setupsOf(outcomes: readonly Outcome[]): readonly {
+    readonly implementer: Setup | 'several' | null;
+    readonly landed: number;
+    readonly verified: number;
+    readonly total: Total;
+    /** What the rows are ranked by, `null` with too few verified outcomes. */
+    readonly size: bigint | null;
+  }[];
+  summaryOf(
+    outcomes: readonly Outcome[],
+  ): Record<
+    'time' | 'reviews' | 'clean' | 'findings',
+    { readonly count: number; readonly value: number | null }
+  >;
+  around(outcomes: readonly Outcome[], moment: number, length: number): readonly Outcome[][];
+  rolesOf(outcomes: readonly Outcome[]): readonly {
+    readonly role: string;
+    readonly total: Total;
+    readonly setups: readonly { readonly setup: Setup; readonly total: Total }[];
+  }[];
+}
+const page: PageFigures = runInNewContext(
+  `${read('figures.js')};({ totalOf, money, select, openRoles, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+);
+
+const FACTS = {
+  format: 'temrax-ui/1',
+  generatedAt: '2026-02-01T00:00:00.000Z',
+  project: { name: 'toy', github: null },
+  journal: { state: 'collected', code: null, message: null, lastCollection: null },
+  cost: null,
+} as const satisfies PageData;
+
+/** The record as version 2 writes it, with the effort of the call. */
+function withEffort(item: ObserverEvent, effort: string): ObserverEvent {
+  if (item.kind !== 'usage' || item.schemaVersion !== 1) return item;
+  const { source, payload, context } = item;
+  const session = source.adapter === 'claude-transcript';
+  return readObserverEvent(
+    JSON.stringify({
+      ...item,
+      schemaVersion: 2,
+      source: { ...source, clientVersion: null, ...(session && { formatVersion: 'structure-1' }) },
+      context: session ? { ...context, client: 'claude-code', session: 'a'.repeat(64) } : context,
+      payload: {
+        ...{ ...payload, effort },
+        ...{ contextWindow: null, contextTokens: null, cacheWriteTiers: null },
+      },
+    }),
+  );
+}
+
+/** A small journal and its report. `more` adds what a test needs beside it. */
+function view(more: readonly ObserverEvent[] = []) {
+  const usage = (delivery: string | null, model: string, input: number, cacheWrite: number) =>
+    event(
+      'usage',
+      {
+        provider: 'anthropic',
+        model,
+        billing: null,
+        tokens: { input, cachedInput: 0, cacheWrite, output: 0, reasoning: null },
+      },
+      {
+        adapter: 'claude-transcript',
+        at: '2026-01-02T09:00:00Z',
+        context: delivery === null ? {} : { delivery, role: 'author' },
+      },
+    );
+  const approval = {
+    operation: 'review',
+    status: 'finished',
+    verdict: 'approve',
+    findings: { blocker: 0, major: 0, minor: 1 },
+  } as const;
+  const attempt = { model: 'invented-reviewer', input: 7, output: 3, recordedUsd: null };
+  const lines = journal([
+    // An upper bound beside an exact amount, and usage without a price.
+    usage('TOY.1', 'invented-author', 1_000_001, 0),
+    usage('TOY.1', 'invented-unpriced', 5, 0),
+    ...routerResult('one', approval, [attempt], { delivery: 'TOY.1' }).map((item) =>
+      withEffort(item, 'xhigh'),
+    ),
+    // The cache write's rate is not certain, so the amount has a range.
+    withEffort(usage('TOY.2', 'invented-author', 700_002, 700_001), 'high'),
+    withEffort(usage('TOY.2', 'invented-author', 9, 0), 'low'),
+    ...routerResult('two', approval, [], { delivery: 'TOY.2' }),
+    // Landed without a review, and nothing has a price.
+    usage('TOY.3', 'invented-unpriced', 9, 0),
+    // Still open, exact, and half of it by each of two setups.
+    withEffort(usage('TOY.4', 'invented-author', 1_000_000, 0), 'high'),
+    withEffort(usage('TOY.4', 'invented-author', 1_000_000, 0), 'low'),
+    usage(null, 'invented-author', 300, 0),
+    usage(null, 'invented-unpriced', 1, 0),
+    ...more,
+  ]);
+  const rates = {
+    ...{ source: 'https://example.invalid/prices', retrievedAt: '2026-01-02' },
+    ...{ inputPerMillion: 3, outputPerMillion: 15, reasoningPerMillion: 15 },
+    cachedInputPerMillion: 0.3,
+  };
+  const catalog = checkCatalog({
+    schemaVersion: 1,
+    models: {
+      'invented-author': {
+        ...rates,
+        provider: 'anthropic',
+        cacheWrite5mPerMillion: 3.75,
+        cacheWrite1hPerMillion: 6,
+      },
+      'invented-reviewer': {
+        ...rates,
+        provider: 'openai',
+        containerSmallPerSession: 0,
+        cacheWrite30mPerMillion: 2.5,
+        cacheWrite12hPerMillion: 5,
+        longContext: {
+          thresholdInputTokens: 1_000_000,
+          inputPerMillion: 6,
+          cachedInputPerMillion: 0.6,
+          cacheWrite30mPerMillion: 5,
+          cacheWrite12hPerMillion: 10,
+          outputPerMillion: 30,
+        },
+      },
+    },
+  });
+  const deliveries = ['TOY.1', 'TOY.2', 'TOY.3'].map((delivery, index) => ({
+    delivery,
+    merges: [
+      {
+        delivery,
+        commit: `${index + 1}`.repeat(40),
+        tree: `${index + 4}`.repeat(40),
+        mergedAt: `2026-01-1${index}T10:00:00.000Z`,
+        pullRequest: index + 11,
+      },
+    ],
+  }));
+  const measurements = new Map<string, UsageMeasurement>();
+  const analysis = analyze(
+    {
+      journalLines: lines,
+      attribution: { attributed: [] },
+      deliveries,
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog,
+      expectedSources: ['claude-transcript'],
+    },
+    measurements,
+  );
+  const report = buildReport({
+    analysis,
+    journalLines: lines,
+    stream: 'operational',
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+  const profile = { id: 'toy', provider: 'openai', family: 'toy', effort: 'xhigh' } as const;
+  const defaults = resolveConfig();
+  const config = {
+    ...defaults,
+    models: [{ ...profile, model: 'invented-reviewer' }],
+    router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
+  } as typeof defaults;
+  const stored = { decisions: [], runs: null };
+  return { report, analysis, measurements, lines, deliveries, ...stored, config, unfetched: 0 };
+}
+
+/** Each kind of record was read and names no run. */
+const NOTHING_USED = {
+  implementer: 'unused',
+  qa: 'unused',
+  review: 'unused',
+  other: 'unused',
+} as const;
+const ALL = { period: 'all', result: '', implementer: '', reviewer: '', search: '' };
+const usd = (nano: bigint | null) =>
+  nano === null
+    ? null
+    : `${nano / 1_000_000_000n}.${String(nano % 1_000_000_000n).padStart(9, '0')}`;
+const ends = (total: Total) => ({ minUsd: usd(total.min), maxUsd: usd(total.max) });
+const whole = (total: Total) => ({
+  ...ends(total),
+  ...{ valued: total.valued, method: total.method, gaps: { ...total.gaps } },
+});
+const reported = ({ minUsd, maxUsd, valued, method, gaps }: ReturnType<typeof whole>) => ({
+  ...{ minUsd, maxUsd, valued, method, gaps: { ...gaps } },
+});
+
+test('the page adds up to the figures of the report for the same journal', () => {
+  const { report, ...rest } = view();
+  const model = costModel({ report, ...rest });
+  const figures = page.figuresOf(page.select(model, ALL, 0));
+  const { fullCostPerSuccessfulDelivery: full, costPerCheckedDelivery: direct } = report.figures;
+  assert.deepEqual(ends(figures.allIn), full.perDelivery);
+  assert.deepEqual(ends(figures.direct), direct.perDelivery);
+  assert.deepEqual(whole(figures.total), reported(full.total));
+  assert.deepEqual(whole(figures.unbound), reported(report.figures.unattributed));
+
+  const rows = model.outcomes.map((item) => [item.id, page.totalOf([item.cost]), item] as const);
+  for (const [id, total, item] of rows) {
+    assert.deepEqual(
+      whole(total),
+      reported(report.deliveries.find((other) => other.delivery === id)!.cost),
+    );
+    assert.deepEqual(page.totalOf(item.work.flatMap((entry) => entry.cost ?? [])), total);
+  }
+  // Unknown is no amount, a bound says so, and a range is rounded outward.
+  assert.deepEqual(
+    rows.map(([id, total, item]) => [id, item.state, page.money(total), Object.keys(total.gaps)]),
+    [
+      ['TOY.1', 'verified', '≤ 3.01', ['model_not_in_catalog']],
+      ['TOY.2', 'verified', '2.62–4.21', []],
+      ['TOY.3', 'not_verified', null, ['model_not_in_catalog']],
+      ['TOY.4', 'open', '6.00', []],
+    ],
+  );
+});
+
+test('a sum is an upper bound only when nothing in it is unknown', () => {
+  const [first, , , open] = costModel(view()).outcomes as [Outcome, Outcome, Outcome, Outcome];
+  // The same outcome with every price, and with a QA engineer known as not used.
+  const cost = { ...first.cost, gaps: {} };
+  const known: Outcome = {
+    ...first,
+    cost,
+    absence: NOTHING_USED,
+    complete: true,
+    reviewsKept: true,
+  };
+  const figures = (...outcomes: Outcome[]) => page.figuresOf({ outcomes, unbound: [] });
+  const shown = (...outcomes: Outcome[]) => {
+    const { allIn, unsure, measured } = figures(...outcomes);
+    return [page.money(allIn), unsure, measured.count, measured.verified];
+  };
+  assert.deepEqual(shown(known, known), ['≤ 3.01', 0, 2, 2]);
+  assert.deepEqual(shown(known, first), ['3.01', 1, 1, 1]);
+  // Nothing says whether QA ran, so its cost may be missing.
+  assert.deepEqual(shown(known, { ...known, absence: { ...NOTHING_USED, qa: 'earlier' } }), [
+    '3.01',
+    1,
+    1,
+    1,
+  ]);
+  // The figure over the measured outcomes leaves the others out, and what they cost.
+  const mixed = figures(known, known, open);
+  assert.equal(page.money(mixed.measured.allIn), '≤ 3.01');
+  assert.equal(page.money(mixed.allIn), '6.01');
+});
+
+test('the rows of the setups and of the roles each add up to the total of the report', () => {
+  const { report, ...rest } = view();
+  const { outcomes } = costModel({ report, ...rest });
+  const setups = [...page.setupsOf(outcomes)];
+  const roles = [...page.rolesOf(outcomes)];
+  const { maxUsd, valued, gaps, method } = report.figures.fullCostPerSuccessfulDelivery.total;
+  // The bound makes the whole a bound, so the upper end is the one that all rows share.
+  assert.equal(method, 'upper');
+  for (const rows of [setups, roles, roles.flatMap(({ setups: own }) => [...own])]) {
+    const totals = rows.map((row) => row.total);
+    assert.equal(usd(totals.reduce((sum, { max }) => sum + (max ?? 0n), 0n)), maxUsd);
+    assert.equal(
+      totals.reduce((sum, total) => sum + total.valued, 0),
+      valued,
+    );
+    const missing = totals.map((total) => total.gaps.model_not_in_catalog ?? 0);
+    assert.equal(
+      missing.reduce((sum, count) => sum + count, 0),
+      gaps.model_not_in_catalog,
+    );
+  }
+  assert.deepEqual(
+    setups.map(({ implementer, landed, verified }) => [implementer, landed, verified]),
+    [
+      [{ model: 'invented-author', effort: null }, 1, 1],
+      [{ model: 'invented-author', effort: 'high' }, 1, 1],
+      [{ model: 'invented-unpriced', effort: null }, 1, 0],
+      ['several', 0, 0],
+    ],
+  );
+});
+
+test('an outcome belongs to the setup with more than half of its implementer cost', () => {
+  const { report, ...rest } = view();
+  const model = costModel({ report, ...rest });
+  const [first, second, third, open] = model.outcomes as [Outcome, Outcome, Outcome, Outcome];
+  // The record of the first implementer names no effort, and that is no effort of its own.
+  assert.deepEqual(first.implementer, { model: 'invented-author', effort: null });
+  assert.deepEqual(second.implementer, { model: 'invented-author', effort: 'high' });
+  // The only implementer counts, with or without a price.
+  assert.deepEqual(third.implementer, { model: 'invented-unpriced', effort: null });
+  assert.equal(open.implementer, 'several');
+  // The review names no reviewer itself. The call behind the same result does.
+  const reviewer = { model: 'invented-reviewer', effort: 'xhigh' };
+  assert.deepEqual(first.evidence.reviews[0]?.reviewer, reviewer);
+  assert.equal(second.evidence.reviews[0]?.reviewer, null);
+  assert.deepEqual(model.current, [{ role: 'review', name: 'review', ...reviewer }]);
+  // Two verified outcomes are too few for a figure, three are enough.
+  const sizeFor = (...items: Outcome[]) => page.setupsOf(items)[0]!.size;
+  assert.equal(sizeFor(second, second), null);
+  assert.equal(sizeFor(second, second, second), BigInt(second.cost.max));
+});
+
+/** The stored record of a review or a QA plan, as the reader of the record store returns it. */
+function storedRun(
+  result: string,
+  delivery: string,
+  pullRequest: number,
+  role: string,
+  profile?: { readonly model: string; readonly effort: string },
+) {
+  const [, record] = reviewRound(
+    1,
+    delivery,
+    '2026-02-01T00:00:00Z',
+    'a'.repeat(40),
+    'b'.repeat(40),
+  );
+  assert.ok(record?.schemaVersion === 2 && record.payload.binding);
+  const { payload, source } = record;
+  const binding = { ...payload.binding!, pullRequest };
+  const qa = { operation: 'qa', verdict: null, findings: null, roleState: 'finished' } as const;
+  return readObserverEvent(
+    JSON.stringify({
+      ...record,
+      eventId: sha256(`stored-${result}`),
+      source: role === 'qa-engineer' ? { ...source, adapter: 'role-result' } : source,
+      context: { delivery, role },
+      payload: {
+        ...{ ...payload, ...(role === 'qa-engineer' && qa), result, binding },
+        ...(profile && { profile: { ...payload.profile, ...profile } }),
+      },
+    }),
+  );
+}
+
+test('an opened outcome names every role, and its lines add up to the cost in its row', () => {
+  const { runs: _, ...rest } = view();
+  const events = [
+    // The same review as its result with a usage, and one whose usage is not recorded.
+    storedRun(sha256('toy-result-one'), 'TOY.1', 11, 'review'),
+    storedRun('e'.repeat(64), 'TOY.1', 11, 'second-review'),
+    storedRun('f'.repeat(64), 'TOY.2', 12, 'qa-engineer'),
+  ];
+  const { outcomes, matrix } = costModel({ ...rest, runs: { events, unread: new Set() } });
+  const shown = outcomes.map((item) => {
+    const lines = [...page.linesOf(item, matrix)];
+    const sum = page.totalOf(lines.flatMap(({ entry }) => entry?.cost ?? []));
+    assert.deepEqual(sum, page.totalOf([item.cost]));
+    const [worked, idle] = [
+      lines.filter(({ entry }) => entry),
+      lines.filter(({ entry }) => !entry),
+    ];
+    // What worked stands before what did not.
+    assert.deepEqual(lines, [...worked, ...idle]);
+    return [
+      page.money(sum),
+      ...worked.map(({ role, entry, gap }) =>
+        [role, entry?.name, entry?.model, entry?.effort, gap].filter(Boolean).join(' '),
+      ),
+      idle.map(({ role, name, gap, why }) => [name ?? role, gap, why].filter(Boolean).join(' ')),
+    ];
+  });
+  const unsure = ['architect unrecorded architect', 'advisor unrecorded advisor'];
+  const clients = [...unsure, 'helper unrecorded helper'];
+  assert.deepEqual(shown, [
+    [
+      ...['≤ 3.01', 'implementer invented-author', 'implementer invented-unpriced'],
+      'review review invented-reviewer xhigh',
+      'review second-review toy-reviewer high cost',
+      // Its pull request is older than the first QA record, so nothing says whether QA ran.
+      [...clients, 'qa unrecorded earlier'],
+    ],
+    [
+      ...['2.62–4.21', 'implementer invented-author high', 'implementer invented-author low'],
+      'qa qa-engineer toy-reviewer high cost',
+      // Its result names no reviewer, no key and no usage.
+      'review cost',
+      [...clients, 'review unrecorded keyless'],
+    ],
+    [null, 'implementer invented-unpriced', [...clients, 'review unused']],
+    [
+      ...['6.00', 'implementer invented-author high', 'implementer invented-author low'],
+      [...clients, 'qa unrecorded open', 'review unrecorded open'],
+    ],
+  ]);
+  assert.deepEqual(
+    outcomes.map((item) => item.complete),
+    [false, false, false, true],
+  );
+
+  // No store was read, or one of its records was not readable: then nothing is called unused.
+  const unread = { events, unread: new Set(['verdict', 'role-result'] as const) };
+  for (const [runs, why] of [[null, 'unread'] as const, [unread, 'damaged'] as const])
+    assert.equal(costModel({ ...rest, runs }).outcomes[2]!.absence.review, why);
+});
+
+test('the matrix of the configuration decides which lines an outcome has', () => {
+  const { config, ...rest } = view();
+  const assigned = (role: string) => ({ role, profiles: ['toy'] });
+  const roles = ['first-review', 'toy-worker', 'toy-qa', 'second-review'];
+  const { matrix, outcomes } = costModel({
+    ...rest,
+    config: {
+      ...{ ...config, schemaVersion: 8 },
+      router: { ...config.router, assignments: roles.map(assigned) },
+      review: reviewSettings(config),
+      work: { ...workSettings(config), roles: ['toy-worker'] },
+      qa: { required: [{ role: 'toy-qa', paths: ['toy/'] }] },
+    } as typeof config,
+  });
+  assert.deepEqual(
+    matrix.map(({ role, name }) => name ?? role),
+    ['architect', 'implementer', 'advisor', 'helper', ...roles],
+  );
+  const [first] = outcomes as [Outcome];
+  const [review] = first.work.filter((entry) => entry.role === 'review');
+  const linesWith = (work: Outcome['work'], demanded: Outcome['demanded'] = []) =>
+    [...page.linesOf({ ...first, work, demanded, absence: NOTHING_USED }, matrix)].map(
+      ({ role, name, gap, why }) => [name ?? role, gap, why].filter(Boolean).join(' '),
+    );
+  // The key of a worker stands beside the session, since both implement.
+  const unsure = [
+    ...['architect unrecorded architect', 'implementer unrecorded implementer'],
+    ...['toy-worker unused', 'advisor unrecorded advisor', 'helper unrecorded helper'],
+  ];
+  assert.deepEqual(linesWith([]), [
+    ...unsure,
+    ...['toy-qa unused', 'first-review unused', 'second-review unused'],
+  ]);
+  // A further role stands by its name, and one that the gate missed says so.
+  const further = { ...review!, role: 'other', name: 'toy-security' } as const;
+  const missed = { role: 'review', name: 'second-review' } as const;
+  assert.deepEqual(linesWith([{ ...review!, name: 'first-review' }, further], [missed]), [
+    ...['first-review', 'toy-security', ...unsure],
+    ...['toy-qa unused', 'second-review unrecorded demanded'],
+  ]);
+});
+
+test('a role that the project did not have when a change landed was not used', () => {
+  const { deliveries, config, ...rest } = view();
+  const base = 'c'.repeat(40);
+  const based = deliveries.map((item) => ({
+    ...item,
+    merges: item.merges.map((merge) => ({ ...merge, base })),
+  }));
+  const without = { ...config, router: { ...config.router, assignments: [] } } as typeof config;
+  const linesWith = (history: ConfigHistory) => {
+    const model = costModel({ ...rest, config, deliveries: based }, history);
+    return model.outcomes.map((item) => [
+      item.absence.review,
+      ...[...page.linesOf(item, model.matrix)]
+        .filter(({ role }) => role === 'review')
+        .map(({ entry, gap }) => (entry ? 'worked' : gap)),
+    ]);
+  };
+  // No store was read, so without the configuration of that time nothing is known. A review without
+  // its key stands in the first two, and the line of the key stands beside it.
+  assert.deepEqual(linesWith(new Map()), [
+    ['unread', 'worked', 'unrecorded'],
+    ['unread', 'worked', 'unrecorded'],
+    ['unread', 'unrecorded'],
+    ['unread', 'unrecorded'],
+  ]);
+  assert.deepEqual(linesWith(new Map([[base, config]])), linesWith(new Map()));
+  // What is recorded stays, and a change that has not landed proves nothing.
+  assert.deepEqual(linesWith(new Map([[base, without]])), [
+    ['unused', 'worked', 'unused'],
+    ['unused', 'worked', 'unused'],
+    ['unused', 'unused'],
+    ['unread', 'unrecorded'],
+  ]);
+});
+
+test('an advisor and a helper have lines of their own under the session that called them', () => {
+  const { measurements, lines, ...rest } = view();
+  const { events } = analysisEvents(lines);
+  const own = events.filter((item) => item.kind === 'usage' && item.context.delivery === 'TOY.2');
+  // The calls of one session: its own, one to an advisor and one of a helper.
+  const calls = [...measurements].map(([id, item]) => {
+    const role = [undefined, 'advisor', 'helper'][own.findIndex((event) => event.eventId === id)];
+    return [id, role ? { ...item, role } : item] as const;
+  });
+  const model = costModel({ ...rest, lines, measurements: new Map(calls) });
+  const { work, implementer, cost } = model.outcomes[1]!;
+  assert.deepEqual(
+    work.filter((entry) => entry.cost).map(({ role, name, caller }) => [role, name, caller]),
+    [
+      ['implementer', null, null],
+      ['advisor', null, 'implementer'],
+    ],
+  );
+  // The advisor's model is no model of the implementer, and its cost stays in the outcome.
+  assert.deepEqual(implementer, { model: 'invented-author', effort: 'high' });
+  assert.deepEqual(cost, costModel(view()).outcomes[1]!.cost);
+});
+
+test('an unknown amount paid is no gap of an attempt whose API equivalent is recorded', () => {
+  const outcome = { operation: 'review', status: 'finished', verdict: 'approve' } as const;
+  const findings = { blocker: 0, major: 0, minor: 0 };
+  type Attempt = Parameters<typeof routerResult>[2][number];
+  const attempt: Attempt = {
+    ...{ model: 'invented-reviewer', input: 7, output: 3, recordedUsd: 0.000066 },
+    billing: 'subscription',
+    paidUsd: null,
+  };
+  const openWith = (attempts: readonly Attempt[], drop = '') => {
+    const events = routerResult('paid', { ...outcome, findings }, attempts, { delivery: 'TOY.4' });
+    const kept = events.filter((item) => item.eventId !== drop);
+    const { complete, missing } = costModel(view(kept)).outcomes[3]!;
+    return [complete, missing];
+  };
+  assert.deepEqual(openWith([attempt]), [true, {}]);
+  assert.deepEqual(openWith([attempt, attempt]), [true, {}]);
+  // One attempt of the same run without an equivalent, without a price or without tokens.
+  const partial = [false, { 'cost/missing_cost': 1 }];
+  assert.deepEqual(openWith([attempt, { ...attempt, recordedUsd: null }]), partial);
+  assert.deepEqual(openWith([attempt, { ...attempt, model: 'invented-unpriced' }]), partial);
+  const second = [sha256('toy-result-paid'), 'usage', 'attempt-1'];
+  const tokens = sha256(['router-result', ...second].join('\n'));
+  assert.deepEqual(openWith([attempt, attempt], tokens), partial);
+});
+
+test('a line says what its runs were paid by, and for how many that is known', () => {
+  const { runs: _, ...rest } = view();
+  const paidWith = (...events: ReturnType<typeof storedRun>[]) =>
+    costModel({ ...rest, runs: { events, unread: new Set() } })
+      .outcomes[0]!.work.filter(({ role }) => role === 'review')
+      .map(({ paidBy, billed, runs }) => [paidBy, billed, runs]);
+  const reviewer = { model: 'invented-reviewer', effort: 'xhigh' };
+  const known = storedRun(sha256('toy-result-one'), 'TOY.1', 11, 'review', reviewer);
+  const without = storedRun('e'.repeat(64), 'TOY.1', 11, 'review', reviewer);
+  assert.deepEqual(paidWith(known, without), [[['api'], 1, 2]]);
+  // A session does not say it.
+  const [session] = costModel(view()).outcomes[0]!.work;
+  assert.deepEqual([session?.paidBy, session?.billed], [[], 0]);
+});
+
+/** What the gate's record says about TOY.1, from the queue or from this computer. */
+function gateEvent(
+  kind: 'gate_decision' | 'gate_reason',
+  name: string,
+  payload: object,
+  queue = false,
+) {
+  return readObserverEvent(
+    JSON.stringify({
+      ...{ schemaVersion: 2, kind, eventId: sha256(name), stream: 'operational' },
+      ...{ occurredAt: null, observedAt: '2026-02-01T00:00:00Z' },
+      source: {
+        ...{ adapter: queue ? 'gate-queue' : 'gate-local', adapterVersion: 1 },
+        ...{ formatVersion: queue ? 'queue-run-1' : '1', clientVersion: null },
+      },
+      context: { delivery: 'TOY.1', ...(queue && { run: sha256('toy-queue-run') }) },
+      payload,
+    }),
+  );
+}
+const SUBJECT = {
+  ...{ repository: sha256('toy-repo'), pullRequest: 11 },
+  ...{ base: 'a'.repeat(40), head: 'b'.repeat(40), tree: '4'.repeat(40) },
+};
+
+test('the decision of the merge queue for the landed commit shows that the tests passed', () => {
+  const { lines, ...rest } = view();
+  const queuedWith = (decision: 'would-merge' | 'would-block') => {
+    const reasonCount = decision === 'would-merge' ? 0 : 1;
+    const group = {
+      origin: 'queue',
+      group: '1'.repeat(40),
+      attempt: 1,
+      digest: sha256('decision'),
+    };
+    const payload = { ...group, subject: SUBJECT, effectLevel: 'observing', decision, reasonCount };
+    const judged = gateEvent('gate_decision', `queued-${decision}`, payload, true);
+    return costModel({ ...rest, lines: [...lines, ...journal([judged])] }).outcomes.map(
+      (item) => item.queued,
+    );
+  };
+  assert.deepEqual(queuedWith('would-merge'), [true, false, false, false]);
+  assert.deepEqual(queuedWith('would-block'), [false, false, false, false]);
+});
+
+test('the decision that let a change land stands last, whatever order the records come in', () => {
+  const { lines, ...rest } = view();
+  const decided = (decision: 'merge' | 'block', reasonCount: number) =>
+    gateEvent('gate_decision', decision, {
+      ...{ origin: 'local', group: null, attempt: null, digest: sha256(`toy-${decision}`) },
+      ...{ subject: SUBJECT, effectLevel: 'required', decision, reasonCount },
+    });
+  const blocked = decided('block', 1);
+  const reason = gateEvent('gate_reason', 'toy-reason', {
+    ...{ decisionId: blocked.eventId, position: 1, code: 'assignment_missing' },
+    ...{ role: 'second-review', surface: null, record: null },
+  });
+  const records = journal([decided('merge', 0), blocked, reason]);
+  const landed = costModel({ ...rest, lines: [...lines, ...records] }).outcomes[0]!;
+  assert.deepEqual(
+    landed.evidence.gate.map((item) => item.decision),
+    ['block', 'merge'],
+  );
+  assert.deepEqual(landed.demanded, []);
+  // Where no decision let it through, the page names the review that the gate asked for.
+  const context = { delivery: 'TOY.3' };
+  const asked = [blocked, reason].map((item) =>
+    readObserverEvent(JSON.stringify({ ...item, context })),
+  );
+  const unreviewed = costModel({ ...rest, lines: [...lines, ...journal(asked)] }).outcomes[2]!;
+  assert.deepEqual(unreviewed.demanded, [{ role: 'review', name: 'second-review' }]);
+});
+
+test('known reviews are all of them only when the store held a verdict before the landing', () => {
+  const { runs: _, ...rest } = view();
+  const verdict = (delivery: string, pull: number) =>
+    storedRun(sha256(`toy-verdict-${pull}`), delivery, pull, 'review');
+  const keptWith = (events: ReturnType<typeof storedRun>[], unread: 'verdict'[] = []) =>
+    costModel({ ...rest, runs: { events, unread: new Set(unread) } }).outcomes.map((item) => [
+      item.reviewsKept,
+      page
+        .openRoles({ ...item, demanded: [], work: item.work.filter((entry) => entry.cost) })
+        .includes('review'),
+    ]);
+  // TOY.1 has a review with its cost and landed first, TOY.2 and TOY.3 landed after it.
+  assert.deepEqual(keptWith([verdict('TOY.2', 12)])[0], [false, true]);
+  assert.deepEqual(keptWith([verdict('TOY.1', 11)])[0], [true, false]);
+  assert.deepEqual(
+    keptWith([verdict('TOY.1', 11)]).map(([kept]) => kept),
+    [true, true, true, false],
+  );
+  // Without any verdict, or with one that nobody can read, nothing is proven.
+  assert.deepEqual(keptWith([])[0], [false, true]);
+  assert.deepEqual(keptWith([verdict('TOY.1', 11)], ['verdict'])[0], [false, true]);
+});
+
+test('a cost that only some runs of a setup have says for how many it is known', () => {
+  const { runs: _, ...rest } = view();
+  const reviewer = { model: 'invented-reviewer', effort: 'xhigh' };
+  const reviewWith = (...events: ReturnType<typeof storedRun>[]) => {
+    const [outcome] = costModel({ ...rest, runs: { events, unread: new Set() } }).outcomes;
+    const lines = page.linesOf(outcome!).filter(({ role }) => role === 'review');
+    return [
+      ...lines.map(({ entry }) => [entry!.priced, entry!.runs, entry!.tokens!.open]),
+      page.openRoles(outcome!).includes('review'),
+    ];
+  };
+  const known = storedRun(sha256('toy-result-one'), 'TOY.1', 11, 'review', reviewer);
+  assert.deepEqual(reviewWith(known), [[1, 1, 0], false]);
+  // The second review left a record and no usage.
+  const without = storedRun('e'.repeat(64), 'TOY.1', 11, 'review', reviewer);
+  assert.deepEqual(reviewWith(known, without), [[1, 2, 1], true]);
+});
+
+test('an outcome without a usage of its implementer before the landing is partly unknown', () => {
+  const { measurements, analysis, ...rest } = view();
+  // What the implementer did after the landing belongs to no outcome. The review came before it.
+  const before = [...measurements].filter(
+    ([, { delivery, part }]) => delivery !== 'TOY.1' || part !== 'worker',
+  );
+  const complete = analysis.deliveries.map((item) => ({
+    ...item,
+    coverage: { ...item.coverage, complete: true },
+  }));
+  const outcomeWith = (known: typeof measurements) =>
+    costModel({
+      ...rest,
+      analysis: { ...analysis, deliveries: complete },
+      measurements: known,
+    }).outcomes[0]!;
+  const whole = outcomeWith(measurements);
+  assert.deepEqual(whole.implementer, { model: 'invented-author', effort: null });
+  assert.equal(whole.complete, true);
+  const reviewed = outcomeWith(new Map(before));
+  assert.deepEqual([reviewed.implementer, reviewed.complete], [null, false]);
+  assert.ok(reviewed.cost.valued > 0);
+});
+
+test('speed and reviews count only what is known, and a change has the same time on both sides', () => {
+  const { report, ...rest } = view();
+  const [reviewed, , unreviewed] = costModel({ report, ...rest }).outcomes as Outcome[];
+  const [approval] = reviewed!.evidence.reviews;
+  const outcome = (day: number, seconds: number | null, ...verdicts: string[]): Outcome => ({
+    ...unreviewed!,
+    landedAt: `2026-01-${day}T00:00:00.000Z`,
+    startToLandedSeconds: seconds,
+    findings: verdicts.length === 0 ? null : verdicts.length - 1,
+    evidence: {
+      ...unreviewed!.evidence,
+      reviews: verdicts.map((verdict) => ({
+        ...approval!,
+        verdict,
+      })) as Outcome['evidence']['reviews'],
+    },
+  });
+  const outcomes = [
+    outcome(10, 60, 'approve'),
+    outcome(12, 600, 'request_changes', 'approve'),
+    outcome(14, null, 'approve', 'approve', 'approve'),
+    outcome(16, 120),
+    outcome(18, 240, 'request_changes', 'approve'),
+  ];
+  const { time, reviews, clean, findings } = page.summaryOf(outcomes);
+  // The middle of 60, 120, 240 and 600. An outcome without a review counts for no review figure.
+  assert.deepEqual({ ...time }, { count: 4, value: 180 });
+  assert.deepEqual({ ...reviews }, { count: 4, value: 2 });
+  assert.deepEqual({ ...clean }, { count: 4, value: 0.5 });
+  assert.deepEqual({ ...findings }, { count: 4, value: 1 });
+  assert.equal(page.summaryOf(outcomes.slice(0, 2)).time.value, null);
+
+  // What landed at the moment is the change itself. What lies further away is on no side.
+  const day = 86_400_000;
+  const sides = page.around(outcomes, Date.parse('2026-01-14T00:00:00Z'), 3 * day);
+  assert.deepEqual(
+    [...sides].map((side) => [...side].map((item) => item.landedAt!.slice(8, 10))),
+    [['12'], ['16']],
+  );
+});
+
+test('a hostile name is text in the page, and the page can neither load nor send', () => {
+  const hostile = '</script><script>alert(1)</script><img src=x onerror=alert(1)>';
+  const html = renderPage({ ...FACTS, project: { name: hostile, github: null } });
+  assert.equal(dataOf(html).project.name, hostile);
+  assert.equal(html.match(/<script/gu)?.length, 2);
+  assert.ok(!html.includes('<img src=x'));
+  const policy = /Content-Security-Policy" content="([^"]+)"/u.exec(html)![1]!;
+  const hashOf = (tag: string) => {
+    const body = new RegExp(`<${tag}>(.*?)</${tag}>`, 'su').exec(html)![1]!;
+    return `${tag}-src 'sha256-${createHash('sha256').update(body).digest('base64')}'`;
+  };
+  assert.deepEqual(policy.split('; '), [
+    "default-src 'none'",
+    hashOf('style'),
+    hashOf('script'),
+    'font-src data:',
+    'img-src data:',
+    "base-uri 'none'",
+    "form-action 'none'",
+  ]);
+  const scripts = readdirSync(PAGE).filter((name) => name.endsWith('.js'));
+  for (const name of scripts)
+    assert.doesNotMatch(
+      read(name),
+      /innerHTML|outerHTML|insertAdjacentHTML|createContextualFragment|document\.write|\beval\b/u,
+    );
+});
+
+test('the page carries the brand files unchanged', () => {
+  const brand = new URL('../../../docs/brand/', import.meta.url);
+  const places: Readonly<Record<string, string>> = {
+    'favicon.svg': 'icons/favicon.svg',
+    'temrax-horizontal-dark.svg': 'logos/svg/temrax-horizontal-dark.svg',
+    'temrax-horizontal-light.svg': 'logos/svg/temrax-horizontal-light.svg',
+  };
+  const copied = readdirSync(new URL('brand/', PAGE), { recursive: true, encoding: 'utf8' })
+    .map((name) => name.replaceAll('\\', '/'))
+    .filter((name) => name !== 'fonts');
+  assert.ok(copied.includes('brand.css') && copied.includes('temrax-ui.css'));
+  for (const name of copied)
+    assert.ok(
+      readFileSync(new URL(`brand/${name}`, PAGE)).equals(
+        readFileSync(new URL(places[name] ?? name, brand)),
+      ),
+      name,
+    );
+});

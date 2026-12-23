@@ -13,12 +13,28 @@ export interface PresetProject {
 /** A command relative to the project folder; `init` adds `cwd` and the folder of `wrapper`. */
 export type PresetCommand = Omit<TestCommandConfig, 'cwd'>;
 
+/** Tests a preset sees and its commands do not start, because the build of the project says so. */
+export interface NotRun {
+  readonly folder: string;
+  /** The build file that says so, and what it does, as the rest of a sentence. */
+  readonly file: string;
+  readonly reason: string;
+}
+
 /** The commands and the environment names they need, or a text that says why there are none. */
 export type PresetAnswer =
   | {
       /** Empty when the folder has nothing to test. */
       readonly commands: readonly PresetCommand[];
       readonly environment: readonly string[];
+      /**
+       * Whether the root's standard Node or Python adapter stays when this project stands alone.
+       * Defaults to `true` when omitted; set `false` when the preset's commands take over.
+       */
+      readonly keepAdapter?: boolean;
+      /** Project-relative folders left out because they have no tests. */
+      readonly withoutTests?: readonly string[];
+      readonly notRun?: readonly NotRun[];
     }
   | string;
 

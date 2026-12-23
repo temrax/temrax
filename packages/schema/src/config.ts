@@ -11,7 +11,7 @@ import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
-  type ClientRole,
+  type ClientAgent,
   type ConfigLayer,
   type ConfigVersion,
   type EvidenceSettings,
@@ -261,7 +261,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   if (fromVersion10(layer)) {
     checkTestCommands(layer.evidence?.stack?.commands ?? []);
     checkEnvironmentNames(layer.evidence?.stack?.environment ?? []);
-    checkClientRoles(layer.clientRoles ?? [], assigned);
+    checkClientAgents(layer.agents ?? [], assigned);
   }
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
@@ -279,13 +279,13 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
 }
 
 /**
- * Each role once for a client, with a model to take. A role that Temrax starts has its models in
+ * Each agent once for a client, with a model to take. An agent that Temrax starts has its models in
  * `router.assignments`: two places could contradict each other.
  */
-function checkClientRoles(roles: readonly ClientRole[], routed: readonly string[]): void {
-  checkUnique(roles.map(({ role, client }) => client + ' ' + role));
-  for (const { role, callerModel, profiles } of roles) {
-    if (routed.includes(role)) throw new ConfigRefusal('client_role_routed');
+function checkClientAgents(agents: readonly ClientAgent[], routed: readonly string[]): void {
+  checkUnique(agents.map(({ agent, client }) => client + ' ' + agent));
+  for (const { agent, callerModel, profiles } of agents) {
+    if (routed.includes(agent)) throw new ConfigRefusal('agent_routed');
     if (!callerModel && !profiles) throw new ConfigRefusal('invalid_document');
     checkUnique(profiles ?? []);
   }
