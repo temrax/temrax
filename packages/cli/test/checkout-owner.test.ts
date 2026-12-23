@@ -404,6 +404,14 @@ test('a record of the owners that does not read exactly is refused and stays', a
     );
     assert.equal(readFileSync(file, 'utf8'), text);
   }
+  // A folder in the place of the record is no record either.
+  rmSync(file);
+  mkdirSync(file);
+  await assert.rejects(
+    own(path, () => assert.fail('started')),
+    { code: 'state_unreadable' },
+  );
+  assert.deepEqual(readdirSync(file), []);
 });
 
 test(

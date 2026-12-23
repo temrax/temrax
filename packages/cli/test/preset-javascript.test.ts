@@ -355,7 +355,8 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
     environment: ['PLAYWRIGHT_BROWSERS_PATH'],
   });
 
-  // Config-only member Playwright alongside root Jest keeps direct --config=<member>/<cfg>.
+  // Config-only member Playwright alongside root Jest is not reached by a test script:
+  // named under notRun rather than run unsolicited.
   const memberPw = project(t, {
     'package.json': JSON.stringify({
       private: true,
@@ -368,11 +369,38 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
     'apps/web/playwright.config.ts': 'export default {};\n',
     'packages/tax/package.json': '{"name":"@sample/tax"}',
   });
-  assert.equal((await memberPw.init()).exit, EXIT.passed);
-  assert.equal(memberPw.stack().commands![1]!.tool, 'npx');
-  assert.ok(
-    memberPw.stack().commands![1]!.args!.includes('--config=apps/web/playwright.config.ts'),
-  );
+  const memberPwRes = await memberPw.init();
+  assert.equal(memberPwRes.exit, EXIT.passed, JSON.stringify(memberPwRes.answer));
+  assert.equal(memberPw.stack().commands!.length, 1);
+  assert.equal(memberPw.stack().commands![0]!.name, 'jest');
+  assert.deepEqual(memberPwRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: 'apps/web',
+      file: 'apps/web/playwright.config.ts',
+      reason: 'is not reached by the project test script',
+    },
+  ]);
+
+  // Config-only member Playwright as the ONLY test of the workspace stays a command,
+  // started in the folder of its config.
+  const soloMemberPw = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['apps/*', 'packages/*'],
+      devDependencies: { '@playwright/test': '1.66.1' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'apps/web/package.json': '{"name":"@sample/web"}',
+    'apps/web/playwright.config.ts': 'export default {};\n',
+    'packages/tax/package.json': '{"name":"@sample/tax"}',
+  });
+  const soloMemberPwRes = await soloMemberPw.init();
+  assert.equal(soloMemberPwRes.exit, EXIT.passed, JSON.stringify(soloMemberPwRes.answer));
+  assert.equal(soloMemberPw.stack().commands!.length, 1);
+  assert.equal(soloMemberPw.stack().commands![0]!.cwd, 'apps/web');
+  assert.equal(soloMemberPw.stack().commands![0]!.tool, 'npx');
+  assert.ok(soloMemberPw.stack().commands![0]!.args!.includes('--config=playwright.config.ts'));
 
   // Yarn Classic workspace member Playwright with a wrapper is refused because Yarn 1 workspace
   // output prints a banner to stdout and cannot be run directly without losing the wrapper.
@@ -980,8 +1008,9 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal(pwCommands.length, 2);
   assert.equal(pwCommands[0]!.name, 'playwright');
   assert.equal(pwCommands[1]!.name, 'playwright-apps-web');
+  assert.equal(pwCommands[1]!.cwd, 'apps/web');
   assert.equal(pwCommands[1]!.tool, 'npx');
-  assert.ok(pwCommands[1]!.args!.includes('--config=apps/web/playwright.config.ts'));
+  assert.ok(pwCommands[1]!.args!.includes('--config=playwright.config.ts'));
   assert.notEqual(
     pwCommands[0]!.args!.find((arg) => arg.startsWith('--output=')),
     pwCommands[1]!.args!.find((arg) => arg.startsWith('--output=')),
@@ -1740,4 +1769,215 @@ test('filterMembers matches scoped package names and globs before folders, and r
   assert.equal(bunRes.exit, EXIT.refused);
   assert.match(String(bunRes.answer.message), /bun test --reporter=junit/u);
   assert.doesNotMatch(String(bunRes.answer.message), /jest\.json/u);
+});
+
+test('V1.98: root node --test covers matched workspace members and refuses unreached ones', async (t) => {
+  // 1. Glob root node --test reaching every member keeps the version 7 node adapter.
+  const globRepo = project(t, {
+    'package.json': JSON.stringify({
+      name: 'proof-upgrade-monorepo',
+      private: true,
+      type: 'module',
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test packages/*/test/*.test.mjs' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/math/package.json': '{"name":"@upgrade/math","type":"module"}',
+    'packages/math/test/math.test.mjs': 'export {};\n',
+    'packages/shop/package.json': '{"name":"@upgrade/shop","type":"module"}',
+    'packages/shop/test/discount.test.mjs': 'export {};\n',
+  });
+  const globRes = await globRepo.init();
+  assert.equal(globRes.exit, EXIT.passed, JSON.stringify(globRes.answer));
+  assert.equal(globRes.answer.stack, 'node');
+
+  // 2. Bare root node --test (no path arguments) covers all workspace members.
+  const bareRepo = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      type: 'module',
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/math/package.json': '{"name":"@upgrade/math","type":"module"}',
+    'packages/math/test/math.test.mjs': 'export {};\n',
+    'packages/shop/package.json': '{"name":"@upgrade/shop","type":"module"}',
+    'packages/shop/test/discount.test.mjs': 'export {};\n',
+  });
+  const bareRes = await bareRepo.init();
+  assert.equal(bareRes.exit, EXIT.passed, JSON.stringify(bareRes.answer));
+  assert.equal(bareRes.answer.stack, 'node');
+
+  // 3. Root node --test targeting only one member still refuses the unreached member.
+  const partialMember = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      type: 'module',
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test packages/math/test/*.test.mjs' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/math/package.json': '{"name":"@upgrade/math","type":"module"}',
+    'packages/math/test/math.test.mjs': 'export {};\n',
+    'packages/shop/package.json': '{"name":"@upgrade/shop","type":"module"}',
+    'packages/shop/test/discount.test.mjs': 'export {};\n',
+  });
+  const partialMemberRes = await partialMember.init();
+  assert.equal(partialMemberRes.exit, EXIT.refused);
+  assert.equal(partialMemberRes.answer.refusal, 'stack_unsupported');
+  assert.match(
+    String(partialMemberRes.answer.message),
+    /packages\/shop.*packages\/shop\/test\/discount\.test\.mjs/u,
+  );
+
+  // 4. Root node --test naming one file in a member still refuses another uncovered file in that member.
+  const partialFile = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      type: 'module',
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test packages/math/test/a.test.mjs' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/math/package.json': '{"name":"@upgrade/math","type":"module"}',
+    'packages/math/test/a.test.mjs': 'export {};\n',
+    'packages/math/test/b.test.mjs': 'export {};\n',
+  });
+  const partialFileRes = await partialFile.init();
+  assert.equal(partialFileRes.exit, EXIT.refused);
+  assert.match(String(partialFileRes.answer.message), /packages\/math\/test\/b\.test\.mjs/u);
+});
+
+test('V1.98: member Playwright runs only when reached by test or alone, else named under notRun', async (t) => {
+  // 1. floating-ui shape: turbo test runs Vitest, separate playwright script leaves Playwright in notRun.
+  const floatingShape = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'turbo test', playwright: 'turbo playwright' },
+      devDependencies: { turbo: '2.5.0', vitest: '3.2.4', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'turbo.json': JSON.stringify({ tasks: { test: {}, playwright: {} } }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@floating-ui/core',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/dom/package.json': JSON.stringify({
+      name: '@floating-ui/dom',
+      scripts: { test: 'vitest run', playwright: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'packages/dom/playwright.config.ts': 'export default {};\n',
+  });
+  const floatRes = await floatingShape.init();
+  assert.equal(floatRes.exit, EXIT.passed, JSON.stringify(floatRes.answer));
+  const floatCmds = floatingShape.stack().commands!;
+  assert.equal(floatCmds.length, 2);
+  assert.ok(floatCmds.every((cmd) => !cmd.name.includes('playwright')));
+  assert.deepEqual(floatRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: 'packages/dom',
+      file: 'packages/dom/package.json',
+      reason: 'runs Playwright in its separate "playwright" script, not in "test"',
+    },
+  ]);
+
+  // 2. Dedicated E2E member with test:e2e (including shell syntax) and spec files stays in notRun.
+  const e2eMember = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*', 'apps/*'],
+      scripts: { test: 'pnpm -r test' },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n  - "apps/*"\n',
+    'packages/core/package.json': JSON.stringify({
+      name: '@app/core',
+      scripts: { test: 'vitest run' },
+    }),
+    'apps/e2e/package.json': JSON.stringify({
+      name: '@app/e2e',
+      scripts: { 'test:e2e': 'pnpm dev & playwright test' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'apps/e2e/playwright.config.ts': 'export default {};\n',
+    'apps/e2e/tests/login.spec.ts': 'export {};\n',
+  });
+  const e2eRes = await e2eMember.init();
+  assert.equal(e2eRes.exit, EXIT.passed, JSON.stringify(e2eRes.answer));
+  assert.equal(e2eMember.stack().commands!.length, 1);
+  assert.deepEqual(e2eRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: 'apps/e2e',
+      file: 'apps/e2e/package.json',
+      reason: 'runs Playwright in its separate "test:e2e" script, not in "test"',
+    },
+  ]);
+
+  // 3. When the project test script reaches member Playwright, it stays a command.
+  const reachedPw = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'turbo test' },
+      devDependencies: { turbo: '2.5.0', vitest: '3.2.4', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'turbo.json': JSON.stringify({ tasks: { test: {} } }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@app/core',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/e2e/package.json': JSON.stringify({
+      name: '@app/e2e',
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'packages/e2e/playwright.config.ts': 'export default {};\n',
+  });
+  const reachedRes = await reachedPw.init();
+  assert.equal(reachedRes.exit, EXIT.passed, JSON.stringify(reachedRes.answer));
+  assert.equal(reachedPw.stack().commands!.length, 2);
+  assert.ok(reachedPw.stack().commands!.some((cmd) => cmd.name.includes('playwright')));
+  assert.equal(reachedRes.answer.notRun, undefined);
+
+  // 4. Root separate test:e2e script with shell syntax does not block when member Playwright is skipped.
+  const rootSeparateE2e = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*', 'apps/*'],
+      scripts: {
+        test: 'pnpm --filter @app/core test',
+        'test:e2e': 'pnpm dev & playwright test --config=apps/e2e/playwright.config.ts',
+      },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n  - "apps/*"\n',
+    'packages/core/package.json': JSON.stringify({
+      name: '@app/core',
+      scripts: { test: 'vitest run' },
+    }),
+    'apps/e2e/package.json': JSON.stringify({
+      name: '@app/e2e',
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'apps/e2e/playwright.config.ts': 'export default {};\n',
+  });
+  const rootSepRes = await rootSeparateE2e.init();
+  assert.equal(rootSepRes.exit, EXIT.passed, JSON.stringify(rootSepRes.answer));
+  assert.equal(rootSeparateE2e.stack().commands!.length, 1);
+  assert.deepEqual(rootSepRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: 'apps/e2e',
+      file: 'package.json',
+      reason: 'runs Playwright in its separate "test:e2e" script, not in "test"',
+    },
+  ]);
 });

@@ -88,6 +88,14 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.equal(line.hint, hint);
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
+      // The run has removed its copies. The report with the failed test is kept as it was written.
+      const { reports } = line.commands[0];
+      if (hint !== redTestOfCommand) assert.equal(reports, undefined);
+      else
+        assert.deepEqual(
+          reports.map((file: string) => readFileSync(file, 'utf8')),
+          [FAILED],
+        );
     }),
   );
 });
@@ -255,8 +263,9 @@ test('an output that cannot be kept changes nothing else of the answer', async (
     () => null,
   );
   const answer = (folder: string) => watch.answer({ folder, passed: new Set() }).commands![0]!;
-  const { output, ...kept } = answer(join(reports, 'kept'));
+  const { output, reports: red, ...kept } = answer(join(reports, 'kept'));
   assert.equal(readFileSync(output!, 'utf8'), 'an error');
+  assert.equal(readFileSync(red![0]!, 'utf8'), FAILED);
   assert.deepEqual([kept.exit, kept.failed], [1, ['keeps']]);
   // A file stands where the folder has to be.
   assert.deepEqual(answer(join(repository, 'plan.json')), kept);

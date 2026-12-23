@@ -184,7 +184,10 @@ export function globToRegExp(pattern: string): RegExp {
   const body = segments.map((segment, index) => {
     const isLast = index === segments.length - 1;
     if (segment === '**') return isLast ? '.*' : '(?:.+/)?';
-    const escaped = segment.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&').replace(/\*/gu, '[^/]*');
+    const escaped = segment
+      .replace(/[\\^$.+()[\]{}|]/gu, '\\$&')
+      .replace(/\*/gu, '[^/]*')
+      .replace(/\?/gu, '[^/]');
     return escaped + (isLast ? '' : '/');
   });
   return new RegExp(`^${body.join('')}$`, 'u');

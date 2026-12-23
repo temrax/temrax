@@ -1,7 +1,8 @@
 // A project that is deleted and cloned anew at the same place: the runs of the old clone are not its
 // own, so its deliveries work, while all worktrees of one clone share theirs.
 import assert from 'node:assert/strict';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { deliverProject, project } from '../src/deliver.ts';
@@ -13,7 +14,7 @@ import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
-test('a project cloned anew at the same place delivers, and the worktrees of a clone share their runs', async (t) => {
+test('a project cloned anew at the same place delivers, and runs of an earlier version count as foreign once', async (t) => {
   const { world, hostFor, row, service } = await setup(t, 'counted');
   const { work } = world;
   const { root } = world.world;
@@ -30,12 +31,19 @@ test('a project cloned anew at the same place delivers, and the worktrees of a c
 
   const first = await deliver();
   const journal = await journalOf(work);
-  const tree = join(root, 'tree');
-  git(work, ['worktree', 'add', '--quiet', '--detach', tree]);
-  assert.equal(await journalOf(tree), journal);
-  // The same clone takes its own green run again.
   assert.equal(await deliver(), first);
   assert.equal(starts(), 1);
+
+  // Earlier versions named the journal by the place and the ref alone. What lies there counts as the
+  // runs of another clone, once.
+  const former = `${realpathSync.native(join(work, '.git'))}\nrefs/temrax/approvals`;
+  const key = createHash('sha256').update(former).digest('hex').slice(0, 32);
+  renameSync(journal, join(places.journal, key));
+  const upgraded = await deliver();
+  assert.notEqual(upgraded, first);
+  assert.equal(starts(), 2);
+  assert.equal(await deliver(), upgraded);
+  assert.equal(starts(), 2);
 
   // A second change has a plan of its own. A new clone knows neither of the two plans.
   writeFileSync(join(work, 'src', 'second.mjs'), 'export const second = 2;\n');
@@ -43,7 +51,7 @@ test('a project cloned anew at the same place delivers, and the worktrees of a c
   git(work, ['commit', '--quiet', '--message', 'Second']);
   row.head = git(work, ['rev-parse', 'HEAD']).trim();
   const second = await deliver();
-  assert.equal(starts(), 2);
+  assert.equal(starts(), 3);
   const copy = join(root, 'copy');
   git(work, ['clone', '--no-local', '--quiet', work, copy]);
   rmSync(work, { recursive: true, force: true });
@@ -51,9 +59,30 @@ test('a project cloned anew at the same place delivers, and the worktrees of a c
   git(work, ['remote', 'set-url', 'origin', `https://github.com/${NAME}.git`]);
   const anew = await deliver();
   assert.notEqual(anew, second);
-  assert.equal(starts(), 3);
+  assert.equal(starts(), 4);
   assert.equal(await deliver(), anew);
-  assert.equal(starts(), 3);
+  assert.equal(starts(), 4);
   assert.notEqual(await journalOf(work), journal);
-  assert.equal(service.advances().length, 5);
+  assert.equal(service.advances().length, 7);
+});
+
+test('a green run of one worktree is taken over in another one of the same clone', async (t) => {
+  const { world, hostFor, row } = await setup(t);
+  const host = hostFor([row]);
+  const deliver = async (folder: string) => {
+    assert.equal(
+      await deliverProject(host, await project(host, folder, gitPath())),
+      EXIT.passed,
+      JSON.stringify(world.last()),
+    );
+    return world.last().green;
+  };
+  const [one, other] = ['one', 'other'].map((name) => join(world.world.root, name));
+  const add = (folder: string) =>
+    git(world.work, ['worktree', 'add', '--quiet', '--force', folder, 'feature/first']);
+  add(one!);
+  const green = await deliver(one!);
+  git(world.work, ['worktree', 'remove', '--force', one!]);
+  add(other!);
+  assert.equal(await deliver(other!), green);
 });

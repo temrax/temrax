@@ -10,8 +10,9 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { reportReader } from './formats/index.ts';
+import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
 import {
   copyPath,
@@ -37,9 +38,11 @@ export interface CommandAnswer {
   readonly stillRunning: readonly { readonly name: string; readonly pid: number }[];
   /** The file with the output of a command that did not pass; absent when it printed nothing. */
   readonly output?: string;
+  /** The stored reports that name a failed test, with the message of each; absent without one. */
+  readonly reports?: readonly string[];
 }
 
-/** Where the output of the commands goes that did not pass. */
+/** Where the output and the red reports of the commands go that did not pass. */
 export interface KeptOutput {
   /** The run's own folder in the private state, outside every checkout. */
   readonly folder: string;
@@ -73,6 +76,13 @@ function endOf(root: string, path: string): { readonly end: Buffer; readonly siz
   }
 }
 
+function keep(folder: string, name: string, bytes: Uint8Array): string {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = join(folder, name);
+  writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+  return file;
+}
+
 /** Keeps what the command printed and names the file. The verdict never depends on it. */
 function keepOutput(
   root: string,
@@ -91,13 +101,32 @@ function keepOutput(
     if (printed.length === 0) return undefined;
     const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
     const notice = left > 0 ? `[${left} earlier bytes are left out]\n` : '';
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const file = join(folder, `output-${name}.log`);
-    writeFileSync(file, Buffer.concat([Buffer.from(notice), printed]), { flag: 'wx', mode: 0o600 });
-    return file;
+    return keep(folder, `output-${name}.log`, Buffer.concat([Buffer.from(notice), printed]));
   } catch {
     return undefined;
   }
+}
+
+/** Keeps the first reports that name a failed test, since the run removes its copies. */
+function keepReports(
+  name: string,
+  { reports }: ReportIndex,
+  reader: ReportReader,
+  read: (number: number) => Uint8Array | null,
+  folder: string,
+): readonly string[] {
+  const kept: string[] = [];
+  for (const [number, { path }] of reports.entries()) {
+    if (kept.length === SHOWN) break;
+    try {
+      const bytes = read(number);
+      if (bytes === null || !reader(bytes).some(({ outcome }) => outcome === 'failed')) continue;
+      kept.push(keep(folder, `report-${name}-${number + 1}${extname(path)}`, bytes));
+    } catch {
+      // One that cannot be read stands under `problems`. One that cannot be kept is not named.
+    }
+  }
+  return kept;
 }
 
 export const shown = (values: readonly string[]) =>
@@ -161,12 +190,15 @@ export function watchCommands(
         const output = passed.has(name) ? undefined : keepOutput(root, name, index, folder);
         // A command that did not run has nothing to say.
         if (reader === null || (index === null && output === undefined)) return [];
+        const read = (number: number) => readPrivateFile(root, copyPath(name, number));
         const { failed, flaky, problems } =
           index === null
             ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
-            : judgeReports(index, reader, (number) =>
-                readPrivateFile(root, copyPath(name, number)),
-              );
+            : judgeReports(index, reader, read);
+        const reports =
+          index === null || failed.length === 0
+            ? []
+            : keepReports(name, index, reader, read, folder);
         return [
           {
             name,
@@ -179,6 +211,7 @@ export function watchCommands(
               pid: entry.pid,
             })),
             ...(output === undefined ? {} : { output }),
+            ...(reports.length === 0 ? {} : { reports }),
           },
         ];
       }),

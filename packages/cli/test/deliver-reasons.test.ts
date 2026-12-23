@@ -8,6 +8,7 @@ import { cures } from '../src/cures.ts';
 import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
+import { git } from './support/gate-world.ts';
 
 test('a stopped delivery says where, why and what to do next', async (t) => {
   const stopped = async (mode: 'red' | 'unread' | 'untested') => {
@@ -37,6 +38,20 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
   assert.deepEqual(untested.detail.runners, []);
   assert.equal(untested.detail.hint, cures.noNodeTest);
+});
+
+test('a delivery of an empty commit says that nothing changed and starts nothing', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  git(world.work, ['reset', '--quiet', '--hard', world.base]);
+  git(world.work, ['commit', '--allow-empty', '--quiet', '--message', 'Nothing']);
+  row.head = git(world.work, ['rev-parse', 'HEAD']).trim();
+  const execution = () => assert.fail('nothing may start');
+  const host = { ...hostFor([row]), execution };
+  assert.equal(await deliverProject(host, { ...target, head: row.head }), EXIT.domainBlocked);
+  const { stage, reason, detail, green } = world.last();
+  assert.deepEqual([stage, reason, detail], ['plan', 'no_change', { hint: cures.noChange }]);
+  assert.equal(green, undefined);
+  assert.deepEqual(service.advances(), []);
 });
 
 test('a delivery names what holds its checkout, sends nothing, and lands once it is free', async (t) => {
