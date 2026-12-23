@@ -52,9 +52,23 @@ export interface ScriptContext {
 }
 
 export const MAX_COMMANDS = 32;
-const EXAMPLE =
-  'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".';
+const EXAMPLES: Readonly<Record<TestRunner, string>> = {
+  jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
+  vitest:
+    'Name its test command, for example --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml".',
+  playwright:
+    'Name its test command, for example --test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout.',
+  bun: 'Name its test command, for example --test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml".',
+  node: 'Name its test command, for example --test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml".',
+};
+const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
+const EXAMPLE = EXAMPLES.jest;
 export const refuse = (message: string) => `${message} ${EXAMPLE}`;
+export function fitRefusalAdvice(message: string, runner: TestRunner | 'generic' | null): string {
+  if (!message.endsWith(` ${EXAMPLE}`) || runner === null || runner === 'jest') return message;
+  const replacement = runner === 'generic' ? GENERIC_EXAMPLE : EXAMPLES[runner];
+  return `${message.slice(0, -EXAMPLE.length)}${replacement}`;
+}
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -2,6 +2,7 @@ import { antigravityConversationPseudonym } from './session-mark.ts';
 import type {
   OutsideReading,
   StructureTelemetrySource,
+  TelemetryFile,
   TelemetryRecord,
 } from '@temrax/core/observation';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
@@ -10,6 +11,7 @@ import {
   isUtcTimestamp,
   readJsonLines,
   TelemetryRecordRefusal,
+  type JsonLine,
   type JsonRecord,
 } from './record.ts';
 import { isInside, OTHER } from './structure.ts';
@@ -17,7 +19,6 @@ import { isInside, OTHER } from './structure.ts';
 const adapter = 'antigravity-transcript';
 // Version 2 reads the model and the tokens of each answer.
 const adapterVersion = 2;
-const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 const inputKeys = new Set([
   'step_index',
   'source',
@@ -131,24 +132,23 @@ function answerOf(frame: RecordFrame, json: JsonRecord, index: number) {
   return { place, line: eventLine(frame, 'usage', place, usage, step.created_at) };
 }
 
-function decodeTranscript(record: TelemetryRecord, frame: RecordFrame, outside: OutsideReading) {
-  let transcript;
-  try {
-    transcript = readJsonLines(record, bounds);
-  } catch (error) {
-    if (!(error instanceof TelemetryRecordRefusal)) throw error;
-    return [invalid(frame, 'record')];
-  }
+function decodeTranscript(
+  record: TelemetryRecord | TelemetryFile,
+  frame: RecordFrame,
+  outside: OutsideReading,
+) {
   const lines: string[] = [];
   // Copies share a step even after the file grows. Conflicting clocks prove no single instant.
   const inputs = new Map<string, string | null>();
   // The same holds for an answer: copies count once, and two different ones prove neither.
   const answers = new Map<string, string>();
-  for (const { json, index } of transcript.lines) {
+  // A file that is refused in the middle reports no line of it.
+  const judged: string[][] = [];
+  const take = ({ json, index }: JsonLine) => {
     const step = json?.document;
     const answer = json === null ? null : answerOf(frame, json, index);
     if (answer !== null) {
-      outside(isInside(json!.document, answerKeys) ? [] : [OTHER]);
+      judged.push(isInside(json!.document, answerKeys) ? [] : [OTHER]);
       const previous = answers.get(answer.place);
       answers.set(
         answer.place,
@@ -160,16 +160,16 @@ function decodeTranscript(record: TelemetryRecord, frame: RecordFrame, outside: 
               records: 1,
             }),
       );
-      continue;
+      return;
     }
-    if (typeof step?.type === 'string' && step.type !== 'USER_INPUT') continue;
+    if (typeof step?.type === 'string' && step.type !== 'USER_INPUT') return;
     if (json === null || !isInput(json)) {
       // Even an unknown member name can contain text supplied by a user.
-      outside([OTHER]);
+      judged.push([OTHER]);
       lines.push(invalid(frame, `line\n${index}`));
-      continue;
+      return;
     }
-    outside([]);
+    judged.push([]);
     const place = String(json.document.step_index);
     const at = json.document.created_at;
     if (!isUtcTimestamp(at)) {
@@ -180,13 +180,21 @@ function decodeTranscript(record: TelemetryRecord, frame: RecordFrame, outside: 
           records: 1,
         }),
       );
-      continue;
+      return;
     }
     const time = instant(at);
     const previous = inputs.get(place);
     inputs.set(place, previous === undefined || previous === time ? time : null);
+  };
+  let incompleteTail;
+  try {
+    incompleteTail = readJsonLines(record, take);
+  } catch (error) {
+    if (!(error instanceof TelemetryRecordRefusal)) throw error;
+    return [invalid(frame, 'record')];
   }
-  if (transcript.incompleteTail) lines.push(invalid(frame, 'tail'));
+  for (const members of judged) outside(members);
+  if (incompleteTail) lines.push(invalid(frame, 'tail'));
   for (const [step, at] of inputs) lines.push(inputLine(frame, step, at));
   lines.push(...answers.values());
   return lines;

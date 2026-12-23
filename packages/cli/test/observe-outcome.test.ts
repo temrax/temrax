@@ -888,6 +888,20 @@ for (const inside of [false, true])
     assert.deepEqual([again.line.appended, costs(again.report)], [0, expected]);
   });
 
+test('a session counts however large its file is', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T03:00:11Z');
+  await markCaller({ ...world.host, environment, now }, [
+    ...['verify', 'run', '--repository', worktree],
+  ]);
+  const file = sessionElsewhere(world, { '02:50': 100_000 });
+  const picture = JSON.stringify({ type: 'example-picture', data: 'x'.repeat(1024 * 1024) });
+  writeFileSync(file, `${picture}\n`.repeat(65) + readFileSync(file, 'utf8'));
+  const { sentence } = await typed(t, world, repository);
+  assert.match(sentence!, /0\.05/u);
+});
+
 test('a session names its role, and the answer says when no client session called', async (t) => {
   const { world, repository } = project(t, 'tests', false);
   const name = async (environment: Record<string, string>, ...args: string[]) => {
