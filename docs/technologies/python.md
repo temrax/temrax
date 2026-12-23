@@ -75,7 +75,7 @@ package is required.
 ### Plain pip / venv
 
 - Plain Python projects without `uv` or `Poetry` keep the `python` stack adapter (`schemaVersion: 7`)
-  byte for byte. Activate a trusted external virtual environment (for example plain `python -m venv`,
+  byte for byte. Activate a trusted external virtual environment (for example plain `python3 -m venv`,
   `uv`, or `Poetry`, or set `TEMRAX_PYTHON` to its interpreter outside the checkout) and add
   `__pycache__/` and `.pytest_cache/` to `.gitignore`.
 
