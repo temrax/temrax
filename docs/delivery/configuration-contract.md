@@ -9,18 +9,18 @@ Keep older readers and fixtures.
 
 ## Context ownership
 
-| First version | Configuration available from this version                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1             | `router`, `models`, `credentials`, `security` and `delivery.stages`                                                                              |
-| 2             | `observation`, with the prefix `TEMRAX_OBS_` reserved for observation variables                                                                  |
-| 3             | `execution` slots and named resources                                                                                                            |
-| 4             | `evidence` policies, storage, Git refs and stack checks                                                                                          |
-| 5             | [Operating mode, review and merge governance](../design/config-v5-contract-head-v2.md)                                                           |
-| 6             | [Data released to each provider](../design/config-v6-provider-data.md)                                                                           |
-| 7             | [Worker turns and measurement lines](../design/config-v7-work.md)                                                                                |
-| 8             | [QA plans for protected paths](../design/review-command.md#planning-qa)                                                                          |
-| 9             | [API budget policy](../../packages/router/README.md#limits-and-budgets)                                                                          |
-| 10            | [Test commands of the project](../design/test-commands.md) and [roles that work in a client](../../packages/cli/README.md#the-whole-role-matrix) |
+| First version | Configuration available from this version                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1             | `router`, `models`, `credentials`, `security` and `delivery.stages`                                                                                 |
+| 2             | `observation`, with the prefix `TEMRAX_OBS_` reserved for observation variables                                                                     |
+| 3             | `execution` slots and named resources                                                                                                               |
+| 4             | `evidence` policies, storage, Git refs and stack checks                                                                                             |
+| 5             | [Operating mode, review and merge governance](../design/config-v5-contract-head-v2.md)                                                              |
+| 6             | [Data released to each provider](../design/config-v6-provider-data.md)                                                                              |
+| 7             | [Worker turns and measurement lines](../design/config-v7-work.md)                                                                                   |
+| 8             | [QA plans for protected paths](../design/review-command.md#planning-qa)                                                                             |
+| 9             | [API budget policy](../../packages/router/README.md#limits-and-budgets)                                                                             |
+| 10            | [Test commands of the project](../design/test-commands.md) and [agents that work in a client](../../packages/cli/README.md#all-agents-of-a-project) |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`

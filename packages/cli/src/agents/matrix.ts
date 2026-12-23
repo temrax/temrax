@@ -2,13 +2,13 @@
 // computer, described for a reader. Pure. Every rule is the product's own: the family rule and the
 // choice of profiles of `review run`, the data release of the router and the price catalog.
 import {
-  clientRoles,
+  clientAgents,
   fromVersion5,
   fromVersion8,
   reviewSettings,
   workSettings,
 } from '@temrax/core/config';
-import type { ClientRole, EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import type { ClientAgent, EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
 import {
@@ -25,7 +25,7 @@ import { providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import { hintsOf, IMAGE_ROLE } from './hints.ts';
 
-/** What does the work in a role. Model and effort are one choice and are shown together. */
+/** What an agent works with. Model and effort are one choice and are shown together. */
 export interface Setup {
   readonly model: string;
   readonly effort: string;
@@ -54,12 +54,13 @@ export interface Access {
   readonly code: 'subscription_not_personal' | 'route_unsupported' | 'key_missing' | null;
 }
 
-export interface RoleEntry extends Profile {
-  readonly role: string;
+export interface AgentEntry extends Profile {
+  /** Its name: the `role` of `router.assignments`. */
+  readonly agent: string;
   readonly duty: Duty;
-  /** The place in the role's list, from 1. The first one that may do the job does it. */
+  /** The place in the agent's list, from 1. The first one that may do the job does it. */
   readonly place: number;
-  /** What needs this role before it merges, or `null` when nothing does. */
+  /** What needs this agent before it merges, or `null` when nothing does. */
   readonly required: RequiredReview['paths'] | null;
   readonly access: Access;
   /** Whether the price catalog knows the model. Without a price its cost is unknown. */
@@ -74,13 +75,13 @@ export interface Author {
   readonly client: string | null;
   /** Named only where the reviewer depends on it, in the single-family mode. */
   readonly model: string | null;
-  /** Whether the file has a profile of this family that writes, or that no role uses. */
+  /** Whether the file has a profile of this family that writes, or that no agent uses. */
   readonly named: boolean;
 }
 
-/** Who reviews the work of one author in one role, as `review run` chooses. */
+/** Who reviews the work of one author for one agent, as `review run` chooses. */
 export interface Pairing {
-  readonly role: string;
+  readonly agent: string;
   readonly author: Author;
   readonly reviewer: Profile | null;
   /** Tried when the reviewer's model is unavailable. */
@@ -89,19 +90,19 @@ export interface Pairing {
   readonly code: string | null;
 }
 
-/** What the file sets for a role in one place: the models in the order in which they are tried. */
+/** What the file sets for an agent in one place: the models in the order in which they are tried. */
 export interface Choice {
-  /** The model of the session that calls the role comes before the profiles. */
+  /** The model of the session that calls the agent comes before the profiles. */
   readonly callerModel: boolean;
   readonly profiles: readonly Profile[];
 }
 
-/** Who starts a role: a client, or Temrax itself. */
-export type Starter = ClientRole['client'] | 'temrax';
+/** Who starts an agent: a client, or Temrax itself with its Smart API Router. */
+export type Starter = ClientAgent['client'] | 'temrax';
 
-/** One role of the whole matrix with what the file sets for it at each starter. */
+/** One agent of the whole matrix with what the file sets for it at each starter. */
 export interface MatrixRow {
-  readonly role: string;
+  readonly agent: string;
   readonly set: Readonly<Partial<Record<Starter, Choice>>>;
 }
 
@@ -123,13 +124,13 @@ export interface Hint {
   readonly next: string;
 }
 
-export interface RoleMatrix {
+export interface AgentMatrix {
   readonly schemaVersion: number;
   readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
-  /** The whole matrix: the roles a client starts and those Temrax starts. */
+  /** The whole matrix: the agents a client starts and those Temrax starts. */
   readonly matrix: readonly MatrixRow[];
-  /** The roles Temrax starts, with what it needs to start them. */
-  readonly roles: readonly RoleEntry[];
+  /** The agents Temrax starts, with what it needs to start them. */
+  readonly agents: readonly AgentEntry[];
   readonly pairings: readonly Pairing[];
   readonly shares: readonly Share[];
   readonly limits: {
@@ -192,7 +193,7 @@ function accessOf(
   return { payments, keyName, ready: key === 'set' ? true : null, code: null };
 }
 
-function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
+function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[] {
   const workers = new Set(workSettings(config).roles);
   const plans = qaRequired(config);
   const reviews = reviewSettings(config).required;
@@ -214,7 +215,7 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
       const efforts = effortsOf(profile.provider, profile.model, access.payments[0]!);
       return {
         ...profileOf(profile),
-        role,
+        agent: role,
         duty,
         place: index + 1,
         required: required?.paths ?? null,
@@ -226,11 +227,12 @@ function rolesOf(config: EffectiveConfig, computer: Computer): RoleEntry[] {
   });
 }
 
-// The places of the matrix, first to last. A project names its roles freely, so a word of the name
-// decides. A role without such a word stands at the end.
+// The places of the matrix, first to last. A project names its agents freely, so the first word that
+// stands here decides. An agent without such a word stands at the end.
 const PLACES: readonly (readonly string[])[] = [
   ['architect'],
   ['define'],
+  ['harness'],
   ['qa'],
   ['implementer', 'work'],
   ['advisor'],
@@ -241,31 +243,28 @@ const PLACES: readonly (readonly string[])[] = [
   ['image', 'img'],
 ];
 
-function placeOf(role: string, duty: Duty | null): number {
-  const words = [...(duty === null ? [] : [duty]), ...role.split(/[-_]/u)];
-  // An image checker is a review for Temrax and a role of its own for the reader.
-  const isImage = PLACES.at(-1)!.some((word) => words.includes(word));
-  const place = isImage
-    ? PLACES.length - 1
-    : PLACES.findIndex((names) => names.some((name) => words.includes(name)));
-  return place < 0 ? PLACES.length : place;
+function placeOf(agent: string, duty: Duty | null): number {
+  // A name says more than the duty: an image checker is a review for Temrax. Only a plan is a plan.
+  const words = [...(duty === 'qa' ? ['qa'] : []), ...agent.split(/[-_]/u), duty ?? ''];
+  const places = words.map((word) => PLACES.findIndex((names) => names.includes(word)));
+  return places.find((place) => place >= 0) ?? PLACES.length;
 }
 
-function rowsOf(config: EffectiveConfig, roles: readonly RoleEntry[]): MatrixRow[] {
+function rowsOf(config: EffectiveConfig, routed: readonly AgentEntry[]): MatrixRow[] {
   const chosen = (ids: readonly string[], callerModel = false): Choice => ({
     callerModel,
     profiles: ids.map((id) => profileOf(config.models.find((model) => model.id === id)!)),
   });
   const rows = new Map<string, Partial<Record<Starter, Choice>>>();
-  const set = (role: string, starter: Starter, choice: Choice) =>
-    rows.set(role, { ...rows.get(role), [starter]: choice });
-  for (const { role, client, callerModel, profiles = [] } of clientRoles(config))
-    set(role, client, chosen(profiles, callerModel));
+  const set = (agent: string, starter: Starter, choice: Choice) =>
+    rows.set(agent, { ...rows.get(agent), [starter]: choice });
+  for (const { agent, client, callerModel, profiles = [] } of clientAgents(config))
+    set(agent, client, chosen(profiles, callerModel));
   for (const { role, profiles } of config.router.assignments) set(role, 'temrax', chosen(profiles));
-  const dutyOf = (role: string) => roles.find((entry) => entry.role === role)?.duty ?? null;
+  const dutyOf = (agent: string) => routed.find((entry) => entry.agent === agent)?.duty ?? null;
   return [...rows]
-    .map(([role, places]) => ({ role, set: places }))
-    .sort((a, b) => placeOf(a.role, dutyOf(a.role)) - placeOf(b.role, dutyOf(b.role)));
+    .map(([agent, places]) => ({ agent, set: places }))
+    .sort((a, b) => placeOf(a.agent, dutyOf(a.agent)) - placeOf(b.agent, dutyOf(b.agent)));
 }
 
 // Every family the file knows, and the family of each client Temrax works with: a review of work
@@ -299,7 +298,7 @@ export function authorsOf(config: EffectiveConfig): Author[] {
 
 function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairing {
   const refused = (code: string): Pairing => ({
-    role,
+    agent: role,
     author,
     reviewer: null,
     fallback: null,
@@ -325,7 +324,7 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
   if (!reviewer) return refused('no_eligible_profile');
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
   return {
-    role,
+    agent: role,
     author,
     reviewer: profileOf(reviewer),
     fallback: fallback ? profileOf(fallback) : null,
@@ -361,14 +360,14 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
 }
 
 /**
- * The matrix of one configuration on one computer: its roles, who reviews whom, what each provider
+ * The matrix of one configuration on one computer: its agents, who reviews whom, what each provider
  * may receive, and what would stop a review. The same input gives the same answer.
  */
-export function describeRoles(config: EffectiveConfig, computer: Computer): RoleMatrix {
+export function describeAgents(config: EffectiveConfig, computer: Computer): AgentMatrix {
   const review = reviewSettings(config).required.length > 0;
   const plans = qaRequired(config).map(({ role }) => role);
   const { maxBudgetUsd, budgetPolicy = 'stop', timeoutMs } = config.router;
-  const roles = rolesOf(config, computer);
+  const agents = routedAgents(config, computer);
   const described = {
     schemaVersion: config.schemaVersion,
     setup: review
@@ -378,8 +377,8 @@ export function describeRoles(config: EffectiveConfig, computer: Computer): Role
       : plans.length > 0
         ? 'qa'
         : 'verify',
-    matrix: rowsOf(config, roles),
-    roles,
+    matrix: rowsOf(config, agents),
+    agents,
     pairings: pairingsOf(config),
     shares: (providerDataOf(config.security) ?? []).map((release) => ({
       provider: release.provider,

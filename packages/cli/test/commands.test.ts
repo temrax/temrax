@@ -69,7 +69,7 @@ test('each command describes its own syntax without touching the host', async (t
   const examples = {
     init: '--repository',
     deliver: 'ready',
-    roles: '--json',
+    agents: '--json',
     qa: 'open',
     image: '--image',
     route: '--role',
@@ -330,8 +330,8 @@ test('an unknown option is named with the options of its command', async (t) => 
   for (const [command, accepted] of [
     ['doctor', '--probe-profiles'],
     ['init', '--test-command'],
-    ['roles', '--json'],
-    ['roles apply', '--setup'],
+    ['agents', '--json'],
+    ['agents apply', '--setup'],
     ['image check', '--expect'],
     ['route', '--candidate'],
     ['ui', '--no-open'],

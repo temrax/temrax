@@ -1,4 +1,4 @@
-// `temrax roles`: the reviewer it shows is the one `review run` chooses, it stops only for what
+// `temrax agents`: the reviewer it shows is the one `review run` chooses, it stops only for what
 // would block every review, and it neither writes nor shows a key.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -7,14 +7,14 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { EXIT } from '../src/outcome.ts';
-import type { Computer } from '../src/roles/computer.ts';
-import { describeRoles } from '../src/roles/matrix.ts';
-import type { RolesReport } from '../src/roles/text.ts';
-import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
+import type { Computer } from '../src/agents/computer.ts';
+import { describeAgents } from '../src/agents/matrix.ts';
+import type { AgentsReport } from '../src/agents/text.ts';
+import { chosenBy, example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
 import { gitPath } from './support/world.ts';
 
 const describe = (file: object, computer = READY) =>
-  describeRoles(resolveConfig({ project: JSON.stringify(file) }), computer);
+  describeAgents(resolveConfig({ project: JSON.stringify(file) }), computer);
 const hints = (file: object, computer = READY) =>
   describe(file, computer).hints.map(({ level, code }) => [level, code]);
 const blocking = (file: object) => hints(file).filter(([level]) => level === 'blocking');
@@ -56,12 +56,12 @@ test('the reviewer shown for each author is the one review run would choose', ()
   ];
   for (const file of files) {
     const config = resolveConfig({ project: JSON.stringify(file) });
-    const { pairings } = describeRoles(config, READY);
+    const { pairings } = describeAgents(config, READY);
     assert.deepEqual(new Set(pairings.map(({ author }) => author.family)).size, 3);
-    for (const { role, author, reviewer, fallback, code } of pairings)
+    for (const { agent, author, reviewer, fallback, code } of pairings)
       assert.deepEqual(
         [reviewer?.id, fallback?.id, code],
-        chosenBy(config, role, author),
+        chosenBy(config, agent, author),
         author.family,
       );
   }
@@ -131,7 +131,7 @@ test('what this computer lacks is a warning, and a key it did not look up is unk
   api.router.route = 'api-first';
   api.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }] };
   const access = (state: 'set' | 'not_set' | 'unknown') =>
-    describe(api, { ...withoutCodex, keys: { TEMRAX_OPENAI_API_KEY: state } }).roles[0]!.access;
+    describe(api, { ...withoutCodex, keys: { TEMRAX_OPENAI_API_KEY: state } }).agents[0]!.access;
   assert.deepEqual(
     (['set', 'not_set', 'unknown'] as const).map(access).map(({ ready, code }) => [ready, code]),
     [
@@ -166,15 +166,15 @@ test('an image checker needs a model of OpenAI and a release for pictures, and n
   file.security.providerData[0].attachments = true;
   assert.deepEqual(codes(), []);
   assert.deepEqual(blocking(file), []);
-  assert.deepEqual(new Set(describe(file).pairings.map(({ role }) => role)), new Set(['review']));
-  assert.equal(describe(file).roles.find(({ role }) => role === 'image')?.duty, 'image');
+  assert.deepEqual(new Set(describe(file).pairings.map(({ agent }) => agent)), new Set(['review']));
+  assert.equal(describe(file).agents.find(({ agent }) => agent === 'image')?.duty, 'image');
   file.router.assignments[1].profiles = ['claude-author'];
   assert.ok(codes().includes('route_unsupported'));
 });
 
 test('what pays stands in the order the router tries it', () => {
   const payments = (file: object, computer: Computer) =>
-    describe(file, computer).roles[0]!.access.payments;
+    describe(file, computer).agents[0]!.access.payments;
   assert.deepEqual(payments(example(), READY), ['subscription']);
 
   const api = example();
@@ -187,7 +187,7 @@ test('what pays stands in the order the router tries it', () => {
   ]);
 });
 
-test('a role shows the model tried first and names the others, or each with --all', async (t) => {
+test('an agent shows the model tried first and names the others, or each with --all', async (t) => {
   const file = reviewedBy(['openai-review', 'google-review', 'claude-second']);
   const project = makeProject(t, file);
   const { text } = await project.show();
@@ -204,25 +204,25 @@ test('a role shows the model tried first and names the others, or each with --al
 });
 
 /** A project that also wrote down who works in its clients. */
-function withClientRoles() {
+function withClientAgents() {
   const file = reviewedBy(['openai-review', 'google-review']);
   file.schemaVersion = 10;
-  file.clientRoles = [
-    { role: 'helper', client: 'claude-code', callerModel: true, profiles: ['claude-second'] },
-    { role: 'note-taker', client: 'codex', profiles: ['openai-review'] },
-    { role: 'implementer-risk', client: 'codex', profiles: ['openai-review'] },
-    { role: 'architect', client: 'claude-code', profiles: ['claude-second', 'claude-author'] },
-    { role: 'architect', client: 'antigravity', profiles: ['google-review'] },
+  file.agents = [
+    { agent: 'helper', client: 'claude-code', callerModel: true, profiles: ['claude-second'] },
+    { agent: 'note-taker', client: 'codex', profiles: ['openai-review'] },
+    { agent: 'implementer-risk', client: 'codex', profiles: ['openai-review'] },
+    { agent: 'architect', client: 'claude-code', profiles: ['claude-second', 'claude-author'] },
+    { agent: 'architect', client: 'antigravity', profiles: ['google-review'] },
   ];
   return file;
 }
 
-test('the matrix joins the roles of the clients and of Temrax, in the order of the work', () => {
-  const file = withClientRoles();
+test('the matrix joins the agents of the clients and of Temrax, in the order of the work', () => {
+  const file = withClientAgents();
   const { matrix, ...decided } = describe(file);
   assert.deepEqual(
-    matrix.map(({ role, set }) => [
-      role,
+    matrix.map(({ agent, set }) => [
+      agent,
       Object.entries(set).map(([at, choice]) => [
         at,
         choice.callerModel,
@@ -243,21 +243,46 @@ test('the matrix joins the roles of the clients and of Temrax, in the order of t
       ['note-taker', [['codex', false, ['openai-review']]]],
     ],
   );
-  // A statement only: every answer beside the matrix is the one without these roles.
-  delete file.clientRoles;
+  // A statement only: every answer beside the matrix is the one without these agents.
+  delete file.agents;
   const { matrix: routed, ...before } = describe(file);
   assert.deepEqual(decided, before);
   assert.deepEqual(
-    routed.map(({ role }) => role),
+    routed.map(({ agent }) => agent),
     ['review'],
   );
 });
 
-test('the table shows each client beside Temrax, and a file without such roles looks as before', async (t) => {
-  const file = withClientRoles();
+test('the first word of a name that says something decides its place', () => {
+  const file = example();
+  const names = ['image-checker', 'qa-engineer', 'co-author', 'harness-architect', 'second-review'];
+  file.schemaVersion = 10;
+  file.router.assignments = names.map((role) => ({ role, profiles: ['openai-review'] }));
+  file.review.familyPolicy = [];
+  delete file.review.required;
+  file.agents = ['define-author', 'architect'].map((agent) => ({
+    ...{ agent, client: 'codex', profiles: ['openai-review'] },
+  }));
+  assert.deepEqual(
+    describe(file).matrix.map(({ agent }) => agent),
+    [
+      'architect',
+      'define-author',
+      'harness-architect',
+      'qa-engineer',
+      'co-author',
+      'second-review',
+      'image-checker',
+    ],
+  );
+});
+
+test('the table shows each client beside Temrax, and a file without such agents looks as before', async (t) => {
+  const file = withClientAgents();
   const project = makeProject(t, file);
   const { text } = await project.show();
-  assert.match(text, /\n {2}Role +Claude Code +Codex +Antigravity +Started by Temrax\n/u);
+  assert.match(text, /\n {2}Agent +Claude Code +Codex +Antigravity +Smart API Router\n/u);
+  assert.match(text, /\n {2}Cross-model review\n {2}Written by +Reviewed by +If unavailable\n/u);
   assert.match(text, /\n {2}architect +claude-fable-5-2:high \(\+1\) +- +gemini-4-neon:high +-\n/u);
   assert.match(text, /\n {2}helper +model of the caller \(\+1\) +- +- +-\n/u);
   assert.match(text, /\n {2}review +- +- +- +gpt-6\.1-sol:xhigh \(\+1\)\n/u);
@@ -266,23 +291,23 @@ test('the table shows each client beside Temrax, and a file without such roles l
   assert.match(all, /\n {2}helper +model of the caller .*\n +claude-fable-5-2:high\n/u);
   assert.doesNotMatch(all, /\(\+1\)/u);
 
-  file.clientRoles.push({ role: 'review', client: 'codex', profiles: ['openai-review'] });
+  file.agents.push({ agent: 'review', client: 'codex', profiles: ['openai-review'] });
   project.write(file);
   assert.match(
     (await project.show()).text,
-    /\(client_role_routed\)\n {4}Next: .* Set its models in router\.assignments only\./u,
+    /\(agent_routed\)\n {4}Next: .* Set its models in router\.assignments only\./u,
   );
-  delete file.clientRoles;
+  delete file.agents;
   project.write(file);
   assert.doesNotMatch(
     (await project.show()).text.split('In the working folder')[1]!,
-    /Started by/u,
+    /Smart API Router/u,
   );
 });
 
-test('a client role names a profile of the file', () => {
-  const file = withClientRoles();
-  file.clientRoles[0].profiles = ['nobody'];
+test('an agent of a client names a profile of the file', () => {
+  const file = withClientAgents();
+  file.agents[0].profiles = ['nobody'];
   assert.throws(() => describe(file), { code: 'invalid_reference' });
 });
 
@@ -320,14 +345,14 @@ test('the main branch and the working folder are shown apart, whatever the branc
   project.write(example());
   const changed = await project.show();
   assert.equal(changed.exit, EXIT.passed);
-  // Model and effort stand as one word right behind the role.
+  // Model and effort stand as one word right behind the agent.
   assert.match(
     changed.text,
     /not in effect \([0-9a-f]{12}\):[\s\S]*\n {2}review {2}gpt-6\.1-sol:xhigh {2}/u,
   );
 
   const { exit, text } = await project.show({}, '--json');
-  const report = JSON.parse(text) as RolesReport;
+  const report = JSON.parse(text) as AgentsReport;
   assert.equal(exit, EXIT.passed);
   assert.equal(report.inEffect.branch, 'origin/trunk');
   assert.equal(report.inEffect.state === 'read' && report.inEffect.matrix.setup, 'verify');
@@ -335,13 +360,13 @@ test('the main branch and the working folder are shown apart, whatever the branc
     report.workingFolder.state === 'read' && report.workingFolder.matrix.setup,
     'review',
   );
-  assert.equal(report.workingFolder.rolesDiffer, true);
+  assert.equal(report.workingFolder.agentsDiffer, true);
 });
 
 test('a file Temrax does not accept stops, and a main branch Git has no record of is unknown', async (t) => {
   const project = makeProject(t, verifyOnly);
   project.recordMain('--delete');
-  const before = JSON.parse((await project.show({}, '--json')).text) as RolesReport;
+  const before = JSON.parse((await project.show({}, '--json')).text) as AgentsReport;
   assert.equal(before.inEffect.state, 'unknown');
   assert.equal(before.inEffect.branch, null);
   assert.equal(before.exit, EXIT.passed);
@@ -379,7 +404,7 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     assert.doesNotMatch(text, /never-real/u);
     assert.match(text, /TEMRAX_EXAMPLE_ONE/u);
   }
-  const { computer } = JSON.parse(project.lines.at(-1)!) as RolesReport;
+  const { computer } = JSON.parse(project.lines.at(-1)!) as AgentsReport;
   assert.deepEqual(computer.keys, { TEMRAX_EXAMPLE_ONE: 'set', TEMRAX_EXAMPLE_TWO: 'unknown' });
   assert.equal(status(), '');
 });

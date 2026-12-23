@@ -1,4 +1,4 @@
-// The projects of the `temrax roles` tests: the file the manual shows, a computer that lacks nothing,
+// The projects of the `temrax agents` tests: the file the manual shows, a computer that lacks nothing,
 // and a clone whose main branch is not called main.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -9,8 +9,8 @@ import { assignReview } from '@temrax/review';
 import { candidate, inputOf } from '../../../review/test/support/world.ts';
 import { run } from '../../src/cli.ts';
 import { jobProfiles } from '../../src/review.ts';
-import type { Computer } from '../../src/roles/computer.ts';
-import type { Pairing } from '../../src/roles/matrix.ts';
+import type { Computer } from '../../src/agents/computer.ts';
+import type { Pairing } from '../../src/agents/matrix.ts';
 import { gitPath, makeHost } from './world.ts';
 
 const manual = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
@@ -74,7 +74,7 @@ export function makeProject(t: TestContext, file: object) {
   recordMain('--auto');
   const show = async (environment: Record<string, string> = {}, ...options: string[]) => {
     const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
-    const exit = await run(['roles', '--repository', folder, ...options], host);
+    const exit = await run(['agents', '--repository', folder, ...options], host);
     return { exit, text: world.lines.at(-1)! };
   };
   const runCommand = async (...argv: string[]) => {

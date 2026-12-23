@@ -1,5 +1,5 @@
-// The three setups `temrax roles apply` can write, as a change of one configuration file. Pure. It
-// touches the review and QA roles and what those need, and nothing else.
+// The three setups `temrax agents apply` can write, as a change of one configuration file. Pure. It
+// touches the review and QA agents and what those need, and nothing else.
 import type { ConfigLayer, FamilyPolicyEntry } from '@temrax/core/config';
 import { PROVIDERS } from './computer.ts';
 import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
@@ -114,7 +114,7 @@ function withProfiles(
   const own = new Set(usedBy(true));
   const others = new Set([
     ...usedBy(false),
-    ...(file.clientRoles ?? []).flatMap(({ profiles = [] }) => profiles),
+    ...(file.agents ?? []).flatMap(({ profiles = [] }) => profiles),
   ]);
   const wanted = [...roles.values()].flatMap((entry) => entry?.units ?? []);
   // Profiles that only these roles used leave with them, and the profile of a dropped writer.
@@ -340,7 +340,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
   const plans = choice.setup === 'review-and-qa';
   const isOn = (file.review?.required?.length ?? 0) > 0;
-  // A later change of these roles must meet the review it could switch off.
+  // A later change of these agents must meet the review it could switch off.
   const paths = Array.isArray(choice.scope)
     ? [...new Set([...choice.scope, OWN_FILE])].sort()
     : (choice.scope ??

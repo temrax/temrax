@@ -184,7 +184,7 @@ test('a change without a demanded review needs none, and only the base says what
   const none = reviewCheckout(t, CONFIG);
   const { exit, line } = await none.review(null);
   assert.deepEqual([exit, line.refusal], [EXIT.refused, 'review_unconfigured']);
-  assert.match(line.message, /temrax roles apply --setup review/u);
+  assert.match(line.message, /temrax agents apply --setup review/u);
   assert.equal(c.api.calls + none.api.calls, 0);
 });
 

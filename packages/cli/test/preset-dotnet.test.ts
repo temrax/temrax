@@ -704,3 +704,38 @@ test('untracked tests and a stray solution leave standard setup byte-identical',
     assert.equal(await initialize(t, files), JSON.stringify(expected, null, 2) + '\n');
   }
 });
+
+test('large .NET repositories index paths and parse shared props once', () => {
+  const files: Record<string, string> = {
+    'Shop.sln': '',
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+    'tests/Core/Core.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '',
+    ),
+  };
+  for (let i = 0; i < 1500; i++) {
+    files[`src/Lib${i}/Lib${i}.csproj`] = library;
+    for (let j = 0; j < 10; j++) files[`src/Lib${i}/File${j}.cs`] = '';
+  }
+  const paths = Object.keys(files).sort();
+  let propsReads = 0;
+  const started = performance.now();
+  const answer = commands({
+    paths,
+    read: (file) => {
+      if (file === 'Directory.Build.props') propsReads++;
+      return files[file] ?? null;
+    },
+  });
+  const elapsedMs = performance.now() - started;
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.equal(answer.commands.length, 1);
+  assert.equal(answer.commands[0]!.args?.[1], './tests/Core/Core.csproj');
+  assert.equal(propsReads, 1);
+  assert.ok(
+    elapsedMs < 2000,
+    `expected indexed scan under 2000 ms, got ${elapsedMs.toFixed(1)} ms`,
+  );
+});

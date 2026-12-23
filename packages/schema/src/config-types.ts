@@ -5,13 +5,13 @@ export interface Assignment {
   readonly profiles: readonly string[];
 }
 /**
- * A role that a person or an agent starts in a client. A statement: Temrax neither starts nor checks
+ * An agent that a person or another agent starts in a client. A statement: Temrax neither starts nor checks
  * it, and nothing depends on it.
  */
-export interface ClientRole {
-  readonly role: string;
+export interface ClientAgent {
+  readonly agent: string;
   readonly client: 'claude-code' | 'codex' | 'antigravity';
-  /** The role takes the model of the session that calls it, before any of the profiles. */
+  /** The agent takes the model of the session that calls it, before any of the profiles. */
   readonly callerModel?: true;
   /** Profiles of `models`, first choice first. */
   readonly profiles?: readonly string[];
@@ -345,12 +345,12 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
 }
 /**
  * Version 10 equals version 9 plus the test commands and environment names of the stack, the
- * switch of the collection after a delivery and the roles that work in a client.
+ * switch of the collection after a delivery and the agents that work in a client.
  */
 export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {
   readonly schemaVersion: 10;
   readonly observation?: ObservationConfigV10;
-  readonly clientRoles?: readonly ClientRole[];
+  readonly agents?: readonly ClientAgent[];
 }
 export type ConfigLayer =
   | ConfigLayerV1
@@ -432,7 +432,7 @@ export type ConfigRefusalCode =
   | 'invalid_pattern'
   | 'invalid_reference'
   | 'environment_name'
-  | 'client_role_routed'
+  | 'agent_routed'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

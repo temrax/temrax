@@ -1,5 +1,5 @@
-// The matrix as text for a terminal. Model and effort stand right behind the role as one word, in
-// the form `temrax roles` reads them too: `<model>:<effort>`.
+// The matrix as text for a terminal. Model and effort stand right behind the agent as one word, in
+// the form `temrax agents` reads them too: `<model>:<effort>`.
 import type { ExitCode } from '../outcome.ts';
 import { labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
@@ -9,15 +9,15 @@ import type {
   Hint,
   MatrixRow,
   Pairing,
-  RoleEntry,
-  RoleMatrix,
+  AgentEntry,
+  AgentMatrix,
   Setup,
   Starter,
 } from './matrix.ts';
 
 /** One of the two configurations, as far as it could be read. */
 export type Reading =
-  | { readonly state: 'read'; readonly fingerprint: string; readonly matrix: RoleMatrix }
+  | { readonly state: 'read'; readonly fingerprint: string; readonly matrix: AgentMatrix }
   | {
       /** `missing`: there is no file yet; `refused`: the reader of Temrax does not accept it. */
       readonly state: 'missing' | 'refused' | 'unknown';
@@ -26,15 +26,15 @@ export type Reading =
       readonly next: string;
     };
 
-export interface RolesReport {
-  readonly command: 'roles';
+export interface AgentsReport {
+  readonly command: 'agents';
   readonly exit: ExitCode;
   /** The main branch as last fetched. `branch` is `null` when Git has no record of it. */
   readonly inEffect: { readonly branch: string | null; readonly commit: string | null } & Reading;
-  /** `differs` compares the files, `rolesDiffer` what they mean here. */
+  /** `differs` compares the files, `agentsDiffer` what they mean here. */
   readonly workingFolder: Reading & {
     readonly differs: boolean | null;
-    readonly rolesDiffer: boolean | null;
+    readonly agentsDiffer: boolean | null;
   };
   readonly computer: Computer;
 }
@@ -59,7 +59,7 @@ const STARTERS: readonly (readonly [Starter, string])[] = [
   ['claude-code', 'Claude Code'],
   ['codex', 'Codex'],
   ['antigravity', 'Antigravity'],
-  ['temrax', 'Started by Temrax'],
+  ['temrax', 'Smart API Router'],
 ];
 const CALLER = 'model of the caller';
 
@@ -71,20 +71,20 @@ const choicesOf = (choice: Choice | undefined): readonly string[] =>
 /** The whole matrix, a column for each starter. With `all` every further choice has its own line. */
 function matrixTable(rows: readonly MatrixRow[], all: boolean): string[] {
   const starters = STARTERS.filter(([starter]) => rows.some(({ set }) => set[starter]));
-  const cells = rows.map(({ role, set }) => ({
-    role,
+  const cells = rows.map(({ agent, set }) => ({
+    agent,
     choices: starters.map(([starter]) => choicesOf(set[starter])),
   }));
   const shortened = !all && cells.some(({ choices }) => choices.some(({ length }) => length > 1));
-  const lines = cells.flatMap(({ role, choices }) =>
+  const lines = cells.flatMap(({ agent, choices }) =>
     all
       ? Array.from({ length: Math.max(...choices.map(({ length }) => length)) }, (_, line) => [
-          line === 0 ? role : '',
+          line === 0 ? agent : '',
           ...choices.map((list) => list[line] ?? (line === 0 ? '-' : '')),
         ])
       : [
           [
-            role,
+            agent,
             ...choices.map(([first = '-', ...more]) =>
               more.length === 0 ? first : `${first} (+${more.length})`,
             ),
@@ -92,7 +92,7 @@ function matrixTable(rows: readonly MatrixRow[], all: boolean): string[] {
         ],
   );
   return [
-    ...table([['Role', ...starters.map(([, name]) => name)], ...lines]),
+    ...table([['Agent', ...starters.map(([, name]) => name)], ...lines]),
     ...(shortened ? ['  (+1) and so on: further choices in their order. --all lists them.'] : []),
     '  What stands under a client is what this project wants there. Temrax neither starts nor checks it.',
   ];
@@ -105,7 +105,7 @@ const SETUPS = {
   'review-and-qa': 'Review before merge, and a QA plan before work starts.',
 } as const;
 
-const scopeOf = ({ required, duty }: RoleEntry) => {
+const scopeOf = ({ required, duty }: AgentEntry) => {
   if (duty === 'work' || duty === 'image') return ', when you start it';
   if (required === null) return ', not required';
   if (required === 'repository') return ' every change';
@@ -124,17 +124,17 @@ function readyText({ ready, code }: Access): string {
 }
 const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
 
-/** One line for each role with the model tried first, or with `all` one line for each model. */
-function rolesTable(roles: readonly RoleEntry[], all: boolean): string[] {
+/** One line for each agent with the model tried first, or with `all` one line for each model. */
+function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   const later = Map.groupBy(
-    roles.filter(({ place }) => place > 1),
-    ({ role }) => role,
+    agents.filter(({ place }) => place > 1),
+    ({ agent }) => agent,
   );
-  const shown = all ? roles : roles.filter(({ place }) => place === 1);
+  const shown = all ? agents : agents.filter(({ place }) => place === 1);
   const [head, ...lines] = table([
-    ['Role', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
+    ['Agent', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
     ...shown.map((entry) => [
-      all && later.has(entry.role) ? `${entry.role} ${entry.place}` : entry.role,
+      all && later.has(entry.agent) ? `${entry.agent} ${entry.place}` : entry.agent,
       unitOf(entry),
       DUTIES[entry.duty] + scopeOf(entry),
       labelOf(entry.provider),
@@ -145,7 +145,7 @@ function rolesTable(roles: readonly RoleEntry[], all: boolean): string[] {
   return [
     head!,
     ...lines.flatMap((line, index) => {
-      const others = all ? [] : (later.get(shown[index]!.role) ?? []);
+      const others = all ? [] : (later.get(shown[index]!.agent) ?? []);
       return others.length === 0
         ? [line]
         : [
@@ -153,7 +153,7 @@ function rolesTable(roles: readonly RoleEntry[], all: boolean): string[] {
             `    ${others.length} more, tried in this order: ${others.map(unitOf).join(', ')}`,
           ];
     }),
-    ...(roles.some(({ access }) => access.payments.length > 1)
+    ...(agents.some(({ access }) => access.payments.length > 1)
       ? [
           '  The subscription takes over when the credit of the key is used up, not when the key is missing.',
         ]
@@ -165,19 +165,19 @@ const writerOf = ({ client, family, model }: Pairing['author']) =>
   `${client ?? 'Another client'} (${model ?? family})`;
 
 function pairingsTable(pairings: readonly Pairing[]): string[] {
-  const several = new Set(pairings.map(({ role }) => role)).size > 1;
+  const several = new Set(pairings.map(({ agent }) => agent)).size > 1;
   return table([
-    ['Written by', 'Reviewed by', 'If unavailable', ...(several ? ['Role'] : [])],
-    ...pairings.map(({ role, author, reviewer, fallback, code }) => [
+    ['Written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
+    ...pairings.map(({ agent, author, reviewer, fallback, code }) => [
       writerOf(author),
       code === null ? unitOf(reviewer!) : `nobody (${code})`,
       code === null && fallback ? unitOf(fallback) : '-',
-      ...(several ? [role] : []),
+      ...(several ? [agent] : []),
     ]),
   ]);
 }
 
-const sharesTable = (matrix: RoleMatrix) =>
+const sharesTable = (matrix: AgentMatrix) =>
   table([
     ['Provider', 'May receive for', 'Files', 'Attachments'],
     ...matrix.shares.map(({ provider, operations, sides, attachments, withheld }) => [
@@ -194,23 +194,23 @@ const hintLines = ({ level, code, cause, next }: Hint) => [
   `    Next: ${next}`,
 ];
 
-/** The budget counts only what an API key pays, so a file without such a role does not show it. */
-function limitsLine({ limits, roles }: RoleMatrix): string {
+/** The budget counts only what an API key pays, so a file without such a agent does not show it. */
+function limitsLine({ limits, agents }: AgentMatrix): string {
   const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
-  const budget = roles.some(({ access }) => access.payments[0] === 'api')
+  const budget = agents.some(({ access }) => access.payments[0] === 'api')
     ? `, and over an API key ${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`
     : '';
   return `  Each job: at most ${Math.round(timeoutMs / 60_000)} minutes${budget}.`;
 }
 
-function matrixLines(matrix: RoleMatrix, all = false): string[] {
-  const { roles, pairings, shares, hints } = matrix;
+function matrixLines(matrix: AgentMatrix, all = false): string[] {
+  const { agents, pairings, shares, hints } = matrix;
   const byClient = matrix.matrix.some(({ set }) => Object.keys(set).some((at) => at !== 'temrax'));
   return [
     `  ${SETUPS[matrix.setup]}`,
     ...(byClient ? ['', ...matrixTable(matrix.matrix, all)] : []),
-    ...(pairings.length > 0 ? ['', ...pairingsTable(pairings)] : []),
-    ...(roles.length > 0 ? ['', ...rolesTable(roles, all), limitsLine(matrix)] : []),
+    ...(pairings.length > 0 ? ['', '  Cross-model review', ...pairingsTable(pairings)] : []),
+    ...(agents.length > 0 ? ['', ...agentsTable(agents, all), limitsLine(matrix)] : []),
     ...(shares.length > 0 ? ['', ...sharesTable(matrix)] : []),
     ...(hints.length > 0 ? ['', ...hints.flatMap(hintLines)] : []),
   ];
@@ -248,7 +248,7 @@ export interface Applied {
   /** Every difference in the file, from `changesOf`. */
   readonly changes: readonly string[];
   readonly notices: readonly Notice[];
-  readonly matrix: RoleMatrix;
+  readonly matrix: AgentMatrix;
   readonly fingerprint: string;
   /** The main branch, or `null` when Git has no record of it. */
   readonly main: string | null;
@@ -259,10 +259,10 @@ export interface Applied {
 
 // The commands work in PowerShell and in a POSIX shell alike.
 const DELIVERY = [
-  'git switch -c temrax-roles',
+  'git switch -c temrax-agents',
   'git add temrax.config.json',
   'git commit -m "Set who reviews changes"',
-  'git push -u origin temrax-roles',
+  'git push -u origin temrax-agents',
   'gh pr create --fill',
   'temrax deliver',
 ];
@@ -309,8 +309,8 @@ export function appliedText(applied: Applied): string {
   ].join('\n');
 }
 
-export function rolesText(
-  { inEffect, workingFolder, computer }: RolesReport,
+export function agentsText(
+  { inEffect, workingFolder, computer }: AgentsReport,
   all: boolean,
 ): string {
   const { branch, commit } = inEffect;
@@ -319,10 +319,10 @@ export function rolesText(
       ? 'on the main branch'
       : `on ${branch} (${commit?.slice(0, 12)}, as last fetched)`;
   const folder =
-    workingFolder.rolesDiffer === false
+    workingFolder.agentsDiffer === false
       ? [
           workingFolder.differs
-            ? 'In the working folder: the file differs, the roles are the same.'
+            ? 'In the working folder: the file differs, the agents are the same.'
             : 'In the working folder: the same.',
         ]
       : [

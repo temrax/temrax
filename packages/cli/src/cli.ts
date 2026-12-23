@@ -12,7 +12,7 @@ import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
-import { roles } from './roles.ts';
+import { agents } from './agents.ts';
 import { route } from './route.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
@@ -23,7 +23,7 @@ const COMMANDS = {
   init,
   deliver,
   qa,
-  roles,
+  agents,
   image,
   route,
   doctor,
@@ -43,8 +43,8 @@ const HELP = {
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
-  roles:
-    'temrax roles [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of a role instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax roles apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.',
+  agents:
+    'temrax agents [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.',
   image:
     'temrax image check --image <file> [--image <file> ...] --expect <text|@file> [--before <file>] [--repository <dir>] [--base <commit>] [--route api-first|subscription-only] [--codex <file>] [--codex-home <dir>]\nCheck visual claims without a pull request.',
   route:
@@ -110,7 +110,7 @@ export const USAGE = [
   '  qa       plan tests from the pull request and its merge base before building',
   '  image    check visual expectations on screenshots',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
-  '  roles    show who reviews whom, with which model at which effort',
+  '  agents   show who reviews whom, with which model at which effort',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
@@ -159,9 +159,9 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
-  if (name === 'roles' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
+  if (name === 'agents' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
     // Its part of the help above, behind the empty line.
-    host.write(HELP.roles.split('\n\n')[1]!);
+    host.write(HELP.agents.split('\n\n')[1]!);
     return EXIT.passed;
   }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {

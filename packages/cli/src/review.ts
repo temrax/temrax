@@ -712,7 +712,7 @@ function demandedRoles(config: EffectiveConfig, changed: readonly string[]): str
   if (required.length === 0)
     throw new CliRefusal(
       'review_unconfigured',
-      'The default branch requires no review. temrax roles apply --setup review turns it on.',
+      'The default branch requires no review. temrax agents apply --setup review turns it on.',
     );
   const second = (role: string) =>
     familyPolicy.some((entry) => entry.role === role && entry.policy === 'other-model');
@@ -767,7 +767,7 @@ async function chooseReview(
 }
 
 const NO_REVIEWER =
-  'Every model of this role belongs to a family that wrote in the change. temrax roles shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
+  'Every model of this role belongs to a family that wrote in the change. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 
 const UNFINISHED =
   'The review did not finish, and it used none of the reviews this change may have. Run temrax review run once more. If it ends the same way, run temrax doctor.';

@@ -1,5 +1,5 @@
-// `temrax roles apply`: each setup gives a file the reader accepts and the reviewer `review run`
-// chooses, no provider gets more than its role needs, foreign text stays as it is, and a refusal
+// `temrax agents apply`: each setup gives a file the reader accepts and the reviewer `review run`
+// chooses, no provider gets more than its agent needs, foreign text stays as it is, and a refusal
 // writes nothing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,15 +9,15 @@ import { test } from 'node:test';
 import { resolveConfig, reviewSettings } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { describeRoles } from '../src/roles/matrix.ts';
-import { chosenBy, example, makeProject, READY, verifyOnly } from './support/roles-world.ts';
+import { describeAgents } from '../src/agents/matrix.ts';
+import { chosenBy, example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
 const fileOf = (project: Project) => JSON.parse(textOf(project));
 async function apply(project: Project, ...options: string[]) {
-  const answer = await project.run('roles', 'apply', '--repository', project.folder, ...options);
+  const answer = await project.run('agents', 'apply', '--repository', project.folder, ...options);
   assert.equal(answer.exit, EXIT.passed, answer.text);
   return answer.text;
 }
@@ -37,15 +37,15 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
   for (const [options, setup, reviewers] of setups) {
     await apply(project, ...options);
     const config = resolveConfig({ project: textOf(project) });
-    const matrix = describeRoles(config, READY);
+    const matrix = describeAgents(config, READY);
     assert.equal(matrix.setup, setup);
     assert.deepEqual(
       matrix.hints.filter(({ level }) => level !== 'info'),
       [],
     );
     assert.equal(matrix.pairings.length, setup === 'verify' ? 0 : 3);
-    for (const { role, author, reviewer, fallback, code } of matrix.pairings) {
-      assert.deepEqual([reviewer?.id, fallback?.id, code], chosenBy(config, role, author));
+    for (const { agent, author, reviewer, fallback, code } of matrix.pairings) {
+      assert.deepEqual([reviewer?.id, fallback?.id, code], chosenBy(config, agent, author));
       const expected: Readonly<Record<string, string>> = reviewers;
       if (author.named) assert.equal(reviewer?.model, expected[author.family]);
       assert.equal(author.named, author.family in reviewers);
@@ -110,7 +110,7 @@ test('once the file is on the main branch the command says it is in effect', asy
   assert.match(text, /It is in effect on origin\/trunk, as last fetched\./u);
 });
 
-test('a provider receives no more than its role needs, and a narrower scope is marked', async (t) => {
+test('a provider receives no more than its agent needs, and a narrower scope is marked', async (t) => {
   const project = makeProject(t, verifyOnly);
   await apply(project, '--setup', 'review-and-qa', '--writers', 'claude');
   const shares = () => fileOf(project).security.providerData;
@@ -201,7 +201,7 @@ test('a review over an API key gets a budget, since without one it would never s
   const none = { ...verifyOnly, router: { maxBudgetUsd: 0 } };
   project.write(none);
   const refused = await project.run(
-    ...['roles', 'apply', '--repository', project.folder],
+    ...['agents', 'apply', '--repository', project.folder],
     ...[...setup, '--pay', 'api'],
   );
   assert.equal(refused.exit, EXIT.refused);
@@ -277,11 +277,11 @@ test('the image checker joins any setup, says where pictures go, and leaves with
   const said: [string, string][] = [];
   const host = { ...project.host, write: (line: string) => said.push([line, textOf(project)]) };
   const off = ['--repository', project.folder, '--setup', 'review', '--image', 'off'];
-  assert.equal(await run(['roles', 'apply', ...off], host), EXIT.passed);
+  assert.equal(await run(['agents', 'apply', ...off], host), EXIT.passed);
   const [[first, then], [second, now]] = said as [[string, string], [string, string]];
   assert.match(
     first,
-    /^Check: OpenAI will receive no pictures any more\. The release counts for every attachment to OpenAI, not for this role alone\. All of them end\.$/u,
+    /^Check: OpenAI will receive no pictures any more\. The release counts for every attachment to OpenAI, not for this agent alone\. All of them end\.$/u,
   );
   assert.equal(then, old);
   assert.match(second, /The image checker turns off\./u);
@@ -298,14 +298,14 @@ test('the image checker joins any setup, says where pictures go, and leaves with
   assert.equal(router.assignments, undefined);
 });
 
-test('a setup leaves the roles of the clients and their profiles alone', async (t) => {
+test('a setup leaves the agents of the clients and their profiles alone', async (t) => {
   const file = example();
   file.schemaVersion = 10;
-  file.clientRoles = [{ role: 'runner', client: 'codex', profiles: ['openai-review'] }];
+  file.agents = [{ agent: 'runner', client: 'codex', profiles: ['openai-review'] }];
   const project = makeProject(t, file);
   await apply(project, '--setup', 'verify');
-  const { clientRoles, models, router } = fileOf(project);
-  assert.deepEqual(clientRoles, file.clientRoles);
+  const { agents, models, router } = fileOf(project);
+  assert.deepEqual(agents, file.agents);
   assert.deepEqual(
     models.map(({ id }: { id: string }) => id),
     ['openai-review'],
@@ -316,9 +316,9 @@ test('a setup leaves the roles of the clients and their profiles alone', async (
 test('the help of apply names each option it takes, and asks for no project', async (t) => {
   const { host, lines } = makeHost(t);
   for (const flag of ['--help', '-h']) {
-    assert.equal(await run(['roles', 'apply', flag], host), EXIT.passed);
+    assert.equal(await run(['agents', 'apply', flag], host), EXIT.passed);
     const text = lines.at(-1)!;
-    assert.match(text, /^temrax roles apply --setup /u);
+    assert.match(text, /^temrax agents apply --setup /u);
     for (const option of ['--writers', '--reviewers', '--qa', '--scope', '--pay', '--expect'])
       assert.ok(text.includes(option), option);
   }
@@ -354,7 +354,7 @@ test('a refusal names its code and writes nothing', async (t) => {
   for (const [code, calls] of Object.entries(refusals))
     for (const options of calls) {
       const answer = await project.run(
-        'roles',
+        'agents',
         'apply',
         '--repository',
         project.folder,
@@ -366,7 +366,7 @@ test('a refusal names its code and writes nothing', async (t) => {
     }
   assert.deepEqual(readdirSync(project.folder), names);
 
-  // The fingerprint of the present file is the one `temrax roles` reports.
+  // The fingerprint of the present file is the one `temrax agents` reports.
   const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
   await apply(
     project,
@@ -375,14 +375,14 @@ test('a refusal names its code and writes nothing', async (t) => {
   assert.notEqual(textOf(project), start);
 });
 
-test('a file with more roles than a setup knows is left to its owner', async (t) => {
+test('a file with more agents than a setup knows is left to its owner', async (t) => {
   const file = example();
   file.review.second = { role: 'second-review', tags: ['security'] };
   const project = makeProject(t, file);
   const start = textOf(project);
   const answer = await project.run(
-    ...['roles', 'apply', '--repository', project.folder, '--setup', 'verify'],
+    ...['agents', 'apply', '--repository', project.folder, '--setup', 'verify'],
   );
-  assert.equal(JSON.parse(answer.text).refusal, 'roles_unsupported');
+  assert.equal(JSON.parse(answer.text).refusal, 'agents_unsupported');
   assert.equal(textOf(project), start);
 });

@@ -44,39 +44,43 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
-test('only configuration 10 writes down roles of a client, each once and with a model', () => {
-  const text = (clientRoles: unknown, schemaVersion = 10, routed: string[] = []) =>
+test('only configuration 10 writes down agents of a client, each once and with a model', () => {
+  const text = (agents: unknown, schemaVersion = 10, routed: string[] = []) =>
     JSON.stringify({
       schemaVersion,
       router: { assignments: routed.map((role) => ({ role, profiles: ['large'] })) },
       models: ['large', 'small'].map((id) => ({
         ...{ id, provider: 'example', family: 'sample', model: id, effort: 'high' },
       })),
-      clientRoles,
+      agents,
     });
-  const architect = { role: 'architect', client: 'codex', profiles: ['large', 'small'] };
-  const helper = { role: 'helper', client: 'claude-code', callerModel: true };
+  const architect = { agent: 'architect', client: 'codex', profiles: ['large', 'small'] };
+  const helper = { agent: 'helper', client: 'claude-code', callerModel: true };
   const whole = [architect, { ...architect, client: 'antigravity' }, helper];
-  for (const roles of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
-    assert.equal(code(text(roles)), 'accepted');
+  for (const agents of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
+    assert.equal(code(text(agents)), 'accepted');
   assert.equal(code(text(whole, 10, ['review'])), 'accepted');
   assert.equal(code(text([architect], 9)), 'invalid_document');
-  for (const [reason, role] of [
-    ['no model', { role: 'architect', client: 'codex' }],
+  for (const [reason, agent] of [
+    ['no model', { agent: 'architect', client: 'codex' }],
     ['no profile in the list', { ...architect, profiles: [] }],
     ['a profile twice', { ...architect, profiles: ['large', 'large'] }],
     ['a client Temrax does not know', { ...architect, client: 'claude' }],
-    ['a name that is no identifier', { ...architect, role: 'The architect' }],
+    ['a name that is no identifier', { ...architect, agent: 'The architect' }],
     ['a negated switch', { ...helper, callerModel: false }],
     ['a field nobody knows', { ...architect, effort: 'high' }],
   ] as const)
-    assert.equal(code(text([role])), 'invalid_document', reason);
+    assert.equal(code(text([agent])), 'invalid_document', reason);
   assert.equal(code(text([architect, { ...architect, profiles: ['small'] }])), 'invalid_document');
-  // One role, one place: Temrax starts what the router assigns.
-  assert.equal(code(text(whole, 10, ['architect'])), 'client_role_routed');
+  // The names of the time before the first release are gone.
+  const former = { ...JSON.parse(text([])), clientRoles: [{ role: 'architect', client: 'codex' }] };
+  assert.equal(code(JSON.stringify(former)), 'invalid_document');
+  assert.equal(code(text([{ ...architect, role: 'architect' }])), 'invalid_document');
+  // One agent, one place: Temrax starts what the router assigns.
+  assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('configuration 10 adds only the test commands, environment names, one switch and roles of a client', () => {
+test('configuration 10 adds only the test commands, environment names, one switch and agents of a client', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -88,14 +92,14 @@ test('configuration 10 adds only the test commands, environment names, one switc
     reportPattern,
     modulePattern,
     testCommand,
-    clientRole,
+    clientAgent,
     ...definitions
   } = structuredClone(v10.$defs);
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
-  const { clientRoles, ...properties } = v10.properties;
+  const { agents, ...properties } = v10.properties;
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
-  assert.ok(clientRole && clientRoles);
+  assert.ok(clientAgent && agents);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(

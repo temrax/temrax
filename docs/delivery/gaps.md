@@ -121,7 +121,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
-- **Role matrix.** `temrax qa` takes only the first model of its role, and that must be one of
+- **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
   Anthropic. The rule for reviewers knows the family of an author's model, not the model, so it
   cannot choose different reviewers for two models of one family. A further reviewer of another
   provider runs only when `review run --profile` names it.
@@ -180,6 +180,29 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - A refused PostgreSQL container lease can leave a hold until recovery or
   operator release. An interruption during acquisition can leave a database
   and role behind. Check those resources before reusing the environment.
+
+## Large repositories
+
+We measured Temrax on six real monorepos (21,745 to 65,612 tracked files, up to 174,260 commits,
+on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file repository.
+
+- **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
+  end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
+  73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
+  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  follows or reports tracked `.claude/skills` links.
+- **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
+  full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
+  monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
+  planned separately.
+- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
+  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
+  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
+  `lfs.repositoryformatversion` into `.git/config`.
+- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
+  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
+  windowed history collection lands.
 
 ## Command line
 
