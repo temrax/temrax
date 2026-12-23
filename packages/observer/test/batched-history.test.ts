@@ -9,9 +9,11 @@ import {
   analyze,
   buildReport,
   defaultPredicate,
+  GitReadFailure,
   readCommitDeliveries,
   readDecisionCommits,
   readMainLine,
+  readWorkWindows,
   recordBlob,
   recordBlobs,
   storedRecords,
@@ -343,4 +345,195 @@ test('analyze and buildReport scale linearly across thousands of deliveries with
     elapsedMs < 15_000,
     `expected linear analysis under 15s, took ${Math.round(elapsedMs)}ms`,
   );
+});
+
+test('readDecisionCommits keeps healthy heads when another decided head object is zeroed (item A)', async (t) => {
+  const repo = toy(t);
+  const start = git(repo.repository, '2026-12-01T00:00:00Z', 'rev-parse', 'HEAD').trim();
+  git(repo.repository, '2026-12-01T00:01:00Z', 'checkout', '-q', '-b', 'branch-zero');
+  commitOn(repo, '2026-12-01T00:02:00Z', 'z.txt', 'z1\n', 'z1');
+  const zeroHead = commitOn(repo, '2026-12-01T00:03:00Z', 'z.txt', 'z2\n', 'z2');
+  git(repo.repository, '2026-12-01T00:04:00Z', 'checkout', '-q', '-b', 'branch-ok', start);
+  const b1 = commitOn(repo, '2026-12-01T00:05:00Z', 'b.txt', 'b1\n', 'b1');
+  const b2 = commitOn(repo, '2026-12-01T00:06:00Z', 'b.txt', 'b2\n', 'b2');
+  git(repo.repository, '2026-12-01T00:07:00Z', 'branch', '-D', 'branch-zero');
+
+  writeFileSync(looseObject(repo.repository, zeroHead), Buffer.alloc(64, 0));
+
+  const startTree = git(
+    repo.repository,
+    '2026-12-01T00:07:00Z',
+    'rev-parse',
+    `${start}^{tree}`,
+  ).trim();
+  const makeMerge = (pr: number): DeliveryMerge => ({
+    delivery: String(pr),
+    commit: start,
+    tree: startTree,
+    mergedAt: '2026-12-01T01:00:00.000Z',
+    pullRequest: pr,
+  });
+  const makeDecision = (pr: number, head: string): StoredDecision => ({
+    digest: sha(`decision-zero-${pr}`),
+    decidedAt: null,
+    pullRequest: pr,
+    head,
+    merge: null,
+  });
+
+  const commits = await readDecisionCommits(repo.repository, {
+    merges: [makeMerge(1), makeMerge(2)],
+    main: MAIN,
+    decisions: [makeDecision(1, zeroHead), makeDecision(2, b2)],
+  });
+  assert.equal(commits.get(zeroHead), '1');
+  assert.equal(commits.get(b1), '2');
+  assert.equal(commits.get(b2), '2');
+});
+
+test('readCommitDeliveries isolates a zeroed branch tip and readMarkedSessions refuses failed Git calls (item B)', async (t) => {
+  const repo = toy(t);
+  const start = git(repo.repository, '2026-12-01T00:00:00Z', 'rev-parse', 'HEAD').trim();
+  git(repo.repository, '2026-12-01T00:01:00Z', 'checkout', '-q', '-b', 'healthy');
+  const a1 = commitOn(repo, '2026-12-01T00:02:00Z', 'a.txt', 'a1\n', 'a1');
+  const a2 = commitOn(repo, '2026-12-01T00:03:00Z', 'a.txt', 'a2\n', 'a2');
+  git(repo.repository, '2026-12-01T00:04:00Z', 'checkout', '-q', '-b', 'zero-tip', start);
+  const z1 = commitOn(repo, '2026-12-01T00:05:00Z', 'z.txt', 'z1\n', 'z1');
+  git(repo.repository, '2026-12-01T00:06:00Z', 'checkout', '-q', '-b', 'broken-parent', start);
+  const p1 = commitOn(repo, '2026-12-01T00:07:00Z', 'p.txt', 'p1\n', 'p1');
+  const p2 = commitOn(repo, '2026-12-01T00:08:00Z', 'p.txt', 'p2\n', 'p2');
+  git(repo.repository, '2026-12-01T00:09:00Z', 'checkout', '-q', 'main');
+  writeFileSync(looseObject(repo.repository, z1), Buffer.alloc(64, 0));
+  rmSync(looseObject(repo.repository, p1));
+
+  const merges: DeliveryMerge[] = [
+    {
+      delivery: '1',
+      commit: start,
+      tree: git(repo.repository, '2026-12-01T00:09:00Z', 'rev-parse', `${a2}^{tree}`).trim(),
+      mergedAt: '2026-12-01T01:00:00.000Z',
+      pullRequest: 1,
+    },
+  ];
+  // Zeroed tip is isolated via knownCommits fallback, so healthy branch still resolves.
+  const bound = await readCommitDeliveries(repo.repository, {
+    commits: [a1],
+    merges,
+    main: MAIN,
+  });
+  assert.equal(bound.get(a1), '1');
+
+  // Off-main mark head with a missing parent must refuse instead of showing no aims.
+  await assert.rejects(
+    readMarkedSessions(repo.repository, {
+      marks: [{ session: 's1', worktree: null, head: p2, at: '2026-12-01T00:30:00.000Z' }],
+      merges,
+      main: MAIN,
+      roots: new Map(),
+    }),
+    GitReadFailure,
+  );
+
+  // Missing main ref in readMarkedSessions must refuse instead of showing no aims.
+  await assert.rejects(
+    readMarkedSessions(repo.repository, {
+      marks: [{ session: 's1', worktree: null, head: a2, at: '2026-12-01T00:30:00.000Z' }],
+      merges,
+      main: 'refs/heads/does-not-exist',
+      roots: new Map(),
+    }),
+    GitReadFailure,
+  );
+});
+
+test('mark-windows and work-windows confirm on-main heads with isAncestor when main commit dates are out of order (item C)', async (t) => {
+  const repo = toy(t);
+  const start = git(repo.repository, '2026-12-10T00:00:00Z', 'rev-parse', 'HEAD').trim();
+  git(repo.repository, '2026-12-10T00:01:00Z', 'checkout', '-q', '-b', 'feature');
+  const feat = commitOn(repo, '2026-12-10T12:00:00Z', 'feat.txt', 'v1\n', 'feature commit');
+  const featTree = git(
+    repo.repository,
+    '2026-12-10T12:00:00Z',
+    'rev-parse',
+    `${feat}^{tree}`,
+  ).trim();
+  git(repo.repository, '2026-12-10T12:01:00Z', 'checkout', '-q', 'main');
+  commitOn(repo, '2026-12-10T12:01:30Z', 'side.txt', 'side\n', 'side commit on main');
+  git(
+    repo.repository,
+    '2026-12-10T12:02:00Z',
+    'merge',
+    '--no-ff',
+    '-m',
+    'TOY.1 Merge (#1)',
+    'feature',
+  );
+  const mergeCommit = git(repo.repository, '2026-12-10T12:02:00Z', 'rev-parse', 'HEAD').trim();
+  const mergeTree = git(
+    repo.repository,
+    '2026-12-10T12:02:00Z',
+    'rev-parse',
+    `${mergeCommit}^{tree}`,
+  ).trim();
+  // Add 10 main-line commits backdated well before the feature commit to trigger rev-list date-slop.
+  for (let day = 1; day <= 10; day += 1) {
+    const stamp = `2025-01-${String(day).padStart(2, '0')}T00:00:00Z`;
+    commitOn(repo, stamp, `backdated-${day}.txt`, `${day}\n`, `backdated ${day}`);
+  }
+
+  const merges: DeliveryMerge[] = [
+    {
+      delivery: 'TOY.1',
+      commit: mergeCommit,
+      base: start,
+      tree: mergeTree,
+      mergedAt: '2026-12-10T12:02:00.000Z',
+      pullRequest: 1,
+    },
+  ];
+  assert.notEqual(featTree, mergeTree);
+  // `feat` is on main, so readCommitDeliveries must return null (not bind it as off-main).
+  const deliveries = await readCommitDeliveries(repo.repository, {
+    commits: [feat],
+    merges,
+    main: MAIN,
+  });
+  assert.equal(deliveries.get(feat), null);
+
+  // A mark at `feat` before landing still resolves through main-line ancestry (`firstHolding`).
+  const beforeLanding = await readMarkedSessions(repo.repository, {
+    marks: [{ session: 's1', worktree: null, head: feat, at: '2026-12-10T12:00:30.000Z' }],
+    merges,
+    main: MAIN,
+    roots: new Map(),
+  });
+  const [session] = [...beforeLanding.values()];
+  assert.ok(session);
+  assert.equal(session.marks[0]!.aim?.delivery, 'TOY.1');
+
+  // A mark at `feat` after landing is dropped as `'past'` because `feat` is on main.
+  const afterLanding = await readMarkedSessions(repo.repository, {
+    marks: [{ session: 's1', worktree: null, head: feat, at: '2026-12-11T00:00:00.000Z' }],
+    merges,
+    main: MAIN,
+    roots: new Map(),
+  });
+  assert.equal(afterLanding.size, 0);
+
+  // readWorkWindows must also treat `feat` as on main (not off-main) even if a merge shares its tree.
+  const windows = await readWorkWindows(repo.repository, {
+    merges: [{ ...merges[0]!, tree: featTree }],
+    main: MAIN,
+    stream: 'operational',
+    observedAt: '2026-12-20T00:00:00.000Z',
+    sessions: [
+      {
+        session: sha('session-item-c'),
+        worktree: repo.repository,
+        since: '2026-12-10T11:55:00.000Z',
+        until: '2026-12-10T12:01:30.000Z',
+      },
+    ],
+  });
+  assert.equal(windows.lines.length, 0);
 });

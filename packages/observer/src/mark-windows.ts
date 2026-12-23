@@ -73,7 +73,8 @@ async function readAims(repository: string, input: MarkInput) {
   const known = await knownCommits(repository, heads);
   const knownHeads = heads.filter((head) => known.has(head));
   const offGraph = new Map<string, CommitNode>();
-  const unreadableHeads = new Set<string>();
+  const onMain = new Set<string>();
+  const onMainHeads: string[] = [];
   if (knownHeads.length > 0) {
     try {
       for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
@@ -81,13 +82,13 @@ async function readAims(repository: string, input: MarkInput) {
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
       for (const head of knownHeads) {
-        try {
-          for (const [id, node] of await offMainGraph(repository, [head], input.main))
-            offGraph.set(id, node);
-        } catch (singleError) {
-          if (!(singleError instanceof GitReadFailure)) throw singleError;
-          unreadableHeads.add(head);
+        if ((await isAncestor(repository, head, input.main)) === true) {
+          onMain.add(head);
+          onMainHeads.push(head);
+          continue;
         }
+        for (const [id, node] of await offMainGraph(repository, [head], input.main))
+          offGraph.set(id, node);
       }
     }
   }
@@ -97,18 +98,11 @@ async function readAims(repository: string, input: MarkInput) {
     if (!held) landings.set(commit, (held = []));
     if (!held.includes(merge)) held.push(merge);
   };
-  const onMain = new Set<string>();
   const above = new Map<string, readonly string[]>();
-  const onMainHeads: string[] = [];
   for (const head of knownHeads) {
-    if (unreadableHeads.has(head)) {
-      if ((await isAncestor(repository, head, input.main)) === true) {
-        onMain.add(head);
-        onMainHeads.push(head);
-      }
-      continue;
-    }
-    if (!offGraph.has(head)) {
+    if (onMain.has(head)) continue;
+    // `rev-list --not main` can stop early when main commit dates are out of order.
+    if (!offGraph.has(head) || (await isAncestor(repository, head, input.main)) === true) {
       onMain.add(head);
       onMainHeads.push(head);
       continue;

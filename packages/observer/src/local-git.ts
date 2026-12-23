@@ -403,8 +403,26 @@ export async function knownCommits(
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
     const args = ['rev-list', '--no-walk', '--ignore-missing', ...part, '--'];
-    for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
-      if (fullId.test(commit)) known.add(commit);
+    try {
+      for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
+        if (fullId.test(commit)) known.add(commit);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const id of part) {
+        try {
+          const out = await run(repository, 'known-commits', [
+            'rev-list',
+            '--no-walk',
+            '--ignore-missing',
+            id,
+            '--',
+          ]);
+          for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
   }
   return known;
 }
