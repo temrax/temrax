@@ -675,7 +675,7 @@ green record that stands); `receipt_broken` (rule 5 of the recheck, `receiptsHol
 ## Finding a green delivery
 
 Before listing tests, a local full selection can look for a passed required run under the
-same common Git directory and approval ref. `deliveryGreen` compares the current tree,
+same approval store: common Git directory, approval ref and first commit. `deliveryGreen` compares the current tree,
 contract digest, profile and complete base plan. It admits the current obligations against
 the recorded inventory. Each original dispatch must still have a recorded completion and
 matching tools, host, policy and outputs. What a test step wrote into its private report
