@@ -75,6 +75,11 @@ test('a second review runs only behind a first one that can', () => {
   file.review.second = { role: 'second-review', tags: ['security'] };
   assert.ok(rows(file).includes('second-review claude: neon null'));
   assert.deepEqual(blocking(file), []);
+  // Work of OpenAI has nobody. No setup takes a file like this one, so none is advised.
+  const isAdvised = (value: File) =>
+    describe(value).hints.some(({ next }) => next.includes('agents apply'));
+  assert.equal(isAdvised(withProfiles(neon)), true);
+  assert.equal(isAdvised(file), false);
 
   file.security.providerData = file.security.providerData.slice(0, 2);
   assert.deepEqual(
@@ -93,6 +98,8 @@ test('a second review runs only behind a first one that can', () => {
   two.review.required.push({ role: 'extra', paths: 'repository' });
   assert.ok(rows(two).includes('second-review claude: nobody first_review_missing'));
   assert.deepEqual(blocking(two), []);
+  two.review.second.tags = [];
+  assert.equal(isAdvised(two), false);
 
   // An agent that waits for another one reviews nothing when it is alone.
   const alone = withProfiles();

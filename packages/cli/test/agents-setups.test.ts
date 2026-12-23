@@ -128,6 +128,11 @@ test('a writer with reviewers of its own brings nobody into the general list', a
   await reviewed(model, '--written-by', 'gpt-6.1-sol', '--by', 'google');
   await apply(model, 'review', '--writers', 'claude,codex');
   assert.deepEqual(listOf(model, 'review'), ['openai-review', 'anthropic-review']);
+  // The former reviewer still makes that model known, and stays where it stood.
+  const [first] = fileOf(model).models;
+  await apply(model, 'review', '--reviewers', 'gemini-4-carbon:high');
+  assert.equal(first.id, 'openai-review');
+  assert.deepEqual(fileOf(model).models[0], first);
 
   await apply(project, 'verify');
   await apply(project, 'review', '--writers', 'claude,antigravity');
