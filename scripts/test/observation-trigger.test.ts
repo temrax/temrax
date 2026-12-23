@@ -15,7 +15,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,12 +36,13 @@ import {
   type PostSeams,
   type TriggerSeams,
 } from '../pinned-review.ts';
+import { temporary } from '../../packages/supervisor/test/support/temporary.ts';
 
 const STARTER = fileURLToPath(new URL('../pinned-review.ts', import.meta.url));
 const LAUNCHER = fileURLToPath(new URL('../pinned-gate.ts', import.meta.url));
 
 function folder(t: TestContext): string {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-trigger-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-trigger-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

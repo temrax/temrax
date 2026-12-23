@@ -3,7 +3,6 @@
 // below the test's own temporary folder; no process, no helper.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -20,6 +19,7 @@ import {
 } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
 import { jobRecord, jobRecordText } from '../src/job-record.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 // The job record of the given probes, as `route` writes it, without a result.
 const recordText = (entries: readonly ProbeEntry[]) =>
@@ -161,7 +161,7 @@ type Answer = (request: AttemptRequest, allowed: string, canaries: string[]) => 
 // An invented Codex-like client in a folder of its own: it reads the allowed file of the probe
 // checkout and answers as `answer` says.
 function scene(t: test.TestContext, answer: Answer): Scene {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-record-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-record-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts);

@@ -7,7 +7,6 @@ import childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executionWith, UnconfirmedEnd } from '../src/execution.ts';
 import {
@@ -23,6 +22,7 @@ import {
 import { blockRecords, codeIntegrityBlock } from '../src/windows/policy.ts';
 import type { Command, State, Ticket } from '../src/windows/index.ts';
 import { devicePath } from './support/inject.ts';
+import { temporary } from './support/temporary.ts';
 
 const fixtureCause = {
   call: 'birth',
@@ -181,7 +181,7 @@ test('a helper that ran is never a policy block; its status is the cause', () =>
 });
 
 test('a job keeps its first helper failure in one record; later ones never replace it', (t) => {
-  const folder = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  const folder = mkdtempSync(join(temporary(), 'temrax-first-cause-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const first = failure().record;
   const later = failure('policy_blocked').record;
@@ -201,7 +201,7 @@ test('a job keeps its first helper failure in one record; later ones never repla
     state: 'launch-failed',
   });
   // A record not in its exact form proves nothing.
-  const other = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  const other = mkdtempSync(join(temporary(), 'temrax-first-cause-'));
   t.after(() => rmSync(other, { recursive: true, force: true }));
   writeFileSync(join(other, 'helper-failure'), JSON.stringify({ ...first, extra: 1 }));
   assert.equal(firstCause(other), undefined);
@@ -251,7 +251,7 @@ test(
   'Windows names a policy block only on a record of exactly this file in the attempt',
   { skip: process.platform !== 'win32' },
   (t) => {
-    const folder = mkdtempSync(join(tmpdir(), 'temrax-policy-'));
+    const folder = mkdtempSync(join(temporary(), 'temrax-policy-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const helper = join(folder, 'keeper.exe');
     writeFileSync(helper, 'fixture helper bytes');
@@ -333,7 +333,7 @@ function fakeSupervisor(
 }
 
 function slotFolder(t: import('node:test').TestContext) {
-  const slot = mkdtempSync(join(tmpdir(), 'temrax-helper-release-'));
+  const slot = mkdtempSync(join(temporary(), 'temrax-helper-release-'));
   t.after(() => rmSync(slot, { recursive: true, force: true }));
   return slot;
 }

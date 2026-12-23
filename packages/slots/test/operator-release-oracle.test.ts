@@ -44,7 +44,12 @@ type HolderCase = 'living' | 'ended' | 'unknown';
 
 function endedIdentity(): ProcessIdentity {
   if (process.platform === 'win32') return { pid: 4294967292, created: '133000000000000000' };
-  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  const boot =
+    process.platform === 'darwin'
+      ? probe.current().created.split(':')[0]!
+      : readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  // macOS numbers its processes far below this, and has no larger number.
+  if (process.platform === 'darwin') return { pid: 2147483647, created: `${boot}:1` };
   return { pid: 4294967292, created: `${boot}:1` };
 }
 const identities: Readonly<Record<HolderCase, () => ProcessIdentity>> = {
