@@ -51,6 +51,8 @@ export const cures = {
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN}`,
   otherHost: (host: string) =>
     `Temrax works with repositories on github.com. This one is on ${host}.`,
+  planHolds:
+    'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
   planMissing: (role: string) =>
     `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
   reviewMissing: (role: string) =>
@@ -61,14 +63,15 @@ export const cures = {
 
 /**
  * The line to type when the gate waits for a review or a QA plan, or `null`. The QA plan comes first,
- * because the reviewer reads it.
+ * because the reviewer reads it. The decision does not say which roles plan, so `planners` names them.
  */
-export function gateCure(decision: {
-  readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
-  readonly required: {
-    readonly assignments: readonly { readonly role: string; readonly qa?: 'only' | 'also' }[];
-  };
-}): string | null {
+export function gateCure(
+  decision: {
+    readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
+    readonly required: { readonly assignments: readonly { readonly role: string }[] };
+  },
+  planners: readonly string[],
+): string | null {
   const { reasons, required } = decision;
   const waits = (role: string) =>
     reasons.some(
@@ -76,7 +79,7 @@ export function gateCure(decision: {
         reason.role === role && ['assignment_missing', 'record_stale'].includes(reason.code),
     );
   const open = required.assignments.filter(({ role }) => waits(role));
-  const plan = open.find(({ qa }) => qa !== undefined);
+  const plan = open.find(({ role }) => planners.includes(role));
   if (plan) return cures.planMissing(plan.role);
   const review = open[0];
   return review === undefined ? null : cures.reviewMissing(review.role);

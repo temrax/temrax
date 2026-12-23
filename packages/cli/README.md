@@ -272,7 +272,10 @@ Use configuration 8 with `qa.required`, for example
 allow `qa` and the base side in that provider's release. Install the native client in
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
-and plan or failure cause. A missing state or failed job blocks delivery. Run the command
+and plan or failure cause. A plan holds for the title and the text of the pull request as they were:
+write both before you run the command, and put one-time evidence into a comment. After a change of
+the title or the text, run the command again. If something necessary is missing in them, the plan is
+`blocked` and names it as a finding. A missing state or failed job blocks delivery. Run the command
 again after resolving the cause. `message` names the reason of a run
 that was refused, such as a missing client, or that stopped because the client did not pass its read
 check. Without `router.maxBudgetUsd` no paid API call starts,

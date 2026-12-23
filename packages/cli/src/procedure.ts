@@ -158,6 +158,8 @@ with a fresh read-only reviewer from a different family than the authors.`,
     `use \`temrax review run\`,
 with \`--author <family>\` if it asks who wrote.`,
   )
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  .replace('List minors in the pull request.', 'List minors in a pull request comment.')
   .replace(
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
     'Watch the merge and later checks. Fix or revert a broken delivery first.',
