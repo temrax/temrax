@@ -77,7 +77,8 @@ function isGitPath(git: string): boolean {
   );
 }
 
-function run(
+/** The one place that starts Git here. No program of the project itself is ever taken for it. */
+function runBuffer(
   folder: string,
   form: string,
   args: readonly string[],
@@ -86,7 +87,7 @@ function run(
   input?: string,
 ) {
   if (git !== undefined) checked(isGitPath(git));
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const program = git ?? observerProgram(folder, 'git');
     if (!program) throw new GitReadFailure(form, null);
     const child = execFile(
@@ -102,7 +103,7 @@ function run(
         cwd: folder,
         env: environment(),
         windowsHide: true,
-        encoding: 'utf8',
+        encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
         timeout,
         killSignal: 'SIGKILL',
@@ -119,40 +120,8 @@ function run(
   });
 }
 
-function runBuffer(
-  folder: string,
-  form: string,
-  args: readonly string[],
-  timeout = 0,
-  git?: string,
-  input?: string,
-) {
-  if (git !== undefined) checked(isGitPath(git));
-  return new Promise<Buffer>((resolve, reject) => {
-    const program = git ?? observerProgram(folder, 'git');
-    if (!program) throw new GitReadFailure(form, null);
-    const child = execFile(
-      program,
-      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
-      {
-        cwd: folder,
-        env: environment(),
-        windowsHide: true,
-        encoding: 'buffer',
-        maxBuffer: 256 * 1024 * 1024,
-        timeout,
-        killSignal: 'SIGKILL',
-      },
-      (error, stdout) => {
-        if (error === null) resolve(stdout);
-        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
-      },
-    );
-    if (input === undefined) return;
-    child.stdin?.on('error', () => undefined);
-    child.stdin?.end(input);
-  });
-}
+const run = (...call: Parameters<typeof runBuffer>) =>
+  runBuffer(...call).then((answer) => answer.toString('utf8'));
 
 function checked(condition: boolean): void {
   if (!condition) throw new TypeError('Git read argument not allowed');
