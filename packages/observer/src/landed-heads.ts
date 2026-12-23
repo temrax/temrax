@@ -169,15 +169,23 @@ async function sameChanges(
   const byText = Map.groupBy(landed, ({ changed }) => text(changed));
   const byNames = Map.groupBy(landed, ({ changed }) => names(changed));
   let left = MERGED_FILES;
+  // The commits of a branch often hold the same content of a file.
+  const contents = new Map<string, string | null>();
+  const contentOf = async (ours: string, base: string, theirs: string) => {
+    const key = `${ours} ${base} ${theirs}`;
+    if (!contents.has(key) && left > 0) {
+      left -= 1;
+      contents.set(key, await mergedFile(repository, { ours, base, theirs }));
+    }
+    return contents.get(key) ?? null;
+  };
   const merged = async (landing: readonly FileChange[], branch: readonly FileChange[]) => {
     for (const [index, mine] of branch.entries()) {
       const theirs = landing[index]!;
       if (mine.modes !== theirs.modes) return false;
       if (mine.from === theirs.from && mine.to === theirs.to) continue;
-      left -= 1;
-      if (left < 0 || /^0+$/u.test(mine.from + theirs.from) || /^0+$/u.test(mine.to)) return false;
-      const sides = { ours: theirs.from, base: mine.from, theirs: mine.to };
-      if ((await mergedFile(repository, sides)) !== theirs.to) return false;
+      if (/^0+$/u.test(mine.from + theirs.from) || /^0+$/u.test(mine.to)) return false;
+      if ((await contentOf(theirs.from, mine.from, mine.to)) !== theirs.to) return false;
     }
     return true;
   };

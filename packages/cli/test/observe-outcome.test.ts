@@ -1230,6 +1230,53 @@ test('a fetch asks no other remote for a missing object', async (t) => {
   assert.ok(!existsSync(ran));
 });
 
+test('a change that somebody squashed on GitHub by hand has its author, unless its content was edited', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const work = join(world.root, 'work');
+  const line = join(world.root, 'line');
+  git(repository, '2030-01-02T04:00:00Z', 'worktree', 'add', '--quiet', '-b', 'twice', work, main);
+  const head = commit(work, '2030-01-02T04:10:00Z', 'twice.txt', 'Count twice');
+  const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+  const now = () => new Date('2030-01-02T04:10:30Z');
+  await markCaller({ ...world.host, environment, now }, ['verify', 'run', '--repository', work]);
+  sessionElsewhere(world, { '04:05': 100_000 });
+  // The main line moves before the button is clicked, so the two trees differ.
+  git(repository, null, 'worktree', 'add', '--quiet', '--detach', line, main);
+  commit(line, '2030-01-02T04:20:00Z', 'other.txt', 'Another change');
+  const land = async (edited: boolean) => {
+    const before = git(line, null, 'rev-parse', 'HEAD');
+    git(line, null, 'merge', '--quiet', '--squash', head);
+    if (edited) put(join(line, 'twice.txt'), 'Edited on GitHub\n');
+    git(line, null, 'add', '--all');
+    git(
+      line,
+      '2030-01-02T04:30:00Z',
+      'commit',
+      '--quiet',
+      '--no-gpg-sign',
+      '-m',
+      'Count twice (#12)',
+    );
+    git(repository, null, 'update-ref', main, git(line, null, 'rev-parse', 'HEAD'));
+    git(line, null, 'reset', '--quiet', '--hard', before);
+    const root = join(world.root, `observations-${edited}`);
+    mkdirSync(root);
+    const args = ['--repository', repository, '--root', root];
+    assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
+    const answer = JSON.parse(world.lines.at(-1)!);
+    const report: ObservationReport = JSON.parse(
+      readFileSync(join(root, answer.reportJson), 'utf8'),
+    );
+    const change = report.deliveries.find(({ delivery }) => delivery === '12');
+    return [change?.costByPart.worker?.valued, report.figures.unattributed.valued];
+  };
+  git(repository, null, 'worktree', 'remove', '--force', work);
+  git(repository, null, 'branch', '--quiet', '-D', 'twice');
+  assert.deepEqual(await land(false), [1, 0]);
+  assert.deepEqual(await land(true), [0, 1]);
+});
+
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
   const origin = (owner: string) => `https://github.com/${owner}/toy-repo.git`;
