@@ -72,6 +72,7 @@ import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from '.
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { verifyJobDirectories } from './checkout-owner.ts';
+import { cures } from './cures.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
@@ -749,7 +750,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(...verified.checks);
     }
 
-    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
+    const platform = await platformChecks(host, vcsRequest, configurations);
+    checks.push(...platform);
+    if (platform.some(({ reason }) => reason === 'queue_required')) steps.push(cures.queueRequired);
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not

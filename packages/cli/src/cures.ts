@@ -50,6 +50,8 @@ export const cures = {
     `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change, and add what a command left behind to .gitignore. Git status does not show an empty folder.`,
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
+  queueRequired:
+    'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,

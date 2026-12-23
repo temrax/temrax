@@ -1,6 +1,6 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { mergeTree } from '@temrax/vcs-github';
+import { mergeTree, readPersonalTarget } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
   mergeGovernanceSettings,
@@ -8,6 +8,7 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
+import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   checkProvenance,
   githubCheckout,
@@ -21,7 +22,7 @@ import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure } from './cures.ts';
+import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
@@ -185,6 +186,23 @@ export async function deliverProject(host: Host, target: Project) {
   return exit;
 }
 
+/**
+ * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
+ * again. Whatever else this first look finds, or does not find, is left to that one.
+ */
+async function checkLanding(host: Host, { name, gh, repo }: Project, base: string) {
+  try {
+    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+    await readPersonalTarget({ repository: name, runner });
+  } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
+      throw new CliRefusal(
+        error.reason,
+        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}`,
+      );
+  }
+}
+
 async function decide(
   host: Host,
   target: Project,
@@ -258,6 +276,7 @@ async function decide(
         'Include overlapping changes from main before delivery.',
       );
   }
+  await checkLanding(host, target, base);
   configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'

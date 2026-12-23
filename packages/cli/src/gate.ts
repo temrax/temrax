@@ -55,7 +55,7 @@ import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
-import { untrackedCure } from './cures.ts';
+import { cures, untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -775,6 +775,10 @@ async function decide(
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
+        // Without a verdict of its own the platform refuses to move a protected main.
+        ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
+          ? { hint: cures.queueRequired }
+          : {}),
       }),
     );
     return exit;
