@@ -5,7 +5,16 @@
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
 import type { DeliveryMerge } from './deliveries.ts';
 import { pseudonym } from './digest.ts';
-import { commitsOffMain, isAncestor, knownCommits, reflog } from './local-git.ts';
+import {
+  GitReadFailure,
+  isAncestor,
+  isDescendantInGraph,
+  knownCommits,
+  offMainGraph,
+  rangeGraph,
+  reflog,
+  type CommitNode,
+} from './local-git.ts';
 import { instant, markSpan } from './visits.ts';
 import { timedStretches, windowEdge, WINDOW_SOURCE, type SessionPlace } from './work-windows.ts';
 
@@ -44,34 +53,106 @@ const later = (a: string, b: string) => (before(a, b) ? b : a);
 /** Answers for one repository which merge the work at a commit went into. */
 async function readAims(repository: string, input: MarkInput) {
   const merges = input.merges.toSorted((a, b) => (before(a.mergedAt, b.mergedAt) ? -1 : 1));
+  const mergeIndex = new Map<Merge, number>();
+  const mergesByPull = new Map<number, Merge[]>();
+  const mergesByTree = new Map<string, Merge[]>();
+  const mergesByDelivery = new Map<string, Merge[]>();
+  for (const [index, merge] of merges.entries()) {
+    mergeIndex.set(merge, index);
+    let byPr = mergesByPull.get(merge.pullRequest);
+    if (!byPr) mergesByPull.set(merge.pullRequest, (byPr = []));
+    byPr.push(merge);
+    let byTree = mergesByTree.get(merge.tree);
+    if (!byTree) mergesByTree.set(merge.tree, (byTree = []));
+    byTree.push(merge);
+    let byDel = mergesByDelivery.get(merge.delivery);
+    if (!byDel) mergesByDelivery.set(merge.delivery, (byDel = []));
+    byDel.push(merge);
+  }
   const heads = [...new Set(input.marks.map((mark) => mark.head))];
   const known = await knownCommits(repository, heads);
+  const knownHeads = heads.filter((head) => known.has(head));
+  const offGraph = new Map<string, CommitNode>();
+  const unreadableHeads = new Set<string>();
+  if (knownHeads.length > 0) {
+    try {
+      for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
+        offGraph.set(id, node);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const head of knownHeads) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, [head], input.main))
+            offGraph.set(id, node);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+          unreadableHeads.add(head);
+        }
+      }
+    }
+  }
   const landings = new Map<string, Merge[]>();
   const add = (commit: string, merge: Merge) => {
-    const held = landings.get(commit) ?? [];
-    if (!held.includes(merge)) landings.set(commit, [...held, merge]);
+    let held = landings.get(commit);
+    if (!held) landings.set(commit, (held = []));
+    if (!held.includes(merge)) held.push(merge);
   };
   const onMain = new Set<string>();
   const above = new Map<string, readonly string[]>();
-  for (const head of heads) {
-    if (!known.has(head)) continue;
-    if ((await isAncestor(repository, head, input.main)) === true) {
-      onMain.add(head);
-      const first = await firstHolding(repository, head, merges);
-      if (first && (await brought(repository, head, first))) add(head, first);
+  const onMainHeads: string[] = [];
+  for (const head of knownHeads) {
+    if (unreadableHeads.has(head)) {
+      if ((await isAncestor(repository, head, input.main)) === true) {
+        onMain.add(head);
+        onMainHeads.push(head);
+      }
       continue;
     }
-    const rows = (await commitsOffMain(repository, [head], input.main))
-      .split('\n')
-      .filter(Boolean)
-      .map((row) => row.split('\0'));
-    above.set(
-      head,
-      rows.map(([commit]) => commit!),
+    if (!offGraph.has(head)) {
+      onMain.add(head);
+      onMainHeads.push(head);
+      continue;
+    }
+    const reachable: string[] = [head];
+    const seen = new Set<string>([head]);
+    for (let idx = 0; idx < reachable.length; idx += 1) {
+      const node = offGraph.get(reachable[idx]!);
+      if (!node) continue;
+      for (const parent of node.parents) {
+        if (!offGraph.has(parent) || seen.has(parent)) continue;
+        seen.add(parent);
+        reachable.push(parent);
+      }
+    }
+    above.set(head, reachable);
+    const tree = offGraph.get(head)!.tree;
+    const matched = new Set<Merge>(mergesByTree.get(tree) ?? []);
+    const decidedDelivery = input.decided?.get(head);
+    if (decidedDelivery !== undefined)
+      for (const merge of mergesByDelivery.get(decidedDelivery) ?? []) matched.add(merge);
+    for (const merge of [...matched].sort((a, b) => mergeIndex.get(a)! - mergeIndex.get(b)!))
+      add(head, merge);
+  }
+  // Build one in-memory DAG over the merge window for fast `firstHolding`/`brought` ancestry checks.
+  let windowGraph: ReadonlyMap<string, readonly string[]> | null = null;
+  if (onMainHeads.length > 0 && merges.length > 0) {
+    const oldest = merges[0]!;
+    const oldestBefore = oldest.decision?.headOnMain ? oldest.decision.base : oldest.base;
+    const tip = merges.at(-1)!.commit;
+    windowGraph = await rangeGraph(repository, tip, oldestBefore ? [oldestBefore] : []).catch(
+      () => null,
     );
-    const tree = rows.find(([commit]) => commit === head)?.[1];
-    for (const merge of merges)
-      if (merge.tree === tree || merge.delivery === input.decided?.get(head)) add(head, merge);
+  }
+  const ancestorOf = async (commit: string, target: string): Promise<boolean | null> => {
+    if (commit === target) return true;
+    if (windowGraph !== null && windowGraph.has(target)) {
+      if (windowGraph.has(commit)) return isDescendantInGraph(windowGraph, commit, target);
+    }
+    return isAncestor(repository, commit, target);
+  };
+  for (const head of onMainHeads) {
+    const first = await firstHolding(ancestorOf, head, merges);
+    if (first && (await brought(ancestorOf, head, first))) add(head, first);
   }
   // Whatever a landed head holds went into the same change, unless it landed on its own.
   const own = new Set(landings.keys());
@@ -95,7 +176,7 @@ async function readAims(repository: string, input: MarkInput) {
   return (mark: PlacedMark): Aim => {
     if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
-      const own = merges.filter((merge) => merge.pullRequest === mark.pullRequest);
+      const own = mergesByPull.get(mark.pullRequest) ?? [];
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
       return open ?? (own.length > 0 ? 'past' : null);
     }
@@ -117,23 +198,31 @@ async function readAims(repository: string, input: MarkInput) {
 }
 
 /** The first merge whose commit holds `head`. Each later one holds it as well. */
-async function firstHolding(repository: string, head: string, merges: readonly Merge[]) {
+async function firstHolding(
+  ancestorOf: (commit: string, target: string) => Promise<boolean | null>,
+  head: string,
+  merges: readonly Merge[],
+) {
   let from = 0;
   let to = merges.length;
   while (from < to) {
     const middle = (from + to) >> 1;
-    if ((await isAncestor(repository, head, merges[middle]!.commit)) === true) to = middle;
+    if ((await ancestorOf(head, merges[middle]!.commit)) === true) to = middle;
     else from = middle + 1;
   }
   return merges[from];
 }
 
 /** Whether the merge itself put the commit on the main line, which did not hold it before. */
-async function brought(repository: string, head: string, { commit, base, decision }: Merge) {
+async function brought(
+  ancestorOf: (commit: string, target: string) => Promise<boolean | null>,
+  head: string,
+  { commit, base, decision }: Merge,
+) {
   if (head === commit) return true;
   // A fast-forward puts several commits there. The first parent of its last one is one of them.
   const before = decision?.headOnMain ? decision.base : base;
-  return !!before && (await isAncestor(repository, head, before)) === false;
+  return !!before && (await ancestorOf(head, before)) === false;
 }
 
 /** A marked session: its name in a client file, and its marks in time with what they were for. */

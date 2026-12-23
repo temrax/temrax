@@ -72,6 +72,7 @@ export {
   knownCommits,
   recordAdditions,
   recordBlob,
+  recordBlobs,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
