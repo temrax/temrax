@@ -121,6 +121,8 @@ passes the same fields on, with the `stage` at which verification stopped:
   For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
   entries that are neither committed nor ignored. An empty folder that a build tool left is one of
   them, although `git status` does not show it.
+  A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
+  and a red one stays red.
   All sentences are in `src/cures.ts`.
 
 `temrax init` gives the same sentence for what it can see without starting anything. A hint decides

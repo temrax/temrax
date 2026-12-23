@@ -235,20 +235,29 @@ test(
       WINDOWS || process.getuid?.() === 0 ? 'this user can read every folder of the test' : false,
   },
   async (t) => {
-    const reports = [{ files: 'target/**/*.xml' }];
-    const reasonOf = async (exit: number) => {
+    const ended = async (files: string, exit: number) => {
       const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': PASSED };
       const tool = plan({ write, lock: 'target/locked', exit });
-      const world = commandWorld(t, tool, configuration([command({ reports })]));
+      const tests = command({ reports: [{ files }] });
+      const world = commandWorld(t, tool, configuration([tests]));
       const { line } = await world.verify();
       chmodSync(join(world.repository, 'target/locked'), 0o755);
-      if (!line.commands) console.log('LINE', JSON.stringify(line));
-      const [{ failed, problems }] = line.commands;
-      assert.deepEqual([failed, problems.length], [[], 1], JSON.stringify(line));
-      assert.match(problems[0], /"target\/locked" cannot be read/u);
-      return line.reason;
+      const [{ failed, problems }] = line.commands ?? [{}];
+      assert.deepEqual(failed, [], JSON.stringify(line));
+      assert.equal(line.green, null);
+      return { reason: line.reason, hint: line.hint, problems };
     };
-    assert.deepEqual(await Promise.all([reasonOf(1), reasonOf(0)]), ['red_evidence', 'no_results']);
+    const [red, blocked, beside] = await Promise.all([
+      ended('target/**/*.xml', 1),
+      ended('target/**/*.xml', 0),
+      // The search does not reach the folder. Nobody knows what the command read there.
+      ended('target/*.xml', 0),
+    ]);
+    const problems = ['"target/locked" cannot be read, so a report that lies there is missing.'];
+    const hint = cures.unread(['target/locked']);
+    assert.deepEqual(red, { reason: 'red_evidence', hint: cures.silentCommand, problems });
+    assert.deepEqual(blocked, { reason: 'no_results', hint, problems });
+    assert.deepEqual(beside, { reason: 'no_results', hint, problems: [] });
   },
 );
 
