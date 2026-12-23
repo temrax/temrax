@@ -55,19 +55,31 @@ export function realHome(home: string): string {
   }
 }
 
-// The security identifier of the user running the CLI, from the system's own tool.
-function windowsUser(environment: Readonly<Record<string, string | undefined>>): string {
+type Environment = Readonly<Record<string, string | undefined>>;
+
+/** Runs a tool of the Windows system folder and gives its output. */
+function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
   const system = environment.SystemRoot ?? environment.SYSTEMROOT;
   if (!system) throw new Error('system-root-unknown');
-  const answer = execFileSync(
-    join(system, 'System32', 'whoami.exe'),
-    ['/user', '/fo', 'csv', '/nh'],
-    { encoding: 'utf8', windowsHide: true, timeout: 15000 },
-  );
-  const sid = /"(S-1-[0-9-]+)"\s*$/iu.exec(answer)?.[1];
-  if (!sid) throw new Error('user-unknown');
-  return sid;
+  return execFileSync(join(system, 'System32', name), words, {
+    ...{ encoding: 'utf8', windowsHide: true, timeout: 15000 },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
 }
+
+// The user running the CLI, by name and security identifier, from the system's own tool.
+function windowsUser(environment: Environment) {
+  const answer = windowsTool(environment, 'whoami.exe', '/user', '/fo', 'csv', '/nh');
+  const [, name = '', sid] = /(?:"([^"]*)",)?"(S-1-[0-9-]+)"\s*$/iu.exec(answer) ?? [];
+  if (!sid) throw new Error('user-unknown');
+  return { name, sid };
+}
+
+const grantAlone = (environment: Environment, folder: string, sid: string) =>
+  windowsTool(
+    environment,
+    ...(['icacls.exe', folder, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`] as const),
+  );
 
 // Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
 // an access list of its own with only the user (the supervisor refuses a job directory that others can
@@ -75,27 +87,12 @@ function windowsUser(environment: Readonly<Record<string, string | undefined>>):
 export function createPrivateFolder(
   path: string,
   platform: NodeJS.Platform,
-  environment: Readonly<Record<string, string | undefined>>,
+  environment: Environment,
 ): void {
   const created = mkdirSync(path, { recursive: true, mode: 0o700 });
   if (created === undefined || platform !== 'win32') return;
-  grantAlone(created, windowsUser(environment), environment);
+  grantAlone(environment, created, windowsUser(environment).sid);
 }
-
-const icacls = (
-  environment: Readonly<Record<string, string | undefined>>,
-  ...words: readonly string[]
-) =>
-  execFileSync(
-    join((environment.SystemRoot ?? environment.SYSTEMROOT)!, 'System32', 'icacls.exe'),
-    words,
-    { stdio: 'ignore', windowsHide: true, timeout: 15000 },
-  );
-const grantAlone = (
-  folder: string,
-  user: string,
-  environment: Readonly<Record<string, string | undefined>>,
-) => icacls(environment, folder, '/inheritance:r', '/grant:r', `*${user}:(OI)(CI)F`);
 
 /**
  * Takes a folder that exists back for the current user alone, whoever got a right to it since the CLI
@@ -104,14 +101,21 @@ const grantAlone = (
 export function takeBack(
   folder: string,
   platform: NodeJS.Platform,
-  environment: Readonly<Record<string, string | undefined>>,
+  environment: Environment,
 ): void {
   if (platform !== 'win32') return chmodSync(folder, 0o700);
-  const user = windowsUser(environment);
-  icacls(environment, folder, '/setowner', `*${user}`);
+  const { name, sid } = windowsUser(environment);
+  // One line for each right. Rights that are right stay untouched: while they change, another call of
+  // the CLI has none.
+  const rights = windowsTool(environment, 'icacls.exe', folder)
+    .split('\n')
+    .map((line) => line.trim().toLowerCase())
+    .filter((line) => line.includes(':('));
+  if (rights.length === 1 && rights[0]!.endsWith(` ${name.toLowerCase()}:(oi)(ci)(f)`)) return;
+  windowsTool(environment, 'icacls.exe', folder, '/setowner', `*${sid}`);
   // Only a reset removes what was granted to others by name.
-  icacls(environment, folder, '/reset');
-  grantAlone(folder, user, environment);
+  windowsTool(environment, 'icacls.exe', folder, '/reset');
+  grantAlone(environment, folder, sid);
 }
 
 /**
@@ -122,7 +126,7 @@ export function createOwnFolder(
   root: string,
   folder: string,
   platform: NodeJS.Platform,
-  environment: Readonly<Record<string, string | undefined>>,
+  environment: Environment,
 ): void {
   let level = root;
   for (const name of ['', ...relative(root, folder).split(sep)]) {
