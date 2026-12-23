@@ -3,6 +3,7 @@
 // before anything runs. Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -207,11 +208,11 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
         // The report is read after the command ended and before anything of it is kept.
         if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
-        const [written] = readdirSync(join(verifying, 'journal', journal!));
-        const [run] = /^[0-9a-f]{64}/u.exec(written!) ?? [];
+        const [run] = readdirSync(join(verifying, 'journal', journal!));
+        const folder = join(verifying, 'results', createHash('sha256').update(run!).digest('hex'));
         // Folders stand where the two files have to be.
         for (const name of ['output-tests.log', 'report-tests-1.xml'])
-          mkdirSync(join(verifying, 'results', run!, name), { recursive: true });
+          mkdirSync(join(folder, name), { recursive: true });
         return real(request);
       };
     };
