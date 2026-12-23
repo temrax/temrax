@@ -504,7 +504,10 @@ The result names each obligation's outcome (`passed`, `failed`, `blocked` with a
 its attempts with the digests of their records, and the run's verdict in the reasons of the verify
 result format: `passed` only when every obligation passed and at least one case passed, `failed`
 with `red_evidence`, else `blocked` (`runner_unqualified`, `window_missing`, `no_results`,
-`interrupted`, `stale_plan`).
+`interrupted`, `stale_plan`). When all jobs have confirmed ended, untracked folders that appeared
+during the run and are empty at its end are removed deepest-first with `rmdir` only (never through
+a link, and never touching baseline, tracked or non-empty folders) and named in
+`removedEmptyFolders` and `<journal>/<run>/removed-empty-folders`.
 
 ### Journal
 

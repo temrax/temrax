@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -18,13 +19,14 @@ import {
   writeFileSync,
   type BigIntStats,
 } from 'node:fs';
-import { join, relative, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import {
   canonicalJson,
   countCases,
   deliveryGreen,
   executePlan,
+  isWorkingTreeClean,
   loadJournal,
   planScaffold,
   readExecutionRecord,
@@ -32,7 +34,7 @@ import {
   sha256,
   storeFullSelection,
 } from '../src/index.ts';
-import { createIgnoredHashCache, scanUntracked } from '../src/execution.ts';
+import { createIgnoredHashCache, removeNewEmptyFolders, scanUntracked } from '../src/execution.ts';
 import { ends, executionWorld, toyAdapter, toyReport } from './support/execution.ts';
 import { allGreen, bytes, executed, result } from './support/execution-cases.ts';
 import { inventoryAnswer, newRun, passing } from './support/verification.ts';
@@ -952,3 +954,158 @@ test(
     }
   },
 );
+
+test('end-of-run cleanup removes newly appeared empty untracked folders deepest-first, logs them, preserves baseline and non-empty folders, and keeps V1.73 green reuse working', async (t) => {
+  const groups = [
+    {
+      group: 'toy-alpha',
+      steps: [testStep('toy/test/alpha.test.ts', { runner: 'command', inputs: 'repository' })],
+    },
+  ];
+  const w = await executionWorld(t, {
+    verify: { effectLevel: 'required' },
+    externalReports: true,
+    baseFiles: { '.gitignore': 'target/\n' },
+    groups,
+  });
+  const { plan, contract, toy, store } = w.world;
+  const repo = toy.repository;
+  const inventory = inventoryAnswer(plan);
+  const count = countCases(plan, inventory);
+  assert.equal(count.outcome, 'counted');
+  const scaffold = planScaffold({
+    binding: w.admission.binding,
+    basePlan: plan,
+    inventory: count.inventory,
+  });
+  const approval = await storeFullSelection(store, { contract, basePlan: plan, scaffold });
+  const admission = w.world.admission({ approval: null, fullSelection: true });
+
+  // Pre-existing ignored folders before the run starts: must NEVER be touched, even if empty
+  // at start or emptied during the run.
+  mkdirSync(join(repo, 'target', 'preexisting-empty'), { recursive: true });
+  mkdirSync(join(repo, 'target', 'will-empty'), { recursive: true });
+  writeFileSync(join(repo, 'target', 'will-empty', 'old.bin'), 'old');
+
+  const runId = newRun();
+  const verification = await runVerification({
+    inventory,
+    admission: { ...admission, approval },
+    execution: w.input(
+      {
+        ...allGreen,
+        alpha: ends(0, toyReport({ passed: 2, failed: 0, skipped: 0 }), () => {
+          // Redux-Toolkit style: test creates a nested empty unignored folder inside a tracked dir.
+          mkdirSync(join(repo, 'toy', 'test', 'tmp', 'nested', 'deep'), { recursive: true });
+          // New empty folder inside baseline ignored target/.
+          mkdirSync(join(repo, 'target', 'new-empty'), { recursive: true });
+          // New mixed folder holding a file alongside an empty subfolder.
+          mkdirSync(join(repo, 'target', 'mixed', 'empty-child'), { recursive: true });
+          writeFileSync(join(repo, 'target', 'mixed', 'keep.txt'), 'keep');
+          // Empty out a pre-existing baseline folder.
+          rmSync(join(repo, 'target', 'will-empty', 'old.bin'));
+        }),
+      },
+      { run: runId },
+    ),
+  });
+  assert.equal(verification.result.verdict, 'passed');
+  assert.ok(verification.execution?.outcome === 'executed');
+  const removed = verification.execution.removedEmptyFolders ?? [];
+  assert.deepEqual(
+    removed,
+    [
+      'toy/test/tmp/nested/deep',
+      'toy/test/tmp/nested',
+      'target/mixed/empty-child',
+      'toy/test/tmp',
+      'target/new-empty',
+    ],
+    'newly created empty folders must be removed deepest-first',
+  );
+  // Newly created empty folders are gone.
+  assert.equal(existsSync(join(repo, 'toy', 'test', 'tmp')), false);
+  assert.equal(existsSync(join(repo, 'target', 'new-empty')), false);
+  assert.equal(existsSync(join(repo, 'target', 'mixed', 'empty-child')), false);
+  // Baseline folders (whether empty at start or emptied during run) and non-empty folders stay.
+  assert.equal(existsSync(join(repo, 'target', 'preexisting-empty')), true);
+  assert.equal(existsSync(join(repo, 'target', 'will-empty')), true);
+  assert.equal(existsSync(join(repo, 'target', 'mixed', 'keep.txt')), true);
+  // Cleanup log beside the journal names the removed folders.
+  const logFile = join(dirname(verification.execution.journal), 'removed-empty-folders');
+  assert.equal(readFileSync(logFile, 'utf8'), removed.join('\n') + '\n');
+  // Working tree is clean immediately after Run 1, so V1.73 deliveryGreen holds and Run 2 passes.
+  assert.equal(
+    await isWorkingTreeClean(
+      { repository: toy.repository, git: toy.git },
+      w.admission.binding.head,
+    ),
+    true,
+  );
+  const reusedGreen = await deliveryGreen({
+    admission,
+    execution: w.input(passing(), { run: newRun() }),
+  });
+  assert.equal(reusedGreen, verification.green);
+  const run2 = executed(await executePlan(w.input(allGreen, { run: newRun() })));
+  assert.equal(run2.verdict, 'passed');
+  assert.equal(run2.removedEmptyFolders, undefined);
+
+  // Refusal twin: an empty untracked folder present BEFORE the run still fails as dirty/tree_changed
+  // and is never removed by the run.
+  const preexisting = join(repo, 'toy', 'preexisting-unignored-empty');
+  mkdirSync(preexisting, { recursive: true });
+  const refused = await executePlan(w.input(allGreen, { run: newRun() }));
+  assert.deepEqual(refused, { outcome: 'refused', reason: 'tree_changed' });
+  assert.equal(existsSync(preexisting), true);
+});
+
+test('empty-folder cleanup never follows symbolic links or junctions and refuses tracked, baseline, or escaping paths', async (t) => {
+  const root = temporaryFolder(t, 'v1100-empty-link-safety');
+  const outside = temporaryFolder(t, 'v1100-empty-outside');
+  const outsideEmpty = join(outside, 'target-empty');
+  mkdirSync(outsideEmpty, { recursive: true });
+  const insideEmpty = join(root, 'real-empty');
+  mkdirSync(insideEmpty, { recursive: true });
+  const insideLink = join(root, 'link-inside');
+  const outsideLink = join(root, 'link-outside');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  symlinkSync(insideEmpty, insideLink, linkType);
+  symlinkSync(outsideEmpty, outsideLink, linkType);
+  mkdirSync(join(root, 'tracked-dir'), { recursive: true });
+
+  // scanUntracked with trackDirs never walks through directory links/junctions.
+  const scanned = await scanUntracked(
+    { repository: root, git: '/unused' },
+    [],
+    ['link-inside', 'link-outside', 'real-empty/'],
+    { trackDirs: true },
+  );
+  assert.equal(scanned.dirNodes?.has('link-inside'), false);
+  assert.equal(scanned.dirNodes?.has('link-outside'), false);
+  assert.equal(scanned.dirNodes?.has('real-empty'), true);
+
+  // Even under a forged/TOCTOU directory map, removeNewEmptyFolders refuses symlinks, paths
+  // crossing a symlink, tracked dirs, baseline dirs, `.git`, and traversal segments.
+  const forgedNodes = new Map([
+    ['link-inside', { childDirs: [], hasOther: false }],
+    ['link-outside', { childDirs: [], hasOther: false }],
+    ['link-outside/sub', { childDirs: [], hasOther: false }],
+    ['tracked-dir', { childDirs: [], hasOther: false }],
+    ['real-empty', { childDirs: [], hasOther: false }],
+    ['.git', { childDirs: [], hasOther: false }],
+    ['../escape', { childDirs: [], hasOther: false }],
+  ]);
+  const removed = removeNewEmptyFolders(
+    root,
+    forgedNodes,
+    new Set(['real-empty']),
+    new Set(['tracked-dir']),
+  );
+  assert.deepEqual(removed, []);
+  assert.equal(lstatSync(insideLink).isSymbolicLink(), true);
+  assert.equal(lstatSync(outsideLink).isSymbolicLink(), true);
+  assert.equal(existsSync(insideEmpty), true);
+  assert.equal(existsSync(outsideEmpty), true);
+  assert.equal(existsSync(join(root, 'tracked-dir')), true);
+});

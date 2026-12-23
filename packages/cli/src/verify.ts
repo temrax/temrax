@@ -534,6 +534,9 @@ function runView(verification: Verification, planned: PlannedChange) {
       ? { detailUnavailable: run.detailUnavailable }
       : {}),
     ...(run?.outcome === 'executed' && run.observations ? { observations: run.observations } : {}),
+    ...(run?.outcome === 'executed' && run.removedEmptyFolders?.length
+      ? { removedEmptyFolders: run.removedEmptyFolders }
+      : {}),
     ...(run?.outcome === 'refused' ? { executionRefusal: run.reason } : {}),
     verdict: verification.result.verdict,
     reason: verification.result.reason,
@@ -1299,6 +1302,17 @@ async function verifyOperation(
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
     );
+    if (
+      verification.execution?.outcome === 'executed' &&
+      verification.execution.removedEmptyFolders?.length
+    ) {
+      host.output(
+        'stderr',
+        Buffer.from(
+          `Removed empty folders left by the run: ${verification.execution.removedEmptyFolders.join(', ')}\n`,
+        ),
+      );
+    }
     onVerification?.(verification);
     const end =
       window === null
