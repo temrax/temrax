@@ -128,6 +128,7 @@ test('a project with its own test command goes into the merge queue of main, and
   const { home, root } = red.world.world;
   const store = join(root, 'observed');
   mkdirSync(store);
+  git(red.world.work, ['update-ref', 'refs/heads/main', red.world.base]);
   const results = join(home, '.temrax', 'state', 'verify', 'results');
   const observe = ['observe', '--repository', red.world.work, '--main', 'refs/heads/main'];
   const options = [...observe, '--root', store, '--verify-results', results];
