@@ -63,6 +63,7 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
+import { cmakeScripts } from './presets/cpp.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestNote, nextestProfiles } from './presets/rust.ts';
@@ -545,7 +546,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     return {
       ...withCommands(setup, presetNotes),
-      profiles: nextestProfiles(setup.commands, paths),
+      profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
       externalNote: javascriptExternalNote(setup.commands, paths, readFile),
       rustNote: nextestNote(setup.commands),
       notRun,
