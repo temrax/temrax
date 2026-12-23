@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -326,19 +327,18 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   writeFileSync(globalCfg, '[core]\n\tsymlinks = true\n');
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
 
-  // L4(iii) (1-R11): invalid boolean in global config (local unset) and local config fail closed.
+  // L5 (1-R11): invalid boolean in global config (local unset) refuses as dirty_tree;
+  // invalid local `.git/config` fails closed via Git (`git_failed`); restoring `false` admits.
   writeFileSync(globalCfg, '[core]\n\tsymlinks = maybe\n');
-  await assert.rejects(
-    workingTreeDifference(world.toy, head),
-    (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
-  );
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   writeFileSync(globalCfg, '');
   world.toy.run('config', 'core.symlinks', 'notabool');
   await assert.rejects(
-    workingTreeDifference(world.toy, head),
+    () => workingTreeDifference(world.toy, head),
     (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
   );
   world.toy.run('config', 'core.symlinks', 'false');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // L3 (1-R9a): 120000 entry replaced by directory refuses.
   rmSync(join(world.toy.repository, 'docs', 'link.txt'));
@@ -782,4 +782,60 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
     renameSync(lastRenamedA, lastFileA);
   }
+});
+
+test('concurrent walk validates parent directories before reading any child link stub', async (t) => {
+  const globalCfg = join(temporaryFolder(t, 'parent-link-global'), 'gitconfig');
+  writeFileSync(globalCfg, '');
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = globalCfg;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  t.after(() => {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+  });
+
+  const world = await toyWorld(t);
+  world.toy.run('config', 'core.symlinks', 'false');
+  commitSymlink(world, 'linked-dir/sub/stub.txt', 'target.txt');
+  const head = world.toy.run('rev-parse', 'HEAD');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+
+  // Replace tracked parent directory with a symlink/junction to an external folder holding the stub.
+  const external = temporaryFolder(t, 'external-target');
+  mkdirSync(join(external, 'sub'), { recursive: true });
+  writeFileSync(join(external, 'sub', 'stub.txt'), 'target.txt');
+  const trackedDir = join(world.toy.repository, 'linked-dir');
+  rmSync(trackedDir, { recursive: true, force: true });
+  symlinkSync(external, trackedDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const reads: string[] = [];
+  const targetFs = fsPromises as unknown as Record<
+    'readFile',
+    (...a: unknown[]) => Promise<unknown>
+  >;
+  const origReadFile = targetFs.readFile;
+  targetFs.readFile = function recordingReadFile(this: unknown, ...args: unknown[]) {
+    reads.push(String(args[0]));
+    return Reflect.apply(origReadFile, this, args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  } finally {
+    targetFs.readFile = origReadFile;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(
+    reads.filter((p) => p.includes('stub.txt')),
+    [],
+  );
+
+  // Twin: restoring the real directory and stub admits cleanly.
+  rmSync(trackedDir, { recursive: true, force: true });
+  world.toy.write({ 'linked-dir/sub/stub.txt': 'target.txt' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 });

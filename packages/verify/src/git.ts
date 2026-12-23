@@ -300,11 +300,10 @@ async function lineSettings(target: GitRepository) {
 async function symlinksDisabled(target: GitRepository): Promise<boolean> {
   const answer = await hostConfig(target, ['config', '--type=bool', '--get', 'core.symlinks']);
   if (answer.code === 1 && answer.stdout.length === 0) return false;
+  // An invalid boolean (exit 128) is not `false`; treat link stubs as dirty rather than crashing.
+  if (answer.code === 128) return false;
   if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-  const value = decodeText(answer.stdout).trim();
-  if (value === 'false') return true;
-  if (value === 'true') return false;
-  throw new VerifyRefusal('git_failed');
+  return decodeText(answer.stdout).trim() === 'false';
 }
 
 export const TREE_WALK_CONCURRENCY = 32;
@@ -370,24 +369,57 @@ async function treeDifference(
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
   let dirty = false;
+  // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
+  // dropped: a path with a line feed, carriage return or dot segment cannot be checked safely.
+  for (const entry of entries) {
+    if (
+      /[\n\r]/u.test(entry.path) ||
+      entry.path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+    )
+      return 'dirty_tree';
+  }
+  // Validate every tracked directory level by level from root downwards before any child is
+  // inspected, so concurrent workers can never follow a symlinked parent outside the checkout.
+  const dirsByDepth = new Map<number, TreeEntry[]>();
+  const nonDirs: { readonly entry: TreeEntry; readonly index: number }[] = [];
+  let maxDepth = -1;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.mode === '040000') {
+      const depth = entry.path.split('/').length - 1;
+      maxDepth = Math.max(maxDepth, depth);
+      const level = dirsByDepth.get(depth);
+      if (level) level.push(entry);
+      else dirsByDepth.set(depth, [entry]);
+    } else {
+      nonDirs.push({ entry, index });
+    }
+  }
+  for (let depth = 0; depth <= maxDepth; depth++) {
+    const level = dirsByDepth.get(depth);
+    if (!level) continue;
+    await runBounded(
+      level,
+      TREE_WALK_CONCURRENCY,
+      async (entry) => {
+        const path = join(target.repository, ...entry.path.split('/'));
+        try {
+          if (!(await lstat(path)).isDirectory()) dirty = true;
+        } catch {
+          dirty = true;
+        }
+      },
+      () => dirty,
+    );
+    if (dirty) return 'dirty_tree';
+  }
   const allowTextLinks =
-    entries.some((entry) => entry.mode === '120000') && (await symlinksDisabled(target));
+    nonDirs.some(({ entry }) => entry.mode === '120000') && (await symlinksDisabled(target));
   const fileSlots: (TreeEntry | undefined)[] = new Array(entries.length);
   await runBounded(
-    entries,
+    nonDirs,
     TREE_WALK_CONCURRENCY,
-    async (entry, index) => {
-      // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
-      // dropped: a path with a line feed, carriage return or dot segment cannot be checked safely.
-      if (
-        /[\n\r]/u.test(entry.path) ||
-        entry.path
-          .split('/')
-          .some((segment) => segment === '' || segment === '.' || segment === '..')
-      ) {
-        dirty = true;
-        return;
-      }
+    async ({ entry, index }) => {
       const path = join(target.repository, ...entry.path.split('/'));
       let status: Stats;
       try {
@@ -396,9 +428,7 @@ async function treeDifference(
         dirty = true;
         return;
       }
-      if (entry.mode === '040000') {
-        if (!status.isDirectory()) dirty = true;
-      } else if (entry.mode === '120000') {
+      if (entry.mode === '120000') {
         if (status.isSymbolicLink()) {
           const bytes = await readlink(path, { encoding: 'buffer' });
           if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;

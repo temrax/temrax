@@ -1,95 +1,100 @@
 // V1.75 Point 4: Submodules (`160000` gitlinks) must be refused early by `verify plan` and
-// `verify run` with `unsupported_submodule`, naming all submodule folders and guidance (never
-// masked as `unbound_plan`), while preserving config-first precedence.
+// `verify run` with `unsupported_submodule`, naming all sorted submodule folders and guidance
+// (never masked as `unbound_plan`) without starting the stack adapter, while preserving
+// config-first precedence.
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
-import { command, commitAll, configuration, makeRepository } from './support/test-command.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import { verifyWorld } from './support/verify.ts';
 
-function makeProject(t: TestContext) {
-  const { root, host: baseHost, lines } = makeHost(t);
+function makeSubmoduleWorld(t: TestContext) {
+  const world = verifyWorld(t);
+  let adapterCalls = 0;
   const host = {
-    ...baseHost,
-    execution: (slot: string) =>
-      basename(slot) === 'adapter' ? adapter : baseHost.execution(slot),
+    ...world.host,
+    execution: (slot: string) => {
+      if (basename(slot) !== 'adapter') return world.host.execution(slot);
+      return (...args: Parameters<typeof adapter>) => {
+        adapterCalls += 1;
+        return adapter(...args);
+      };
+    },
   };
-  const folder = makeRepository(root, {
-    'temrax.config.json': JSON.stringify(configuration([command()])),
-  });
-  const base = git(folder, ['rev-parse', 'HEAD']);
-  return { folder, host, lines, base };
+  return {
+    world,
+    host,
+    adapterCalls: () => adapterCalls,
+    resetCalls: () => {
+      adapterCalls = 0;
+    },
+  };
 }
 
-function addGitlink(folder: string, targetCommit: string, subPath: string, message: string) {
-  git(folder, ['update-index', '--add', '--cacheinfo', `160000,${targetCommit},${subPath}`]);
-  mkdirSync(join(folder, ...subPath.split('/')), { recursive: true });
-  git(folder, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message]);
+function addGitlink(repository: string, targetCommit: string, subPath: string, message: string) {
+  git(repository, ['update-index', '--add', '--cacheinfo', `160000,${targetCommit},${subPath}`]);
+  mkdirSync(join(repository, ...subPath.split('/')), { recursive: true });
+  git(repository, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message]);
 }
 
-test('verify plan and verify run refuse submodules early with folders and hint (not unbound_plan)', async (t) => {
-  const { folder, host, lines, base } = makeProject(t);
-  // S1/S2: unsorted gitlinks including nested and space-containing paths without .gitmodules.
-  addGitlink(folder, base, 'gamma-sub', 'Add gamma submodule');
-  addGitlink(folder, base, 'alpha sub', 'Add space submodule');
-  addGitlink(folder, base, 'beta/nested/sub', 'Add nested submodule');
-  commitAll(folder, { 'src/app.js': 'export const x = 1;\n' });
+test('verify plan and verify run refuse unsorted gitlinks without running the stack adapter (S1, S3, S4)', async (t) => {
+  const { world, host, adapterCalls, resetCalls } = makeSubmoduleWorld(t);
+  // S1: gitlinks added in unsorted order without .gitmodules.
+  addGitlink(world.repository, world.base, 'zeta-sub', 'Add zeta submodule');
+  addGitlink(world.repository, world.base, 'libs/inner sub', 'Add nested space submodule');
+  addGitlink(world.repository, world.base, 'alpha', 'Add alpha submodule');
 
+  // S1 (verify plan) and S3 (verify run without --approval).
   for (const op of ['plan', 'run'] as const) {
-    const exit = await run(
-      ['verify', op, '--repository', folder, '--base', base, '--git', gitPath()],
-      host,
-    );
+    resetCalls();
+    const exit = await run(['verify', op, ...world.shared()], host);
     assert.equal(exit, EXIT.domainBlocked, op);
-    const answer = JSON.parse(lines.at(-1)!) as {
-      outcome: string;
-      stage: string;
-      reason: string;
-      detail: { submodules: string[]; hint: string };
-    };
+    assert.equal(adapterCalls(), 0, `${op} must not invoke the stack adapter`);
+    const answer = world.line();
     assert.equal(answer.outcome, 'blocked', op);
     assert.equal(answer.stage, 'plan', op);
     assert.equal(answer.reason, 'unsupported_submodule', op);
-    assert.deepEqual(answer.detail.submodules, ['alpha sub', 'beta/nested/sub', 'gamma-sub'], op);
+    assert.deepEqual(answer.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub'], op);
     assert.equal(typeof answer.detail.hint, 'string', op);
     assert.ok(answer.detail.hint.length > 0, op);
   }
 
-  // S3: unsafe_git_configuration (e.g. core.pager) still takes precedence over unsupported_submodule.
-  git(folder, ['config', 'core.pager', 'cat']);
-  const cfgExit = await run(
-    ['verify', 'plan', '--repository', folder, '--base', base, '--git', gitPath()],
-    host,
-  );
+  // S4: unsafe_git_configuration (core.pager) takes precedence over unsupported_submodule, still zero adapter calls.
+  resetCalls();
+  git(world.repository, ['config', 'core.pager', 'cat']);
+  const cfgExit = await run(['verify', 'plan', ...world.shared()], host);
   assert.equal(cfgExit, EXIT.domainBlocked);
-  const cfgAnswer = JSON.parse(lines.at(-1)!) as { reason: string; detail: { keys: string[] } };
+  assert.equal(adapterCalls(), 0, 'config refusal must not invoke the stack adapter');
+  const cfgAnswer = world.line();
   assert.equal(cfgAnswer.reason, 'unsafe_git_configuration');
   assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
 });
 
-test('verify plan refuses a gitlink when .gitmodules is also present (S2)', async (t) => {
-  const { folder, host, lines, base } = makeProject(t);
-  commitAll(folder, {
-    '.gitmodules':
-      '[submodule "lib"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n',
-  });
-  addGitlink(folder, base, 'vendor/lib', 'Add vendor/lib submodule');
-  const exit = await run(
-    ['verify', 'plan', '--repository', folder, '--base', base, '--git', gitPath()],
-    host,
+test('verify plan refuses a gitlink when .gitmodules is also present without starting the adapter (S2)', async (t) => {
+  const { world, host, adapterCalls } = makeSubmoduleWorld(t);
+  writeFileSync(
+    join(world.repository, '.gitmodules'),
+    '[submodule "lib"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n',
   );
+  git(world.repository, ['add', '.gitmodules']);
+  git(world.repository, [
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'Add gitmodules',
+  ]);
+  addGitlink(world.repository, world.base, 'vendor/lib', 'Add vendor/lib submodule');
+
+  const exit = await run(['verify', 'plan', ...world.shared()], host);
   assert.equal(exit, EXIT.domainBlocked);
-  const answer = JSON.parse(lines.at(-1)!) as {
-    outcome: string;
-    stage: string;
-    reason: string;
-    detail: { submodules: string[]; hint: string };
-  };
+  assert.equal(adapterCalls(), 0);
+  const answer = world.line();
   assert.equal(answer.outcome, 'blocked');
   assert.equal(answer.stage, 'plan');
   assert.equal(answer.reason, 'unsupported_submodule');
@@ -98,39 +103,71 @@ test('verify plan refuses a gitlink when .gitmodules is also present (S2)', asyn
   assert.ok(answer.detail.hint.length > 0);
 });
 
-test('verify plan accepts decoy .gitmodules and succeeds once a base submodule is removed', async (t) => {
-  const { folder, host, lines, base } = makeProject(t);
-  // 4-V2: decoy .gitmodules file and regular folder without any 160000 entry.
-  commitAll(folder, {
-    '.gitmodules': '[submodule "decoy"]\n\tpath = submodules/a\n',
-    'submodules/a/file.txt': 'plain file\n',
-  });
-  const decoyExit = await run(
-    ['verify', 'plan', '--repository', folder, '--base', base, '--git', gitPath()],
+test('verify plan accepts a candidate that removes a base gitlink and keeps .gitmodules, invoking the adapter (S5)', async (t) => {
+  const { world, host, adapterCalls, resetCalls } = makeSubmoduleWorld(t);
+  writeFileSync(
+    join(world.repository, '.gitmodules'),
+    '[submodule "old"]\n\tpath = old-sub\n\turl = https://example.invalid/old.git\n',
+  );
+  git(world.repository, ['add', '.gitmodules']);
+  git(world.repository, [
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'Add gitmodules',
+  ]);
+  addGitlink(world.repository, world.base, 'old-sub', 'Add base gitlink');
+  const subBase = git(world.repository, ['rev-parse', 'HEAD']);
+
+  // Twin refusal while gitlink is still present in candidate.
+  const stillPresent = await run(
+    [
+      'verify',
+      'plan',
+      '--repository',
+      world.repository,
+      '--base',
+      subBase,
+      '--contract',
+      world.contract,
+      '--git',
+      world.shared()[world.shared().indexOf('--git') + 1]!,
+    ],
     host,
   );
-  assert.equal(decoyExit, EXIT.passed, lines.at(-1));
-  assert.equal((JSON.parse(lines.at(-1)!) as { outcome: string }).outcome, 'planned');
+  assert.equal(stillPresent, EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'unsupported_submodule');
+  assert.equal(adapterCalls(), 0);
 
-  // 4-R2 -> 4-V3: add submodule (refused), change its commit (refused), then remove it (planned).
-  addGitlink(folder, base, 'deps/sub', 'Add submodule');
-  const added = git(folder, ['rev-parse', 'HEAD']);
-  const subBase = added;
-  const changedTarget = git(folder, ['rev-parse', 'HEAD~1']);
-  git(folder, ['update-index', '--cacheinfo', `160000,${changedTarget},deps/sub`]);
-  git(folder, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Bump submodule pointer']);
-  const bumpExit = await run(
-    ['verify', 'plan', '--repository', folder, '--base', subBase, '--git', gitPath()],
-    host,
-  );
-  assert.equal(bumpExit, EXIT.domainBlocked);
-  assert.equal((JSON.parse(lines.at(-1)!) as { reason: string }).reason, 'unsupported_submodule');
-
-  git(folder, ['rm', '--cached', '--quiet', 'deps/sub']);
-  git(folder, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Remove submodule']);
+  // S5: remove gitlink while keeping regular .gitmodules -> plans cleanly and invokes adapter.
+  resetCalls();
+  git(world.repository, ['rm', '--cached', '--quiet', 'old-sub']);
+  git(world.repository, [
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'Remove base gitlink',
+  ]);
   const removedExit = await run(
-    ['verify', 'plan', '--repository', folder, '--base', subBase, '--git', gitPath()],
+    [
+      'verify',
+      'plan',
+      '--repository',
+      world.repository,
+      '--base',
+      subBase,
+      '--contract',
+      world.contract,
+      '--git',
+      world.shared()[world.shared().indexOf('--git') + 1]!,
+    ],
     host,
   );
-  assert.equal(removedExit, EXIT.passed, lines.at(-1));
+  assert.equal(removedExit, EXIT.passed, JSON.stringify(world.line()));
+  assert.equal(world.line().outcome, 'planned');
+  assert.ok(adapterCalls() > 0, 'planned twin must exercise the stack adapter');
 });
