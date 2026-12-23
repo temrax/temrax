@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { test } from 'node:test';
 import { orderHash, templateBody, updatedEvidence } from './support/qa-order.ts';
+import { run } from '../src/cli.ts';
+import { placesOf } from '../src/places.ts';
 import { qaEngineerRole, defaultTestConcept } from '../src/qa-engineer.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { NAME } from './support/gate-world.ts';
@@ -30,6 +32,41 @@ test(
     assert.equal(facts(w.calls()[0]!.input).draft, 'empty');
   },
 );
+
+test('the name of the calling session never changes a QA plan', compiledToyOptions(), async (t) => {
+  const w = await setup(t);
+  const { sessionMarks } = placesOf(w.host.home);
+  const caller = { CLAUDE_CODE_SESSION_ID: '0a1b2c3d-0000-4000-8000-00000000000a' };
+  const plan = async (named: Record<string, string>) => {
+    const environment = { ...w.host.environment, ...named };
+    const exit = await run(['qa'], { ...w.host, environment });
+    const { results, ...line } = w.last();
+    const [record] = await w.records();
+    const { state, binding } = record!;
+    return { exit, line, plans: results.map(({ plan }: { plan: string }) => plan), state, binding };
+  };
+  // Each run plans again, so only the round in its binding counts on.
+  const facts = ({
+    binding: { assignment, ...binding },
+    ...rest
+  }: Awaited<ReturnType<typeof plan>>) => ({
+    ...rest,
+    binding,
+    role: assignment.role,
+  });
+  const reference = facts(await plan({}));
+  assert.equal(reference.exit, 0);
+  assert.ok(!existsSync(sessionMarks));
+  assert.deepEqual(facts(await plan(caller)), reference);
+  const [mark, ...others] = readdirSync(sessionMarks);
+  assert.deepEqual(others, []);
+  // It names the commit the checkout stands on, not the base that the plan is made for.
+  assert.equal(JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8')).head, w.row.head);
+  rmSync(sessionMarks, { recursive: true });
+  writeFileSync(sessionMarks, 'A file in place of the folder');
+  assert.deepEqual(facts(await plan(caller)), reference);
+  assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
+});
 
 test(
   'QA reports omitted protected inputs at the client without their modes, IDs or children',

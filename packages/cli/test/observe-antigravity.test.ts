@@ -124,18 +124,24 @@ test('only named transcripts are opened, without scanning the client home or pla
       adapter,
       read: 1,
       refused: 0,
-      lines: 1,
+      lines: 2,
       outside: 0,
       outsideMembers: [],
     });
     assert.deepEqual(
       on.events.map((event) => event.kind),
-      ['time_span'],
+      ['time_span', 'gap'],
     );
     assert.deepEqual(Object.keys(on.events[0]!.context).sort(), ['client', 'session']);
     assert.deepEqual(on.report.run!.sessions, off.report.run!.sessions);
     assert.deepEqual(on.report.deliveries, off.report.deliveries);
-    assert.deepEqual(on.report.figures, off.report.figures);
+    // The response has no counts here. That is a gap beside the figures and changes none of them.
+    const { unattributed, ...figures } = off.report.figures;
+    const gapEvents = { 'usage/missing_usage': 1 };
+    assert.deepEqual(on.report.figures, {
+      ...figures,
+      unattributed: { ...unattributed, gapEvents },
+    });
     assert.deepEqual(on.report.spec, off.report.spec);
   } finally {
     reads.mock.restore();
@@ -184,7 +190,7 @@ test('private values and unknown keys stay out of the inbox, journal, names and 
     const queued = readdirSync(inbox)
       .map((name) => readObserverEvent(readFileSync(join(inbox, name), 'utf8')))
       .filter((event) => event.source.adapter === adapter);
-    assert.deepEqual(queued.map((event) => event.kind).sort(), ['gap', 'time_span']);
+    assert.deepEqual(queued.map((event) => event.kind).sort(), ['gap', 'gap', 'time_span']);
     checkPrivacy();
   } finally {
     held.lease.release();
@@ -194,10 +200,10 @@ test('private values and unknown keys stay out of the inbox, journal, names and 
     adapter,
     read: 1,
     refused: 0,
-    lines: 2,
+    lines: 3,
     outside: 1,
     outsideMembers: ['(other)'],
   });
-  assert.deepEqual(events.map((event) => event.kind).sort(), ['gap', 'time_span']);
+  assert.deepEqual(events.map((event) => event.kind).sort(), ['gap', 'gap', 'time_span']);
   checkPrivacy();
 });

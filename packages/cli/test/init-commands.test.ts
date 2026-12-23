@@ -770,3 +770,56 @@ test('the CMake project of a library of headers is found in its test folder', as
   const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
   assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
 });
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+
+  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  const csproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
+  const dotnetFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const proj = `Proj${String(i).padStart(2, '0')}`;
+    dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
+    dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
+  }
+  const dotnetWorld = project(t, dotnetFiles);
+  const tooManyDotnet = await dotnetWorld.init();
+  assert.equal(tooManyDotnet.exit, EXIT.refused);
+  assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
+  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
+  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
+});
