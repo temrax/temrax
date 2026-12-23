@@ -16,7 +16,7 @@ export interface WatchSystem {
   readonly signLimitMs: number;
 }
 
-/** On a hosted Mac the sign arrived within 100 ms; a busy computer may take far longer. */
+/** On a hosted Mac the sign arrived within 200 ms; a busy computer may take far longer. */
 const SIGN_LIMIT_MS = 10_000;
 const SIGN_AGAIN_MS = 20;
 const thisSystem: WatchSystem = { platform: process.platform, watch, signLimitMs: SIGN_LIMIT_MS };
