@@ -466,7 +466,9 @@ test(
       assert.equal(refusal, 'repository_unreadable');
       return message;
     };
-    const root = ['--root', join(world.root, 'observations')];
+    const observations = join(world.root, 'observations');
+    mkdirSync(observations, { mode: 0o700 });
+    const root = ['--root', observations];
     standIn('2.34.1');
     assert.equal(await observe(), unread + cure);
     assert.equal(await observe(...root), line + cure);
