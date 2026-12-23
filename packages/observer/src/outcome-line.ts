@@ -43,6 +43,13 @@ function unknownReason({ deliveries, figures }: ObservationReport): string {
     : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.`;
 }
 
+/** Whether a record is missing that could hold a cost. An unknown time touches no amount. */
+const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
+  !Object.values(coverage.sources).every(Boolean) ||
+  [coverage.gapEvents, coverage.sessionGapEvents]
+    .flatMap((gaps) => Object.keys(gaps))
+    .some((gap) => !gap.startsWith('time/'));
+
 export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): string {
   const figure = report.figures.costPerCheckedDelivery;
   const amount = figure.state === 'unknown' ? null : amountOf(figure);
@@ -60,7 +67,7 @@ export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): s
     ...(unwritten > 0 ? [`the cost of writing ${unwritten} ${changes(unwritten)} is unknown`] : []),
     ...(Object.keys(figure.total.gaps).length > 0
       ? ['part of the usage has no known price or no token counts']
-      : figure.coverage.incomplete > 0
+      : verified.some(lacksCostData)
         ? ['part of the recorded data is missing']
         : []),
   ];

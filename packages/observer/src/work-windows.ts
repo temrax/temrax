@@ -238,7 +238,8 @@ const isSessionPlace = (place: unknown): place is SessionPlace => {
 
 export interface WindowEdge {
   readonly span: string;
-  readonly delivery: string;
+  /** Absent: from here on the marks of the session decide, also where they name no landed change. */
+  readonly delivery?: string;
   readonly place: SessionPlace;
   readonly edge: 'start' | 'end';
   readonly at: string;
@@ -262,7 +263,7 @@ export function windowEdge(
     stream: input.stream,
     source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
     context: {
-      delivery,
+      ...(delivery === undefined ? {} : { delivery }),
       session: place.session,
       ...(role === undefined ? {} : { role }),
       ...(place.hook ? { client: 'claude-code' } : {}),

@@ -136,7 +136,8 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
-`notCovered` names that technology. See [project test commands](../../docs/design/test-commands.md)
+`notCovered` names that technology. `notRun` names tests that the project's own build leaves out,
+with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
 Run it again to check the installation or to add files that a newer version installs.
@@ -1248,15 +1249,18 @@ experimental.
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Without a browser** (`--no-open`, a remote shell, no desktop) the command names the file and
-  exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
+- **Without a browser** (`--no-open`, a remote shell, a service or another session without a desktop) the
+  command names the file and exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
   `.temrax`. Copy the file to another folder then.
-- **The file is private.** It names pull requests, models and amounts of this project. Look at it before
+- **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
+  opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
 The options that name the project and its records are those of `observe`. The command asks no network
-service, also where the host names a GitHub repository for `observe`. A project that stores its journal
-in Git (`git-ref`) gets the collected records there, as with `observe`. A configuration that Temrax
-refuses gives a page that names the reason. Standard output holds one JSON line:
+service, also where the host names a GitHub repository for `observe`. In a team project
+`--vcs github --gh <file>` asks GitHub for the account of the caller and for nothing else. A project that stores its journal
+in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
+is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
+refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
 `command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
 an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).

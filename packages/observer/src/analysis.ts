@@ -42,6 +42,7 @@ import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { withQueueDecisions } from './queue-decisions.ts';
+import { WINDOW_SOURCE } from './work-windows.ts';
 import {
   gitFacts,
   indexHistory,
@@ -934,6 +935,14 @@ export function analyze(
       'attribution.ambiguous',
     ),
   );
+  // Marks say what a session worked for. What they leave open is nobody's architect either.
+  const decided = new Map<string, string>();
+  for (const { source, context, occurredAt } of events)
+    if (source.adapter === WINDOW_SOURCE && context.session && !context.delivery && occurredAt) {
+      const since = instant(occurredAt);
+      const known = decided.get(context.session);
+      if (known === undefined || since < known) decided.set(context.session, since);
+    }
   for (const event of events) {
     if (event.kind !== 'usage' || !PER_RESPONSE.has(event.source.adapter) || !event.occurredAt)
       continue;
@@ -949,6 +958,8 @@ export function analyze(
       workDelivery(event) !== undefined
     )
       continue;
+    const since = decided.get(session);
+    if (since !== undefined && since <= instant(event.occurredAt)) continue;
     const owner = architect.get(event.stream)?.delivery(session, event.occurredAt);
     if (owner) units.set(event.eventId, { delivery: owner, role: 'architect' });
   }

@@ -35,23 +35,45 @@ const environment = [
 
 class Unclear extends Error {}
 
-function usesNativePlatform(project: PresetProject): boolean {
-  if (!project.paths.includes('global.json')) return false;
+interface ProjectIndex {
+  readonly pathSet: ReadonlySet<string>;
+  readonly declarationsCache: Map<string, ParsedDeclarations>;
+  nativePlatform?: boolean;
+}
+
+type ParsedDeclarations = ReturnType<typeof declarations> & { readonly file: string };
+
+function usesNativePlatform(project: PresetProject, index: ProjectIndex): boolean {
+  if (index.nativePlatform !== undefined) return index.nativePlatform;
+  if (!index.pathSet.has('global.json')) {
+    index.nativePlatform = false;
+    return false;
+  }
   const text = project.read('global.json');
   const unclear = () => new Unclear('global.json test.runner');
   if (!text) throw unclear();
   const settings = decodeJsonText(text.replace(/^\uFEFF/u, ''), 1024 * 1024, unclear);
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw unclear();
-  if (!('test' in settings)) return false;
+  if (!('test' in settings)) {
+    index.nativePlatform = false;
+    return false;
+  }
   const test = settings.test;
   if (!test || typeof test !== 'object' || Array.isArray(test)) throw unclear();
-  if (!('runner' in test) || test.runner === 'VSTest') return false;
-  if (test.runner === 'Microsoft.Testing.Platform') return true;
+  if (!('runner' in test) || test.runner === 'VSTest') {
+    index.nativePlatform = false;
+    return false;
+  }
+  if (test.runner === 'Microsoft.Testing.Platform') {
+    index.nativePlatform = true;
+    return true;
+  }
   throw unclear();
 }
 
 const properties = new Set([
   'istestproject',
+  'ispackable',
   'istestapplication',
   'targetframework',
   'targetframeworks',
@@ -74,6 +96,49 @@ const testPackages = new Set([
   'xunit.v3.mtp-v2',
 ]);
 
+const frameworkTargets = new Set(['net462', 'net47', 'net471', 'net472', 'net48', 'net481']);
+const testAssemblies = new Set([
+  'microsoft.visualstudio.qualitytools.unittestframework',
+  'microsoft.visualstudio.testplatform.testframework',
+  'nunit.framework',
+  'xunit',
+  'xunit.core',
+  'xunit.assert',
+]);
+
+function classicPackages(
+  project: PresetProject,
+  path: string,
+  pathSet: ReadonlySet<string>,
+): boolean {
+  const config = path.slice(0, path.lastIndexOf('/') + 1) + 'packages.config';
+  if (!pathSet.has(config)) return false;
+  const text = project.read(config);
+  if (!text) throw new Unclear(config);
+  return readXml(Buffer.from(text)).children.some((entry) => {
+    const id = entry.attributes.get('id')?.trim().toLowerCase();
+    return entry.name === 'package' && !!id && (testPackages.has(id) || id === 'xunit.core');
+  });
+}
+
+// Only the literal parent lookup documented by MSBuild. Never evaluate an
+// import or walk outside the list of tracked files supplied by setup.
+function parentLevels(root: XmlElement): number {
+  for (const child of root.children) {
+    if (child.name !== 'Import') continue;
+    const path = child.attributes.get('Project');
+    if (!path) continue;
+    const condition = child.attributes.get('Condition');
+    if (condition && condition.trim() !== "'' != " + path) continue;
+    const match =
+      /^\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*('?)Directory\.Build\.props\1\s*,\s*('?)\$\(MSBuildThisFileDirectory\)(\.\.(?:\/\.\.)*)\/?\2\s*\)\)$/u.exec(
+        path.replaceAll('\\', '/'),
+      );
+    if (match) return match[3]!.split('/').length;
+  }
+  return 0;
+}
+
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
 function declarations(text: string) {
@@ -81,6 +146,7 @@ function declarations(text: string) {
   if (root.name !== 'Project') throw new Unclear('Project');
   const sdk = root.attributes.get('Sdk')?.toLowerCase().split('/')[0];
   const packages = new Set<string>();
+  let testReference = false;
   const values = new Map<string, string>();
   const source = text
     .replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu, '')
@@ -88,6 +154,10 @@ function declarations(text: string) {
   function collect(element: XmlElement, conditional: boolean): void {
     const name = element.name.toLowerCase();
     conditional ||= element.attributes.has('Condition') || name === 'choose';
+    if (name === 'reference') {
+      const assembly = element.attributes.get('Include')?.split(',')[0]?.trim().toLowerCase();
+      if (assembly && testAssemblies.has(assembly)) testReference = true;
+    }
     if (name === 'packagereference') {
       const include = element.attributes.get('Include')?.trim().toLowerCase();
       if (include) {
@@ -108,33 +178,62 @@ function declarations(text: string) {
     for (const child of element.children) collect(child, conditional);
   }
   collect(root, false);
-  return { sdk, packages, values };
+  return { sdk, packages, values, testReference, parent: parentLevels(root) };
 }
 
-function settings(project: PresetProject, path: string) {
-  const read = (file: string) => {
+function projectDeclarations(project: PresetProject, path: string, index: ProjectIndex) {
+  const read = (file: string, cache: boolean): ParsedDeclarations => {
+    if (cache) {
+      const hit = index.declarationsCache.get(file);
+      if (hit) return hit;
+    }
     const text = project.read(file);
     if (!text) throw new Unclear(file);
-    return declarations(text);
+    const parsed = { file, ...declarations(text) };
+    if (cache) index.declarationsCache.set(file, parsed);
+    return parsed;
   };
-  const own = read(path);
+  const own = read(path, false);
   const sources = [own];
-  for (const name of ['Directory.Build.props', 'Directory.Build.targets']) {
-    const closest = project.paths
-      .filter(
-        (file) =>
-          (file === name || file.endsWith('/' + name)) &&
-          path.startsWith(file.slice(0, -name.length)),
-      )
-      .sort((a, b) => b.length - a.length)[0];
-    if (closest) sources.push(read(closest));
+  const folders = path.split('/').slice(0, -1);
+  // The project overrides its nearest props, which can itself import defaults.
+  for (let depth = folders.length; depth >= 0;) {
+    const props =
+      depth === 0
+        ? 'Directory.Build.props'
+        : `${folders.slice(0, depth).join('/')}/Directory.Build.props`;
+    if (!index.pathSet.has(props)) {
+      depth--;
+      continue;
+    }
+    const item = read(props, true);
+    sources.push(item);
+    if (!item.parent) break;
+    depth -= item.parent;
   }
+  for (let depth = folders.length; depth >= 0; depth--) {
+    const file =
+      depth === 0
+        ? 'Directory.Build.targets'
+        : `${folders.slice(0, depth).join('/')}/Directory.Build.targets`;
+    if (!index.pathSet.has(file)) continue;
+    const late = read(file, true);
+    return { own, sources: [...sources, late], late };
+  }
+  return { own, sources, late: undefined };
+}
+
+function settings(project: PresetProject, path: string, index: ProjectIndex) {
+  const { own, sources, late } = projectDeclarations(project, path, index);
+  const sourceOf = (key: string) => sources.find((item) => item.values.has(key));
   function value(name: string): string | undefined {
-    const literals = sources
-      .map((item) => item.values.get(name.toLowerCase()))
-      .filter((item) => item !== undefined);
-    if (literals.length > 1 || literals[0] === '?') throw new Unclear(name);
-    return literals[0];
+    const key = name.toLowerCase();
+    const source = sourceOf(key);
+    if (!source) return undefined;
+    const literal = source.values.get(key);
+    if (late && source !== late && late.values.has(key)) throw new Unclear(late.file + ' ' + name);
+    if (literal === '?') throw new Unclear(source.file + ' ' + name);
+    return literal;
   }
   function flag(name: string) {
     const literal = value(name);
@@ -143,10 +242,21 @@ function settings(project: PresetProject, path: string) {
   }
   const has = (name: string) => sources.some((item) => item.packages.has(name));
   const mstest = own.sdk === 'mstest.sdk';
-  const tests = flag('IsTestProject') ?? (mstest || [...testPackages].some(has));
-  if (!tests || (mstest && flag('IsTestApplication') === false)) return null;
-  if (!own.sdk) throw new Unclear('project SDK');
-  const native = usesNativePlatform(project);
+  const packages = [...testPackages].filter(has);
+  const classic =
+    !own.sdk &&
+    (sources.some((item) => item.testReference) || classicPackages(project, path, index.pathSet));
+  const marker = sourceOf('istestproject');
+  const detected = mstest || classic || packages.length > 0;
+  // A shared condition for test projects also reaches unrelated applications.
+  if (!detected && marker !== own && marker?.values.get('istestproject') === '?') return null;
+  const explicit = flag('IsTestProject');
+  if (!(explicit ?? detected) || (mstest && flag('IsTestApplication') === false)) return null;
+  if (!own.sdk) return 'classic';
+  // A packable helper can use NUnit assertions without hosting a test suite.
+  if (!explicit && !mstest && packages.length === 1 && has('nunit') && flag('IsPackable'))
+    return null;
+  const native = usesNativePlatform(project, index);
   const vstest = flag('UseVSTest');
   if (!native && (flag('TestingPlatformDotnetTestSupport') || (mstest && !vstest)))
     throw new Unclear('TestingPlatformDotnetTestSupport or MSTest.Sdk runner');
@@ -165,9 +275,16 @@ function settings(project: PresetProject, path: string) {
     (single && multiple) ||
     (single && targets.length !== 1) ||
     new Set(targets).size !== targets.length ||
-    targets.some((target) => !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target))
+    targets.some(
+      (target) =>
+        !frameworkTargets.has(target) &&
+        !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target),
+    )
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
+  const framework = targets.find((target) => frameworkTargets.has(target));
+  if (framework && (native || process.platform !== 'win32'))
+    throw new Unclear(framework + ' requires Windows and VSTest');
   return { native, targets };
 }
 
@@ -196,12 +313,24 @@ function testCommand(name: string, file: string, target: string, native: boolean
 }
 
 export function commands(project: PresetProject): PresetAnswer {
+  const index: ProjectIndex = {
+    pathSet: new Set(project.paths),
+    declarationsCache: new Map(),
+  };
   const commands: PresetCommand[] = [];
   for (const file of project.paths) {
     if (!/\.(?:cs|fs|vb)proj$/iu.test(file) || !projectPath(file)) continue;
     try {
-      const test = settings(project, file);
+      const test = settings(project, file, index);
       if (!test) continue;
+      if (test === 'classic')
+        return (
+          'Classic .NET test project "' +
+          file +
+          '" needs a Windows build and test command. Commit test-framework.cmd in the repository root ' +
+          'to rebuild and run VSTest into tests.trx in its first argument. For this project alone use ' +
+          'temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"'
+        );
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));

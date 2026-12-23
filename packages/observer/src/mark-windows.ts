@@ -317,6 +317,9 @@ export function markWindows(
       .filter((landing) => !before(marks[0]!.at, landing))
       .reduce(later, start);
     since.set(name, from);
+    const decides = { place: { session: id, worktree: '', since: from }, ownEnd: true } as const;
+    const span = markSpan(name, undefined, from);
+    lines.push(windowEdge(input, { ...decides, span, edge: 'start', at: from }));
     const window = (delivery: string, role: string, end: string) => {
       const start = from;
       if (!before(start, end)) return;

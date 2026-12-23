@@ -10,6 +10,7 @@ import {
   workGitExecutable,
   writeResultFile,
 } from '@temrax/router';
+import { ROUTED_WORKER } from '@temrax/telemetry';
 import { commonDirectory, resolveCommit, VerifyRefusal } from '@temrax/verify';
 import { personalHostPlace, type Host } from './host.ts';
 import { jobRecordPath } from './job-record.ts';
@@ -156,7 +157,10 @@ async function execute(
       onStart: () => host.output('stderr', Buffer.from(job + '\n')),
       priceCatalog: PRICE_CATALOG,
       personalHost: readPersonalHost(personalHostPlace(host)),
-      environment: cliBaseEnvironment(host.platform, host.environment),
+      environment: {
+        ...cliBaseEnvironment(host.platform, host.environment),
+        [ROUTED_WORKER]: '1',
+      },
     },
     agy ? 'agy-cli' : 'codex-cli',
   );
