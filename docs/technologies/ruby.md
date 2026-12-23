@@ -28,6 +28,11 @@ Notes on detection:
   that Minitest writes no report on its own. Add a JUnit reporter gem such as `minitest-junit` or
   `minitest-reporters` and pass `--test-command` and `--test-reports` explicitly (or switch to
   RSpec).
+- **Coexisting `test-unit` suites (`test/unit/*.rb`) and custom `Rakefile` test patterns:** When
+  `test/unit/*.rb` (`test-unit`) or a `Rakefile` / `*.rake` configuring a custom test pattern
+  (`.pattern`, `.test_files`, `.rspec_opts`) stands beside RSpec, `temrax init` configures RSpec
+  and reports what plain `bundle exec rspec` does not run under `notRun` (and stops if no RSpec
+  suite exists).
 - **Cucumber features, specs outside `spec/`, or missing `Gemfile`:** `temrax init` refuses with
   the discovered path and shows how to configure `--test-command` and `--test-reports` instead of
   silently skipping those tests.

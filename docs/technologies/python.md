@@ -17,21 +17,32 @@ with pytest's native JUnit XML output (`--junitxml={reports}/pytest.xml`). No ex
 package is required.
 
 - `temrax init` refuses repositories that track competing package managers (`uv.lock` together with
-  `poetry.lock`, or conflicting `[tool.uv]` and `[tool.poetry]` configuration), nested lockfiles
-  (`*/uv.lock` or `*/poetry.lock`), unsupported managers with tests (`Pipfile`, `pdm.lock`,
-  `pixi.lock`), non-pytest suites (`features/**/*.feature`, `*.robot`), and non-standard test files
-  (such as Django `tests.py` or `tests/*.py` importing `pytest`/`unittest` without `python_files`).
+  `poetry.lock`, or conflicting `[tool.uv]` and `[tool.poetry]` configuration) or bare unsupported
+  managers without standard Python manifests (`Pipfile`, `pdm.lock`, `pixi.lock`). A `uv` project
+  that keeps `poetry-core` as its PEP 517 build backend is configured as `uv`, and projects with
+  standard Python manifests (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) stay
+  set up even if `pdm.lock` or `Pipfile` is also tracked.
+- Tests that pytest would not collect — non-matching test-defining files (outside `test_*.py`,
+  `*_test.py`, and configured `python_files`), Django `tests.py`, nested lockfiles or nested pytest
+  configurations, Behave `.feature` files, Robot Framework `.robot` files, test folders left out of
+  `testpaths`, tests deselected through `addopts` (`-m`, `-k`, `--ignore`, `--ignore-glob`,
+  `--deselect`), and Python parts whose only tests lie under `examples/` — are reported under
+  `notRun` while the rest is configured; `temrax init` stops only when nothing at all would run.
+  Helper modules that only import `pytest` or `unittest` without defining tests never trigger
+  false warnings or refusals.
 - `uv` workspaces (`[tool.uv.workspace]`) are recognized once at the workspace root and run all
   member test suites in one root `pytest` invocation.
 
 ## Discovery limits
 
 - Temrax runs what `pytest` alone runs in the project; test folders outside `testpaths` and tests
-  that `addopts` deselects are not run, and projects that have a second command for them (for
-  example `tests/integration`) configure both commands explicitly.
+  that `addopts` deselects are reported under `notRun`, and projects that have a second command for
+  them (for example `tests/integration`) configure both commands explicitly with `--test-command`
+  and `--test-reports`.
 - Folders holding environments, dependencies, examples, or test data (`.venv/`, `venv/`, `vendor/`,
   `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when
-  looking for Python tests or nested lockfiles.
+  looking for Python tests or nested lockfiles (except that a Python part whose only tests lie
+  under `examples/` is reported under `notRun`).
 
 ## Environment and synchronization
 

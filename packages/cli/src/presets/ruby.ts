@@ -1,10 +1,12 @@
 // Ruby (`docs/technologies/ruby.md`): Bundler projects tested with RSpec using RSpec's built-in
 // JSON formatter (`rspec-json`). Helper files inside `spec/` are never Minitest; Minitest counts
-// only from a `test/` folder with tests or from declaring the minitest gem in the Gemfile beside a
-// file outside `spec/` that requires it, and is cut openly because Minitest writes no structured
-// report without an extra gem. Any discovered Cucumber feature, Minitest suite, or spec outside
-// root `spec/` is refused with its path rather than passed over in silence.
-import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+// only from a `test/` folder with Minitest test files or from declaring the minitest gem in the
+// Gemfile beside a file outside `spec/` that requires it, and is cut openly because Minitest writes
+// no structured report without an extra gem. Coexisting test-unit suites (`test/unit/*.rb`) and
+// custom Rake test task patterns are named under `notRun`; Cucumber features, Minitest suites, and
+// specs outside root `spec/` are refused with their path rather than passed over in silence.
+import { posix } from 'node:path';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Ruby';
 export const markers = ['Gemfile', 'gems.rb', '.rspec', '*.gemspec'];
@@ -16,6 +18,13 @@ const anySpecFile = /(?:^|\/)[^/]+_spec\.rb$/u;
 const minitestTestDirFile = /(?:^|\/)test\/(?:.*\/)?(?:[^/]+_test|test_(?!helper\.rb$)[^/]+)\.rb$/u;
 const minitestRequire = /\brequire\s*(?:\(\s*)?['"]minitest(?:\/[^'"]*)?['"]/u;
 const minitestGemMention = /\bminitest\b/iu;
+const testUnitDirFile = /^(?:.+\/)?test\/unit\/(?!.*helper\.rb$)[^/]+\.rb$/u;
+const testDirRbFile = /(?:^|\/)test\/(?:.*\/)?(?!.*helper\.rb$)[^/]+\.rb$/u;
+const testUnitContent =
+  /\brequire\s*(?:\(\s*)?['"]test\/unit(?:\/[^'"]*)?['"]|<\s*Test::Unit::TestCase\b/u;
+const rakeTaskFile = /^(?:Rakefile|(?:rakelib|lib\/tasks)\/.*\.rake)$/u;
+const rakeTestTask = /\b(?:RSpec::Core::RakeTask|Rake::TestTask)\b/u;
+const rakeCustomPattern = /\.(?:pattern|test_files|rspec_opts)\s*(?:=|<<)/u;
 const cucumberFile = /(?:^|\/)features\/.*\.feature$/u;
 
 const rspecExample =
@@ -65,6 +74,56 @@ function hasMinitestSuite(paths: readonly string[], read: PresetProject['read'])
   });
 }
 
+function findTestUnitNotRun(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  hasRspec: boolean,
+): readonly NotRun[] {
+  const entries: NotRun[] = [];
+  const seenFolders = new Set<string>();
+  for (const path of paths) {
+    if (insideSpec.test(path) || minitestTestDirFile.test(path)) continue;
+    const isTestUnitPath = testUnitDirFile.test(path);
+    const isTestUnitFile =
+      isTestUnitPath ||
+      (testDirRbFile.test(path) &&
+        !/(?:^|\/)support\//u.test(path) &&
+        testUnitContent.test(read(path) ?? ''));
+    if (!isTestUnitFile) continue;
+    const folder = posix.dirname(path);
+    if (seenFolders.has(folder)) continue;
+    seenFolders.add(folder);
+    entries.push({
+      folder,
+      file: path,
+      reason: hasRspec
+        ? 'has test-unit tests that RSpec does not run'
+        : 'has test-unit tests that Temrax does not configure automatically',
+    });
+  }
+  return entries;
+}
+
+function findRakeCustomPatternNotRun(
+  paths: readonly string[],
+  read: PresetProject['read'],
+): readonly NotRun[] {
+  const entries: NotRun[] = [];
+  for (const path of paths) {
+    if (!rakeTaskFile.test(path)) continue;
+    const text = read(path);
+    if (text === null) continue;
+    if (!rakeTestTask.test(text) || !rakeCustomPattern.test(text)) continue;
+    entries.push({
+      folder: '.',
+      file: path,
+      reason:
+        'configures a custom Rake test task pattern that plain bundle exec rspec does not follow',
+    });
+  }
+  return entries;
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
@@ -84,8 +143,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (nestedSpec !== undefined)
     return `Found RSpec specs outside spec/ (${nestedSpec}). Name its test command directly, for example ${rspecExample}.`;
 
+  const notRun: NotRun[] = [
+    ...findTestUnitNotRun(ownPaths, read, hasRspec),
+    ...findRakeCustomPatternNotRun(ownPaths, read),
+  ];
+  const left = notRun.length > 0 ? { notRun } : {};
+
   // A Ruby folder without specs (such as an iOS CocoaPods Gemfile) stops nobody else.
-  if (!hasRspec) return { commands: [], environment: [] };
+  if (!hasRspec) return { commands: [], environment: [], ...left };
 
   if (!tracked.has('Gemfile') && !tracked.has('gems.rb'))
     return `Found RSpec specs without a Gemfile. Name its test command directly, for example ${rspecExample}.`;
@@ -114,5 +179,6 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   return {
     commands: [command],
     environment: ['BUNDLE_PATH', 'BUNDLE_USER_CONFIG', 'GEM_HOME', 'GEM_PATH'],
+    ...left,
   };
 }

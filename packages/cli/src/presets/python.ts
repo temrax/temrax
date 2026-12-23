@@ -1,9 +1,10 @@
 // Python (`docs/technologies/python.md`): uv and Poetry projects via project test commands, and
 // plain pip/venv pytest projects via the standard Python stack adapter (`keepAdapter: true`).
 // Standard-library `unittest` writes no report by itself; `unittest.TestCase` suites run through
-// pytest with a setup note. Any discovered Python test project, manager, or test file that this
-// preset cannot start is refused with its path rather than passed over in silence.
-import type { PresetAnswer, PresetProject } from './types.ts';
+// pytest with a setup note. Tests that pytest would not collect are named under `notRun`, and
+// setup stops only when competing managers block selection or nothing at all would run.
+import { posix } from 'node:path';
+import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Python';
 export const markers = [
@@ -23,16 +24,22 @@ type PythonManager = 'pip' | 'uv' | 'poetry';
 
 const ignoredPath =
   /(?:^|\/)(?:\.?venv|vendor|third_party|fixtures|examples?|samples?|docs|testdata)\//u;
-const pytestFile = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
-const unittestFile = /(?:^|\/)test[^/]*\.py$/u;
+const nonExampleIgnoredPath =
+  /(?:^|\/)(?:\.?venv|vendor|third_party|fixtures|samples?|docs|testdata)\//u;
+const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
+
+const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
+const inTestFolder = /(?:^|\/)tests?\//u;
 const djangoTestsFile = /(?:^|\/)tests\.py$/u;
-const testFolderPyFile = /(?:^|\/)tests?\/.*\.py$/u;
+const testNamedPyFile = /(?:^|\/)test[^/]*\.py$/u;
 const behaveFeatureFile = /(?:^|\/)features\/.*\.feature$/u;
 const robotTestFile = /\.robot$/u;
 const nestedLockFile = /^.+\/(?:uv|poetry)\.lock$/u;
 const nestedPytestIni = /^.+\/\.?pytest\.ini$/u;
 const nestedPyproject = /^.+\/pyproject\.toml$/u;
 const pytestIniOptionsPattern = /^\s*\[tool\.pytest(?:\.|\])/mu;
+
+const mainPythonMarkers = ['pyproject.toml', 'pytest.ini', 'requirements.txt', 'setup.py'] as const;
 const unsupportedManagerFiles = [
   ['Pipfile.lock', 'Pipenv'],
   ['Pipfile', 'Pipenv'],
@@ -40,6 +47,7 @@ const unsupportedManagerFiles = [
   ['pixi.lock', 'Pixi'],
   ['pixi.toml', 'Pixi'],
 ] as const;
+
 const requirementsFile = /(?:^|\/)requirements(?:[-_.][^/]*)?\.txt$/u;
 const pytestConfigFiles = new Set(['pytest.ini', '.pytest.ini', 'conftest.py']);
 const manifestFiles = new Set(['pyproject.toml', 'setup.cfg', 'tox.ini', 'uv.lock', 'poetry.lock']);
@@ -48,7 +56,13 @@ const uvSectionPattern = /^\s*\[tool\.uv(?:\.|\])/mu;
 const poetrySectionPattern = /^\s*\[tool\.poetry(?:\.|\])/mu;
 const poetryBackendPattern = /^\s*build-backend\s*=\s*["']poetry\.core\.masonry\.api["']/mu;
 const pytestMentionPattern = /(?:^|[^a-z0-9_-])pytest(?:[^a-z0-9_-]|$)/iu;
-const customPythonFilesPattern = /^\s*python_files\s*=/mu;
+
+// A file outside pytest's configured patterns counts as a test only when it defines one, never
+// merely because it imports pytest or unittest (e.g. test helpers or mock utilities).
+const definesTestFunction = /^\s*(?:async\s+)?def\s+test[A-Za-z0-9_]*\s*\(/mu;
+const definesTestClass = /^\s*class\s+Test[A-Za-z0-9_]*(?:\s*\(|\s*:)/mu;
+const definesTestCaseSubclass =
+  /^\s*class\s+\w+\s*\([^)]*\b(?:[A-Za-z_]\w*\.)*TestCase\b[^)]*\)\s*:/mu;
 const unittestImportPattern = /^\s*(?:import\s+unittest\b|from\s+unittest\b)/mu;
 const pytestImportPattern = /^\s*(?:import\s+pytest\b|from\s+pytest\b)/mu;
 
@@ -57,6 +71,29 @@ const UNITTEST_NOTE =
 
 const HOW_MANUAL =
   'Keep one package manager, or name the test command with --test-command and --test-reports.';
+
+interface PytestConfig {
+  readonly file: string | null;
+  readonly pythonFiles: readonly string[];
+  readonly testpaths: readonly string[];
+  readonly ignorePaths: readonly string[];
+  readonly addoptsFilters: readonly string[];
+}
+
+function definesPythonTest(text: string): boolean {
+  return (
+    definesTestFunction.test(text) ||
+    definesTestClass.test(text) ||
+    definesTestCaseSubclass.test(text)
+  );
+}
+
+function isUncollectedTestFile(path: string, text: string): boolean {
+  if (definesTestCaseSubclass.test(text)) return true;
+  if (inTestFolder.test(path) || djangoTestsFile.test(path)) return definesPythonTest(text);
+  if (testNamedPyFile.test(path)) return definesTestFunction.test(text);
+  return false;
+}
 
 function classifyManager(
   tracked: ReadonlySet<string>,
@@ -73,21 +110,388 @@ function classifyManager(
     };
 
   const hasUvConfig = pyproject !== null && uvSectionPattern.test(pyproject);
-  const hasPoetryConfig =
-    pyproject !== null &&
-    (poetrySectionPattern.test(pyproject) || poetryBackendPattern.test(pyproject));
+  const hasPoetryConfig = pyproject !== null && poetrySectionPattern.test(pyproject);
+  const hasPoetryBackend = pyproject !== null && poetryBackendPattern.test(pyproject);
 
   const isUv = hasUvLock || hasUvConfig;
-  const isPoetry = hasPoetryLock || hasPoetryConfig;
-  if (isUv && isPoetry)
+  const isExplicitPoetry = hasPoetryLock || hasPoetryConfig;
+  if (isUv && isExplicitPoetry)
     return {
       outcome: 'refused',
       message: `Competing Python package managers found (uv and Poetry). ${HOW_MANUAL}`,
     };
 
   if (isUv) return { outcome: 'found', manager: 'uv' };
-  if (isPoetry) return { outcome: 'found', manager: 'poetry' };
+  if (isExplicitPoetry || hasPoetryBackend) return { outcome: 'found', manager: 'poetry' };
   return { outcome: 'found', manager: 'pip' };
+}
+
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote !== null) {
+      if (quote === '"' && escaped) {
+        escaped = false;
+      } else if (quote === '"' && ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function extractIniSection(
+  text: string,
+  sectionNames: readonly string[],
+): Map<string, string> | null {
+  const wanted = new Set(sectionNames);
+  const lines = text.split(/\r\n|\n|\r/u);
+  let active = false;
+  let found = false;
+  let currentKey: string | null = null;
+  const values = new Map<string, string>();
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const header = /^\[([^\]]+)\]$/u.exec(trimmed);
+    if (header) {
+      active = wanted.has(header[1]!.trim());
+      if (active) found = true;
+      currentKey = null;
+      continue;
+    }
+    if (!active) continue;
+    if (/^[ \t]/u.test(raw) && currentKey !== null) {
+      const prev = values.get(currentKey) ?? '';
+      values.set(currentKey, prev.length > 0 ? `${prev}\n${trimmed}` : trimmed);
+      continue;
+    }
+    const pair = /^([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$/u.exec(trimmed);
+    if (!pair) {
+      currentKey = null;
+      continue;
+    }
+    currentKey = pair[1]!.toLowerCase();
+    values.set(currentKey, pair[2]!.trim());
+  }
+  return found ? values : null;
+}
+
+function unquoteTomlString(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      return String(JSON.parse(raw));
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
+  return raw;
+}
+
+function parseTomlStringArray(raw: string): readonly string[] {
+  const inner = raw.trim().slice(1, -1);
+  const items: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    const ch = inner[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let end = i + 1;
+      let escaped = false;
+      while (end < inner.length) {
+        const cur = inner[end]!;
+        if (quote === '"' && escaped) {
+          escaped = false;
+        } else if (quote === '"' && cur === '\\') {
+          escaped = true;
+        } else if (cur === quote) {
+          break;
+        }
+        end += 1;
+      }
+      items.push(unquoteTomlString(inner.slice(i, end + 1)));
+      i = end + 1;
+    } else {
+      i += 1;
+    }
+  }
+  return items;
+}
+
+function extractTomlSection(
+  text: string,
+  sectionNames: readonly string[],
+): Map<string, string> | null {
+  const wanted = new Set(sectionNames);
+  const lines = text.split(/\r\n|\n|\r/u);
+  let active = false;
+  let found = false;
+  let pendingKey: string | null = null;
+  let pendingValue = '';
+  let bracketDepth = 0;
+  const values = new Map<string, string>();
+
+  const countBrackets = (segment: string): number => {
+    let delta = 0;
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    for (let i = 0; i < segment.length; i += 1) {
+      const ch = segment[i]!;
+      if (quote !== null) {
+        if (quote === '"' && escaped) escaped = false;
+        else if (quote === '"' && ch === '\\') escaped = true;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '[') {
+        delta += 1;
+      } else if (ch === ']') {
+        delta -= 1;
+      }
+    }
+    return delta;
+  };
+
+  for (const raw of lines) {
+    const clean = stripTomlComment(raw).trim();
+    if (clean.length === 0) continue;
+    if (pendingKey !== null) {
+      pendingValue += ' ' + clean;
+      bracketDepth += countBrackets(clean);
+      if (bracketDepth <= 0) {
+        values.set(pendingKey, pendingValue.trim());
+        pendingKey = null;
+        pendingValue = '';
+        bracketDepth = 0;
+      }
+      continue;
+    }
+    const header = /^\[{1,2}\s*([^\]]+?)\s*\]{1,2}$/u.exec(clean);
+    if (header) {
+      active = wanted.has(header[1]!.trim());
+      if (active) found = true;
+      continue;
+    }
+    if (!active) continue;
+    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/u.exec(clean);
+    if (!pair) continue;
+    const key = pair[1]!.toLowerCase();
+    const val = pair[2]!.trim();
+    const depth = countBrackets(val);
+    if (depth > 0) {
+      pendingKey = key;
+      pendingValue = val;
+      bracketDepth = depth;
+    } else {
+      values.set(key, val);
+    }
+  }
+  return found ? values : null;
+}
+
+function splitShellArgs(raw: string): readonly string[] {
+  const args: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (escaped) {
+      current += ch;
+      inToken = true;
+      escaped = false;
+      continue;
+    }
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      inToken = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (/\s/u.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = '';
+        inToken = false;
+      }
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (inToken) args.push(current);
+  return args;
+}
+
+function parseListOption(raw: string | undefined, isToml: boolean): readonly string[] {
+  if (raw === undefined || raw.trim().length === 0) return [];
+  const trimmed = raw.trim();
+  if (isToml) {
+    if (trimmed.startsWith('['))
+      return parseTomlStringArray(trimmed)
+        .flatMap((entry) => entry.split(/\s+/u))
+        .filter(Boolean);
+    return unquoteTomlString(trimmed).split(/\s+/u).filter(Boolean);
+  }
+  return trimmed.split(/\s+/u).filter(Boolean);
+}
+
+function parseAddoptsOption(raw: string | undefined, isToml: boolean): readonly string[] {
+  if (raw === undefined || raw.trim().length === 0) return [];
+  const trimmed = raw.trim();
+  if (isToml) {
+    if (trimmed.startsWith('[')) return parseTomlStringArray(trimmed).filter(Boolean);
+    return splitShellArgs(unquoteTomlString(trimmed));
+  }
+  return splitShellArgs(trimmed);
+}
+
+function normalizeRelativeFolder(raw: string): string {
+  const cleaned = raw.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  return cleaned.length === 0 ? '.' : cleaned;
+}
+
+function inspectAddopts(args: readonly string[]): {
+  readonly ignorePaths: readonly string[];
+  readonly filters: readonly string[];
+} {
+  const ignorePaths: string[] = [];
+  const filters: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === '--ignore' && i + 1 < args.length) {
+      ignorePaths.push(normalizeRelativeFolder(args[i + 1]!));
+      i += 1;
+    } else if (token.startsWith('--ignore=')) {
+      ignorePaths.push(normalizeRelativeFolder(token.slice('--ignore='.length)));
+    } else if ((token === '-m' || token === '-k') && i + 1 < args.length) {
+      filters.push(`${token} ${JSON.stringify(args[i + 1]!)}`);
+      i += 1;
+    } else if ((token.startsWith('-m') || token.startsWith('-k')) && token.length > 2) {
+      const flag = token.slice(0, 2);
+      const value = token[2] === '=' ? token.slice(3) : token.slice(2);
+      filters.push(`${flag} ${JSON.stringify(value)}`);
+    } else if ((token === '--ignore-glob' || token === '--deselect') && i + 1 < args.length) {
+      filters.push(`${token}=${args[i + 1]!}`);
+      i += 1;
+    } else if (token.startsWith('--ignore-glob=') || token.startsWith('--deselect=')) {
+      filters.push(token);
+    }
+  }
+  return { ignorePaths, filters };
+}
+
+function parsePytestConfig(
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+): PytestConfig {
+  const candidates: readonly {
+    readonly file: string;
+    readonly isToml: boolean;
+    readonly sections: readonly string[];
+  }[] = [
+    { file: 'pytest.ini', isToml: false, sections: ['pytest'] },
+    { file: '.pytest.ini', isToml: false, sections: ['pytest'] },
+    { file: 'pyproject.toml', isToml: true, sections: ['tool.pytest.ini_options', 'tool.pytest'] },
+    { file: 'tox.ini', isToml: false, sections: ['pytest'] },
+    { file: 'setup.cfg', isToml: false, sections: ['tool:pytest'] },
+  ];
+
+  for (const { file, isToml, sections } of candidates) {
+    if (!tracked.has(file)) continue;
+    const text = read(file);
+    if (text === null) continue;
+    const map = isToml ? extractTomlSection(text, sections) : extractIniSection(text, sections);
+    if (map === null) continue;
+    const customFiles = parseListOption(map.get('python_files'), isToml);
+    const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
+    const addoptsArgs = parseAddoptsOption(map.get('addopts'), isToml);
+    const { ignorePaths, filters } = inspectAddopts(addoptsArgs);
+    return {
+      file,
+      pythonFiles: customFiles.length > 0 ? customFiles : DEFAULT_PYTHON_FILES,
+      testpaths,
+      ignorePaths,
+      addoptsFilters: filters,
+    };
+  }
+
+  return {
+    file: null,
+    pythonFiles: DEFAULT_PYTHON_FILES,
+    testpaths: [],
+    ignorePaths: [],
+    addoptsFilters: [],
+  };
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let out = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        out += '.*';
+        i += 1;
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (ch === '[') {
+      const close = pattern.indexOf(']', i + 1);
+      if (close === -1) {
+        out += '\\[';
+      } else {
+        let content = pattern.slice(i + 1, close);
+        if (content.startsWith('!')) content = '^' + content.slice(1);
+        out += `[${content}]`;
+        i = close;
+      }
+    } else if (/[\\^$.|+(){}]/.test(ch)) {
+      out += '\\' + ch;
+    } else {
+      out += ch;
+    }
+  }
+  return new RegExp(out + '$', 'u');
+}
+
+function compilePythonFileMatcher(patterns: readonly string[]): (path: string) => boolean {
+  const matchers = patterns.map((pattern) => {
+    const normalized = pattern.replaceAll('\\', '/').replace(/^\.\//u, '');
+    const regex = globToRegExp(normalized);
+    const matchFullPath = normalized.includes('/');
+    return (path: string) => regex.test(matchFullPath ? path : posix.basename(path));
+  });
+  return (path: string) => matchers.some((match) => match(path));
+}
+
+function isWithinAnyPrefix(path: string, prefixes: readonly string[]): boolean {
+  return prefixes.some(
+    (prefix) => prefix === '.' || path === prefix || path.startsWith(prefix + '/'),
+  );
 }
 
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
@@ -101,94 +505,6 @@ function hasPytestDeclaration(paths: readonly string[], read: PresetProject['rea
   return false;
 }
 
-function hasCustomPythonFiles(paths: readonly string[], read: PresetProject['read']): boolean {
-  for (const path of paths) {
-    if (
-      path !== 'pyproject.toml' &&
-      path !== 'pytest.ini' &&
-      path !== '.pytest.ini' &&
-      path !== 'setup.cfg' &&
-      path !== 'tox.ini'
-    )
-      continue;
-    const text = read(path);
-    if (text !== null && customPythonFilesPattern.test(text)) return true;
-  }
-  return false;
-}
-
-function inspectTests(
-  ownPaths: readonly string[],
-  read: PresetProject['read'],
-): {
-  readonly hasTests: boolean;
-  readonly unittestOnly: boolean;
-  readonly unstartableTest?: string;
-} {
-  const pytestCandidates = ownPaths.filter((path) => pytestFile.test(path));
-  const extraUnittestCandidates = ownPaths.filter(
-    (path) => unittestFile.test(path) && !pytestFile.test(path),
-  );
-  let hasUnittestImport = false;
-  let hasPytestImport = false;
-  let hasExtraUnittestFile = false;
-
-  for (const path of pytestCandidates) {
-    const text = read(path);
-    if (text === null) continue;
-    if (pytestImportPattern.test(text)) hasPytestImport = true;
-    if (unittestImportPattern.test(text)) hasUnittestImport = true;
-  }
-  for (const path of extraUnittestCandidates) {
-    const text = read(path);
-    if (text === null) continue;
-    if (pytestImportPattern.test(text)) {
-      hasPytestImport = true;
-      hasExtraUnittestFile = true;
-    }
-    if (unittestImportPattern.test(text)) {
-      hasUnittestImport = true;
-      hasExtraUnittestFile = true;
-    }
-  }
-
-  let hasTests = pytestCandidates.length > 0 || hasExtraUnittestFile;
-  const customConfigured = hasCustomPythonFiles(ownPaths, read);
-  const djangoTests = ownPaths.find((path) => djangoTestsFile.test(path));
-  if (djangoTests !== undefined) {
-    if (customConfigured) {
-      hasTests = true;
-    } else {
-      return { hasTests: false, unittestOnly: false, unstartableTest: djangoTests };
-    }
-  }
-  for (const path of ownPaths) {
-    if (!testFolderPyFile.test(path)) continue;
-    if (
-      pytestFile.test(path) ||
-      unittestFile.test(path) ||
-      path.endsWith('/conftest.py') ||
-      path.endsWith('/__init__.py')
-    )
-      continue;
-    const text = read(path);
-    if (text === null) continue;
-    const importsPytest = pytestImportPattern.test(text);
-    const importsUnittest = unittestImportPattern.test(text);
-    if (!importsPytest && !importsUnittest) continue;
-    if (customConfigured) {
-      hasTests = true;
-      if (importsPytest) hasPytestImport = true;
-      if (importsUnittest) hasUnittestImport = true;
-    } else {
-      return { hasTests: false, unittestOnly: false, unstartableTest: path };
-    }
-  }
-  const unittestOnly =
-    hasTests && hasUnittestImport && !hasPytestImport && !hasPytestDeclaration(ownPaths, read);
-  return { hasTests, unittestOnly };
-}
-
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
@@ -197,41 +513,172 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (managerResult.outcome === 'refused') return managerResult.message;
   const { manager } = managerResult;
 
-  const nestedLock = ownPaths.find((path) => nestedLockFile.test(path));
-  if (nestedLock !== undefined)
-    return `Found a nested Python project with its own lockfile (${nestedLock}). Name each test command with --test-command, --test-folder and --test-reports.`;
+  const config = parsePytestConfig(tracked, read);
+  const matchesPythonFile = compilePythonFileMatcher(config.pythonFiles);
+  const notRun: NotRun[] = [];
+  const seenNotRun = new Set<string>();
+  const addNotRun = (entry: NotRun) => {
+    const key = `${entry.folder}\0${entry.file}\0${entry.reason}`;
+    if (seenNotRun.has(key)) return;
+    seenNotRun.add(key);
+    notRun.push(entry);
+  };
 
-  const nestedPytestConfig = ownPaths.find(
-    (path) =>
+  for (const path of ownPaths) {
+    if (nestedLockFile.test(path)) {
+      addNotRun({
+        folder: posix.dirname(path),
+        file: path,
+        reason: 'has its own Python lockfile that the root command does not run',
+      });
+    }
+    if (
       nestedPytestIni.test(path) ||
-      (nestedPyproject.test(path) && pytestIniOptionsPattern.test(read(path) ?? '')),
+      (nestedPyproject.test(path) && pytestIniOptionsPattern.test(read(path) ?? ''))
+    ) {
+      addNotRun({
+        folder: posix.dirname(path),
+        file: path,
+        reason: 'has its own pytest configuration that a root pytest run does not load',
+      });
+    }
+    if (behaveFeatureFile.test(path)) {
+      addNotRun({
+        folder: posix.dirname(path),
+        file: path,
+        reason: 'has Behave features that pytest does not run',
+      });
+    }
+    if (robotTestFile.test(path)) {
+      addNotRun({
+        folder: posix.dirname(path),
+        file: path,
+        reason: 'has Robot Framework tests that pytest does not run',
+      });
+    }
+  }
+
+  const collectedTests: string[] = [];
+  const excludedByTestpaths = new Set<string>();
+  const excludedByIgnore = new Set<string>();
+  let hasUnittestImport = false;
+  let hasPytestImport = false;
+
+  const explicitExamplePaths =
+    config.testpaths.length > 0
+      ? paths.filter(
+          (path) =>
+            !nonExampleIgnoredPath.test(path) &&
+            examplePyFile.test(path) &&
+            isWithinAnyPrefix(path, config.testpaths),
+        )
+      : [];
+  const candidatePyPaths = [...ownPaths, ...explicitExamplePaths].filter((path) =>
+    path.endsWith('.py'),
   );
-  if (nestedPytestConfig !== undefined)
-    return `Found a nested pytest configuration (${nestedPytestConfig}) that a root pytest run does not load. Name each test command with --test-command, --test-folder and --test-reports.`;
 
-  const behaveFeature = ownPaths.find((path) => behaveFeatureFile.test(path));
-  if (behaveFeature !== undefined)
-    return `Found Behave features (${behaveFeature}), which pytest does not run by itself. Name its test command with --test-command and --test-reports.`;
+  for (const path of candidatePyPaths) {
+    const base = posix.basename(path);
+    if (base === 'conftest.py' || base === '__init__.py') continue;
+    const isPatternMatch = matchesPythonFile(path);
+    const text = read(path);
+    if (isPatternMatch) {
+      if (config.ignorePaths.length > 0 && isWithinAnyPrefix(path, config.ignorePaths)) {
+        const folder = posix.dirname(path);
+        if (!excludedByIgnore.has(folder)) {
+          excludedByIgnore.add(folder);
+          addNotRun({
+            folder,
+            file: config.file ?? 'pyproject.toml',
+            reason: 'excludes this folder through --ignore in addopts',
+          });
+        }
+        continue;
+      }
+      if (config.testpaths.length > 0 && !isWithinAnyPrefix(path, config.testpaths)) {
+        const folder = posix.dirname(path);
+        if (!excludedByTestpaths.has(folder)) {
+          excludedByTestpaths.add(folder);
+          addNotRun({
+            folder,
+            file: config.file ?? 'pyproject.toml',
+            reason: 'sets testpaths, which leaves out these tests',
+          });
+        }
+        continue;
+      }
+      collectedTests.push(path);
+      if (text !== null) {
+        if (pytestImportPattern.test(text)) hasPytestImport = true;
+        if (unittestImportPattern.test(text) || definesTestCaseSubclass.test(text))
+          hasUnittestImport = true;
+      }
+      continue;
+    }
 
-  const robotTest = ownPaths.find((path) => robotTestFile.test(path));
-  if (robotTest !== undefined)
-    return `Found Robot Framework tests (${robotTest}), which pytest does not run. Name its test command with --test-command and --test-reports.`;
+    if (text !== null && isUncollectedTestFile(path, text)) {
+      addNotRun({
+        folder: posix.dirname(path),
+        file: path,
+        reason: 'defines Python tests outside pytest collection patterns',
+      });
+    }
+  }
 
-  const { hasTests, unittestOnly, unstartableTest } = inspectTests(ownPaths, read);
+  if (collectedTests.length > 0 && config.addoptsFilters.length > 0 && config.file !== null) {
+    addNotRun({
+      folder: '.',
+      file: config.file,
+      reason: `filters tests through addopts (${config.addoptsFilters.join(', ')})`,
+    });
+  }
+
+  // A Python part whose only tests lie under examples/ must be named rather than vanish silently.
+  if (collectedTests.length === 0) {
+    const seenExampleFolders = new Set<string>();
+    for (const path of paths) {
+      if (nonExampleIgnoredPath.test(path) || !examplePyFile.test(path)) continue;
+      const base = posix.basename(path);
+      if (base === 'conftest.py' || base === '__init__.py') continue;
+      const text = read(path);
+      if (matchesPythonFile(path) || (text !== null && definesPythonTest(text))) {
+        const folder = posix.dirname(path);
+        if (seenExampleFolders.has(folder)) continue;
+        seenExampleFolders.add(folder);
+        addNotRun({
+          folder,
+          file: path,
+          reason: 'lies under examples/, which Temrax skips by default',
+        });
+      }
+    }
+  }
+
+  const hasTests = collectedTests.length > 0;
+  const unittestOnly =
+    hasTests && hasUnittestImport && !hasPytestImport && !hasPytestDeclaration(ownPaths, read);
   const notes = unittestOnly ? [UNITTEST_NOTE] : undefined;
 
+  // Preserve every project main sets up today (e.g. pdm.lock beside pyproject.toml, or Pipfile
+  // beside pytest.ini). Refuse an unsupported manager only when no standard Python marker exists.
+  const hasMainPythonMarker = mainPythonMarkers.some((marker) => tracked.has(marker));
   const unsupportedManager = unsupportedManagerFiles.find(([file]) => tracked.has(file));
-  if (unsupportedManager !== undefined) {
-    if (!hasTests && unstartableTest === undefined)
+  if (unsupportedManager !== undefined && !hasMainPythonMarker) {
+    if (!hasTests && notRun.length === 0)
       return { commands: [], environment: [], keepAdapter: false };
     const [file, label] = unsupportedManager;
     return `Temrax has no preset for ${label} (${file}) yet. Name its test command with --test-command and --test-reports.`;
   }
 
-  if (unstartableTest !== undefined)
-    return `Found Python tests (${unstartableTest}) outside pytest's default test_*.py / *_test.py naming. Configure python_files in pyproject.toml or pytest.ini, or name the test command with --test-command and --test-reports.`;
-
-  if (!hasTests) return { commands: [], environment: [], keepAdapter: manager === 'pip' };
+  const left = notRun.length > 0 ? { notRun } : {};
+  if (!hasTests) {
+    return {
+      commands: [],
+      environment: [],
+      keepAdapter: manager === 'pip' && notRun.length === 0,
+      ...left,
+    };
+  }
 
   if (manager === 'uv')
     return {
@@ -258,6 +705,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       environment: ['UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_DIR', 'APPDATA'],
       keepAdapter: false,
       ...(notes ? { notes } : {}),
+      ...left,
     };
 
   if (manager === 'poetry')
@@ -288,6 +736,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       ],
       keepAdapter: false,
       ...(notes ? { notes } : {}),
+      ...left,
     };
 
   return {
@@ -303,5 +752,6 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     environment: [],
     keepAdapter: true,
     ...(notes ? { notes } : {}),
+    ...left,
   };
 }

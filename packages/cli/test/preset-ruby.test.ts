@@ -108,6 +108,16 @@ test('Minitest, Cucumber, nested specs, and RSpec without Gemfile are refused', 
   assert.equal(typeof minitestOnly, 'string');
   assert.match(minitestOnly as string, /Minitest.*minitest-junit.*--test-command/u);
 
+  // Prefix form test/test_*.rb is also recognized as Minitest (while test/test_helper.rb is not).
+  const minitestPrefix = commands(
+    project({
+      Gemfile: 'gem "minitest"\n',
+      'test/test_tax.rb': '',
+    }),
+  );
+  assert.equal(typeof minitestPrefix, 'string');
+  assert.match(minitestPrefix as string, /Minitest/u);
+
   const minitestOutsideTest = commands(
     project({
       Gemfile: 'gem "minitest"\n',
@@ -198,6 +208,56 @@ test('Minitest, Cucumber, nested specs, and RSpec without Gemfile are refused', 
   );
   assert.equal(typeof minitestSpec, 'string');
   assert.match(minitestSpec as string, /Gemfile does not declare RSpec/u);
+});
+
+test('RSpec beside test-unit (test/unit/*.rb) or a custom Rakefile pattern sets up RSpec and names notRun', async (t) => {
+  const withTestUnit = initProject(t, {
+    Gemfile: 'gem "rspec"\n',
+    'spec/order_spec.rb': 'RSpec.describe "Order" do end\n',
+    'test/unit/order.rb':
+      'require "test/unit"\nclass OrderTest < Test::Unit::TestCase\n  def test_ok; end\nend\n',
+  });
+  const unitRes = await withTestUnit.init();
+  assert.equal(unitRes.exit, EXIT.passed, JSON.stringify(unitRes.answer));
+  assert.ok(
+    unitRes.answer.notRun.some((e: { file: string }) => e.file === 'test/unit/order.rb'),
+    JSON.stringify(unitRes.answer.notRun),
+  );
+
+  // Solo test-unit without RSpec stops cleanly naming test/unit/order.rb.
+  const soloTestUnit = initProject(t, {
+    Gemfile: 'gem "test-unit"\n',
+    'test/unit/order.rb':
+      'require "test/unit"\nclass OrderTest < Test::Unit::TestCase\n  def test_ok; end\nend\n',
+  });
+  const soloUnitRes = await soloTestUnit.init();
+  assert.equal(soloUnitRes.exit, EXIT.refused);
+  assert.equal(soloUnitRes.answer.refusal, 'stack_unknown');
+  assert.match(String(soloUnitRes.answer.message), /test\/unit\/order\.rb/u);
+
+  // Rakefile with custom test pattern sets up RSpec and names Rakefile in notRun.
+  const customRake = initProject(t, {
+    Gemfile: 'gem "rspec"\n',
+    'spec/order_spec.rb': 'RSpec.describe "Order" do end\n',
+    Rakefile:
+      'require "rspec/core/rake_task"\nRSpec::Core::RakeTask.new(:spec) do |t|\n  t.pattern = "spec/unit/**/*_spec.rb"\nend\n',
+  });
+  const rakeRes = await customRake.init();
+  assert.equal(rakeRes.exit, EXIT.passed, JSON.stringify(rakeRes.answer));
+  assert.ok(
+    rakeRes.answer.notRun.some((e: { file: string }) => e.file === 'Rakefile'),
+    JSON.stringify(rakeRes.answer.notRun),
+  );
+
+  // Standard Rakefile without custom pattern produces no notRun entry.
+  const plainRake = initProject(t, {
+    Gemfile: 'gem "rspec"\n',
+    'spec/order_spec.rb': 'RSpec.describe "Order" do end\n',
+    Rakefile: 'require "rspec/core/rake_task"\nRSpec::Core::RakeTask.new(:spec)\n',
+  });
+  const plainRakeRes = await plainRake.init();
+  assert.equal(plainRakeRes.exit, EXIT.passed, JSON.stringify(plainRakeRes.answer));
+  assert.equal(plainRakeRes.answer.notRun, undefined);
 });
 
 test('mixed repository refuses unstartable Ruby tests instead of skipping them silently', async (t) => {

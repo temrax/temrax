@@ -1,5 +1,7 @@
 // V1.39c Python preset (`docs/technologies/python.md`): uv, Poetry, plain pip/venv byte-for-byte
-// compatibility, unittest setup notes, early refusals, and verdicts on real pytest JUnit reports.
+// compatibility, unittest setup notes, exact pytest collection patterns (`test_*.py`, `*_test.py`,
+// and evaluated `python_files`), `testpaths`/`addopts`/`examples/` `notRun` reporting, and
+// verdicts on real pytest JUnit reports.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -119,7 +121,7 @@ const POETRY_ENV = [
   'APPDATA',
 ];
 
-test('init configures uv projects and uv workspaces with offline no-sync pytest commands', async (t) => {
+test('init configures uv projects, uv workspaces, and uv projects with poetry-core build backend', async (t) => {
   const uvProject: Files = {
     'pyproject.toml':
       '[project]\nname = "acme"\nversion = "0.1.0"\n[dependency-groups]\ndev = ["pytest==9.2.0"]\n',
@@ -140,8 +142,15 @@ test('init configures uv projects and uv workspaces with offline no-sync pytest 
     'pyproject.toml': '[project]\nname = "acme"\n[tool.uv]\ndev-dependencies = ["pytest==9.2.0"]\n',
     'tests/test_app.py': 'def test_ok():\n    assert True\n',
   };
+  // Projects migrated to uv often keep poetry-core as their PEP 517 build backend.
+  const uvWithPoetryCoreBackend: Files = {
+    'pyproject.toml':
+      '[project]\nname = "migrated"\n[build-system]\nrequires = ["poetry-core>=2.0.0"]\nbuild-backend = "poetry.core.masonry.api"\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'tests/test_app.py': 'def test_ok():\n    assert True\n',
+  };
 
-  for (const files of [uvProject, uvWorkspace, uvConfigOnly]) {
+  for (const files of [uvProject, uvWorkspace, uvConfigOnly, uvWithPoetryCoreBackend]) {
     const world = project(t, files);
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
@@ -152,6 +161,7 @@ test('init configures uv projects and uv workspaces with offline no-sync pytest 
       environment: UV_ENV,
     });
     assert.equal(answer.stack, 'command');
+    assert.equal(answer.notRun, undefined);
     assert.doesNotMatch(world.shown.join('\n'), /unittest/u);
     // Repeated init is a no-op.
     assert.deepEqual((await world.init()).answer.changed, []);
@@ -185,16 +195,49 @@ test('init configures Poetry projects via poetry.lock, [tool.poetry], or poetry-
   }
 });
 
-test('plain pip/venv Python and unittest suites keep version 7 byte for byte and note pytest when needed', async (t) => {
-  const plainPytest: Files = {
+test('plain pip/venv, helper modules, pdm.lock/Pipfile-with-pytest.ini, and unittest suites keep version 7', async (t) => {
+  // Helper files importing pytest or unittest.mock never trigger false refusals or notRun entries.
+  const plainWithHelpers: Files = {
     'pyproject.toml': '[project]\nname = "plain"\n',
     'requirements.txt': 'pytest==9.2.0\n',
     'tests/test_sum.py': 'def test_sum():\n    assert 1 + 1 == 2\n',
+    'tests/helpers.py': 'import pytest\ndef make_fixture():\n    return pytest.param(1)\n',
+    'tests/utils.py': 'from unittest import mock\ndef fake_clock():\n    return mock.MagicMock()\n',
   };
-  const plain = project(t, plainPytest);
-  assert.equal((await plain.init()).exit, EXIT.passed);
+  const plain = project(t, plainWithHelpers);
+  const plainInit = await plain.init();
+  assert.equal(plainInit.exit, EXIT.passed, JSON.stringify(plainInit.answer));
   assert.equal(plain.read(), PYTHON_BEFORE);
+  assert.equal(plainInit.answer.notRun, undefined);
   assert.doesNotMatch(plain.shown.join('\n'), /unittest/u);
+  // Second init stays green and quiet.
+  assert.deepEqual((await plain.init()).answer.changed, []);
+
+  // Whatever main sets up today stays set up (pdm.lock with pyproject.toml; Pipfile with pytest.ini).
+  for (const [label, files] of [
+    [
+      'pdm.lock beside pyproject.toml',
+      {
+        'pyproject.toml': '[project]\nname = "pdm-app"\n',
+        'pdm.lock': 'metadata = {}\n',
+        'tests/test_app.py': 'def test_ok():\n    assert True\n',
+      },
+    ],
+    [
+      'Pipfile beside pytest.ini',
+      {
+        Pipfile: '[dev-packages]\npytest = "*"\n',
+        'pytest.ini': '[pytest]\n',
+        'tests/test_app.py': 'def test_ok():\n    assert True\n',
+      },
+    ],
+  ] as const) {
+    const world = project(t, files);
+    const res = await world.init();
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(world.read(), PYTHON_BEFORE, label);
+    assert.equal(res.answer.notRun, undefined, label);
+  }
 
   // unittest without pytest in manifests: keeps exact version 7 config byte for byte and prints one sentence.
   const unittestPlain: Files = {
@@ -220,11 +263,11 @@ test('plain pip/venv Python and unittest suites keep version 7 byte for byte and
   assert.equal(utDeclared.read(), PYTHON_BEFORE);
   assert.doesNotMatch(utDeclared.shown.join('\n'), /unittest/u);
 
-  // uv project with unittest test files and no pytest in manifest gets uv command and prints the note.
+  // uv project with pytest-collectible unittest test file (`test_tax.py`) gets uv command + note.
   const uvUnittest: Files = {
     'pyproject.toml': '[project]\nname = "uv-ut"\n',
     'uv.lock': 'version = 1\n',
-    'tests/testtax.py':
+    'tests/test_tax.py':
       'from unittest import TestCase\nclass T(TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n',
   };
   const uvUt = project(t, uvUnittest);
@@ -234,7 +277,139 @@ test('plain pip/venv Python and unittest suites keep version 7 byte for byte and
   assert.match(uvUt.shown.join('\n'), /pytest.*installed/u);
 });
 
-test('init refuses competing Python managers and uv/Poetry repositories without tests early', async (t) => {
+test('pytest default naming collects only test_*.py and *_test.py and evaluates configured python_files', async (t) => {
+  // Major 2: tests/testmodels.py is NOT collected by pytest by default (even with TestCase).
+  // Alone in a uv project -> stops cleanly naming tests/testmodels.py.
+  const onlyTestmodels = project(t, {
+    'pyproject.toml': '[project]\nname = "uv-models"\n',
+    'uv.lock': 'version = 1\n',
+    'tests/testmodels.py':
+      'from unittest import TestCase\nclass ModelTests(TestCase):\n    def test_fail(self):\n        self.assertEqual(1, 2)\n',
+  });
+  const stopped = await onlyTestmodels.init();
+  assert.equal(stopped.exit, EXIT.refused);
+  assert.equal(stopped.answer.refusal, 'stack_unknown');
+  assert.match(String(stopped.answer.message), /tests\/testmodels\.py/u);
+  assert.doesNotMatch(String(stopped.answer.message), /Configure python_files/u);
+  assert.ok(onlyTestmodels.untouched());
+
+  // Beside a real test_*.py -> sets up uv AND names tests/testmodels.py in notRun.
+  const alongside = project(t, {
+    'pyproject.toml': '[project]\nname = "uv-models"\n',
+    'uv.lock': 'version = 1\n',
+    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    'tests/testmodels.py':
+      'from unittest import TestCase\nclass ModelTests(TestCase):\n    def test_fail(self):\n        self.assertEqual(1, 2)\n',
+  });
+  const partial = await alongside.init();
+  assert.equal(partial.exit, EXIT.passed, JSON.stringify(partial.answer));
+  assert.equal(partial.answer.stack, 'command');
+  assert.ok(
+    partial.answer.notRun.some((entry: { file: string }) => entry.file === 'tests/testmodels.py'),
+    JSON.stringify(partial.answer.notRun),
+  );
+  assert.match(alongside.shown.join('\n'), /tests\/testmodels\.py/u);
+
+  // Minor 3: python_files patterns are actually evaluated (matching files run; non-matching files go to notRun).
+  const customPatterns = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "custom"\n[tool.pytest.ini_options]\npython_files = ["tests.py", "test_*.py"]\n',
+    'uv.lock': 'version = 1\n',
+    'billing/tests.py': 'def test_billing():\n    assert True\n',
+    'tests/check_other.py': 'def test_other():\n    assert True\n',
+  });
+  const customRes = await customPatterns.init();
+  assert.equal(customRes.exit, EXIT.passed, JSON.stringify(customRes.answer));
+  assert.equal(customRes.answer.stack, 'command');
+  // billing/tests.py matched python_files (NOT in notRun), while tests/check_other.py did NOT match (IN notRun).
+  assert.ok(
+    !customRes.answer.notRun.some((entry: { file: string }) => entry.file === 'billing/tests.py'),
+    JSON.stringify(customRes.answer.notRun),
+  );
+  assert.ok(
+    customRes.answer.notRun.some(
+      (entry: { file: string }) => entry.file === 'tests/check_other.py',
+    ),
+    JSON.stringify(customRes.answer.notRun),
+  );
+
+  // Without python_files covering billing/tests.py, billing/tests.py alone stops.
+  const withoutCustom = project(t, {
+    'pyproject.toml': '[project]\nname = "django-no-cfg"\n',
+    'uv.lock': 'version = 1\n',
+    'billing/tests.py':
+      'from django.test import TestCase\nclass BillingTests(TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const withoutRes = await withoutCustom.init();
+  assert.equal(withoutRes.exit, EXIT.refused);
+  assert.equal(withoutRes.answer.refusal, 'stack_unknown');
+  assert.match(String(withoutRes.answer.message), /billing\/tests\.py/u);
+});
+
+test('testpaths, addopts deselections, examples/-only tests, and ignored folders behave accurately', async (t) => {
+  // Minor 4: testpaths leaving out a folder with tests + addopts = -m "not slow" both named under notRun.
+  const filtered = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "filtered"\n[tool.pytest.ini_options]\ntestpaths = ["tests/unit"]\naddopts = "-m \'not slow\' --ignore=tests/unit/quarantine"\n',
+    'uv.lock': 'version = 1\n',
+    'tests/unit/test_fast.py': 'def test_fast():\n    assert True\n',
+    'tests/unit/quarantine/test_flaky.py': 'def test_flaky():\n    assert True\n',
+    'tests/integration/test_api.py': 'def test_api():\n    assert True\n',
+  });
+  const filteredRes = await filtered.init();
+  assert.equal(filteredRes.exit, EXIT.passed, JSON.stringify(filteredRes.answer));
+  const notRun: { folder: string; file: string; reason: string }[] = filteredRes.answer.notRun;
+  assert.ok(
+    notRun.some((e) => e.folder === 'tests/integration' && /testpaths/u.test(e.reason)),
+    JSON.stringify(notRun),
+  );
+  assert.ok(
+    notRun.some((e) => e.folder === 'tests/unit/quarantine' && /--ignore/u.test(e.reason)),
+    JSON.stringify(notRun),
+  );
+  assert.ok(
+    notRun.some((e) => e.file === 'pyproject.toml' && /addopts.*-m/u.test(e.reason)),
+    JSON.stringify(notRun),
+  );
+
+  // Minor 5: Python part whose only tests lie in examples/ is named (both solo and mixed) rather than vanishing.
+  const soloExamples = project(t, {
+    'pyproject.toml': '[project]\nname = "only-examples"\n',
+    'examples/test_demo.py': 'def test_demo():\n    assert True\n',
+  });
+  const soloExRes = await soloExamples.init();
+  assert.equal(soloExRes.exit, EXIT.refused);
+  assert.equal(soloExRes.answer.refusal, 'stack_unknown');
+  assert.match(String(soloExRes.answer.message), /examples\/test_demo\.py/u);
+
+  const mixedExamples = project(t, {
+    'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'web/test/sum.test.js': '',
+    'api/pyproject.toml': '[project]\nname = "api"\n',
+    'api/examples/test_demo.py': 'def test_demo():\n    assert True\n',
+  });
+  const mixedExRes = await mixedExamples.init();
+  assert.equal(mixedExRes.exit, EXIT.passed, JSON.stringify(mixedExRes.answer));
+  assert.ok(
+    mixedExRes.answer.notRun.some((e: { file: string }) => e.file === 'api/examples/test_demo.py'),
+    JSON.stringify(mixedExRes.answer.notRun),
+  );
+
+  // Ignored folders (.venv/, vendor/, fixtures/) are genuinely ignored and never create tests or notRun.
+  const ignoredOnly = project(t, {
+    'pyproject.toml': '[project]\nname = "ignored"\n',
+    'uv.lock': 'version = 1\n',
+    '.venv/lib/test_dep.py': 'def test_dep():\n    assert True\n',
+    'vendor/pkg/test_vendor.py': 'def test_vendor():\n    assert True\n',
+    'fixtures/test_sample.py': 'def test_sample():\n    assert True\n',
+  });
+  const ignoredRes = await ignoredOnly.init();
+  assert.equal(ignoredRes.exit, EXIT.refused);
+  assert.equal(ignoredRes.answer.refusal, 'stack_unknown');
+  assert.doesNotMatch(String(ignoredRes.answer.message), /\.venv|vendor|fixtures/u);
+});
+
+test('init refuses competing Python managers, bare unsupported managers, and empty uv/Poetry repos', async (t) => {
   const competingLocks: Files = {
     'pyproject.toml': '[project]\nname = "both"\n',
     'uv.lock': 'version = 1\n',
@@ -253,6 +428,16 @@ test('init refuses competing Python managers and uv/Poetry repositories without 
     assert.match(answer.message, /Competing/u);
     assert.ok(world.untouched());
   }
+
+  // Bare Pipfile without pyproject.toml/pytest.ini/requirements.txt/setup.py refuses naming Pipenv.
+  const barePipenv = project(t, {
+    Pipfile: '[dev-packages]\npytest = "*"\n',
+    'tests/test_api.py': 'def test_ok():\n    assert True\n',
+  });
+  const pipenvRes = await barePipenv.init();
+  assert.equal(pipenvRes.exit, EXIT.refused);
+  assert.equal(pipenvRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(pipenvRes.answer.message), /no preset for Pipenv \(Pipfile\)/u);
 
   const emptyProjects: readonly Files[] = [
     {
@@ -276,7 +461,7 @@ test('init refuses competing Python managers and uv/Poetry repositories without 
   }
 });
 
-test('mixed repositories combine Node with uv or Poetry without confusing other stacks', async (t) => {
+test('mixed repositories report non-collected Python suites under notRun and set up runnable tests', async (t) => {
   const mixedUv: Files = {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/sum.test.js': '',
@@ -304,61 +489,32 @@ test('mixed repositories combine Node with uv or Poetry without confusing other 
   assert.match(refused.answer.message, /Ruby/u);
   assert.doesNotMatch(refused.answer.message, /Python/u);
 
-  // Point 13: unstartable Python tests in a mixed repository must refuse naming the folder.
-  for (const [label, apiFiles, pattern] of [
+  // Competing lockfiles in mixed repo still refuse cleanly naming api.
+  const competing = project(t, {
+    'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'web/test/sum.test.js': '',
+    'api/pyproject.toml': '[project]\nname = "api"\n',
+    'api/uv.lock': 'version = 1\n',
+    'api/poetry.lock': '',
+    'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
+  });
+  const compRes = await competing.init();
+  assert.equal(compRes.exit, EXIT.refused);
+  assert.equal(compRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(compRes.answer.message), /Python in "api".*Competing lockfiles/u);
+
+  // Nested configs, nested lockfiles, Behave, Robot, and Django tests.py beside runnable pytest
+  // set up the runnable tests and name what pytest will not collect under notRun.
+  for (const [label, apiFiles, expectedFile] of [
     [
-      'competing uv and Poetry lockfiles',
-      {
-        'api/pyproject.toml': '[project]\nname = "api"\n',
-        'api/uv.lock': 'version = 1\n',
-        'api/poetry.lock': '',
-        'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
-      },
-      /Competing lockfiles/u,
-    ],
-    [
-      'non-standard test file under tests/ without python_files',
-      {
-        'api/pyproject.toml': '[project]\nname = "api"\n',
-        'api/uv.lock': 'version = 1\n',
-        'api/tests/check_api.py': 'import pytest\ndef check_ok():\n    assert True\n',
-      },
-      /tests\/check_api\.py/u,
-    ],
-    [
-      'Django tests.py without python_files',
-      {
-        'api/pyproject.toml': '[project]\nname = "api"\n',
-        'api/billing/tests.py': 'from django.test import TestCase\n',
-      },
-      /billing\/tests\.py/u,
-    ],
-    [
-      'Pipenv project with tests',
-      {
-        'api/Pipfile': '[dev-packages]\npytest = "*"\n',
-        'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
-      },
-      /no preset for Pipenv \(Pipfile\)/u,
-    ],
-    [
-      'PDM lockfile with tests',
-      {
-        'api/pyproject.toml': '[project]\nname = "api"\n',
-        'api/pdm.lock': '',
-        'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
-      },
-      /no preset for PDM \(pdm\.lock\)/u,
-    ],
-    [
-      'nested lockfile in sub-project',
+      'nested lockfile beside root tests',
       {
         'api/pyproject.toml': '[project]\nname = "api"\n',
         'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
         'api/services/billing/uv.lock': 'version = 1\n',
         'api/services/billing/tests/test_billing.py': 'def test_ok():\n    assert True\n',
       },
-      /services\/billing\/uv\.lock/u,
+      'api/services/billing/uv.lock',
     ],
     [
       'Behave features beside pytest',
@@ -367,24 +523,26 @@ test('mixed repositories combine Node with uv or Poetry without confusing other 
         'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
         'api/features/checkout.feature': 'Feature: Checkout\n',
       },
-      /Behave.*features\/checkout\.feature/u,
+      'api/features/checkout.feature',
     ],
     [
-      'Robot Framework tests',
+      'Robot Framework tests beside pytest',
       {
         'api/pyproject.toml': '[project]\nname = "api"\n',
+        'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
         'api/acceptance/order.robot': '*** Test Cases ***\n',
       },
-      /Robot Framework.*acceptance\/order\.robot/u,
+      'api/acceptance/order.robot',
     ],
     [
       'Django tests.py beside standard test_*.py without python_files',
       {
         'api/pyproject.toml': '[project]\nname = "api"\n',
         'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
-        'api/billing/tests.py': 'from django.test import TestCase\n',
+        'api/billing/tests.py':
+          'from django.test import TestCase\nclass BillingTests(TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
       },
-      /billing\/tests\.py/u,
+      'api/billing/tests.py',
     ],
     [
       'nested pytest.ini in subpackage',
@@ -393,7 +551,7 @@ test('mixed repositories combine Node with uv or Poetry without confusing other 
         'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
         'api/packages/billing/pytest.ini': '[pytest]\naddopts = -q\n',
       },
-      /packages\/billing\/pytest\.ini/u,
+      'api/packages/billing/pytest.ini',
     ],
     [
       'nested pyproject.toml with [tool.pytest.ini_options]',
@@ -403,19 +561,20 @@ test('mixed repositories combine Node with uv or Poetry without confusing other 
         'api/packages/billing/pyproject.toml':
           '[project]\nname = "billing"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
       },
-      /packages\/billing\/pyproject\.toml/u,
+      'api/packages/billing/pyproject.toml',
     ],
   ] as const) {
-    const blocked = project(t, {
+    const partialWorld = project(t, {
       'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
       'web/test/sum.test.js': '',
       ...apiFiles,
     });
-    const res = await blocked.init();
-    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
-    assert.equal(res.answer.refusal, 'stack_unsupported', label);
-    assert.match(String(res.answer.message), /Python in "api"/u, label);
-    assert.match(String(res.answer.message), pattern, label);
+    const res = await partialWorld.init();
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.ok(
+      res.answer.notRun.some((entry: { file: string }) => entry.file === expectedFile),
+      `${label}: expected ${expectedFile} in notRun, got ${JSON.stringify(res.answer.notRun)}`,
+    );
   }
 });
 
