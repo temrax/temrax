@@ -1,7 +1,8 @@
 // The three setups `temrax agents apply` can write, as a change of one configuration file. Pure. It
 // touches the review and QA agents and what those need, and nothing else.
+import { reviewDefaults } from '@temrax/core/config';
 import type { ConfigLayer, FamilyPolicyEntry } from '@temrax/core/config';
-import { PROVIDERS } from './computer.ts';
+import { authorId, PROVIDERS } from './computer.ts';
 import { LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 
@@ -48,12 +49,12 @@ const AUTHORS: Readonly<Record<string, Unit>> = {
   gpt: { ...SOL, model: 'gpt-6.3-astra', effort: 'high' },
   gemini: { provider: 'google', family: 'gemini', model: 'gemini-4-neon', effort: 'high' },
 };
-const authorId = (family: string) => `${family}-author`;
 const AUTHOR_IDS: ReadonlySet<string> = new Set(
   Object.values(PROVIDERS).map(({ family }) => authorId(family)),
 );
 
 const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
+const secondRoleOf = (file: ConfigFile) => file.review?.second?.role ?? reviewDefaults.second.role;
 const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
 
 /** Whether the file asks for more than one review role and one QA role, which no setup covers. */
@@ -126,11 +127,18 @@ function withProfiles(
     );
     if (known) return known.id;
     const { provider, family, model, effort } = unit;
+    // Another effort of a model keeps the way in which the project reaches it.
+    const { credentialName, endpoint } =
+      file.models?.find((profile) => sameUnit({ ...profile, effort }, unit)) ?? {};
     const base = `${provider}-${job}`;
     let id = base;
     for (let next = 2; models.some((profile) => profile.id === id); next += 1)
       id = `${base}-${next}`;
-    models.push({ id, provider, family, model, effort });
+    models.push({
+      ...{ id, provider, family, model, effort },
+      ...(credentialName === undefined ? {} : { credentialName }),
+      ...(endpoint === undefined ? {} : { endpoint }),
+    });
     return id;
   };
   let changed = file.router?.assignments;
@@ -158,12 +166,14 @@ type Operation = 'review' | 'qa';
 function releasesOf(
   before: ConfigFile,
   after: ConfigFile,
-  roles: Readonly<Record<Operation, string>>,
+  roles: Readonly<Record<Operation, readonly string[]>>,
 ) {
   const providers = (file: ConfigFile, operation: Operation) =>
-    new Set(profilesOf(file, roles[operation]).map(({ provider }) => provider));
+    new Set(
+      roles[operation].flatMap((role) => profilesOf(file, role)).map(({ provider }) => provider),
+    );
   // Roles for a review by hand. A worker needs another release.
-  const others = [...Object.values(roles), ...(after.work?.roles ?? [])];
+  const others = [...Object.values(roles).flat(), ...(after.work?.roles ?? [])];
   const elsewhere = new Set(
     (after.router?.assignments ?? [])
       .filter(({ role }) => !others.includes(role))
@@ -185,11 +195,18 @@ function releasesOf(
     const planOnly = operations.every((name) => name === 'qa');
     return [{ ...release, operations, sides: planOnly ? ['base'] : release.sides }];
   });
+  const withheld = [
+    ...new Set((before.security?.providerData ?? []).flatMap(({ exclude = [] }) => exclude)),
+  ];
   const need = (provider: string, operation: Operation, sides: Release['sides']) => {
     const at = releases.findIndex((release) => release.provider === provider);
     const release = releases[at];
     if (!release) {
-      releases.push({ provider, operations: [operation], sides, attachments: false });
+      releases.push({
+        ...{ provider, operations: [operation], sides, attachments: false },
+        // What the project withholds from one provider it withholds from a new one too.
+        ...(withheld.length > 0 ? { exclude: withheld } : {}),
+      });
       return;
     }
     const joined = <T>(present: readonly T[], more: readonly T[]) => [
@@ -227,11 +244,18 @@ function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
 
 /** Verify only: the required roles leave, with everything that only they needed. */
 function withoutReview(file: ConfigFile): ConfigFile {
-  const roles = [...(file.review?.required ?? []), ...(file.qa?.required ?? [])].map(
-    ({ role }) => role,
+  const required = [...(file.review?.required ?? []), ...(file.qa?.required ?? [])];
+  if (required.length === 0) return file;
+  // Without a first review there is no second one.
+  const roles = [...required.map(({ role }) => role), secondRoleOf(file)];
+  const byHand = (file.review?.familyPolicy ?? []).some(
+    ({ role, policy }) => policy !== 'any' && !roles.includes(role),
   );
-  if (roles.length === 0) return file;
-  const bare = withProfiles(file, new Map(roles.map((role) => [role, null])), []);
+  // A review by hand still needs to know who writes.
+  const writers = (file.models ?? []).flatMap(({ id, family }) =>
+    byHand && AUTHOR_IDS.has(id) ? [family] : [],
+  );
+  const bare = withProfiles(file, new Map(roles.map((role) => [role, null])), writers);
   const policies = roles.reduce(
     (list, role) => withRole(list, role, null),
     file.review?.familyPolicy,
@@ -240,7 +264,10 @@ function withoutReview(file: ConfigFile): ConfigFile {
     ...bare,
     security: {
       ...file.security,
-      providerData: releasesOf(file, bare, { review: reviewRoleOf(file), qa: qaRoleOf(file) }),
+      providerData: releasesOf(file, bare, {
+        review: [reviewRoleOf(file), secondRoleOf(file)],
+        qa: [qaRoleOf(file)],
+      }),
     },
     review: {
       ...file.review,
@@ -302,7 +329,10 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
       ...(byKey && file.router?.maxBudgetUsd === undefined ? { maxBudgetUsd: BUDGET_USD } : {}),
     },
     ...(byKey ? { credentials: credentialsOf(file, jobs) } : {}),
-    security: { ...file.security, providerData: releasesOf(file, next, roles) },
+    security: {
+      ...file.security,
+      providerData: releasesOf(file, next, { review: [roles.review], qa: [roles.qa] }),
+    },
     review: {
       ...file.review,
       ...(file.review?.familyMode === 'single-family' ? { familyMode: 'cross-family' } : {}),

@@ -5,10 +5,12 @@ import {
   clientAgents,
   fromVersion5,
   fromVersion8,
+  mergeGovernanceSettings,
   reviewSettings,
   workSettings,
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
 import {
@@ -21,7 +23,7 @@ import {
 } from '@temrax/router';
 import type { ModelProfile } from '@temrax/router';
 import { jobProfiles } from '../review.ts';
-import { providerOf, PROVIDERS } from './computer.ts';
+import { authorId, providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import { hintsOf } from './hints.ts';
 
@@ -75,7 +77,7 @@ export interface Author {
   readonly client: string | null;
   /** Named only where the reviewer depends on it, in the single-family mode. */
   readonly model: string | null;
-  /** Whether the file has a profile of this family that writes, or that no agent uses. */
+  /** Whether the file says that this family writes: with the profile of a writer, or one of no agent. */
   readonly named: boolean;
 }
 
@@ -126,6 +128,8 @@ export interface Hint {
 
 export interface AgentMatrix {
   readonly schemaVersion: number;
+  /** Whether a merge waits for the tests and the gate. `observing` only records what they say. */
+  readonly gate: 'required' | 'observing';
   readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
   /** The whole matrix: the agents a client starts and those Temrax starts. */
   readonly matrix: readonly MatrixRow[];
@@ -269,6 +273,8 @@ export function authorsOf(config: EffectiveConfig): Author[] {
       .filter(({ role }) => !workers.has(role))
       .flatMap(({ profiles }) => profiles),
   );
+  // A helper in a client is no sign that its family writes changes.
+  const helping = new Set(clientAgents(config).flatMap(({ profiles = [] }) => profiles));
   const clients = Object.values(PROVIDERS);
   const families = new Set([
     ...clients.map((provider) => provider.family),
@@ -280,7 +286,9 @@ export function authorsOf(config: EffectiveConfig): Author[] {
       family,
       client: clients.find((provider) => provider.family === family)?.client ?? null,
       model: null,
-      named: profiles.some(({ id }) => !reading.has(id)),
+      named: profiles.some(
+        ({ id }) => !reading.has(id) && (id === authorId(family) || !helping.has(id)),
+      ),
     };
     if (reviewSettings(config).familyMode !== 'single-family' || profiles.length === 0)
       return [author];
@@ -361,6 +369,12 @@ export function describeAgents(config: EffectiveConfig, computer: Computer): Age
   const agents = routedAgents(config, computer);
   const described = {
     schemaVersion: config.schemaVersion,
+    gate: [
+      evidenceSettings(config).verify.effectLevel,
+      mergeGovernanceSettings(config).gate.effectLevel,
+    ].every((level) => level === 'required')
+      ? 'required'
+      : 'observing',
     setup: review
       ? plans.length > 0
         ? 'review-and-qa'

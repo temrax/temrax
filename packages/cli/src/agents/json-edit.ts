@@ -60,6 +60,16 @@ function partsOf(text: string): Part[] {
   return parts;
 }
 
+/** One entry in the form of a list that stands on one line. */
+function inline(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(inline).join(', ')}]`;
+  if (!isContainer(value)) return JSON.stringify(value);
+  const members = Object.entries(value).map(
+    ([key, own]) => `${JSON.stringify(key)}: ${inline(own)}`,
+  );
+  return members.length === 0 ? '{}' : `{ ${members.join(', ')} }`;
+}
+
 interface Layout {
   readonly newline: string;
   readonly unit: string;
@@ -76,13 +86,14 @@ function editValue(
   depth: number,
 ): string {
   if (isDeepStrictEqual(before, after)) return text;
-  // A value on one line has no place for a new line of its own.
-  if (!sameKind(before, after) || !text.includes('\n')) return print(after, layout, depth);
+  if (!sameKind(before, after)) return print(after, layout, depth);
   const old = new Map(entriesOf(before as Container));
   const entries = entriesOf(after as Container);
   const parts = partsOf(text);
   if (entries.length === 0 || parts.length === 0) return print(after, layout, depth);
-  const separator = `,${layout.newline}${layout.unit.repeat(depth + 1)}`;
+  // What stands on one line stays on it.
+  const isOneLine = !text.includes('\n');
+  const separator = isOneLine ? ', ' : `,${layout.newline}${layout.unit.repeat(depth + 1)}`;
   const edited = entries.map(([name, value], place) => {
     const index = parts.findIndex((part) => part.name === name);
     const part = parts[index];
@@ -91,7 +102,7 @@ function editValue(
     const own = part
       ? text.slice(part.start, part.value) +
         editValue(text.slice(part.value, part.end), old.get(name), value, layout, depth + 1)
-      : key + print(value, layout, depth + 1);
+      : key + (isOneLine ? inline(value) : print(value, layout, depth + 1));
     return (place === 0 ? '' : gap) + own;
   });
   return text.slice(0, parts[0]!.start) + edited.join('') + text.slice(parts.at(-1)!.end);
@@ -100,7 +111,10 @@ function editValue(
 /** The text of a JSON object with the values of `after`. A text on one line is laid out anew. */
 export function editJson(text: string, after: Readonly<Record<string, unknown>>): string {
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
-  const unit = /^\s*\{\r?\n([ \t]+)"/u.exec(text)?.[1];
+  // The members of the file stand furthest left.
+  const [unit] = [...text.matchAll(/^([ \t]+)"/gmu)]
+    .map(([, indent]) => indent!)
+    .sort((a, b) => a.length - b.length);
   const edited =
     unit === undefined
       ? print(after, { newline, unit: '  ' }, 0) + newline

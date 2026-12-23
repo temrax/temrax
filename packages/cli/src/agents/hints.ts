@@ -259,6 +259,19 @@ function scopeHints(agents: readonly AgentEntry[]): Hint[] {
   ];
 }
 
+function gateHints({ gate }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  if (gate === 'required') return [];
+  return [
+    {
+      level: 'warning',
+      code: 'delivery_mode',
+      cause:
+        'The merge gate or the verification only observes here, so a merge waits for neither, and temrax deliver refuses.',
+      next: `Set evidence.verify.effectLevel and mergeGovernance.gate.effectLevel to "required" in ${FILE}.`,
+    },
+  ];
+}
+
 const ORDER = ['blocking', 'warning', 'info'] as const;
 
 /** `plans` are the agents that must write a QA plan. */
@@ -268,6 +281,7 @@ export function hintsOf(
   computer: Computer,
 ): Hint[] {
   const hints = [
+    ...gateHints(matrix),
     ...reviewHints(matrix),
     ...qaHints(matrix, plans),
     ...accessHints(matrix.agents, computer),

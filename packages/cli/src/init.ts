@@ -168,7 +168,7 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
  * Follow it only when it resolves to an existing directory strictly inside the repository that
  * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
  */
-function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+export function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
   if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
     return { kind: 'default' };
   const full = join(root, CLAUDE_SKILLS);

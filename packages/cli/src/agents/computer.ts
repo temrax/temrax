@@ -34,6 +34,8 @@ type Program = (typeof PROVIDERS)[keyof typeof PROVIDERS]['program'];
 
 export const providerOf = (id: string) =>
   Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id as keyof typeof PROVIDERS] : null;
+/** The profile that makes a writing family known. Temrax never calls it. */
+export const authorId = (family: string) => `${family}-author`;
 export const labelOf = (id: string) => providerOf(id)?.label ?? id;
 
 export interface Computer {

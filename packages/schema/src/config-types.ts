@@ -344,7 +344,7 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
 /**
- * Version 10 equals version 9 plus the test commands and environment names of the stack, and the
+ * Version 10 equals version 9 plus the test commands and environment names of the stack, the
  * switch of the collection after a delivery and the agents that work in a client.
  */
 export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {

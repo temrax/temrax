@@ -1,6 +1,7 @@
 // `temrax agents apply`: writes one of three setups into `temrax.config.json` in the working folder.
 // It uses no Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -14,12 +15,13 @@ import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
+import { resolveClaudeSkillsFolder } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { authorsOf, describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
-import { checkout, fingerprintOf, isCommitted, readMain } from './read.ts';
+import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
 import { applyTemplate, exceedsSetups, OWN_FILE, SETUPS } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
@@ -37,15 +39,35 @@ const APPLY_OPTIONS = {
   '--git': 'value',
 } as const;
 
-/** What `temrax init` writes. Git reads the `*` itself, and skills of the project stay out. */
-const INIT_FILES = [
-  OWN_FILE,
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.claude/settings.json',
-  '.claude/skills/temrax-*',
-  '.agents/skills/temrax-*',
-];
+/** What `temrax init` writes, beside the skills. */
+const INIT_FILES = [OWN_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
+
+/** What `temrax init` left here: what Git takes, and what it ignores. */
+function setupFilesIn(root: string, git: string, host: Host) {
+  const claude = resolveClaudeSkillsFolder(host, root);
+  const skills = [
+    ...(claude.kind === 'default' ? ['.claude/skills'] : []),
+    ...(claude.kind === 'follow' ? [claude.folder] : []),
+    '.agents/skills',
+  ];
+  // Git reads the `*` itself, and skills of the project stay out.
+  const all = [...INIT_FILES, ...skills.map((folder) => `${folder}/temrax-*`)];
+  const present = all
+    .map((name) => ({ name, path: name.replace('*', 'ship') }))
+    .filter(({ path }) => existsSync(join(root, path)));
+  // Git stops at a path that it ignores and adds nothing then.
+  const isIgnored = (path: string) => {
+    const { status } = spawnSync(git, ['check-ignore', '--quiet', '--', path], {
+      cwd: root,
+      windowsHide: true,
+    });
+    return status === 0;
+  };
+  const [taken, ignored] = [false, true].map((wanted) =>
+    present.filter(({ path }) => isIgnored(path) === wanted).map(({ name }) => name),
+  );
+  return { taken: taken!, ignored: ignored! };
+}
 
 const invalid = (name: string, takes: string) =>
   new CliRefusal('invalid_option', `option ${name} takes ${takes}`);
@@ -133,6 +155,11 @@ function choiceOf(options: ParsedOptions, config: EffectiveConfig, root: string)
   }[setup].find((name) => options.value(name) !== undefined);
   if (foreign) throw new CliRefusal('invalid_option', `--setup ${setup} takes no ${foreign}`);
   if (setup === 'verify') return { setup, writers: [] };
+  if (reviewSettings(config).familyMode === 'single-family' && !options.value('--reviewers'))
+    throw new CliRefusal(
+      'agents_unsupported',
+      'This project reviews within one family (review.familyMode). A setup would end that, so name reviewers of another family with --reviewers, or change the file by hand. Nothing was written.',
+    );
   const pay =
     options.value('--pay') === undefined
       ? undefined
@@ -232,14 +259,26 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   const providers = new Set(
     [before, after].flatMap(({ matrix }) => matrix.shares.map(({ provider }) => provider)),
   );
+  const withheldNow = new Set(after.matrix.shares.flatMap(({ withheld }) => withheld));
   const shares = [...providers].flatMap((provider): Notice[] => {
     const [old, now] = [shareOf(before, provider), shareOf(after, provider)];
-    if (!now)
-      return [{ check: false, text: `${labelOf(provider)} no longer receives project data.` }];
+    if (!now) {
+      const lost = old!.withheld.filter((pattern) => !withheldNow.has(pattern));
+      const ends = `${labelOf(provider)} no longer receives project data.`;
+      return lost.length === 0
+        ? [{ check: false, text: ends }]
+        : [
+            {
+              check: true,
+              text: `${ends} What was withheld from it leaves the file too: ${lost.join(', ')}. Put that into security.exclude if no provider may receive it later.`,
+            },
+          ];
+    }
     const more =
       now.operations.some((name) => !old?.operations.includes(name)) ||
       now.sides.some((side) => !old?.sides.includes(side));
-    const what = `${now.operations.join(', ')}, ${now.sides.join(' and ')}`;
+    const without = now.withheld.length > 0 ? `, without ${now.withheld.join(', ')}` : '';
+    const what = `${now.operations.join(', ')}, ${now.sides.join(' and ')}${without}`;
     return more
       ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
       : [];
@@ -273,7 +312,7 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       : [
           {
             check: true,
-            text: `Each job over an API key may cost up to ${budget} USD. Set router.maxBudgetUsd for another limit.`,
+            text: `${after.matrix.limits.budgetPolicy === 'warn' ? `A job over an API key that costs more than ${budget} USD is reported and goes on.` : `Each job over an API key may cost up to ${budget} USD.`} Set router.maxBudgetUsd for another limit.`,
           },
         ]),
     ...(oldLimit === limit
@@ -334,6 +373,13 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
     );
   const choice = choiceOf(options, config, root);
   const next = applyTemplate(file, choice);
+  const routed = (next.router?.assignments ?? []).map(({ role }) => role);
+  const twice = file.agents?.find(({ agent }) => routed.includes(agent));
+  if (twice)
+    throw new CliRefusal(
+      'agent_routed',
+      `Temrax would start the agent ${twice.agent} itself, and the section agents names it for ${twice.client} already. Give it another name there or take it out. Nothing was written.`,
+    );
   const changes = changesOf(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
@@ -350,18 +396,29 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
       : scope.filter((path) => !existsSync(join(root, path)));
   const main = await readMain(root, git);
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
+  const isFirst = head === null || !(await isCommitted(root, head, git));
+  const setup = isFirst ? setupFilesIn(root, git, host) : null;
+  const left = setup?.ignored ?? [];
   host.write(
     appliedText({
       changes,
-      notices: noticesOf(before, after, unknown),
+      notices: [
+        ...noticesOf(before, after, unknown),
+        ...(left.length > 0
+          ? [
+              {
+                check: false,
+                text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+              },
+            ]
+          : []),
+      ],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,
       inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
-      setupFiles:
-        head !== null && (await isCommitted(root, head, git))
-          ? null
-          : INIT_FILES.filter((path) => existsSync(join(root, path.replace('*', 'ship')))),
+      branch: await freeBranch(root, git),
+      setupFiles: setup?.taken ?? null,
     }),
   );
   return EXIT.passed;
