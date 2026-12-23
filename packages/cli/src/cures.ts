@@ -47,7 +47,7 @@ export const cures = {
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   untracked: (paths: readonly string[]) =>
-    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change. What a command left behind belongs into .gitignore, or remove it. Git status does not show an empty folder.`,
+    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change, and add what a command left behind to .gitignore. Git status does not show an empty folder.`,
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,

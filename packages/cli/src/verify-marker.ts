@@ -84,14 +84,23 @@ const storePlace = async (candidate: GitRepository, approvalRef: string) =>
  * approval ref and the first commit of that store. Green runs of another repository are no basis here
  * and are never read as one. A clone made anew at the same place starts a store of its own, so the
  * runs of the old one, whose plans it does not have, are not its runs. The answer changes once, when
- * the first plan is stored: ask after that.
+ * the first plan is stored: ask after that. A clone that holds only the last part of the store cannot
+ * say which one it is. Runs that it wrote under another name would hide a failure later, so it stops.
  */
 export async function journalFolder(
   candidate: GitRepository,
   approvalRef: string,
   places: VerifyPlaces,
 ): Promise<string> {
-  const origin = await approvalStoreOrigin({ ...candidate, ref: approvalRef });
+  const origin = await approvalStoreOrigin({ ...candidate, ref: approvalRef }).catch(
+    (error: unknown) => {
+      if (!(error instanceof VerifyRefusal) || error.code !== 'approval_store_broken') throw error;
+      throw new CliRefusal(
+        'verify_refused',
+        `Temrax cannot read the first plan in ${approvalRef}. A shallow clone may lack it: run "git fetch --unshallow origin ${approvalRef}" and start again.`,
+      );
+    },
+  );
   const store = await storePlace(candidate, approvalRef);
   return join(places.journal, sha256(`${store}\n${origin ?? ''}`).slice(0, 32));
 }
