@@ -448,6 +448,8 @@ export async function collectRecords(
     plans: bindings.plans,
     activities: bindings.activities,
     awaiting: bindings.awaiting,
+    /** What records say about the head of a landing, `null` where they disagree. */
+    named: bindings.heads as ReadonlyMap<string, string | null>,
     /**
      * The delivery of each head that a record of the queue or the pull request's timeline names.
      * Only the head itself: other work can already stand on the commits below it.

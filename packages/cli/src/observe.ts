@@ -1623,16 +1623,6 @@ async function collectProject(
           request.repository,
           options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
         );
-  // Where no decision names it, Git shows which branch somebody squashed on GitHub by hand.
-  const marked = new Map<string, Set<string>>();
-  for (const { head, session, elsewhere } of marks)
-    if (!elsewhere) marked.set(head, (marked.get(head) ?? new Set()).add(session));
-  const shown = await readLandedHeads(request.repository, {
-    merges: merges.merges,
-    main: request.main,
-    marked,
-    named: github?.pull ? [github.pull] : [],
-  });
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1648,6 +1638,20 @@ async function collectProject(
     github?.pull ?? null,
     accounts,
   );
+  // Where no record names it, Git shows which branch somebody squashed on GitHub by hand.
+  const marked = new Map<string, Set<string>>();
+  for (const { head, session, elsewhere } of marks)
+    if (!elsewhere) marked.set(head, (marked.get(head) ?? new Set()).add(session));
+  const pull = github?.pull;
+  const shown = await readLandedHeads(request.repository, {
+    merges: merges.merges.filter(
+      ({ commit }) =>
+        !witnesses.named.has(commit) || (pull && witnesses.named.get(commit) === pull.head),
+    ),
+    main: request.main,
+    marked,
+    named: pull ? [pull] : [],
+  });
   const account = team ? await observerAccount(host, options, request.repository) : undefined;
   const local = { ...settings, privateAccount: account ?? undefined };
   const layout = {

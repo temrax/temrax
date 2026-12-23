@@ -81,10 +81,20 @@ test('M7.6c: the journal reproduces the recorded agreement of pull request 212',
 function projectWithRecords(
   t: TestContext,
   mode: 'required' | 'observing',
-  change?: 'missing' | 'moved' | 'conflict' | 'damaged' | 'other-tree' | 'unknown' | 'advanced',
+  change?:
+    | 'missing'
+    | 'moved'
+    | 'conflict'
+    | 'damaged'
+    | 'other-tree'
+    | 'unknown'
+    | 'advanced'
+    | 'provable',
 ) {
   const world = makeWorld(t);
-  const project = observed(world, { schemaVersion: 2 }, {}, change === 'advanced');
+  // Only a record can name the branch of an advanced landing. Git shows that of a provable one.
+  const moved = change === 'advanced' ? 'edited' : change === 'provable' && 'moved';
+  const project = observed(world, { schemaVersion: 2 }, {}, moved);
   for (const folder of ['queue', 'results']) mkdirSync(join(world.root, folder));
   const { repository, merged: head } = project;
   const rev = (name: string) => git(repository, null, 'rev-parse', name);
@@ -111,7 +121,7 @@ function projectWithRecords(
   Object.assign(gate, { decision: 'merge', effectLevel: 'required', disclosures: [], reasons: [] });
   gate.inputs.verify = sha(proof);
   const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
-  if (change !== 'advanced') store(repository, 'decisions', [canonicalGovernanceText(decision)]);
+  if (!moved) store(repository, 'decisions', [canonicalGovernanceText(decision)]);
   const queue = fixtureObject('queue-run-212.json');
   Object.assign(queue, subject, { group, tree: { group: tree, merge: tree } });
   queue.records.recorded.repository = subject.repository;
@@ -508,6 +518,30 @@ test('a session that held only a commit below the queue head stays without a del
   const { placed, events } = await collect(options.slice(0, 4));
   assert.ok(events.some((event) => event.kind === 'gate_decision'));
   assert.equal(placed, 0);
+});
+
+test('Git shows the branch of a landing only where no record names its head', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'provable');
+  const { world, project, subject, options } = collect;
+  const approve = ['--router-results', join(project.runs, 'approve')];
+  const alone = await collect(approve);
+  assert.deepEqual([alone.placed, alone.awaiting], [2, 0]);
+  // The queue says that a later commit landed, so the session's own one stays open.
+  const identity = ['-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid'];
+  const tree = `${subject.head}^{tree}`;
+  const commit = [...identity, 'commit-tree', tree, '-p', subject.head, '-m', 'Later work'];
+  const head = git(project.repository, null, ...commit);
+  const read = (name: string) => JSON.parse(readFileSync(join(world.root, 'queue', name), 'utf8'));
+  const [entry, gate] = [read('queue-run.json'), read('decision.json')];
+  gate.subject.head = head;
+  entry.head = head;
+  for (const view of [entry.entry.first, entry.entry.last]) view.entry.head = head;
+  const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
+  entry.decision.digest = governanceRecordDigest(decision);
+  world.file('queue/queue-run.json', JSON.stringify(entry));
+  world.file('queue/decision.json', JSON.stringify(gate));
+  const { awaiting } = await collect([...options.slice(0, 4), ...approve]);
+  assert.equal(awaiting, 1);
 });
 
 test('a queue head does not place a work result on the same commit', async (t) => {
