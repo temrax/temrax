@@ -364,7 +364,7 @@ function firstReviewer(config: EffectiveConfig, author: Author): Profile | null 
 }
 
 function pairingsOf(config: EffectiveConfig): Pairing[] {
-  const { required, second, familyPolicy } = reviewSettings(config);
+  const { required, second, familyPolicy, familyMode } = reviewSettings(config);
   const plans = new Set(qaRequired(config).map(({ role }) => role));
   const needed = [
     ...required.map(({ role }) => role),
@@ -380,7 +380,12 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
           .map(({ role }) => role)
           .filter((role) => !plans.has(role) && role !== IMAGE_ROLE);
   const authors = authorsOf(config);
-  return [...roles].flatMap((role) => authors.map((author) => pairingOf(config, role, author)));
+  const pairings = [...roles].flatMap((role) =>
+    authors.map((author) => pairingOf(config, role, author)),
+  );
+  if (familyMode === 'single-family') return pairings;
+  // A model stands beside its family only for the agent that has a list for it.
+  return pairings.filter(({ author, chosenBy }) => author.model === null || chosenBy === 'model');
 }
 
 /**
