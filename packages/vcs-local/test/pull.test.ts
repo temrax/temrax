@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AdapterRefusal, disabledCi, localCi, type Adapters } from '@temrax/core/vcs';
+import { git as runLocalGit } from '../src/git.ts';
 import { createLocalVcs, openLocalVcs } from '../src/local.ts';
 import { fixture } from './fixture.ts';
 
@@ -126,4 +127,14 @@ test('two ready requests on the same base publish only the winner', async (t) =>
   for (const request of [pair, rival]) {
     assert.equal((await vcs.read(request.id)).state, request.head === tip ? 'merged' : 'ready');
   }
+});
+
+test('local Git helper handles command outputs larger than Node default 1 MiB maxBuffer', async (t) => {
+  const { directory } = await fixture(t);
+  const payload = 'x'.repeat(1_600_000);
+  const written = await runLocalGit(directory, ['hash-object', '-w', '--stdin'], payload);
+  assert.equal(written.code, 0, written.diagnostic);
+  const read = await runLocalGit(directory, ['cat-file', '-p', written.output.trim()]);
+  assert.equal(read.code, 0, read.diagnostic);
+  assert.equal(read.output.length, payload.length);
 });
