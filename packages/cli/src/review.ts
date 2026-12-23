@@ -68,6 +68,7 @@ import {
   refusedResult,
   ROUTES,
   routerLimits,
+  STATE_FORMAT,
   writeResultFile,
 } from '@temrax/router';
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
@@ -717,6 +718,14 @@ function reportBody(
   });
 }
 
+/** The findings of a verdict from its answer or its report, `null` when that does not have them. */
+function reportedFindings(record: Recorded, text: string | null) {
+  if (record.kind !== 'verdict') return {};
+  const { blocker, major, minor } = record.findings;
+  const found = text === null ? null : findingLines(text);
+  return { findingLines: found?.length === blocker + major + minor ? found : null };
+}
+
 function ineligible(): never {
   throw new CliRefusal(
     'profile_not_eligible',
@@ -1180,9 +1189,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     const answer = recordAnswer(stored.record, config);
     const body = reportBody(stored.digest, stored.record, null, answer, config, request.locale);
     const reported = await report(planned, stored, body);
+    const kept = await localReport(
+      await commonFolder(git(target)),
+      target.number,
+      stored.digest,
+    ).catch(() => null);
     return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
       status: 'current',
       ...recordSummary(stored.digest, stored.record, config),
+      // The report puts every line of the answer into a list item of its own, the worst first.
+      ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
       ...answerSummary(answer),
       report: reported,
     });
@@ -1228,8 +1244,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     await withQa(host, target, planned, brief, profiles[0]?.provider),
     scopeBlock(target.role, plan, review.rounds),
   );
-  // A role call states its report state on the first line instead of a verdict.
-  const prompt = target.operation === 'review' ? scopedPrompt(scoped, ANSWER_FORMAT) : scoped;
+  const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
@@ -1327,6 +1342,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     status: 'written',
     repeated: written.repeated,
     ...recordSummary(written.digest, record, config),
+    ...reportedFindings(record, job.text),
     ...answerSummary(answer),
     report: reported,
     ...files,

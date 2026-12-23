@@ -61,14 +61,78 @@ adapter answers for a missing report, so the plan cannot be counted (`inventory_
 never zero and never `not_listable`.
 
 **State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
-`verify/journal/<store key>` (one journal folder per approval store, the repository's common Git
-directory and the approval ref, so a green run of another repository is never read as a basis), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
-the same bytes the store holds, for `temrax observe`), `verify/jobs/<name>` (job directories of
-the adapter and the listings). Steps run under the base's execution settings, in the slot state
+`verify/journal/<store key>` (one journal folder per approval store: the repository's common Git
+directory, the approval ref and the store's first commit. A green run of another repository is never read
+as a basis, and neither is one of an earlier clone at the same place, whose plans the new clone does not
+have; all worktrees of a clone share theirs), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
+the same bytes the store holds, for `temrax observe`), `verify/jobs` (the job directories of
+the adapter and the listings, a folder for each verification). Steps run under the base's execution settings, in the slot state
 folder `evidence.verify.stateDir` of the base's configuration version 4 when it names one, so verify
 runs and the other holders of `execution.slots.stateDir` (the pinned-review starter, `temrax slot`)
 never wait for each other; absent, verify shares `execution.slots.stateDir` and its load slots. No
 option and no candidate file names the folder.
+
+**One verification per checkout.** Any number of checkouts verify at the same time. In one checkout
+only one verification works at a time, from before its first job until after its last
+(`src/checkout-owner.ts`). This covers `plan`, `approve`, `confirm`, `run`, `recheck`, the aggregate
+run and the queue run, and the gate for the checkout it judges in.
+
+- **Its owner.** `verify/jobs/owners` holds one record for all checkouts, guarded like the slot state.
+  A second verification of the same checkout is refused at once with `checkout_busy` and exit 3. An
+  owner leaves the record itself or once the supervisor proves that its process ended, never by time.
+- **The same checkout** is the same real path or the same folder on the disk, taken at the top of the
+  work tree. So a link, another spelling, a folder below it, a moved checkout and a new one at the
+  old place all count.
+- **Its jobs.** The adapter and the listing run in `verify/jobs/<checkout>-<run>/adapter` and
+  `listing`. A job without a confirmed end blocks every later verification of its checkout with
+  `end_unconfirmed`, which names the folder (claim 9). It does not block another checkout. A job that
+  still works after its verification ended blocks with `checkout_busy` until it has ended.
+- **Its steps.** A step runs in a load slot and its job lies there. Before it starts, the verification
+  notes it as an empty folder `step-<acquisition>-<state folder>` beside its own jobs. So a test that
+  outlives its Temrax holds the checkout until it has ended, and nobody has to tidy up. The note goes
+  when the slot has let the step go. Moving it away lets the checkout go. The slot keeps its own
+  rules: a step without a confirmed end keeps its load slot, for every checkout.
+- **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
+  removes the folders of ended verifications, whatever became of their checkouts. So only a folder
+  that still blocks its checkout stays. The private report folder `verify/reports-<run>` of a
+  verification that was ended hard goes in the same way. `temrax doctor` names it as `jobs.verify`. On Windows it only
+  counts the folders, since looking into one there would end its job. The refusal names the folder on
+  every system.
+- **Before the folders were divided** all checkouts shared `verify/jobs/adapter` and
+  `verify/jobs/listing`. A job there may belong to any checkout, so it blocks all of them: a running
+  one with `checkout_busy`, one without a confirmed end with `end_unconfirmed`.
+- **Not seen:** a verification by another user or with another home folder, such as one in Windows and
+  one in WSL, and one by an older Temrax while it runs its steps, since that knows no owner.
+
+**What a stopped run says.** The answer of `run` names the cause and the next step. `temrax deliver`
+passes the same fields on, with the `stage` at which verification stopped:
+
+- `reason` and, for a stop before the run, `detail`. When the adapter finds no tests to plan,
+  `detail.runners` names each runner that cannot read the project and why. When admission refuses the
+  start, `deliver` gives its reason, which `run` has under `admission.reason`.
+- `failures`: for each red step of a Node or Python project the names of the first failed tests, at
+  most 20, and in `details` the path of the stored report with their messages. A Playwright report is
+  named without the names of its tests. A step without a test report, such as the type check, is named
+  alone, and `hint` says to run its tool. A project with [test commands](test-commands.md) has the same
+  in `commands`.
+- `hint`: one sentence with the cure, for the stops a new project meets first. These are a checkout
+  without a change against the base (`no_change`), a test script Temrax cannot read, no test found, a
+  tool that is not installed or that no lockfile names, tests that cannot be listed, no usable report, no result and a red
+  test. A stop before the run has it as `detail.hint`.
+  For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
+  entries that are neither committed nor ignored. An empty folder that a build tool left is one of
+  them, although `git status` does not show it.
+  A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
+  and a red one stays red.
+  A call of Git that failed is `git_failed`, and the kept result says `interrupted`, since its format has
+  no such reason. With a Git before 2.41 the hint names its version. Such a Git verifies every project
+  whose checkout has the bytes of its commit. One with other line ends in the checkout needs `git
+--attr-source`, which came with 2.41.
+  All sentences are in `src/cures.ts` and `src/git-version.ts`.
+
+`temrax init` gives the same sentence for what it can see without starting anything. A hint decides
+nothing. No verdict, reason or exit code depends on it. The paths lead into the private state of this
+computer. A stored report can contain private data.
 
 **Reuse (claim 3).** `run` asks for reuse with no grant: the installation has no protected grant
 configuration, so every obligation runs fresh and the result names `tier_unqualified`. The mechanism
@@ -98,7 +162,10 @@ installed adapter's `describe` answer through the supervisor: adapter, version, 
 `verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner;
 blocked `steps_incomplete` when the test steps leave a member or an affected test uncovered),
 `verify.reuse` (`not_run` `no_grant`: no grant exists). A check that could not run is `not_run`
-with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read.
+with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read. The
+adapter works in the checkout, so doctor owns it like a verification does. Beside a running one the two
+adapter checks are `not_run` with `checkout_busy`. When an earlier job has no confirmed end,
+`verify.adapter` is `blocked` with `end_unconfirmed`, and the operator steps name its folder.
 
 ## Telemetry
 

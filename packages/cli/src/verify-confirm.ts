@@ -16,6 +16,7 @@ import {
   VerifyRefusal,
   type PredictedMerge,
 } from '@temrax/verify';
+import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import { CliRefusal, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
@@ -73,7 +74,7 @@ export async function confirm<R extends ConfirmRequest>(
     outside = merge === null ? [] : await pathsOutsideScope(target, merge, request.contract);
   } catch (error) {
     if (error instanceof VerifyRefusal)
-      throw new CliRefusal('verify_refused', `the predicted merge was not formed: ${error.code}`);
+      throw refusedBy(error, target.git, 'the predicted merge was not formed');
     throw error;
   }
   if (merge === null)

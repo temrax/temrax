@@ -287,6 +287,10 @@ export function jobArtifact(ticket: Ticket): ArtifactRecord | undefined {
   return readArtifactRecord(join(ticket.slot, 'generation-' + ticket.generation));
 }
 
+/** The processes a job holds now. `null` on Linux and macOS, where a caller reads their parents. */
+export const jobProcesses = (ticket: Ticket): readonly number[] | null =>
+  process.platform === 'win32' ? windows.members(ticket) : null;
+
 export { runEnvironment } from './io.ts';
 
 /** The supervisor implementation of this host: Windows, Linux including WSL 2, or macOS. */

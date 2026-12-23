@@ -1,0 +1,73 @@
+// What a delivery that stops says: where, why and what to do next.
+import assert from 'node:assert/strict';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import test from 'node:test';
+import { ownCheckout } from '../src/checkout-owner.ts';
+import { cures } from '../src/cures.ts';
+import { deliverProject } from '../src/deliver.ts';
+import { EXIT } from '../src/outcome.ts';
+import { setup } from './support/delivery.ts';
+import { git } from './support/gate-world.ts';
+
+test('a stopped delivery says where, why and what to do next', async (t) => {
+  const stopped = async (mode: 'red' | 'unread' | 'untested') => {
+    const { world, service, target, row, hostFor } = await setup(t, mode);
+    assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+    // What the answer names stays here: no failed test and no place on this computer goes to GitHub.
+    const sent = JSON.stringify(service.calls);
+    assert.ok(!sent.includes('fails') && !sent.includes('results'), sent);
+    return world.last();
+  };
+  const { failures, ...red } = await stopped('red');
+  assert.deepEqual(red, {
+    ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
+    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
+  });
+  assert.equal(failures.length, 1);
+  assert.deepEqual(failures[0].failed, ['fails']);
+  assert.ok(isAbsolute(failures[0].details));
+  // The stored report holds the message the test gave.
+  assert.match(readFileSync(failures[0].details, 'utf8'), /Error: failed/u);
+
+  const unread = await stopped('unread');
+  assert.deepEqual([unread.stage, unread.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(unread.detail.runners, [{ runner: 'node', reason: 'script_unread' }]);
+  assert.equal(unread.detail.hint, cures.scriptUnread);
+  const untested = await stopped('untested');
+  assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
+  assert.deepEqual(untested.detail.runners, []);
+  assert.equal(untested.detail.hint, cures.noNodeTest);
+});
+
+test('a delivery of an empty commit says that nothing changed and starts nothing', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  git(world.work, ['reset', '--quiet', '--hard', world.base]);
+  git(world.work, ['commit', '--allow-empty', '--quiet', '--message', 'Nothing']);
+  row.head = git(world.work, ['rev-parse', 'HEAD']).trim();
+  const execution = () => assert.fail('nothing may start');
+  const host = { ...hostFor([row]), execution };
+  assert.equal(await deliverProject(host, { ...target, head: row.head }), EXIT.domainBlocked);
+  const { stage, reason, detail, green } = world.last();
+  assert.deepEqual([stage, reason, detail], ['plan', 'no_change', { hint: cures.noChange }]);
+  assert.equal(green, undefined);
+  assert.deepEqual(service.advances(), []);
+});
+
+test('a delivery names what holds its checkout, sends nothing, and lands once it is free', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  const deliver = () => deliverProject(hostFor([row]), target);
+  const jobs = await ownCheckout(world.host, world.work, async (places) => {
+    await assert.rejects(deliver(), { code: 'checkout_busy', message: /Start again when it has/u });
+    // A job of this verification leaves records that prove no end.
+    mkdirSync(join(places.jobs, 'listing', 'generation-1'), { recursive: true });
+    return places.jobs;
+  });
+  await assert.rejects(deliver(), { code: 'end_unconfirmed', message: /without a confirmed end/u });
+  assert.deepEqual(service.advances(), []);
+  rmSync(jobs, { recursive: true });
+  assert.equal(await deliver(), EXIT.passed);
+  assert.equal(service.advances().length, 1);
+  // The delivery verified and judged in more than one checkout. Nothing of them stays.
+  assert.deepEqual(readdirSync(dirname(jobs)), ['owners']);
+});

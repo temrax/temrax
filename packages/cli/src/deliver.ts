@@ -1,6 +1,6 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { mergeTree } from '@temrax/vcs-github';
+import { LocalGitFailure, mergeTree, readPersonalTarget } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
   mergeGovernanceSettings,
@@ -8,6 +8,7 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
+import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   checkProvenance,
   githubCheckout,
@@ -21,7 +22,9 @@ import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
+import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -137,7 +140,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     '[.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}]',
   );
   const pull = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
-  if (
+  const refused =
     !pull ||
     !Number.isSafeInteger(pull.number) ||
     pull.number < 1 ||
@@ -145,15 +148,19 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     typeof pull.draft !== 'boolean' ||
     (purpose === 'deliver' && pull.draft) ||
     pull.branch !== branch ||
-    pull.head !== head ||
     typeof pull.source !== 'string' ||
     pull.source.toLowerCase() !== name.toLowerCase() ||
     pull.target !== pull.source ||
     pull.ref !== 'main' ||
     typeof pull.base !== 'string' ||
     !/^[a-f0-9]{40}$/u.test(pull.base) ||
-    (purpose === 'deliver' && pull.base === head)
-  )
+    (purpose === 'deliver' && pull.base === head);
+  if (!refused && pull.head !== head)
+    throw new CliRefusal(
+      'pull_refused',
+      'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
+    );
+  if (refused)
     throw new CliRefusal(
       'pull_refused',
       purpose === 'qa'
@@ -179,6 +186,23 @@ export async function deliverProject(host: Host, target: Project) {
   return exit;
 }
 
+/**
+ * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
+ * again. Whatever else this first look finds, or does not find, is left to that one.
+ */
+async function checkLanding(host: Host, { name, gh, repo }: Project, base: string) {
+  try {
+    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+    await readPersonalTarget({ repository: name, runner });
+  } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
+      throw new CliRefusal(
+        error.reason,
+        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}`,
+      );
+  }
+}
+
 async function decide(
   host: Host,
   target: Project,
@@ -186,7 +210,9 @@ async function decide(
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -196,13 +222,16 @@ async function decide(
         error.stop,
         `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
       );
+    // A base that is not here yet has the sentence below. Every other stop names its own cause.
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
+      unusable = baseCure(error.stop, error.detail);
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base || base === head)
     throw new CliRefusal(
       'base_changed',
-      'Fetch the current base, include it in this branch and verify again.',
+      unusable ?? 'Fetch the current base, include it in this branch and verify again.',
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
@@ -220,8 +249,12 @@ async function decide(
         'base_changed',
         'Include the current main configuration before delivery.',
       );
-    const merged = await mergeTree(repo, pull.base, head).catch(() => null);
-    if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
+  }
+  // The gate needs this merge in any case. What keeps Git from it is said before the tests.
+  const merged = await mergeTree(repo, pull.base, head).catch((error: unknown) => {
+    throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
+  });
+  if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
         JSON.stringify({
@@ -243,6 +276,7 @@ async function decide(
         'Include overlapping changes from main before delivery.',
       );
   }
+  await checkLanding(host, target, base);
   configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
@@ -265,9 +299,8 @@ async function decide(
       line = written;
     },
   );
-  // A project with its own test commands sees why one did not run and what each one found.
-  const own = commandsOf(configuration.settings.stack).length > 0;
-  const { reason, detail, commands } = own ? JSON.parse(line) : {};
+  // The user sees what verification knows: where it stopped, why, what failed and what to do next.
+  const { stage, stopped, reason, detail, hint, failures, commands } = JSON.parse(line);
   const found = commands === undefined ? {} : { commands };
   const green =
     original ??
@@ -280,11 +313,15 @@ async function decide(
         command: 'deliver',
         exit: EXIT.domainBlocked,
         outcome: 'blocked',
+        stage: stage ?? stopped ?? 'execution',
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
-            : (verification?.result.reason ?? reason ?? 'verification_failed'),
-        ...(detail === undefined ? {} : { detail }),
+            : (reason ?? verification?.result.reason ?? 'verification_failed'),
+        // JSON leaves out what verification did not say.
+        detail,
+        hint,
+        failures,
         ...found,
       }),
     );

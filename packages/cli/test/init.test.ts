@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
@@ -517,6 +518,7 @@ test('setup without command-line clients still serves desktop apps and npx users
     command: 'init',
     exit: 0,
     stack: 'node',
+    hint: cures.noNodeTest,
     clients: [],
     hostChecked: false,
     changed: files,
@@ -540,7 +542,7 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.deepEqual(JSON.parse(lines[1]!).changed, []);
   assert.equal(JSON.parse(lines[1]!).message, 'Already set up.');
   assert.equal(hints.length, 1);
-  assert.match(hints[0]!, /^Already set up\./u);
+  assert.match(hints[0]!, /^Already set up\./mu);
   assert.match(hints[0]!, /open.*client/iu);
   writeFileSync(
     join(dir, 'AGENTS.md'),

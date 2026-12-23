@@ -10,6 +10,8 @@ import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
 export const markers = ['CMakeLists.txt', 'meson.build'];
+/** A library of headers builds nothing itself, so its only project is often the one of its tests. */
+export const onlyInTests = true;
 
 /** It comes with every compiler on Linux and macOS. Ninja would have to be installed. */
 const COMMON_GENERATOR = 'Unix Makefiles';

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { resolveConfig, reviewSettings } from '@temrax/core/config';
+import { STATE_FORMAT } from '@temrax/router';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { REVIEW_RUN_OPTIONS } from '../src/review.ts';
@@ -26,6 +27,15 @@ test('review run ends the reviewer prompt with the answer format the router read
     'VERDICT: REQUEST_CHANGES',
   ])
     assert.ok(sent.indexOf(line, format) > format, line);
+});
+
+test('a role call ends its prompt with the form of a state and not with that of a verdict', async (t) => {
+  const p = onPlatform(t);
+  p.api.answer = 'State: finished\n\nNothing is missing.';
+  assert.equal(await run(p.args('run', ['--operation', 'role']), p.host), EXIT.passed);
+  const sent = p.api.body.replaceAll('\\n', '\n');
+  assert.ok(sent.indexOf(STATE_FORMAT.trim()) > sent.indexOf('## Review scope'), sent);
+  assert.ok(!sent.includes('VERDICT: REQUEST_CHANGES'));
 });
 
 test('review run lists its options and names every missing one in one refusal', async (t) => {

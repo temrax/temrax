@@ -25,6 +25,7 @@ import {
   isDigestName,
   readStoreBlob,
   readStoreEntries,
+  readStoreOrigin,
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
@@ -100,6 +101,16 @@ async function storePlan(
     ...(approval ? [checkedRecord(approval, 'plan-approval')] : []),
   ].map((record) => canonicalText(record));
   await addToStore(store, { texts, message: approvalStoreMessage, broken });
+}
+
+/**
+ * The first commit of the store, `null` before the first plan. Every later write stands on it, so it
+ * names this store for good: another clone that stored its own first plan has another one.
+ */
+export async function approvalStoreOrigin(store: ApprovalStore): Promise<string | null> {
+  await checkStoreRef(store, broken);
+  const tip = await readStoreTip(store, broken);
+  return tip === null ? null : readStoreOrigin(store, tip, broken);
 }
 
 /**

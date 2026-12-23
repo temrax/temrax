@@ -4,14 +4,16 @@
 // cases are in `schema/test/config-v4.test.ts`; this file shows them at the commands. Every name
 // and value is invented; no network, no port.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { baseCure } from '../src/cures.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
+const OWNERS = join('jobs', 'owners', 'state.json');
 const passing = "import test from 'node:test';\ntest('adds', () => {});\n";
 const PROJECT = {
   'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
@@ -73,17 +75,23 @@ test('claim 8 at `temrax verify`: a base configuration of an unknown version sto
     const stopped = line(world);
     assert.deepEqual(
       [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
-      ['blocked', 'plan', 'configuration_refused', { code }],
+      [
+        ...['blocked', 'plan', 'configuration_refused'],
+        { hint: baseCure('configuration_refused', { code }), code },
+      ],
       name,
     );
     assert.equal(stopped.plan, undefined, `${name}: nothing is planned`);
     const state = join(world.home, '.temrax', 'state', 'verify');
-    // The command made its state folders and put nothing in them: no run, record or result.
+    // The command made its state folders and put nothing in them: no run, record or result. Only
+    // the record of the owners exists, and nobody owns a checkout any more.
     assert.deepEqual(
       existsSync(state) ? world.listing(state) : [],
-      existsSync(state) ? ['evidence', 'jobs', 'journal', 'results'] : [],
+      existsSync(state) ? ['evidence', 'jobs', dirname(OWNERS), OWNERS, 'journal', 'results'] : [],
       name,
     );
+    if (existsSync(state))
+      assert.deepEqual(JSON.parse(readFileSync(join(state, OWNERS), 'utf8')).owners, []);
   }
   // The valid twins plan from the base blob: the current version and an older one.
   assert.equal(await plan(valid), EXIT.passed);

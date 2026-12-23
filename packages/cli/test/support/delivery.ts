@@ -47,6 +47,7 @@ if (existsSync('build/bad')) process.exitCode = 1;
         write: { [`{reports}/${name}.xml`]: failing && name === 'slow' ? FAILED : PASSED },
         witness: '../starts',
         exit: failing && name === 'slow' ? 1 : 0,
+        ...(failing && name === 'slow' ? { print: 'PRINTED-MARK' } : {}),
       }),
     ]),
   ),
@@ -75,6 +76,8 @@ export async function setup(
     | 'cached-command'
     | 'failing-command'
     | 'red'
+    | 'unread'
+    | 'untested'
     | 'observing'
     | 'moved'
     | 'counted' = 'pass',
@@ -111,6 +114,13 @@ export async function setup(
           }
         : {
             ...VERIFIED_PROJECT,
+            ...(mode === 'unread' || mode === 'untested'
+              ? {
+                  'package.json': JSON.stringify({
+                    scripts: { test: mode === 'unread' ? 'mocha' : undefined },
+                  }),
+                }
+              : {}),
             ...(mode === 'counted'
               ? {
                   '.gitignore': '.temrax/\nnode_modules/\n',

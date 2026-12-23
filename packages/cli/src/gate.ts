@@ -55,11 +55,13 @@ import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
+import { cures, untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import {
@@ -72,6 +74,7 @@ import {
 import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { parseAuthors, utf8File, pullRequestNumber, repositoryName } from './review-input.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import { readContract, verifyMerge } from './verify.ts';
@@ -79,10 +82,10 @@ import { journalFolder } from './verify-marker.ts';
 import {
   checkedBase,
   installedAdapter,
+  type OwnedPlaces,
   PlanStopped,
   readBase,
-  stepEnvironment,
-  verifyPlaces,
+  knownEnvironment,
 } from './verify-plan.ts';
 
 const PULL_OPTIONS = {
@@ -187,11 +190,14 @@ function readPull(host: Host, delivery: Delivery) {
 }
 
 /** A stop of the base checks as a refusal of the command line. */
-function stopped(error: unknown): never {
+function stopped(error: unknown, { git }: GitRepository): never {
   if (error instanceof PlanStopped)
     throw new CliRefusal(error.stop, `the base was refused: ${error.stop}`);
   if (error instanceof VerifyRefusal)
-    throw new CliRefusal('git_failed', `the repository could not be read: ${error.code}`);
+    throw new CliRefusal(
+      'git_failed',
+      `the repository could not be read: ${isGitFailure(error) ? gitCure(git) : error.code}`,
+    );
   throw error;
 }
 
@@ -220,7 +226,7 @@ async function baseForGate(repository: GitRepository, base: string): Promise<Bas
   try {
     return await checkedBase(repository, base);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, repository);
   }
 }
 
@@ -241,6 +247,7 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
 
 /** Everything one judgement reads beside the stores: verify's recheck sources and the views. */
 async function gateInput(
+  verifying: OwnedPlaces,
   host: Host,
   delivery: GateDelivery,
   checkout: GitRepository,
@@ -252,23 +259,16 @@ async function gateInput(
   initialBase?: string,
 ): Promise<{ readonly input: GateInput; readonly tree: string }> {
   const places = placesOf(host.home);
-  createPrivateFolder(places.state, host.platform, host.environment);
-  const verifying = verifyPlaces(places.state);
-  for (const folder of [verifying.root, verifying.evidence, verifying.journal, verifying.jobs])
+  for (const folder of [verifying.evidence, verifying.journal])
     mkdirSync(folder, { recursive: true });
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   let journal: string;
   let tree: string;
   try {
     journal = await journalFolder(checkout, configuration.settings.git.approvalRef, verifying);
     tree = await treeOf(checkout, merge);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, checkout);
   }
   // The stack adapter answers for the merge commit's tree: what lands when nothing is ahead.
   const adapter = installedAdapter(host, checkout, configuration, tree, {
@@ -360,23 +360,26 @@ async function judgeAndMerge(
   out: GateOut,
 ): Promise<ExitCode> {
   await checkCheckout(checkout, merge);
-  const { input, tree } = await gateInput(
-    host,
-    delivery,
-    checkout,
-    configuration,
-    run.pull,
-    run.green,
-    merge,
-  );
-  const refs = snapshotRefs(configuration.config);
-  const step = await runMergeStep({
-    pull: run.pull,
-    vcs: run.vcs,
-    tips: () => refTips(delivery.repository, refs),
-    judge: () => judgeGate(input),
+  return ownCheckout(host, checkout.repository, async (verifying) => {
+    const { input, tree } = await gateInput(
+      verifying,
+      host,
+      delivery,
+      checkout,
+      configuration,
+      run.pull,
+      run.green,
+      merge,
+    );
+    const refs = snapshotRefs(configuration.config);
+    const step = await runMergeStep({
+      pull: run.pull,
+      vcs: run.vcs,
+      tips: () => refTips(delivery.repository, refs),
+      judge: () => judgeGate(input),
+    });
+    return writeMerge(out, step, run.pull, tree);
   });
-  return writeMerge(out, step, run.pull, tree);
 }
 
 function writeMerge(
@@ -418,8 +421,7 @@ async function decideOnPlatform(
   try {
     merged = await mergeCommit(delivery.repository, run.pull.base, run.pull.head);
   } catch (error) {
-    if (error instanceof LocalGitFailure)
-      throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+    if (error instanceof LocalGitFailure) throw mergeRefused(error, delivery.repository.git);
     throw error;
   }
   if ('conflict' in merged) return notLanding(out, 'merge_conflict');
@@ -507,19 +509,22 @@ async function decideSerialized(
         judge: () =>
           withCheckout(host, delivery, candidate.commit, async (checkout) => {
             await checkCheckout(checkout, candidate.commit);
-            const { input, tree } = await gateInput(
-              host,
-              delivery,
-              checkout,
-              configuration,
-              candidate,
-              run.green,
-              candidate.commit,
-              candidate.tree,
-              run.pull.base,
-            );
-            if (tree !== candidate.tree) throw new AdapterRefusal('tree_mismatch');
-            return judgeGate(input);
+            return ownCheckout(host, checkout.repository, async (verifying) => {
+              const { input, tree } = await gateInput(
+                verifying,
+                host,
+                delivery,
+                checkout,
+                configuration,
+                candidate,
+                run.green,
+                candidate.commit,
+                candidate.tree,
+                run.pull.base,
+              );
+              if (tree !== candidate.tree) throw new AdapterRefusal('tree_mismatch');
+              return judgeGate(input);
+            });
           }),
       };
     },
@@ -567,7 +572,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
   try {
     configuration = await readBase(delivery.repository, pull.base);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   checkCi(delivery.ci, configuration.config);
   const queueGate = stageAtBase(configuration.config);
@@ -601,7 +606,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     try {
       fastForward = await isAncestor(repository, pull.base, pull.head);
     } catch (error) {
-      return stopped(error);
+      return stopped(error, repository);
     }
     if (!fastForward) return refusedWith('non_fast_forward');
     merge = pull.head;
@@ -610,8 +615,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     try {
       merged = await mergeCommit(repository, pull.base, pull.head);
     } catch (error) {
-      if (error instanceof LocalGitFailure)
-        throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+      if (error instanceof LocalGitFailure) throw mergeRefused(error, repository.git);
       throw error;
     }
     if ('conflict' in merged) return refusedWith('merge_conflict');
@@ -752,8 +756,11 @@ async function decide(
   if (expected) {
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-    if (!(await isWorkingTreeClean(delivery.repository, expected.head)))
-      throw new CliRefusal('dirty_tree', 'The checkout changed after verification.');
+    if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
+      const cure = await untrackedCure(delivery.repository, expected.head);
+      const changed = 'The checkout changed after verification.';
+      throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
+    }
   }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
@@ -766,6 +773,10 @@ async function decide(
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
+        // Without a verdict of its own the platform refuses to move a protected main.
+        ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
+          ? { hint: cures.queueRequired }
+          : {}),
       }),
     );
     return exit;
@@ -816,7 +827,7 @@ async function decide(
         )
           return notLanding(out, 'non_fast_forward');
       } catch (error) {
-        return stopped(error);
+        return stopped(error, delivery.repository);
       }
       const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
       return decideOnPlatform(host, delivery, { vcs: direct, pull, green }, configuration, out);
@@ -829,7 +840,7 @@ async function decide(
   try {
     fastForward = await isAncestor(delivery.repository, pull.base, pull.head);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   // A local single-user merge or emulated queue lands the head itself.
   if (!fastForward) return notLanding(out, 'non_fast_forward');
@@ -900,7 +911,7 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
     tree = await treeOf(delivery.repository, pull.head);
     images = await surfaceImages(delivery.repository, pull.head, surfaces);
   } catch (error) {
-    return stopped(error);
+    return stopped(error, delivery.repository);
   }
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
