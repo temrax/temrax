@@ -90,6 +90,24 @@ test('parts: a small set gets one part; long files go to different parts', () =>
   assertPartition(parts, [...long, ...short]);
 });
 
+test('parts: a suite too long for fewer parts gets 24 of them, and never one more', () => {
+  // Three files of the same time fill one part. One part less would double the longest.
+  const suite = Array.from({ length: 72 }, (_, at) => `packages/a/test/equal-${at}.test.ts`);
+  const times = Object.fromEntries(suite.map((file) => [file, 100_000]));
+  const parts = testParts('windows', suite, times);
+  assert.equal(parts.length, 24);
+  assertPartition(parts, suite);
+  assert.equal(partitionProblem('windows', parts, suite), undefined);
+  const extra = 'packages/a/test/extra.test.ts';
+  assert.match(
+    partitionProblem('windows', [...parts, [extra]], [...suite, extra])!,
+    /not a list of 1 to 24/,
+  );
+  const more = [...suite, ...suite.map((file) => file.replace('equal', 'more'))];
+  assertPartition(testParts('windows', more, times), more);
+  assert.ok(testParts('windows', more, times).length <= 24);
+});
+
 test('parts: unknown files weigh UNKNOWN_MS and are placed like any other', () => {
   const files = Array.from({ length: 30 }, (_, at) => `packages/a/test/new-${at}.test.ts`);
   const parts = testParts('windows', files, {});
