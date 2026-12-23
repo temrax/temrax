@@ -265,7 +265,8 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   or a closed pair of counts `fiveMinutes` and `oneHour` whose sum equals the reported
   `tokens.cacheWrite`. A transcript gives its message input and tier split. A rollout gives
   the reported window and the last response's input. Neither uses a cumulative total as
-  context size. An aggregate router call has no per-response context or tier split.
+  context size. An aggregate router call has no per-response context or tier split. The split
+  prices each write at the rate of its lifetime. Without it the amount is a range.
   All four writers use `null` for an effort outside the key grammar or refused by the privacy
   rules. A missing or inexact context count, a nonpositive window and a split without a matching
   cache-write total leave just that field unknown. The rollout chain continues. Transcript
@@ -291,7 +292,10 @@ One collection joins the selected rollouts across folders. Only files that pass 
 checks contribute markers or links. The same checks apply to the joined events. A child's
 session metadata identifies its parent through `source.subagent.thread_spawn.parent_thread_id`
 or `parent_thread_id`. Both must agree when present. A lone string field `other` under
-`source.subagent` makes no parent claim. Read only `SubAgentActivity` items in the parent's
+`source.subagent` names a task of the client itself, such as its reviewer of permissions. Only
+`parent_thread_id` then names the thread it works for. The thread under review repeats that
+reviewer's answers as `raw_response_completed` events with a `guardian` member. They are in the
+reviewer's own rollout, so they are neither counted nor missing here. Read only `SubAgentActivity` items in the parent's
 `item_completed` events. Check member names down to the item and the spawn record. Exclude
 inherited ordinals and markers from a fork's previous thread. Keep turn and usage readings
 independent of this projection.
