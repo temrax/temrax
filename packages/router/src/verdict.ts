@@ -216,16 +216,15 @@ const LABELLED = new RegExp(
 /** The rest of a line that lists the possible states and names none: two more, or one at its end. */
 const NEXT = `(?:[^\\p{L}\\p{N}]*(?:or[^\\p{L}\\p{N}]+)?${STATE.source})`;
 const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
-/** The rest of a line that states another one. */
-const SECOND = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'u');
+/** A further statement in the rest of a line. */
+const FURTHER = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'gu');
 const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
 
-function stateIn(form: RegExp, line: string | undefined): ReportState | null {
+/** Every state that a line states; none for one that lists the possible states. */
+function statesIn(form: RegExp, line: string | undefined): readonly ReportState[] {
   const [, state, rest = ''] = form.exec(line ?? '') ?? [];
-  const other = SECOND.exec(rest)?.[1] ?? state;
-  return state === undefined || other !== state || LISTED.test(rest)
-    ? null
-    : (state as ReportState);
+  if (state === undefined || LISTED.test(rest)) return [];
+  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further)] as ReportState[];
 }
 
 // The report state of a QA or role answer is its first line. An answer that opens with a heading
@@ -233,14 +232,13 @@ function stateIn(form: RegExp, line: string | undefined): ReportState | null {
 // further down, a list of the possible states and two different states are no state.
 export function parseReportState(text: string | null): ReportState | null {
   const [first = '', ...rest] = (text ?? '').split(/\r?\n/u);
-  const state =
-    stateIn(FIRST_LINE, first) ??
-    (HEADING.test(first)
-      ? stateIn(
-          LABELLED,
-          rest.find((line) => line.trim() !== ''),
-        )
-      : null);
-  const stated = proseLines(text ?? '').map((line) => stateIn(LABELLED, line));
-  return stated.some((other) => other !== null && other !== state) ? null : state;
+  const opening = HEADING.test(first)
+    ? statesIn(
+        LABELLED,
+        rest.find((line) => line.trim() !== ''),
+      )
+    : statesIn(FIRST_LINE, first);
+  const [state = null] = opening;
+  const stated = proseLines(text ?? '').flatMap((line) => statesIn(LABELLED, line));
+  return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

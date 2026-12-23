@@ -62,7 +62,6 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
-  ADAPTER_NO_ANSWER,
   configurationCheck,
   VERIFY_DOCTOR_OPTIONS,
   verifyChecks,
@@ -755,14 +754,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
     if (verifyRequest !== null) {
-      const verified = await verifyChecks(
-        host,
-        verifyRequest,
-        nativePassed,
-        (name) => host.execution(work.slot(name)),
-        steps,
-        base,
-      );
+      const verified = await verifyChecks(host, verifyRequest, nativePassed, steps, base);
       checks.push(...verified.checks);
     }
 
@@ -921,10 +913,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
       (entry) =>
-        (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
-        entry.reason === INSPECTION_UNCONFIRMED ||
-        // An adapter answer whose end was not confirmed: its job directory may hold a live process.
-        entry.reason === ADAPTER_NO_ANSWER,
+        // The jobs of a verification and of the CLI do not lie in the disposable folders.
+        (!/^(?:jobs|verify)\./u.test(entry.id) && entry.reason === 'end_unconfirmed') ||
+        entry.reason === INSPECTION_UNCONFIRMED,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(

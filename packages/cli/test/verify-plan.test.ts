@@ -22,7 +22,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { integrityOf, lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import type { Host } from '../src/host.ts';
 import {
-  type OwnedPlaces,
+  installedAdapter,
   countInventory,
   PlanStopped,
   stepFacts,
@@ -127,10 +127,20 @@ function planned(
   return { change, asked };
 }
 
-/** Only the places of an owned checkout have job directories. The type check holds this. */
-export const refusedPlaces = (state: string): OwnedPlaces =>
-  // @ts-expect-error Nobody owns a checkout here, so no adapter and no listing may start.
-  verifyPlaces(state);
+/**
+ * Only the places of an owned checkout start an adapter or a listing. The type check holds this at
+ * both calls; nothing runs them.
+ */
+export function refusedStarts(
+  [host, change, profile]: Parameters<typeof countInventory>,
+  [, candidate, configuration]: Parameters<typeof installedAdapter>,
+) {
+  const places = verifyPlaces('/invented');
+  // @ts-expect-error Nobody owns a checkout here, so no adapter may start.
+  installedAdapter(host, candidate, configuration, 'a'.repeat(40), { profile, places });
+  // @ts-expect-error Nobody owns a checkout here, so no listing may start.
+  return countInventory(host, change, profile, places);
+}
 
 const ownPlaces = (state: string) => ({ ...verifyPlaces(state), jobs: join(state, 'own') });
 

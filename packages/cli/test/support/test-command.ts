@@ -1,7 +1,15 @@
 // Projects with their own test command for the tests of `docs/design/test-commands.md`. The tool is
 // a small Node program that does what a plan file of the project says, so no real build tool and no
 // network is needed. Every name is invented. Tests are registered in the test files, never here.
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -38,7 +46,16 @@ export interface ToolPlan {
   readonly leave?: string;
   /** A folder it makes unreadable at the end; only where folders have such a mode. */
   readonly lock?: string;
+  /** It does not end by itself. */
+  readonly hang?: boolean;
 }
+
+/** The files below `folder` that hold `text`. */
+export const holding = (folder: string, text: string) =>
+  readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((file) => readFileSync(file).includes(text));
 
 export const TOOL = `import { spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -62,6 +79,7 @@ if (plan.leave) {
   writeFileSync(plan.leave, String(left.pid));
 }
 if (plan.lock) chmodSync(plan.lock, 0);
+if (plan.hang) setInterval(() => {}, 1000);
 process.exitCode = plan.exit ?? 0;
 `;
 

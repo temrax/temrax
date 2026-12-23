@@ -10,6 +10,12 @@ const AGAIN = 'Repair the cause, commit and run Temrax again.';
 const OWN_COMMAND =
   'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
 
+function someOf(paths: readonly string[]): string {
+  const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
+  const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
+  return names.join(', ') + more;
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there, or give an earlier commit to --base.',
@@ -40,11 +46,10 @@ export const cures = {
     'A test command ended without a result that counts: "problems" says why. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
-  untracked: (paths: readonly string[]) => {
-    const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
-    const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
-    return `The checkout holds what is neither committed nor ignored: ${names.join(', ')}${more}. Remove it, or add it to .gitignore and commit that. Git status does not show an empty folder.`;
-  },
+  untracked: (paths: readonly string[]) =>
+    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change. What a command left behind belongs into .gitignore, or remove it. Git status does not show an empty folder.`,
+  unread: (paths: readonly string[]) =>
+    `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
@@ -111,6 +116,7 @@ export function runCure(
   uninstalled: readonly string[],
   commands: readonly CommandAnswer[] | undefined,
   failures: readonly RedStep[] = [],
+  unread: readonly string[] = [],
 ): string | null {
   switch (reason) {
     case 'inventory_missing':
@@ -118,6 +124,7 @@ export function runCure(
       if (uninstalled.length > 0) return cures.notInstalled(uninstalled);
       return reason === 'inventory_missing' ? cures.notListed : null;
     case 'no_results':
+      if (unread.length > 0) return cures.unread(unread);
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined)

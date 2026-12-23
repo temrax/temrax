@@ -629,6 +629,7 @@ async function causeView(
             .map((entry) => entry.package ?? entry.tool),
           answer.commands,
           red.failures,
+          run?.outcome === 'executed' ? run.unread : [],
         );
   return {
     ...(cure === null ? {} : { hint: cure }),

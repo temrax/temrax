@@ -1057,7 +1057,10 @@ server.
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
 read: without a qualified native launcher no adapter starts, and an adapter answer whose end the
-supervisor did not confirm blocks (`adapter_no_answer`) and keeps the disposable folder. The **support matrix** lists only the launchers whose probe passed on this host
+supervisor did not confirm blocks (`adapter_no_answer`). The adapter works in the checkout, so doctor
+owns it for that time like a verification: beside a running one the verify checks are `not_run` with
+`checkout_busy`, and a job of an earlier one without a confirmed end blocks them (`end_unconfirmed`).
+The **support matrix** lists only the launchers whose probe passed on this host
 and only the clients whose read-profile probe passed. The profile probe calls the model once per
 client; without `--probe-profiles` no model is called.
 

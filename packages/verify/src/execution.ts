@@ -264,6 +264,8 @@ export type ExecutionRun =
       readonly locked: readonly string[];
       /** Releases the slot API refused; any makes the run `blocked` (`interrupted`). */
       readonly releases: readonly ReleaseFailure[];
+      /** Untracked files and folders that could not be read beside a step: it cannot pass then. */
+      readonly unread?: readonly string[];
       readonly reuse: ReuseSummary;
     } & RunVerdict)
   | {
@@ -450,14 +452,28 @@ function untrackedState(
   checkout: GitRepository,
   own: readonly string[],
   entries: readonly string[],
-): { readonly digest: string; readonly unbound: boolean } {
+): {
+  readonly digest: string;
+  readonly unbound: boolean;
+  /** What is there and cannot be read. Such inputs are unbound as well. */
+  readonly unread: readonly string[];
+} {
   const items: [string, string][] = [];
+  const unread: string[] = [];
   let unbound = false;
   const skipped = (path: string) =>
     own.some((mine) => path === mine || path.startsWith(mine + '/'));
   const root = realpathSync.native(checkout.repository);
   const visit = (path: string) => {
     if (skipped(path)) return;
+    try {
+      look(path);
+    } catch {
+      unread.push(path);
+      items.push([path, 'unread']);
+    }
+  };
+  const look = (path: string) => {
     const file = local(checkout.repository, path);
     const status = lstatSync(file);
     if (status.isSymbolicLink()) {
@@ -475,7 +491,7 @@ function untrackedState(
   };
   for (const entry of entries) visit(entry.replace(/\/$/u, ''));
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
-  return { digest: sha256(canonicalJson(items)), unbound };
+  return { digest: sha256(canonicalJson(items)), unbound: unbound || unread.length > 0, unread };
 }
 
 /** Removes stale outputs and the report, and creates the report's folder. */
@@ -708,6 +724,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     locked: [],
     releases: [],
     stop: false,
+    unread: new Set(),
     records,
     reuseState: 'not_requested',
     index: [],
@@ -767,6 +784,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
       : {}),
     locked: context.locked,
     releases: context.releases,
+    ...(context.unread.size === 0 ? {} : { unread: [...context.unread].sort() }),
     reuse: { state: context.reuseState, fresh: context.fresh },
     ...verdictOf(results, released && context.releases.length === 0),
   };
@@ -791,6 +809,7 @@ interface RunContext {
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
+  readonly unread: Set<string>;
   readonly records: ExecutionInput['records'] | null;
   reuseState: ReuseSummary['state'];
   index: readonly IndexedDispatch[];
@@ -994,8 +1013,15 @@ async function reuseOrDispatch(
           evidence: done.evidence,
         };
       case 'red':
-        // A failing test may run once more; a risk- or criterion-bound failure blocks at once.
-        if (context.casePlan === null && attempt === 1 && mayRetry(step)) continue;
+        // A failing test may run once more; a risk- or criterion-bound failure blocks at once. Beside
+        // something that cannot be read a second run could not pass and would only hide the red one.
+        if (
+          context.casePlan === null &&
+          attempt === 1 &&
+          mayRetry(step) &&
+          context.unread.size === 0
+        )
+          continue;
         context.stop = true;
         return {
           step: step.id,
@@ -1187,6 +1213,8 @@ async function dispatchOnce(
   // moved while it ran is never taken over. The files are read once the moment's index is gone.
   const after =
     entriesAfter === null ? null : untrackedState(context.input.checkout, writable, entriesAfter);
+  const unread = [...inputsBefore.unread, ...(after?.unread ?? [])];
+  for (const path of unread) context.unread.add(path);
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
@@ -1278,11 +1306,13 @@ async function dispatchOnce(
       ? null
       : await store(context, outputManifest(root, step.outputs, report?.path ?? null));
   const usable =
-    step.class !== 'test' ||
-    (cases !== null &&
-      cases.passed > 0 &&
-      // An image obligation needs its own capture evidence; image evidence covers only it.
-      (!step.needs.capture || (evidence!.fingerprint !== null && evidence!.images.length > 0)));
+    // What cannot be read beside a step may be an input of it that nothing here knows.
+    unread.length === 0 &&
+    (step.class !== 'test' ||
+      (cases !== null &&
+        cases.passed > 0 &&
+        // An image obligation needs its own capture evidence; image evidence covers only it.
+        (!step.needs.capture || (evidence!.fingerprint !== null && evidence!.images.length > 0))));
   const passed = exit === 0 && (cases === null || cases.failed === 0) && usable;
   const record: StepRecord = {
     schemaVersion: 1,

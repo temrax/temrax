@@ -209,10 +209,14 @@ async function checkEarlierJobs(jobRoot: string, own: Owner): Promise<void> {
     );
 }
 
+/** What the user does about a job without a confirmed end. */
+export const unconfirmedCure = (jobDirectory: string) =>
+  `End every process it may have left (restart the computer), then move this folder away: ${jobDirectory}`;
+
 const unconfirmed = (jobDirectory: string) =>
   new CliRefusal(
     'end_unconfirmed',
-    `An earlier Temrax verification left a job without a confirmed end. End every process it may have left (restart the computer), then move this folder away: ${jobDirectory}`,
+    `An earlier Temrax verification left a job without a confirmed end. ${unconfirmedCure(jobDirectory)}`,
   );
 
 /**

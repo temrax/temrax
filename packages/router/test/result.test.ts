@@ -240,6 +240,17 @@ test('the report state stands first or with its label directly below an opening 
     ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
     ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
     ['two states on one line', 'State: finished. State: blocked', null],
+    [
+      'another one behind the same',
+      '# P\n\nState: finished. State: finished. State: blocked.',
+      null,
+    ],
+    [
+      'the same three times',
+      '# P\n\nState: finished. State: finished. State: finished.',
+      'finished',
+    ],
+    ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
     ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
     // Words of a plan that are no second state.
     [

@@ -25,10 +25,11 @@ import {
   isDigestName,
   readStoreBlob,
   readStoreEntries,
+  readStoreOrigin,
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
-import { decodeText, gitText } from './git.ts';
+import { decodeText } from './git.ts';
 import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 export interface ApprovalStore extends DigestStore {
@@ -109,8 +110,7 @@ async function storePlan(
 export async function approvalStoreOrigin(store: ApprovalStore): Promise<string | null> {
   await checkStoreRef(store, broken);
   const tip = await readStoreTip(store, broken);
-  if (tip === null) return null;
-  return (await gitText(store, ['rev-list', '--max-parents=0', tip])).trim();
+  return tip === null ? null : readStoreOrigin(store, tip, broken);
 }
 
 /**
