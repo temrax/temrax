@@ -707,7 +707,8 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
    rechecked: it runs again), `receipt_broken`: receipts are judged by the authority reuse judges
    originals by. The journal folder is indexed by `indexJournals` (every run read exactly: a torn or
    unreadable journal, a record that does not match its entry, a sequence that is not its
-   dispatch's, a missing record or base plan leaves nothing known, and every step is broken). Then a
+   dispatch's, a missing record or base plan leaves nothing known, and every step is broken; it looks five times
+   within half a second, because another checkout of the clone may be writing its journal). Then a
    step record is broken when it is not in the evidence store, not of that step and run, or not
    passed; a fresh one whose dispatch is not an indexed dispatch of the green run under the green
    binding and approval, ended with exactly that record, passed and a recorded completion
