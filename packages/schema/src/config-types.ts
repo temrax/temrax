@@ -4,6 +4,18 @@ export interface Assignment {
   readonly role: string;
   readonly profiles: readonly string[];
 }
+/**
+ * An agent that a person or another agent starts in a client. A statement: Temrax neither starts nor checks
+ * it, and nothing depends on it.
+ */
+export interface ClientAgent {
+  readonly agent: string;
+  readonly client: 'claude-code' | 'codex' | 'antigravity';
+  /** The agent takes the model of the session that calls it, before any of the profiles. */
+  readonly callerModel?: true;
+  /** Profiles of `models`, first choice first. */
+  readonly profiles?: readonly string[];
+}
 export interface RouterConfig {
   readonly route: ConfigRoute;
   readonly assignments: readonly Assignment[];
@@ -250,6 +262,16 @@ export interface ReviewConfig {
   /** Whether a `non-strict` review may satisfy a required assignment; never by default. */
   readonly acceptNonStrict?: boolean;
 }
+/**
+ * The reviewers of `role` for work that a family or one model wrote, in the order to try them. It
+ * has either `family` or `model`; the entry of a model wins over the one of its family.
+ */
+export interface WrittenBy {
+  readonly role: string;
+  readonly family?: string;
+  readonly model?: string;
+  readonly profiles: readonly string[];
+}
 export interface ReviewSettings {
   readonly familyMode: FamilyMode;
   readonly familyPolicy: readonly FamilyPolicyEntry[];
@@ -332,12 +354,18 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
 /**
- * Version 10 equals version 9 plus the test commands and environment names of the stack, and the
- * switch of the collection after a delivery.
+ * Version 10 equals version 9 plus the test commands and environment names of the stack, the
+ * switch of the collection after a delivery, the agents that work in a client and the reviewers for
+ * each author.
  */
-export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {
+export interface ConfigLayerV10 extends Omit<
+  ConfigLayerV9,
+  'schemaVersion' | 'observation' | 'review'
+> {
   readonly schemaVersion: 10;
   readonly observation?: ObservationConfigV10;
+  readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
+  readonly agents?: readonly ClientAgent[];
 }
 export type ConfigLayer =
   | ConfigLayerV1
@@ -419,6 +447,7 @@ export type ConfigRefusalCode =
   | 'invalid_pattern'
   | 'invalid_reference'
   | 'environment_name'
+  | 'agent_routed'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

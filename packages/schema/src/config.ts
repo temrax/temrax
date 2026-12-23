@@ -11,6 +11,7 @@ import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
+  type ClientAgent,
   type ConfigLayer,
   type ConfigVersion,
   type EvidenceSettings,
@@ -23,6 +24,7 @@ import {
   type ReviewSettings,
   type TestCommandConfig,
   type WorkSettings,
+  type WrittenBy,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
@@ -260,6 +262,8 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   if (fromVersion10(layer)) {
     checkTestCommands(layer.evidence?.stack?.commands ?? []);
     checkEnvironmentNames(layer.evidence?.stack?.environment ?? []);
+    checkClientAgents(layer.agents ?? [], assigned);
+    checkWrittenBy(layer.review?.writtenBy ?? [], assigned);
   }
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
@@ -273,6 +277,33 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
   for (const release of releases) {
     checkUnique(release.operations);
     checkUnique(release.sides);
+  }
+}
+
+/**
+ * Each agent once for a client, with a model to take. An agent that Temrax starts has its models in
+ * `router.assignments`: two places could contradict each other.
+ */
+function checkClientAgents(agents: readonly ClientAgent[], routed: readonly string[]): void {
+  checkUnique(agents.map(({ agent, client }) => client + ' ' + agent));
+  for (const { agent, callerModel, profiles } of agents) {
+    if (routed.includes(agent)) throw new ConfigRefusal('agent_routed');
+    if (!callerModel && !profiles) throw new ConfigRefusal('invalid_document');
+    checkUnique(profiles ?? []);
+  }
+}
+
+/**
+ * Each entry names one author, a family or a model, and a role has one entry for each author. The
+ * role needs its general list in the same layer: an override must not be what completes a project.
+ */
+function checkWrittenBy(entries: readonly WrittenBy[], assigned: readonly string[]): void {
+  checkUnique(entries.map(({ role, family, model }) => JSON.stringify([role, family, model])));
+  for (const { role, family, model, profiles } of entries) {
+    if (!assigned.includes(role)) throw new ConfigRefusal('invalid_reference');
+    if ((family === undefined) === (model === undefined))
+      throw new ConfigRefusal('invalid_document');
+    checkUnique(profiles);
   }
 }
 

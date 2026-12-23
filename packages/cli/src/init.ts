@@ -290,7 +290,7 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
  * Follow it only when it resolves to an existing directory strictly inside the repository that
  * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
  */
-function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+export function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
   if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
     return { kind: 'default' };
   const full = join(root, CLAUDE_SKILLS);
@@ -368,7 +368,7 @@ export function instructionFile(
   return linked && lstatSync(join(root, other), { throwIfNoEntry: false })?.isFile() ? other : name;
 }
 
-function onPath(host: Host, name: string) {
+export function onPath(host: Host, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));

@@ -618,7 +618,11 @@ test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', 
 
 // Profile selection oracle. The expected profiles, calls and verdicts below are a
 // decision table written independently of assignment, routing and record validity.
-function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author']) {
+function selection(
+  t: TestContext,
+  order = ['sol', 'low', 'high', 'claude-author'],
+  writtenBy?: readonly object[],
+) {
   const names = ['low', 'high'].map((effort) => ({
     id: effort,
     effort,
@@ -628,6 +632,7 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
   }));
   const config = {
     ...CONFIG,
+    ...(writtenBy ? { schemaVersion: 10, review: { ...CONFIG.review, writtenBy } } : {}),
     models: [...CONFIG.models, ...names, { ...names[0]!, id: 'outside', effort: 'medium' }],
     router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: order }] },
     credentials: {
@@ -732,6 +737,87 @@ test('selection oracle: only a listed, independent profile at the base can run',
   assert.equal(record?.profile.used.id, 'high');
   assert.deepEqual(record?.profile.switches, []);
   assert.equal((await p.validity(record!)).status, 'effective');
+});
+
+test('selection oracle: the list of the author decides, by itself, on request and after a failure', async (t) => {
+  const listOf = (family: string, ...profiles: string[]) => ({
+    role: 'code-review',
+    family,
+    profiles,
+  });
+  const others = listOf('gpt', 'claude-author');
+  const { p, config, calls, unavailable, check } = selection(
+    t,
+    ['sol'],
+    [listOf('claude', 'high', 'low'), others],
+  );
+  // Without a declaration any list of the role may hold the named profile.
+  assert.equal(await check('status', 'high'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(await check('status', 'outside'), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  // With one only the list of this author counts.
+  assert.equal(await check('run', 'sol', [author]), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+  unavailable.add('HIGH');
+  assert.equal(await check('run', undefined, [author]), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual(
+    new Set(calls),
+    new Set(['count HIGH', 'review HIGH', 'count LOW', 'review LOW']),
+  );
+  assert.equal(p.verdicts()[0]?.profile.used.id, 'low');
+  // Afterwards only a change of its own list ends the review.
+  const setLists = (...writtenBy: object[]) => {
+    const base = { ...config, review: { ...config.review, writtenBy } };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  setLists(listOf('claude', 'low', 'high'), listOf('gpt', 'high'));
+  assert.equal(await check('status'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().plan.status, 'current');
+  setLists(listOf('claude', 'high'), listOf('gpt', 'low'));
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+});
+
+test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {
+  const { p, config, calls, check } = selection(t);
+  assert.equal(await check('run', 'high', [author]), EXIT.passed, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const before = p.verdicts();
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const setLists = (...lists: (readonly [family: string, profile: string])[]) => {
+    const writtenBy = lists.map(([family, id]) => ({
+      role: 'code-review',
+      family,
+      profiles: [id],
+    }));
+    const review = { ...config.review, required, writtenBy };
+    const base = { ...config, schemaVersion: 10, review };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  // Then one for its own author that names the same reviewer.
+  for (const lists of [
+    [['gpt', 'low']],
+    [
+      ['gpt', 'low'],
+      ['claude', 'high'],
+    ],
+  ] as const) {
+    setLists(...lists);
+    for (const sub of ['status', 'run'] as const) {
+      assert.equal(await check(sub), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    }
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [digest]);
+  }
+  assert.deepEqual([calls, p.verdicts()], [[], before]);
+  setLists(['claude', 'low']);
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, []);
 });
 
 test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {

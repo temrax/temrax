@@ -1,0 +1,194 @@
+// `temrax agents review`: writes who reviews the work of a vendor or of one model into
+// `temrax.config.json` in the working folder. All works named in one call are written at once.
+import { isDeepStrictEqual } from 'node:util';
+import type { EffectiveConfig } from '@temrax/core/config';
+import { bundledCatalog, priceEntry } from '@temrax/pricing';
+import type { Host } from '../host.ts';
+import { parseOptions, requiredValue } from '../options.ts';
+import { CliRefusal } from '../outcome.ts';
+import type { ExitCode } from '../outcome.ts';
+import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
+import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
+import type { Author, Pairing } from './matrix.ts';
+import { reviewerOf, reviewRoleOf, secondRoleOf, withReviewers } from './template.ts';
+import type { ConfigFile, Reviewers, Unit } from './template.ts';
+import type { Notice } from './text.ts';
+
+const WORK = '--written-by';
+const WORK_OPTIONS = { [WORK]: 'value', '--by': 'value', '--second': 'value' } as const;
+const VENDORS = Object.keys(PROVIDERS).join(', ');
+
+/** The options before the first work, and those of each work from its `--written-by` on. */
+function groupsOf(argv: readonly string[]) {
+  const starts = argv.flatMap((argument, index) => (argument === WORK ? [index] : []));
+  const works = starts.map((start, index) => argv.slice(start, starts[index + 1]));
+  // What belongs to the whole command may stand anywhere.
+  const isShared = (argument: string) => Object.hasOwn(WRITE_OPTIONS, argument);
+  const part = (words: readonly string[], shared: boolean) =>
+    words.filter(
+      (word, index) => (isShared(word) || (index > 0 && isShared(words[index - 1]!))) === shared,
+    );
+  return {
+    common: [...argv.slice(0, starts[0]), ...works.flatMap((words) => part(words, true))],
+    works: works.map((words) => part(words, false)),
+  };
+}
+
+function authorOf(name: string, config: EffectiveConfig): Pick<Reviewers, 'family' | 'model'> {
+  const vendor = providerOf(name);
+  if (vendor) return { family: vendor.family, model: null };
+  // An effort says nothing about who wrote. It only finds the vendor of the model here.
+  const known = config.models.find(({ model }) => model === name);
+  if (known) return { family: known.family, model: name };
+  try {
+    return { family: unitOf(WORK, `${name}:high`, config, 'subscription').family, model: name };
+  } catch (error) {
+    if (!(error instanceof CliRefusal)) throw error;
+    throw invalid(WORK, `${VENDORS}, or the name of a model of one of them`);
+  }
+}
+
+function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config: EffectiveConfig) {
+  const payment = config.router.route === 'api-first' ? 'api' : 'subscription';
+  type Work = Pick<Reviewers, 'family' | 'model'>;
+  const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
+    const items = itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
+    const unitFor = (item: string) => unitOf(option, item, config, payment);
+    const named = items.flatMap((item) => (providerOf(item) ? [] : unitFor(item)));
+    return items.map(
+      (item) => reviewerOf(file, item, author, option === '--second', named) ?? unitFor(item),
+    );
+  };
+  const rows = works.map((words): Reviewers => {
+    const options = parseOptions(words, WORK_OPTIONS);
+    const second = options.value('--second');
+    const author = authorOf(requiredValue(options, WORK), config);
+    return {
+      ...author,
+      by: unitsOf(requiredValue(options, '--by'), '--by', author),
+      second: second === undefined ? null : unitsOf(second, '--second', author),
+    };
+  });
+  const names = rows.map(({ family, model }) => model ?? family);
+  if (new Set(names).size < names.length) throw invalid(WORK, 'each author once');
+  return rows;
+}
+
+const nameOf = ({ author }: Pairing) => author.model ?? authorLabel(author);
+
+/** A list for a name that no work carries would never be used. */
+const unknownModel = ({ family, model }: Reviewers, config: EffectiveConfig): Notice[] =>
+  model === null ||
+  priceEntry(bundledCatalog, model) !== null ||
+  // The profile that an earlier call made for the same name proves nothing.
+  config.models.some(
+    (profile) => profile.model === model && !profile.id.startsWith(authorId(family)),
+  )
+    ? []
+    : [{ check: true, text: `Temrax does not know the model ${model}. Is its name right?` }];
+
+/** Who reviews what now, in the words of the table, and what a second review still needs. */
+function noticesOf(
+  file: ConfigFile,
+  rowOf: (author: Author) => Reviewers | undefined,
+  pairings: readonly Pairing[],
+): readonly Notice[] {
+  const [review, second] = [reviewRoleOf(file), secondRoleOf(file)];
+  const said = pairings.flatMap((pairing): Notice[] => {
+    const { agent, author, reviewer, fallback } = pairing;
+    const row = rowOf(author);
+    if (!row || !reviewer || (agent !== review && !(agent === second && row.second))) return [];
+    const units = [reviewer, fallback].flatMap((unit) =>
+      unit ? [`${unit.model}:${unit.effort}`] : [],
+    );
+    const kind = agent === second ? 'a second time ' : '';
+    return [
+      {
+        check: false,
+        text: `Work of ${nameOf(pairing)} is reviewed ${kind}by ${units.join(', then ')}.`,
+      },
+    ];
+  });
+  const isAsked = (file.review?.second?.tags?.length ?? 0) > 0;
+  const isNew = !file.router?.assignments?.some(({ role }) => role === second);
+  const twice = pairings.flatMap((pairing): Notice[] => {
+    const { agent, author, reviewer } = pairing;
+    const seconds = pairings.filter((other) => other.agent === second);
+    // A model without a line of its own has the second reviewer of its family.
+    const other =
+      seconds.find((entry) => isDeepStrictEqual(entry.author, author)) ??
+      seconds.find((entry) => entry.author.family === author.family && !entry.author.model);
+    return agent === review &&
+      (rowOf(author) || author.named) &&
+      reviewer &&
+      other?.reviewer?.model === reviewer.model
+      ? [
+          {
+            check: true,
+            text: `Both reviews of work of ${nameOf(pairing)} are by ${reviewer.model}. Name another model with --second.`,
+          },
+        ]
+      : [];
+  });
+  return [
+    ...said,
+    ...twice,
+    ...(isNew && pairings.some(({ author }) => rowOf(author)?.second)
+      ? [
+          {
+            check: false,
+            text: 'Work of every other author gets its second review from the first of these lists.',
+          },
+        ]
+      : []),
+    ...(pairings.some(({ author }) => rowOf(author)?.second) && !isAsked
+      ? [
+          {
+            check: false,
+            text: 'Nothing asks for a second review yet. Name the risks that need one in review.second.tags.',
+          },
+        ]
+      : []),
+  ];
+}
+
+export async function reviewAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const { common, works } = groupsOf(argv);
+  const options = parseOptions(common, WRITE_OPTIONS);
+  if (works.length === 0) throw new CliRefusal('missing_option', `option ${WORK} is required`);
+  return changeAgents(options, host, (file, config) => {
+    const rows = worksOf(works, file, config);
+    const { length } = file.review?.required ?? [];
+    if (length === 0) {
+      const writers = Object.values(PROVIDERS).flatMap(({ family, writer }) =>
+        rows.some((row) => row.family === family) ? [writer] : [],
+      );
+      throw new CliRefusal(
+        'role_unassigned',
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
+      );
+    }
+    if (length > 1)
+      throw new CliRefusal(
+        'agents_unsupported',
+        'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
+      );
+    const rowOf = ({ family, model }: Author) =>
+      rows.find((row) => row.family === family && row.model === model);
+    return {
+      next: withReviewers(file, rows),
+      // A second review is asked about only where this call names it.
+      isAuthor: (author, agent) => {
+        const row = rowOf(author);
+        return agent === reviewRoleOf(file)
+          ? row !== undefined
+          : agent === secondRoleOf(file) && !!row?.second;
+      },
+      option: '--by',
+      notices: ({ pairings }) => [
+        ...rows.flatMap((row) => unknownModel(row, config)),
+        ...noticesOf(file, rowOf, pairings),
+      ],
+    };
+  });
+}
