@@ -687,15 +687,67 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Written by Git for Windows' bundled git-lfs on clone; changes nothing about how files are read.
   'lfs.repositoryformatversion',
 ]);
-const inertSections: ReadonlySet<string> = new Set([
-  'branch',
-  'remote',
-  'user',
-  'extensions',
-  'init',
-  'gc',
-  'temrax',
+const inertSections: ReadonlySet<string> = new Set(['user', 'extensions', 'init', 'gc', 'temrax']);
+// Ordinary clone keys on `remote.<name>.*` that start no program, proxy or lazy promisor fetch.
+const inertRemoteTwoPartKeys: ReadonlySet<string> = new Set(['pushdefault']);
+const inertRemoteKeys: ReadonlySet<string> = new Set([
+  'url',
+  'pushurl',
+  'fetch',
+  'push',
+  'tagopt',
+  'prune',
+  'prunetags',
+  'mirror',
+  'skipfetchall',
+  'skipdefaultupdate',
+  'followremotehead',
+  'gh-resolved',
 ]);
+// `branch.<name>.mergeOptions` is excluded because `-s <strategy>` can start `git-merge-<strategy>`.
+const inertBranchTwoPartKeys: ReadonlySet<string> = new Set([
+  'autosetupmerge',
+  'autosetuprebase',
+  'sort',
+]);
+const inertBranchKeys: ReadonlySet<string> = new Set([
+  'remote',
+  'pushremote',
+  'merge',
+  'rebase',
+  'description',
+  'vscode-merge-base',
+  'gh-merge-base',
+  'github-pr-base-branch',
+]);
+
+function isInertConfigurationKey(key: string): boolean {
+  if (inertKeys.has(key.toLowerCase())) return true;
+  const firstDot = key.indexOf('.');
+  if (firstDot <= 0) return false;
+  const lastDot = key.lastIndexOf('.');
+  const section = key.slice(0, firstDot).toLowerCase();
+  const variable = key.slice(lastDot + 1).toLowerCase();
+  const subsection = lastDot > firstDot ? key.slice(firstDot + 1, lastDot) : null;
+  if (section === 'remote') {
+    if (subsection === null) return inertRemoteTwoPartKeys.has(variable);
+    // A remote whose name looks like a URL or path can hijack `git fetch <url-or-path>`.
+    if (
+      subsection.length === 0 ||
+      subsection === '.' ||
+      subsection === '..' ||
+      /[\/\\:]/u.test(subsection)
+    )
+      return false;
+    return inertRemoteKeys.has(variable);
+  }
+  if (section === 'branch') {
+    if (subsection === null) return inertBranchTwoPartKeys.has(variable);
+    if (subsection.length === 0) return false;
+    return inertBranchKeys.has(variable);
+  }
+  return inertSections.has(section);
+}
 
 /**
  * The keys of the repository's own configuration (local and worktree scope, includes not followed)
@@ -716,8 +768,7 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     const key = tokens[index + 1]!.split('\n')[0]!;
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
-    const section = key.split('.')[0]!.toLowerCase();
-    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section)) keys.add(key);
+    if (!isInertConfigurationKey(key)) keys.add(key);
   }
   return [...keys].sort();
 }
