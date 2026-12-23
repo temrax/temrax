@@ -112,7 +112,7 @@ import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './fetch-main.ts';
+import { fetchMain } from './collection.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
@@ -1299,11 +1299,11 @@ async function readProject(
   base: ReturnType<typeof observeBase>,
 ) {
   const ci = ciChoice(options);
-  if (options.flag('--fetch'))
-    await fetchMain(base.repository, base.main, {
-      git: gitExecutable(host, options),
-      gh: githubProgram(host, options),
-    });
+  if (options.flag('--fetch')) {
+    const programs = { git: gitExecutable(host, options), gh: githubProgram(host, options) };
+    const github = await githubOrigin(base.repository, programs.git);
+    await fetchMain(base.repository, base.main, programs, github);
+  }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
     options,

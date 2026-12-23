@@ -1,24 +1,16 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
-import { readFileSync, realpathSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { observationVariablePrefix } from '@temrax/core/observation';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import type { Host } from './host.ts';
-import { insideCheckout } from './observe-root.ts';
-import { cliBaseEnvironment } from './providers.ts';
 
-// The host can name one store for the project it works for. This project keeps its own place, as it
-// does when somebody types `temrax observe` in its folder.
-const HOST_STORE = new RegExp(`^${observationVariablePrefix}(?:REPOSITORY|[A-Z0-9_]+_ROOT)$`, 'iu');
-const OBSERVATION = new RegExp(`^${observationVariablePrefix}`, 'iu');
-// What Git, SSH and the GitHub CLI need for the user's sign-in and the way to the network. No other
-// variable passes: some make a program load code, such as `NODE_OPTIONS` or `LD_PRELOAD`.
-const CONNECTION = new Set([
-  ...['HOME', 'APPDATA', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN'],
-  ...['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'],
-  ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'],
-  ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
-]);
+/** Where Windows itself stands. No variable is asked for it. */
+const WINDOWS = 'C:\\Windows';
 
 export interface Delivered {
   readonly checkout: string;
@@ -29,83 +21,57 @@ export interface Delivered {
   readonly gh: string;
 }
 
-const realPath = (path: string) => {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
+// All that is taken over: the sign-in of the GitHub CLI, when a variable holds it, and the way to the
+// network. None of them names a program, a folder or a configuration.
+const TAKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|(?:HTTPS?|ALL|NO)_PROXY)$/iu;
+
+/**
+ * The environment of the background run is made here and not inherited, because there is no end of the
+ * variables that make a program load code or read a configuration, and nobody watches this run. It is
+ * no wall against the user's own shell, from which the delivery itself takes its environment.
+ * What a program needs comes from the operating system. Windows itself puts back some of what is
+ * missing, and Node hands `NODE_V8_COVERAGE` to every child, so those stand here as well.
+ *
+ * `null`: the run cannot start from here. The home of this delivery is not the one of the user's
+ * account, so its marks and records would not be found there, or Windows is not at its usual place.
+ */
+export function backgroundEnvironment(
+  { platform, environment, home }: Pick<Host, 'platform' | 'environment' | 'home'>,
+  git: string,
+): Readonly<Record<string, string>> | null {
+  const { homedir: account, uid } = userInfo();
+  if (realpathSync.native(home) !== realpathSync.native(account)) return null;
+  const taken = Object.fromEntries(
+    Object.entries(environment).filter(([name]) => TAKEN.test(name)),
+  );
+  const common = { ...taken, HOME: account, LC_ALL: 'C', NODE_V8_COVERAGE: '' } as Record<
+    string,
+    string
+  >;
+  if (platform === 'win32') {
+    const system = join(WINDOWS, 'System32');
+    if (!existsSync(system)) return null;
+    const [local, roaming] = ['Local', 'Roaming'].map((name) => join(account, 'AppData', name));
+    const temporary = join(local!, 'Temp');
+    return {
+      ...common,
+      ...{ USERPROFILE: account, HOMEDRIVE: '', HOMEPATH: '' },
+      ...{ LOCALAPPDATA: local!, APPDATA: roaming!, TEMP: temporary, TMP: temporary },
+      ...{ SystemRoot: WINDOWS, windir: WINDOWS, SystemDrive: WINDOWS.slice(0, 2) },
+      // Windows would look for a program in the working folder first.
+      ...{ PATHEXT: '.COM;.EXE', NoDefaultCurrentDirectoryInExePath: '1' },
+      PATH: [dirname(git), system, WINDOWS].join(delimiter),
+      GH_CONFIG_DIR: join(roaming!, 'GitHub CLI'),
+    };
   }
-};
-
-/** The checkout, and the main folder of the project when the checkout is a linked worktree. */
-function projectFolders(checkout: string): readonly string[] {
-  const folder = realPath(checkout);
-  try {
-    const [, link] = /^gitdir: (.+)$/mu.exec(readFileSync(join(folder, '.git'), 'utf8')) ?? [];
-    return link ? [folder, realPath(resolve(folder, link, '..', '..', '..'))] : [folder];
-  } catch {
-    // The `.git` of a main folder is a folder.
-    return [folder];
-  }
-}
-
-const isInside = (folder: string, path: string) => {
-  const way = relative(folder, path);
-  return !(way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way));
-};
-
-// The inherited variables that name a folder or a file. A home or a configuration inside the project
-// would name programs of its own, and a relative one leads there, since Git runs in the project.
-const PLACE = new RegExp(
-  `^(?:${[
-    ...['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_[A-Z_]+', 'GH_CONFIG_DIR'],
-    ...['TEMP', 'TMP', 'TMPDIR', 'SHELL', 'ComSpec', 'SystemRoot', 'windir'],
-    ...['ProgramData', 'ProgramFiles', 'SSH_AUTH_SOCK'],
-    ...['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'],
-  ].join('|')})$`,
-  'iu',
-);
-
-// The search path without any folder of a project, such as the `node_modules/.bin` that `npx` puts
-// first. The Git that served the delivery comes first.
-function searchPath(path: string, git: string): string {
-  const trusted = path.split(delimiter).filter((entry) => {
-    try {
-      return isAbsolute(entry) && !insideCheckout(realpathSync.native(entry));
-    } catch {
-      return false;
-    }
-  });
-  return [dirname(git), ...trusted].join(delimiter);
-}
-
-/** What the collection inherits: no store of another project, and no program of this one. */
-function backgroundEnvironment({ platform, environment }: Host, checkout: string, git: string) {
-  const base = cliBaseEnvironment(platform, environment);
-  const passes = (name: string) =>
-    CONNECTION.has(name.toUpperCase()) || (OBSERVATION.test(name) && !HOST_STORE.test(name));
-  const project = projectFolders(checkout);
-  const outside = (path: string) =>
-    isAbsolute(path) && !project.some((folder) => isInside(folder, realPath(path)));
-  const inherited: Record<string, string | undefined> = {
-    ...base,
-    ...Object.fromEntries(Object.entries(environment).filter(([name]) => passes(name))),
-  };
-  // Git on Windows takes both together for the home.
-  const { HOMEDRIVE = '', HOMEPATH = '' } = inherited;
-  if (!outside(HOMEDRIVE + HOMEPATH)) {
-    delete inherited.HOMEDRIVE;
-    delete inherited.HOMEPATH;
-  }
+  // The keyring of the GitHub CLI on Linux.
+  const bus = `/run/user/${uid}/bus`;
   return {
-    ...Object.fromEntries(
-      Object.entries(inherited).filter(
-        ([name, value]) => !PLACE.test(name) || outside(value ?? ''),
-      ),
-    ),
-    PATH: searchPath(base.PATH ?? '', git),
-    // Windows would look for a program in the working folder first.
-    NoDefaultCurrentDirectoryInExePath: '1',
+    ...common,
+    ...(existsSync(bus) ? { DBUS_SESSION_BUS_ADDRESS: `unix:path=${bus}` } : {}),
+    TMPDIR: '/tmp',
+    PATH: [dirname(git), '/usr/bin', '/bin'].join(delimiter),
+    GH_CONFIG_DIR: join(account, '.config', 'gh'),
   };
 }
 
@@ -117,11 +83,173 @@ export function startCollection(host: Host, delivered: Delivered): void {
   try {
     const { checkout, name, pullRequest, git, gh } = delivered;
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
+    const environment = backgroundEnvironment(host, git);
+    if (environment === null) return;
     host.background?.(
       ['observe', '--repository', checkout, '--fetch', ...github, '--git', git, '--gh', gh],
-      backgroundEnvironment(host, checkout, git),
+      environment,
     );
   } catch {
     // The delivery is decided. A collection that does not start changes nothing about it.
   }
+}
+
+// After a delivery the landing is known on GitHub only. The background collection asks once, as
+// `git fetch` would, so the outcome is there without another command.
+const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
+/** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
+const FETCH_TIMEOUT_MS = 35_000;
+// A hooks folder that never exists: its parent is this module's own file.
+const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
+// Nobody is there to answer a question. The user's own configuration can name programs, and none of it
+// is needed: the GitHub CLI signs in.
+const ALONE = {
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: '',
+  SSH_ASKPASS: '',
+  GCM_INTERACTIVE: 'never',
+  ...(process.platform === 'win32' ? { SystemRoot: WINDOWS } : {}),
+};
+// Git's helper for the network gives up by itself when nobody is left to end it.
+const SETTINGS = [
+  ...['http.lowSpeedLimit=1', 'http.lowSpeedTime=30'],
+  // The sign-in is the GitHub CLI's alone.
+  'http.extraHeader=',
+  // Some versions would set `origin/HEAD`, and a bundle brings refs of its own.
+  ...['remote.origin.followRemoteHEAD=never', 'fetch.bundleURI='],
+  ...[`core.hooksPath=${noHooksPath}`, 'core.fsmonitor=false'],
+  // Windows keeps the certificates that the GitHub CLI trusts as well, those of a company included.
+  ...(process.platform === 'win32' ? ['http.sslBackend=schannel'] : []),
+  // SSH would start what its own configuration names.
+  'protocol.allow=never',
+];
+// One branch and nothing beside it: no tag, no submodule, no mapping or clean-up that the user
+// configured for a fetch, no other file of Git.
+const ONE_BRANCH = [
+  ...[
+    '--quiet',
+    '--refmap=',
+    '--no-tags',
+    '--no-prune',
+    '--no-prune-tags',
+    '--no-write-fetch-head',
+  ],
+  ...['--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph'],
+  // For a folder on this computer the section of a remote can name another program.
+  '--upload-pack=git-upload-pack',
+];
+
+/** The remote to ask, and the settings that lead there. */
+function source(github: string | null) {
+  const over = (ways: readonly string[]) => ways.map((way) => `protocol.${way}.allow=always`);
+  if (github === null) return { remote: 'origin', settings: over(['https', 'http', 'file']) };
+  // A section of `.git/config` with the address as its name would lead elsewhere. Nobody knows this name.
+  const remote = `collection-${randomUUID()}`;
+  const address = `remote.${remote}.url=https://github.com/${github}.git`;
+  return { remote, settings: [...over(['https']), address] };
+}
+
+// No helper that the user or the project configured starts, since each may ask or write as it likes.
+// The GitHub CLI that served the delivery answers with the sign-in it holds and never asks.
+const signIn = (gh: string | undefined) => [
+  ...['-c', 'credential.helper='],
+  ...(gh === undefined
+    ? []
+    : ['-c', `credential.helper=!'${gh.replaceAll("'", "'\\''")}' auth git-credential`]),
+];
+
+/** Ends Git with every program it started: its helper for the network would outlive it. */
+function stop(pid: number, done: () => void) {
+  if (process.platform === 'win32') {
+    const args = ['/PID', String(pid), '/T', '/F'];
+    const options = { windowsHide: true, timeout: 5000, env: { SystemRoot: WINDOWS } };
+    execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, () => done());
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // It ended in this very moment.
+  }
+  done();
+}
+
+interface Programs {
+  readonly git: string;
+  readonly gh: string | undefined;
+}
+
+/**
+ * Brings the remote-tracking branch up to date and changes nothing else. A failure leaves the
+ * collection as it is. `github` is the project's `owner/name` there: it is read over HTTPS, also when
+ * its origin has an SSH address.
+ *
+ * `deliver` refused a checkout whose own configuration can name a program. The tests of the project ran
+ * since, and they can write that file, so it is read once more, as before each fetch of the published
+ * records. With such a setting nothing is fetched, and neither when `main` stands for another ref.
+ */
+export async function fetchMain(
+  repository: string,
+  main: string,
+  programs: Programs,
+  github: string | null,
+): Promise<void> {
+  const project = { repository, git: programs.git };
+  try {
+    if ((await untrustedConfigurationKeys(project)).length > 0) return;
+    // Git would move the branch that a symbolic ref names.
+    if ((await refTips(project, [main])).some((tip) => tip.split('\0')[2] !== '')) return;
+  } catch {
+    return;
+  }
+  await fetchBranch(repository, main, programs, github);
+}
+
+/** The fetch itself. Its settings hold against a configuration that names programs, too. */
+export function fetchBranch(
+  repository: string,
+  main: string,
+  { git, gh }: Programs,
+  github: string | null,
+): Promise<void> {
+  const branch = REMOTE_MAIN.exec(main)?.[1];
+  if (branch === undefined) return Promise.resolve();
+  // As in every other Git call of the observer: no variable points Git at another repository.
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^(?:(?:GIT|GCM)_|SystemRoot$)/iu.test(name)),
+  );
+  const { remote, settings } = source(github);
+  const configured = [...SETTINGS, ...settings].flatMap((setting) => ['-c', setting]);
+  const refspec = `+refs/heads/${branch}:${main}`;
+  return new Promise((done) => {
+    try {
+      const child = spawn(
+        git,
+        [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
+        {
+          cwd: repository,
+          // Git would ask another remote for an object that is missing, with the program it names.
+          env: { ...environment, ...ALONE, ...(github === null ? { GIT_NO_LAZY_FETCH: '1' } : {}) },
+          stdio: 'ignore',
+          windowsHide: true,
+          // A group of its own, so all of it can be ended.
+          detached: process.platform !== 'win32',
+        },
+      );
+      const timer = setTimeout(() => {
+        // Whatever becomes of it, the collection does not wait for it any longer.
+        child.unref();
+        stop(child.pid!, done);
+      }, FETCH_TIMEOUT_MS);
+      const end = () => {
+        clearTimeout(timer);
+        done();
+      };
+      child.on('error', end);
+      child.on('exit', end);
+    } catch {
+      done();
+    }
+  });
 }

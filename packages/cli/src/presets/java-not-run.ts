@@ -188,7 +188,10 @@ const code = (text: string) =>
     .join('\n');
 
 /** The tests that `gradle check` does not start. */
-export function gradleNotRun(project: PresetProject): readonly NotRun[] {
+export function gradleNotRun(
+  project: PresetProject,
+  handledSets: ReadonlySet<string> = new Set(['test']),
+): readonly NotRun[] {
   const { paths, read } = project;
   const scripts = paths
     .filter((path) => gradleFile.test(path))
@@ -255,7 +258,7 @@ export function gradleNotRun(project: PresetProject): readonly NotRun[] {
     });
   }
 
-  const further = sources.filter(({ path, set }) => set !== 'test' && own(path));
+  const further = sources.filter(({ path, set }) => !handledSets.has(set) && own(path));
   for (const files of Map.groupBy(further, ({ module, set }) => `${module}/${set}`).values()) {
     const { module, set } = files[0]!;
     if (saysFor(module).some(({ text }) => addsItself.test(text))) continue;
