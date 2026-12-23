@@ -8,6 +8,7 @@ import type {
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
+  isPlainObject,
   isUtcTimestamp,
   readJsonLines,
   TelemetryRecordRefusal,
@@ -17,8 +18,9 @@ import {
 import { isInside, OTHER } from './structure.ts';
 
 const adapter = 'antigravity-transcript';
-// Version 2 reads the model and the tokens of each answer.
-const adapterVersion = 2;
+// Version 2 reads the model and the tokens of each answer, version 3 the turns and whether a helper
+// was called.
+const adapterVersion = 3;
 const inputKeys = new Set([
   'step_index',
   'source',
@@ -132,6 +134,72 @@ function answerOf(frame: RecordFrame, json: JsonRecord, index: number) {
   return { place, line: eventLine(frame, 'usage', place, usage, step.created_at) };
 }
 
+/** What a step says about the turns: who began one, or that the model answered or went on. */
+interface TurnStep {
+  readonly kind: 'prompt' | 'resumed' | 'answered' | 'working';
+  readonly at: string;
+}
+
+// The client itself goes on with a turn when a task in the background has ended. An answer that calls
+// no tool is the last one of its turn.
+function turnStepOf({ document: step }: JsonRecord): TurnStep | null {
+  const at = step.created_at;
+  if (!isUtcTimestamp(at)) return null;
+  if (step.type === 'USER_INPUT') return { kind: 'prompt', at };
+  if (step.type === 'SYSTEM_MESSAGE') return { kind: 'resumed', at };
+  const calls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
+  const answered = step.type === 'PLANNER_RESPONSE' && step.status === 'DONE' && !calls;
+  return { kind: answered ? 'answered' : 'working', at };
+}
+
+/**
+ * The turns, from the step that began one to the last answer, and the waits from there to the next
+ * prompt. A step has only the time it began, so the seconds of the last answer itself are missing. A
+ * turn that was broken off ends with the last step before the next prompt, and nobody waited then.
+ */
+function turnLines(frame: RecordFrame, steps: ReadonlyMap<number, TurnStep | null>): string[] {
+  const out: string[] = [];
+  const span = (id: number, from: string, to: string | null, wait: boolean) => {
+    const name = wait ? 'wait' : 'turn';
+    const activity = wait
+      ? ({ activity: 'wait', waitReason: 'owner' } as const)
+      : ({ activity: 'work', waitReason: null } as const);
+    const edge = (side: 'start' | 'end', at: string) => {
+      const marker = pseudonym(`antigravity-${name}`, frame.recordDigest, String(id));
+      const payload = { span: marker, edge: side, phase: 'turn', ...activity } as const;
+      out.push(eventLine(frame, 'time_span', `${name}-${side}\n${id}`, payload, at));
+    };
+    edge('start', from);
+    if (to !== null) edge('end', to);
+  };
+  let open: { id: number; at: string } | null = null;
+  let last: TurnStep | null = null;
+  for (const [id, step] of [...steps].sort(([a], [b]) => a - b)) {
+    // Two copies that disagree prove neither what began here nor what ended.
+    if (step === null) open = last = null;
+    else if (step.kind === 'prompt' || step.kind === 'resumed') {
+      if (step.kind === 'prompt') {
+        if (open !== null && last !== null) span(open.id, open.at, last.at, false);
+        else if (last?.kind === 'answered') span(id, last.at, step.at, true);
+        open = null;
+      }
+      open ??= { id, at: step.at };
+      last = step;
+    } else {
+      last = step;
+      if (step.kind !== 'answered' || open === null) continue;
+      span(open.id, open.at, step.at, false);
+      open = null;
+    }
+  }
+  if (open !== null) span(open.id, open.at, null, false);
+  return out;
+}
+
+const callsHelper = ({ document: { tool_calls: calls } }: JsonRecord) =>
+  Array.isArray(calls) &&
+  calls.some((call) => isPlainObject(call) && call.name === 'invoke_subagent');
+
 function decodeTranscript(
   record: TelemetryRecord | TelemetryFile,
   frame: RecordFrame,
@@ -142,10 +210,21 @@ function decodeTranscript(
   const inputs = new Map<string, string | null>();
   // The same holds for an answer: copies count once, and two different ones prove neither.
   const answers = new Map<string, string>();
+  const turns = new Map<number, TurnStep | null>();
+  // The helpers of a conversation have files of their own, which are not read.
+  const helpers = new Set<number>();
   // A file that is refused in the middle reports no line of it.
   const judged: string[][] = [];
   const take = ({ json, index }: JsonLine) => {
     const step = json?.document;
+    if (json !== null && isCountToken(json.numberToken(json.document, 'step_index'))) {
+      const id = json.document.step_index as number;
+      const turn = turnStepOf(json);
+      const known = turns.get(id);
+      const same = known === undefined || (known?.kind === turn?.kind && known?.at === turn?.at);
+      turns.set(id, same ? turn : null);
+      if (callsHelper(json)) helpers.add(id);
+    }
     const answer = json === null ? null : answerOf(frame, json, index);
     if (answer !== null) {
       judged.push(isInside(json!.document, answerKeys) ? [] : [OTHER]);
@@ -196,11 +275,19 @@ function decodeTranscript(
   for (const members of judged) outside(members);
   if (incompleteTail) lines.push(invalid(frame, 'tail'));
   for (const [step, at] of inputs) lines.push(inputLine(frame, step, at));
-  lines.push(...answers.values());
+  lines.push(...answers.values(), ...turnLines(frame, turns));
+  for (const step of helpers)
+    lines.push(
+      gapLine(frame, `helper\n${step}`, {
+        dimension: 'usage',
+        reason: 'missing_usage',
+        records: 1,
+      }),
+    );
   return lines;
 }
 
-/** One conversation. Its transcript supplies neither a project nor the end of a turn. */
+/** One conversation. Its transcript names no project. */
 export function antigravityTranscriptSourceFor(conversation: string): StructureTelemetrySource {
   const session = antigravityConversationPseudonym(conversation);
   return Object.freeze<StructureTelemetrySource>({

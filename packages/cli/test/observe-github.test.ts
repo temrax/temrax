@@ -670,3 +670,57 @@ test('a session is no architect of an open pull request once its marks name anot
   assert.deepEqual([marked, unattributed], [0, open! + 2]);
   assert.deepEqual(await costs(), [0, unattributed, 0]);
 });
+
+test('a review without a verdict on the landed head keeps its time, a contradicted one has none', async (t) => {
+  const { world, root, store, merged, answers, vcs, observe } = project(t);
+  const base = vcs.data.repository.pullRequest.mergeCommit.parents.nodes[0]!.oid;
+  answers.timeline.data.repository.pullRequest.headRefOid = merged;
+  vcs.data.repository.pullRequest.headRefOid = merged;
+  answers.ci.workflow_runs[0].head_sha = merged;
+  const folder = join(world.root, 'rounds');
+  const source = [...options, '--record-repository', repository, '--router-results', folder];
+  const [first] = rounds(folder, base, merged, false);
+  const journal = join(store, '.temrax', 'observation', 'operational', 'journal');
+  // The end of the work and the result of every timed review, read without the observer.
+  const timed = () =>
+    world
+      .listing(journal)
+      .flatMap((name) => readFileSync(join(journal, name), 'utf8').split('\n').filter(Boolean))
+      .map((line) => JSON.parse(line).event)
+      .filter(({ kind, payload }) => kind === 'time_span' && payload.phase === 'review')
+      .map(({ occurredAt, payload, context }) => [context.run, payload.edge, occurredAt])
+      .sort();
+  const one = JSON.parse(first!).job.result;
+  // The second review was blocked, so it has no verdict. It took its time all the same.
+  const { verdictLine, findings, ...result } = JSON.parse(
+    readFileSync(join(folder, '2', 'result.json'), 'utf8'),
+  );
+  Object.assign(result, { status: 'blocked', cause: 'probe_failed', attempts: [] });
+  const blocked = JSON.stringify(result);
+  const two = createHash('sha256').update(blocked).digest('hex');
+  writeFileSync(join(folder, '2', 'result.json'), blocked);
+  const job = JSON.parse(readFileSync(join(folder, '2', 'job-record.json'), 'utf8'));
+  Object.assign(job.record, { result: two, attempts: [] });
+  writeFileSync(join(folder, '2', 'job-record.json'), JSON.stringify(job));
+  // Two rounds that claim one result contradict each other.
+  const other = JSON.parse(first!);
+  other.binding.assignment.round = 3;
+  storeRounds(root, 'verdicts', [first!, JSON.stringify(other)]);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(timed(), [
+    [two, 'end', at(85)],
+    [two, 'start', at(60)],
+  ]);
+  // Without the contradiction the first review has its time as well, as one of an earlier commit.
+  storeRounds(root, 'verdicts', []);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(
+    timed(),
+    [
+      [one, 'end', at(43)],
+      [one, 'start', at(3)],
+      [two, 'end', at(85)],
+      [two, 'start', at(60)],
+    ].sort(),
+  );
+});

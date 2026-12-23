@@ -262,10 +262,11 @@ test('typed in the project folder, observe needs no option and ends with the cos
   mkdirSync(foreign);
   const first = await typed(t, world, repository, { TEMRAX_OBS_OBSERVATION_ROOT: foreign });
   assert.equal(first.exit, EXIT.passed);
-  // One response of 400,000 output tokens at 0.50 USD per million, and less than a cent beside it.
+  // 400,000 output tokens at 0.50 USD per million are 0.20 USD. The rest of both responses, with 200
+  // tokens written for one hour at 0.20 USD per million, adds 0.0001336 USD.
   assert.equal(
     first.sentence,
-    'Cost per verified outcome: 0.20 to 0.21 USD over 1 change verified by tests (estimate at API list prices)',
+    'Cost per verified outcome: 0.20 USD over 1 change verified by tests (estimate at API list prices)',
   );
   assert.deepEqual([first.line.deliveries, first.line.verifyResultsAwaitingBinding], [1, 0]);
   assert.deepEqual([world.listing(repository), readdirSync(foreign)], [before, []]);
@@ -1111,7 +1112,9 @@ test('a session names its role, and the answer says when no client session calle
   const name = async (environment: Record<string, string>, ...args: string[]) => {
     const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
     const exit = await run(['observe', 'session', '--repository', repository, ...args], host);
-    const { session, refusal } = JSON.parse(world.lines.at(-1)!);
+    const { session, refusal, hint } = JSON.parse(world.lines.at(-1)!);
+    // Only a note that failed says what to do about it.
+    assert.equal(/sandbox.* home folder/u.test(hint ?? ''), session === 'not_marked');
     return [exit, session ?? refusal];
   };
   const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
@@ -1456,7 +1459,7 @@ test("an advisor's and a helper's cost belongs to the change, and a later readin
 
 test('a Codex helper works for the change of the thread that started it', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
-  const [caller, helper, foreign] = [1, 2, 3].map(
+  const [caller, helper, foreign, reviewer] = [1, 2, 3, 4].map(
     (digit) => `01a2c3d4-0000-7000-8000-00000000000${digit}`,
   );
   const environment = { ...world.host.environment, CODEX_THREAD_ID: caller };
@@ -1470,10 +1473,13 @@ test('a Codex helper works for the change of the thread that started it', async 
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line));
-  const keep = (thread: string, parent: string | null) => {
+  const keep = (thread: string, parent: string | null, task?: string) => {
     const [meta, ...lines] = structuredClone(rollout);
     Object.assign(meta.payload, { id: thread, session_id: thread, cwd: world.root });
-    if (parent !== null)
+    if (task) {
+      const source = { subagent: { other: task } };
+      Object.assign(meta.payload, { parent_thread_id: parent, source });
+    } else if (parent !== null)
       meta.payload.source = { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } };
     const text = [meta, ...lines].map((line) => JSON.stringify(line)).join('\n');
     put(
@@ -1485,6 +1491,8 @@ test('a Codex helper works for the change of the thread that started it', async 
   keep(helper!, caller!);
   // A helper of a thread that did not work here is not read at all.
   keep(foreign!, foreign!.replace('3', '9'));
+  // The client's own reviewer names the thread that it judges in another place.
+  keep(reviewer!, caller!, 'guardian');
   const { line } = await typed(t, world, repository);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
@@ -1499,7 +1507,7 @@ test('a Codex helper works for the change of the thread that started it', async 
   );
   assert.equal(report.figures.unattributed.valued, 0);
   const read = report.run!.sources.find(({ adapter }) => adapter === 'codex-rollout');
-  assert.equal(read?.read, 2);
+  assert.equal(read?.read, 3);
 });
 
 test('a fetch asks no other remote for a missing object', async (t) => {
