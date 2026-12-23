@@ -246,30 +246,6 @@ function credentialsOf(file: ConfigFile, profiles: readonly ModelProfile[]) {
   return names.length > 0 ? { ...file.credentials, names } : file.credentials;
 }
 
-/** What these jobs need beside their lists: time, and over an API key a budget and a key name. */
-function jobNeeds(
-  file: ConfigFile,
-  jobs: readonly ModelProfile[],
-  route: NonNullable<ConfigFile['router']>['route'],
-): Pick<ConfigFile, 'router' | 'credentials'> {
-  const byKey = route !== 'subscription-only';
-  const limit = file.router?.timeoutMs;
-  const tooShort =
-    limit !== undefined &&
-    limit < LONG_REVIEW_MS &&
-    jobs.some(({ effort }) => LONG_EFFORTS.has(effort));
-  return {
-    router: {
-      ...file.router,
-      ...(route ? { route } : {}),
-      ...(tooShort ? { timeoutMs: LONG_REVIEW_MS } : {}),
-      // Without a budget the router starts nothing over an API key.
-      ...(byKey && file.router?.maxBudgetUsd === undefined ? { maxBudgetUsd: BUDGET_USD } : {}),
-    },
-    ...(byKey ? { credentials: credentialsOf(file, jobs) } : {}),
-  };
-}
-
 /** Without the members this change left undefined, and without sections it emptied. */
 function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
   const plain = JSON.parse(JSON.stringify(after)) as Record<string, unknown>;
@@ -311,6 +287,34 @@ function withoutReview(file: ConfigFile): ConfigFile {
   };
 }
 
+/** What these jobs need to start: who pays, the names of the keys, a budget and enough time. */
+function startOf(
+  file: ConfigFile,
+  jobs: readonly ModelProfile[],
+  pay: Choice['pay'],
+  hadJobs: boolean,
+): Pick<ConfigFile, 'router' | 'credentials'> {
+  const route = pay
+    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
+    : (file.router?.route ?? (hadJobs ? undefined : 'subscription-only'));
+  const byKey = route !== 'subscription-only';
+  const limit = file.router?.timeoutMs;
+  const tooShort =
+    limit !== undefined &&
+    limit < LONG_REVIEW_MS &&
+    jobs.some(({ effort }) => LONG_EFFORTS.has(effort));
+  return {
+    router: {
+      ...file.router,
+      ...(route ? { route } : {}),
+      ...(tooShort ? { timeoutMs: LONG_REVIEW_MS } : {}),
+      // Without a budget the router starts nothing over an API key.
+      ...(byKey && file.router?.maxBudgetUsd === undefined ? { maxBudgetUsd: BUDGET_USD } : {}),
+    },
+    ...(byKey ? { credentials: credentialsOf(file, jobs) } : {}),
+  };
+}
+
 function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
   const plans = choice.setup === 'review-and-qa';
@@ -335,9 +339,6 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     choice.writers,
   );
   const jobs = [...allProfilesOf(next, roles.review), ...(plans ? profilesOf(next, roles.qa) : [])];
-  const route = choice.pay
-    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[choice.pay]
-    : (file.router?.route ?? (isOn ? undefined : 'subscription-only'));
   const reviewed = withRole<FamilyPolicyEntry>(file.review?.familyPolicy, roles.review, {
     role: roles.review,
     policy: 'other-family',
@@ -346,7 +347,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     ...next,
     // Version 8 brought the QA plan.
     schemaVersion: plans ? Math.max(file.schemaVersion, 8) : file.schemaVersion,
-    ...jobNeeds(next, jobs, route),
+    ...startOf(next, jobs, choice.pay, isOn),
     security: {
       ...file.security,
       providerData: releasesOf(file, next, { review: [roles.review], qa: [roles.qa] }),
@@ -456,7 +457,7 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
   return tidy(file, {
     ...next,
-    ...jobNeeds(next, jobs, file.router?.route),
+    ...startOf(next, jobs, undefined, true),
     security: {
       ...file.security,
       providerData: releasesOf(file, next, { review: reviewing, qa: [qaRoleOf(file)] }),
