@@ -94,6 +94,7 @@ const NO_SESSION_TIME =
   'No start and end of the work is recorded. Its session file was not found here or holds no times.';
 const FROM_GITHUB =
   'This time comes from GitHub. Temrax asks there only when temrax observe runs with --github-repository.';
+const LOCAL_GATE = 'The gate on this computer notes when it decided, not when it began.';
 /** Why the time of a step is missing. */
 const NO_STEP_TIME = {
   verification: 'No test run with a start and an end is recorded on this computer.',
@@ -490,7 +491,8 @@ function stepTimes({ evidence, spans, direct, ...outcome }, long, at) {
     const seconds = known.get(key);
     if (key === 'queue' && direct)
       return { cells: [name, '', '', missingWord(GAPS.unused), '', ''], name, why: null };
-    const why = seconds === undefined ? NO_STEP_TIME[key] : null;
+    const reason = key === 'gate' && direct ? LOCAL_GATE : NO_STEP_TIME[key];
+    const why = seconds === undefined ? reason : null;
     if (seconds === undefined && end === null)
       return { cells: [name, '', '', long(seconds, why), '', ''], name, why };
     const [from, to] = spans[key.replace('wait-', '')] ?? [];
