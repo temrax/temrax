@@ -126,12 +126,22 @@ export { viewUnits } from './view/units.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';
 export {
+  filterTreeMetadata,
   FIXED_EXCLUSIONS,
+  hiddenPathLabel,
   MAX_BLOB_BYTES,
   MAX_LINE_BYTES,
   releaseRules,
 } from './view/release-rules.ts';
-export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release-rules.ts';
+export type {
+  FilteredTreeMetadata,
+  ReleasableMetadataEntry,
+  ReleaseRules,
+  SecurityRules,
+  TreeMetadataEntry,
+  WithheldMetadataEntry,
+  WithheldReason,
+} from './view/release-rules.ts';
 export {
   buildView,
   changedItems,

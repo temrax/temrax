@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { compileSecretPatterns, fixedSecretPatterns } from '@temrax/schema/config';
 
 export type WithheldReason = 'excluded' | 'redacted' | 'unreadable';
@@ -145,4 +146,183 @@ export function entryName(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/** A deterministic label for a name that must never appear itself (non-UTF-8 or secret-like). */
+export function hiddenPathLabel(kind: string, bytes: Uint8Array | string): string {
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  return `[${kind} ${hash}]`;
+}
+
+export interface TreeMetadataEntry {
+  /** Raw path bytes relative to repository root (`/`-separated, no leading or trailing slash). */
+  readonly rawPath: Uint8Array;
+  readonly mode: string;
+  readonly id: string;
+  /** Exact blob byte size from Git metadata, or `null` for non-blobs (links, submodules). */
+  readonly bytes: number | null;
+}
+
+export interface ReleasableMetadataEntry {
+  readonly path: string;
+  readonly mode: string;
+  readonly id: string;
+  readonly bytes: number;
+}
+
+export interface WithheldMetadataEntry {
+  readonly path: string;
+  readonly reason: WithheldReason;
+  readonly mode: string;
+  readonly id: string;
+}
+
+export interface FilteredTreeMetadata {
+  readonly releasable: readonly ReleasableMetadataEntry[];
+  readonly withheld: readonly WithheldMetadataEntry[];
+}
+
+const byUtf8Bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+function splitRawSegments(rawPath: Uint8Array): Uint8Array[] | null {
+  if (rawPath.length === 0 || rawPath[0] === 0x2f || rawPath[rawPath.length - 1] === 0x2f)
+    return null;
+  const segments: Uint8Array[] = [];
+  let start = 0;
+  for (let index = 0; index <= rawPath.length; index += 1) {
+    if (index === rawPath.length || rawPath[index] === 0x2f) {
+      if (index === start) return null;
+      segments.push(rawPath.subarray(start, index));
+      start = index + 1;
+    }
+  }
+  return segments;
+}
+
+/**
+ * Applies path-level release rules to raw Git tree metadata before counting, listing or reading
+ * blobs. Global exclusions, secret-like names, non-UTF-8 names, unsafe names, symlinks, submodules,
+ * oversized blobs (> `MAX_BLOB_BYTES`) and provider exclusions are withheld using the exact same
+ * rules as `buildView`. Nothing below a withheld directory enters either list, and raw secret-like
+ * or non-UTF-8 names never appear in output.
+ */
+export function filterTreeMetadata(
+  entries: readonly TreeMetadataEntry[],
+  security: SecurityRules,
+  side?: 'base' | 'candidate',
+): FilteredTreeMetadata {
+  const rules = releaseRules(security);
+  const providerExcluded = exclusionMatcher(security.providerExclude ?? []);
+  const sideExcluded =
+    side !== undefined && security.sides !== undefined && !security.sides.includes(side);
+  const releasable: ReleasableMetadataEntry[] = [];
+  const withheldByPath = new Map<string, WithheldMetadataEntry>();
+  const addWithheld = (entry: WithheldMetadataEntry) => {
+    if (!withheldByPath.has(entry.path)) withheldByPath.set(entry.path, entry);
+  };
+
+  for (const entry of entries) {
+    const segments = splitRawSegments(entry.rawPath);
+    if (segments === null) {
+      addWithheld({
+        path: hiddenPathLabel('unsafe path', entry.rawPath),
+        reason: 'unreadable',
+        mode: entry.mode,
+        id: entry.id,
+      });
+      continue;
+    }
+    let prefix = '';
+    let blockedDirectory = false;
+    for (let index = 0; index < segments.length - 1; index += 1) {
+      const segment = segments[index]!;
+      const name = entryName(segment);
+      if (name === null) {
+        addWithheld({
+          path: `${prefix}${hiddenPathLabel('name not UTF-8', segment)}/`,
+          reason: 'unreadable',
+          mode: '40000',
+          id: '',
+        });
+        blockedDirectory = true;
+        break;
+      }
+      const directory = `${prefix}${name}`;
+      if (rules.secret(directory)) {
+        addWithheld({
+          path: `${prefix}${hiddenPathLabel('secret-like name', directory)}/`,
+          reason: 'redacted',
+          mode: '40000',
+          id: '',
+        });
+        blockedDirectory = true;
+        break;
+      }
+      if (rules.excluded(directory)) {
+        addWithheld({
+          path: `${directory}/`,
+          reason: 'excluded',
+          mode: '40000',
+          id: '',
+        });
+        blockedDirectory = true;
+        break;
+      }
+      if (!isSafeName(name)) {
+        addWithheld({
+          path: `${directory}/`,
+          reason: 'unreadable',
+          mode: '40000',
+          id: '',
+        });
+        blockedDirectory = true;
+        break;
+      }
+      prefix = `${directory}/`;
+    }
+    if (blockedDirectory) continue;
+
+    const leaf = segments[segments.length - 1]!;
+    const name = entryName(leaf);
+    if (name === null) {
+      addWithheld({
+        path: `${prefix}${hiddenPathLabel('name not UTF-8', leaf)}`,
+        reason: 'unreadable',
+        mode: entry.mode,
+        id: entry.id,
+      });
+      continue;
+    }
+    const path = `${prefix}${name}`;
+    if (rules.secret(path)) {
+      addWithheld({
+        path: `${prefix}${hiddenPathLabel('secret-like name', path)}`,
+        reason: 'redacted',
+        mode: entry.mode,
+        id: entry.id,
+      });
+      continue;
+    }
+    if (rules.excluded(path)) {
+      addWithheld({ path, reason: 'excluded', mode: entry.mode, id: entry.id });
+      continue;
+    }
+    if (!isSafeName(name) || entry.mode === '120000' || entry.mode === '160000') {
+      addWithheld({ path, reason: 'unreadable', mode: entry.mode, id: entry.id });
+      continue;
+    }
+    if (entry.bytes === null || entry.bytes > MAX_BLOB_BYTES) {
+      addWithheld({ path, reason: 'unreadable', mode: entry.mode, id: entry.id });
+      continue;
+    }
+    if (sideExcluded || providerExcluded(path)) {
+      addWithheld({ path, reason: 'excluded', mode: entry.mode, id: entry.id });
+      continue;
+    }
+    releasable.push({ path, mode: entry.mode, id: entry.id, bytes: entry.bytes });
+  }
+
+  releasable.sort((a, b) => byUtf8Bytes(a.path, b.path));
+  const withheld = [...withheldByPath.values()].sort((a, b) => byUtf8Bytes(a.path, b.path));
+  return { releasable, withheld };
 }
