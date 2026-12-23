@@ -103,6 +103,7 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
     text,
     /\n {2}OpenAI +claude-opus-5-6:high +claude-fable-5-2:high +review\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u,
   );
+  assert.equal(text.match(/only gpt-6\.1-sol/gu)!.length, 1);
   const shown = await project.show({}, '--all');
   assert.match(shown.text, /\n {2}review \(work of Google\) 2 +claude-fable-5-2:high /u);
 });
