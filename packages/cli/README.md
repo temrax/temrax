@@ -32,6 +32,8 @@ Works with Codex, Claude Code and Antigravity.
 
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
+Started with a Node.js before 24.12, every command names the version it needs on standard error and
+exits 3. Only `temrax observe hook` stays silent and exits 0.
 
 Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
@@ -191,6 +193,10 @@ local merge when it is disjoint, has no test impact and GitHub confirms the exac
 merge tree and both parents. If the base affects tests, include it and verify again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
+
+Temrax moves main itself, so it cannot deliver to a protected main without a merge queue. `deliver`
+says so before the tests (`queue_required`) and gives the command that verifies the change. Merge the
+pull request on GitHub yourself then.
 
 ## CLI protection checks
 
