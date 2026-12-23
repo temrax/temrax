@@ -46,19 +46,25 @@ asks Git alone, writes nothing and fetches nothing. Two things prove a branch:
 
 1. The head of the pull request itself, fetched as `refs/pull/<number>/head`, or named by GitHub when the
    call asks GitHub for that pull request anyway.
-2. The same change. The branch, squashed onto the main line of then, gives the landed content of every file.
-   Where both sides changed a file, Git merges it and prints the result.
+2. The same change by the same author. The branch, squashed onto the main line of then, gives the landed
+   content of every file. Where both sides changed a file, Git merges it and prints the result. The landing
+   names the author of the branch: with the same address, in a line for co-authors, or with the address that an
+   earlier landing used for this author, one whose tree shows its branch.
 
 The commits of that branch then belong to the change, also when the branch is deleted, as long as Git still
-holds them. These stay unknown:
+holds them. A commit below a merge of the main line, or below another landing, belongs to it only when the
+landing brought every file that the commit changed. These stay unknown:
 
-- two marked branches for one landing, unless one session marked both, as after a rebase;
+- two marked branches for one landing, unless one session made both, as after a rebase;
 - one branch for two landings, for example after a revert;
-- a commit below two landed heads, as in stacked branches. The heads keep their own change;
-- a landing whose content somebody edited, and one that changed no content.
+- a landing whose content somebody edited, and one that changed no content;
+- everything that could not be compared, because a content is missing or there was too much of it.
 
-A record of the queue or a stored decision that names the head counts alone. Fetching the head of a pull request
-settles two branches for one landing and an edited landing. For the pull requests 12 and 15:
+A record of the queue or a stored decision that names the head counts alone. Two people cannot be told apart
+when they share an address: when one of two equal branches is gone with its commits, the other one counts.
+
+Fetching the head of a pull request settles two branches for one landing and an edited landing. For the pull
+requests 12 and 15:
 
 ```sh
 git fetch origin refs/pull/12/head:refs/pull/12/head refs/pull/15/head:refs/pull/15/head
