@@ -25,6 +25,7 @@ import {
   reflog,
   refsContaining,
   worktrees,
+  type CommitNode,
 } from './local-git.ts';
 import { pseudonym } from './digest.ts';
 import { instant, visitSpan } from './visits.ts';
@@ -345,6 +346,14 @@ export async function readWorkWindows(
             for (const commit of knownCandidates) if (graph.has(commit)) offMain.add(commit);
           } catch (error) {
             if (!(error instanceof GitReadFailure)) throw error;
+            for (const commit of knownCandidates) {
+              try {
+                const graph = await offMainGraph(repository, [commit], input.main);
+                if (graph.has(commit)) offMain.add(commit);
+              } catch (singleError) {
+                if (!(singleError instanceof GitReadFailure)) throw singleError;
+              }
+            }
           }
         }
       }
@@ -410,15 +419,51 @@ export async function readCommitDeliveries(
   const uniqueCommits = [...new Set(commits)];
   const known = await knownCommits(repository, uniqueCommits);
   const knownList = uniqueCommits.filter((commit) => known.has(commit));
-  let commitOffMain: ReadonlySet<string> | null = null;
+  const commitOffMain = new Set<string>();
+  const batchChecked = new Set<string>();
   let deliveriesByCommit: Map<string, Set<string>> | null = null;
   if (knownList.length > 0) {
     try {
       const graph = await offMainGraph(repository, knownList, input.main);
-      commitOffMain = new Set(knownList.filter((commit) => graph.has(commit)));
-      if (commitOffMain.size > 0 && byTree.size > 0) {
+      for (const commit of knownList) {
+        batchChecked.add(commit);
+        if (graph.has(commit)) commitOffMain.add(commit);
+      }
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const commit of knownList) {
+        try {
+          const graph = await offMainGraph(repository, [commit], input.main);
+          batchChecked.add(commit);
+          if (graph.has(commit)) commitOffMain.add(commit);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
+    if (commitOffMain.size > 0 && byTree.size > 0) {
+      try {
         const tips = await branchTips(repository);
-        const branchGraph = await offMainGraph(repository, tips, input.main);
+        const knownTipSet =
+          tips.length > 0 ? await knownCommits(repository, tips) : new Set<string>();
+        const knownTips = tips.filter((tip) => knownTipSet.has(tip));
+        const branchGraph = new Map<string, CommitNode>();
+        if (knownTips.length > 0) {
+          try {
+            for (const [id, node] of await offMainGraph(repository, knownTips, input.main))
+              branchGraph.set(id, node);
+          } catch (error) {
+            if (!(error instanceof GitReadFailure)) throw error;
+            for (const tip of knownTips) {
+              try {
+                for (const [id, node] of await offMainGraph(repository, [tip], input.main))
+                  branchGraph.set(id, node);
+              } catch (singleError) {
+                if (!(singleError instanceof GitReadFailure)) throw singleError;
+              }
+            }
+          }
+        }
         deliveriesByCommit = new Map();
         for (const [head, node] of branchGraph) {
           const matched = byTree.get(node.tree);
@@ -440,9 +485,9 @@ export async function readCommitDeliveries(
             }
           }
         }
+      } catch (error) {
+        if (!(error instanceof GitReadFailure)) throw error;
       }
-    } catch (error) {
-      if (!(error instanceof GitReadFailure)) throw error;
     }
   }
   for (const commit of uniqueCommits) {
@@ -450,7 +495,7 @@ export async function readCommitDeliveries(
       result.set(commit, decided.get(commit) ?? null);
       continue;
     }
-    if (commitOffMain !== null) {
+    if (batchChecked.has(commit)) {
       if (!commitOffMain.has(commit)) {
         result.set(commit, null);
         continue;

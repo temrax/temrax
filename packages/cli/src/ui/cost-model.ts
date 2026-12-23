@@ -12,7 +12,6 @@ import {
   withQueueDecisions,
   type CostPart,
   type DeliveryAnalysis,
-  type HistoryWindow,
   type ProcessView,
   type UsageMeasurement,
 } from '@temrax/observer';
@@ -215,8 +214,6 @@ export interface CostModel {
     readonly mark: string | null;
     readonly groups: readonly string[];
   }[];
-  /** Set when the main-line history window cut off older commits. */
-  readonly historyWindow?: HistoryWindow;
 }
 
 const ROLES: Readonly<Record<CostPart, Role>> = {
@@ -948,6 +945,5 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
           : { mark: null, groups: boundary.groups }),
       }))
       .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
-    ...(view.historyWindow?.truncated ? { historyWindow: view.historyWindow } : {}),
   };
 }

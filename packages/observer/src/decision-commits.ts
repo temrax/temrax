@@ -9,10 +9,12 @@ import {
   GitReadFailure,
   knownCommits,
   offMainGraph,
+  recordBlob,
   recordBlobs,
   recordStore,
   recordTimes,
   refName,
+  type CommitNode,
 } from './local-git.ts';
 
 /** The local store of gate decision records (`governanceRefs['gate-decision']` of the schema). */
@@ -76,13 +78,21 @@ export async function* storedRecords(repository: string, ref: string) {
     parsed.push({ kind: 'blob', blobId: entry[1]!, digest: entry[2]! });
     blobIds.push(entry[1]!);
   }
-  let texts: readonly (string | null)[] | null = null;
+  let texts: (string | null)[] | null = null;
   if (blobIds.length > 0) {
     try {
-      texts = await recordBlobs(repository, blobIds);
+      texts = [...(await recordBlobs(repository, blobIds))];
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
-      texts = null;
+      texts = [];
+      for (const blobId of blobIds) {
+        try {
+          texts.push(await recordBlob(repository, blobId));
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+          texts.push(null);
+        }
+      }
     }
   }
   let blobIndex = 0;
@@ -163,13 +173,22 @@ export async function readDecisionCommits(
   const headList = [...heads.keys()];
   const known = headList.length > 0 ? await knownCommits(repository, headList) : new Set<string>();
   const knownHeads = headList.filter((head) => known.has(head));
-  let graph: ReadonlyMap<string, { readonly parents: readonly string[] }>;
-  try {
-    graph =
-      knownHeads.length > 0 ? await offMainGraph(repository, knownHeads, input.main) : new Map();
-  } catch (error) {
-    if (!(error instanceof GitReadFailure)) throw error;
-    graph = new Map();
+  const graph = new Map<string, CommitNode>();
+  if (knownHeads.length > 0) {
+    try {
+      for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
+        graph.set(id, node);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const head of knownHeads) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, [head], input.main))
+            graph.set(id, node);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
   }
   for (const [head, deliveries] of heads) {
     bind(head, deliveries);

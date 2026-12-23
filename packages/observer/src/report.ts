@@ -33,7 +33,7 @@ import type {
 } from './analysis.ts';
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
-import type { HistoryWindow, OutcomeLevel } from './deliveries.ts';
+import type { OutcomeLevel } from './deliveries.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
 import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
@@ -708,21 +708,13 @@ const stateText = (item: Report['deliveries'][number], level: OutcomeLevel | und
 
 /**
  * The report as English Markdown with fixed identifiers. The closed JSON format has no place for a
- * delivery's level or the history window, so only this form names them.
+ * delivery's level, so only this form names it.
  */
-export function renderReport(
-  report: Report,
-  levels: OutcomeLevels = new Map(),
-  historyWindow: HistoryWindow | null = null,
-): string {
+export function renderReport(report: Report, levels: OutcomeLevels = new Map()): string {
   const out: string[] = [];
   const { figures } = report;
   out.push(`# Observation report (\`${report.format}\`)`, '');
   out.push(`- stream: \`${report.stream}\``, `- observed at: ${report.observedAt}`);
-  if (historyWindow?.truncated)
-    out.push(
-      `- history window: main-line commits since ${historyWindow.since} (older landings excluded; pass \`--all-history\` for full history)`,
-    );
   out.push(
     `- journal: ${report.journal.lines} lines, \`journal_lines_refused\` ${report.journal.refusedLines}, duplicates ${report.journal.duplicateEvents}, \`conflicting_event_ids\` ${report.journal.conflictingEventIds}, \`other_stream_entries\` ${report.journal.otherStreamEntries}`,
   );
@@ -735,10 +727,6 @@ export function renderReport(
     );
   }
   out.push('', '## `figures`', '');
-  if (historyWindow?.truncated)
-    out.push(
-      `- history window cut-off: main-line history starts at ${historyWindow.since}; earlier landings are excluded from \`cost_per_checked_delivery\`, \`full_cost_per_successful_delivery\`, \`deliveries\`, and \`merges\` (use \`--all-history\` for the full history)`,
-    );
   for (const [id, figure] of [
     ['cost_per_checked_delivery', figures.costPerCheckedDelivery],
     ['full_cost_per_successful_delivery', figures.fullCostPerSuccessfulDelivery],
@@ -863,7 +851,6 @@ export function writeReport(
   settings: Pick<ObservationSettings, 'namespace'>,
   report: Report,
   outcomes: OutcomeLevels = new Map(),
-  historyWindow: HistoryWindow | null = null,
 ): { readonly markdown: string; readonly json: string } {
   // The file name comes from the report's own time; anything but a UTC time is refused.
   if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
@@ -872,7 +859,7 @@ export function writeReport(
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
   const name = STAMP(report.observedAt);
-  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes, historyWindow), {
+  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes), {
     flag: 'wx',
     mode: 0o600,
   });

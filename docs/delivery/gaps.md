@@ -148,6 +148,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- `temrax observe` and `temrax ui` read the full first-parent history of the
+  main line without a time cut-off. On a very large repository (`microsoft/vscode`,
+  ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
+  the initial full collection took 153 s while subsequent `observe` and `ui`
+  runs took 32–33 s.
 
 ## Process and capacity limits
 

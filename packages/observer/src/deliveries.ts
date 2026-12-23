@@ -1,7 +1,7 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
 import type { StoredDecision } from './decision-commits.ts';
-import { firstParentLog, firstParentTip, refName } from './local-git.ts';
+import { firstParentLog, refName } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
@@ -44,13 +44,6 @@ export interface DeliveryMerge {
   readonly pullRequest: number;
   /** Absent: no decision shows that everything required was green at this commit. */
   readonly decision?: LandingDecision;
-}
-
-export interface HistoryWindow {
-  /** UTC ISO timestamp passed to Git's `--since` for the first-parent main line. */
-  readonly since: string;
-  /** `true` when commits exist on the main line earlier than the window. */
-  readonly truncated: boolean;
 }
 
 export interface DeliveryMerges {
@@ -181,7 +174,6 @@ export async function readMainLine(
   repository: string,
   settings: DeliverySettings,
   decisions: readonly StoredDecision[] = [],
-  options?: { readonly since?: string },
 ) {
   if (
     typeof settings !== 'object' ||
@@ -191,18 +183,7 @@ export async function readMainLine(
   )
     throw new TypeError('main must be a branch ref');
   const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
-  const since = options?.since;
-  const commits = lineCommits(await firstParentLog(repository, settings.main, since));
-  const historyWindow: HistoryWindow | null =
-    since === undefined
-      ? null
-      : {
-          since,
-          truncated:
-            commits.length > 0
-              ? commits[0]!.parents.length > 0
-              : (await firstParentTip(repository, settings.main)) !== null,
-        };
+  const commits = lineCommits(await firstParentLog(repository, settings.main));
   const { byHead, byTree } = mergeDecisions(decisions);
   const parts = fastForwarded(commits, byHead);
   const merges: DeliveryMerge[] = [];
@@ -241,7 +222,7 @@ export async function readMainLine(
         ...(decided === undefined ? {} : { decision: landingDecision(decided, commit, parents) }),
       });
   }
-  return { merges, unregistered, landings, historyWindow };
+  return { merges, unregistered, landings };
 }
 
 const landingDecision = (

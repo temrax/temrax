@@ -83,7 +83,6 @@ export {
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
-  type HistoryWindow,
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';

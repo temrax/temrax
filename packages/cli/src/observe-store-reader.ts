@@ -4,6 +4,7 @@
 // using one `git cat-file --batch` call each for commits, trees, and blobs instead of spawning
 // `git ls-tree` per historical commit and `git cat-file` per record.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import {
   canonicalGovernanceText,
@@ -40,7 +41,19 @@ const DIGEST_NAME = /^[0-9a-f]{64}$/u;
 const STORE_SIGNATURE =
   /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/u;
 const MAX_BATCH_BYTES = 256 * 1024 * 1024;
+const COMMIT_BATCH_SIZE = 500;
+const TREE_BATCH_SIZE = 64;
+const BLOB_BATCH_SIZE = 256;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function verifyGitObjectHash(oid: string, type: string, bytes: Buffer): boolean {
+  const algorithm = oid.length === 64 ? 'sha256' : 'sha1';
+  const actual = createHash(algorithm)
+    .update(`${type} ${bytes.length}\0`, 'utf8')
+    .update(bytes)
+    .digest('hex');
+  return actual === oid;
+}
 
 interface GitOutput {
   readonly code: number | null;
@@ -81,22 +94,28 @@ function decodeUtf8(bytes: Buffer): string {
   return decoder.decode(bytes);
 }
 
-async function readBatchObjects(
+async function readBatchSlice(
   target: GitRepository,
   ids: readonly string[],
 ): Promise<Map<string, { readonly type: string; readonly bytes: Buffer }>> {
-  const result = new Map<string, { readonly type: string; readonly bytes: Buffer }>();
-  if (ids.length === 0) return result;
-  const unique = [...new Set(ids)];
   const answer = await runGit(
     target,
     ['cat-file', '--batch'],
-    Buffer.from(`${unique.join('\n')}\n`, 'utf8'),
+    Buffer.from(`${ids.join('\n')}\n`, 'utf8'),
   );
-  if (answer.code !== 0) throw new PublishedStoreRefusal('git_failed');
+  if (answer.code !== 0) {
+    if (answer.code === null && ids.length > 1) {
+      const mid = ids.length >> 1;
+      const merged = await readBatchSlice(target, ids.slice(0, mid));
+      for (const [oid, obj] of await readBatchSlice(target, ids.slice(mid))) merged.set(oid, obj);
+      return merged;
+    }
+    throw new PublishedStoreRefusal('git_failed');
+  }
+  const result = new Map<string, { readonly type: string; readonly bytes: Buffer }>();
   const raw = answer.stdout;
   let offset = 0;
-  for (const expected of unique) {
+  for (const expected of ids) {
     const nl = raw.indexOf(10, offset);
     if (nl === -1) throw new PublishedStoreRefusal('store_broken');
     const header = raw.subarray(offset, nl).toString('utf8');
@@ -114,10 +133,29 @@ async function readBatchObjects(
       raw[offset + size] !== 10
     )
       throw new PublishedStoreRefusal('store_broken');
-    result.set(expected, { type: parts[1]!, bytes: raw.subarray(offset, offset + size) });
+    const type = parts[1]!;
+    const bytes = raw.subarray(offset, offset + size);
     offset += size + 1;
+    if (!verifyGitObjectHash(expected, type, bytes))
+      throw new PublishedStoreRefusal('store_broken');
+    result.set(expected, { type, bytes });
   }
   if (offset !== raw.length) throw new PublishedStoreRefusal('store_broken');
+  return result;
+}
+
+async function readBatchObjects(
+  target: GitRepository,
+  ids: readonly string[],
+  chunkSize: number,
+): Promise<Map<string, { readonly type: string; readonly bytes: Buffer }>> {
+  const result = new Map<string, { readonly type: string; readonly bytes: Buffer }>();
+  if (ids.length === 0) return result;
+  const unique = [...new Set(ids)];
+  for (let start = 0; start < unique.length; start += chunkSize) {
+    const slice = unique.slice(start, start + chunkSize);
+    for (const [oid, obj] of await readBatchSlice(target, slice)) result.set(oid, obj);
+  }
   return result;
 }
 
@@ -234,7 +272,7 @@ async function readStoreSnapshot(
   )
     throw new PublishedStoreRefusal('store_broken');
 
-  const commitObjects = await readBatchObjects(target, commits);
+  const commitObjects = await readBatchObjects(target, commits, COMMIT_BATCH_SIZE);
   const chain: { readonly tree: string; readonly epoch: number }[] = [];
   for (const [index, commit] of commits.entries()) {
     const obj = commitObjects.get(commit);
@@ -252,34 +290,43 @@ async function readStoreSnapshot(
   }
 
   const hashBytes = tip.length / 2;
-  const treeObjects = await readBatchObjects(
-    target,
-    chain.map((entry) => entry.tree),
-  );
-  const parsedTrees = new Map<string, Map<string, string>>();
-  for (const [oid, obj] of treeObjects) {
-    if (obj.type !== 'tree') throw new PublishedStoreRefusal('store_broken');
-    parsedTrees.set(oid, parseStoreTree(obj.bytes, hashBytes));
-  }
-  const tipEntries = parsedTrees.get(chain[0]!.tree)!;
-  for (let i = 1; i < chain.length; i += 1) {
-    const older = parsedTrees.get(chain[i]!.tree)!;
-    for (const [digest, blob] of older)
-      if (tipEntries.get(digest) !== blob) throw new PublishedStoreRefusal('store_broken');
-  }
+  const tipTreeOid = chain[0]!.tree;
+  const tipTreeObj = (await readBatchObjects(target, [tipTreeOid], 1)).get(tipTreeOid);
+  if (!tipTreeObj || tipTreeObj.type !== 'tree') throw new PublishedStoreRefusal('store_broken');
+  const tipEntries = parseStoreTree(tipTreeObj.bytes, hashBytes);
+
+  // Process historical trees in bounded chunks from oldest to newest so a long store history never
+  // exceeds the Git stdout buffer or holds all historical trees in memory at once.
   const added = new Map<string, string>();
-  for (let i = chain.length - 1; i >= 0; i -= 1) {
-    const date = new Date(chain[i]!.epoch * 1000);
-    const at =
-      Number.isFinite(date.getTime()) && date.getUTCFullYear() <= 9999
-        ? date.toISOString()
-        : undefined;
-    if (!at) continue;
-    for (const digest of parsedTrees.get(chain[i]!.tree)!.keys())
-      if (!added.has(digest)) added.set(digest, at);
+  for (let end = chain.length; end > 0; end -= TREE_BATCH_SIZE) {
+    const start = Math.max(0, end - TREE_BATCH_SIZE);
+    const chunkTreeIds: string[] = [];
+    for (let i = start; i < end; i += 1) {
+      const oid = chain[i]!.tree;
+      if (oid !== tipTreeOid) chunkTreeIds.push(oid);
+    }
+    const chunkObjects = await readBatchObjects(target, chunkTreeIds, TREE_BATCH_SIZE);
+    const chunkParsed = new Map<string, Map<string, string>>([[tipTreeOid, tipEntries]]);
+    for (const [oid, obj] of chunkObjects) {
+      if (obj.type !== 'tree') throw new PublishedStoreRefusal('store_broken');
+      const older = parseStoreTree(obj.bytes, hashBytes);
+      for (const [digest, blob] of older)
+        if (tipEntries.get(digest) !== blob) throw new PublishedStoreRefusal('store_broken');
+      chunkParsed.set(oid, older);
+    }
+    for (let i = end - 1; i >= start; i -= 1) {
+      const date = new Date(chain[i]!.epoch * 1000);
+      const at =
+        Number.isFinite(date.getTime()) && date.getUTCFullYear() <= 9999
+          ? date.toISOString()
+          : undefined;
+      if (!at) continue;
+      for (const digest of chunkParsed.get(chain[i]!.tree)!.keys())
+        if (!added.has(digest)) added.set(digest, at);
+    }
   }
 
-  const blobObjects = await readBatchObjects(target, [...tipEntries.values()]);
+  const blobObjects = await readBatchObjects(target, [...tipEntries.values()], BLOB_BATCH_SIZE);
   const blobs = new Map<string, Buffer>();
   for (const [oid, obj] of blobObjects) {
     if (obj.type !== 'blob') throw new PublishedStoreRefusal('store_broken');

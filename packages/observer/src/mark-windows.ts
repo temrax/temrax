@@ -6,12 +6,14 @@ import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-e
 import type { DeliveryMerge } from './deliveries.ts';
 import { pseudonym } from './digest.ts';
 import {
+  GitReadFailure,
   isAncestor,
   isDescendantInGraph,
   knownCommits,
   offMainGraph,
   rangeGraph,
   reflog,
+  type CommitNode,
 } from './local-git.ts';
 import { instant, markSpan } from './visits.ts';
 import { timedStretches, windowEdge, WINDOW_SOURCE, type SessionPlace } from './work-windows.ts';
@@ -51,10 +53,12 @@ const later = (a: string, b: string) => (before(a, b) ? b : a);
 /** Answers for one repository which merge the work at a commit went into. */
 async function readAims(repository: string, input: MarkInput) {
   const merges = input.merges.toSorted((a, b) => (before(a.mergedAt, b.mergedAt) ? -1 : 1));
+  const mergeIndex = new Map<Merge, number>();
   const mergesByPull = new Map<number, Merge[]>();
   const mergesByTree = new Map<string, Merge[]>();
   const mergesByDelivery = new Map<string, Merge[]>();
-  for (const merge of merges) {
+  for (const [index, merge] of merges.entries()) {
+    mergeIndex.set(merge, index);
     let byPr = mergesByPull.get(merge.pullRequest);
     if (!byPr) mergesByPull.set(merge.pullRequest, (byPr = []));
     byPr.push(merge);
@@ -68,8 +72,25 @@ async function readAims(repository: string, input: MarkInput) {
   const heads = [...new Set(input.marks.map((mark) => mark.head))];
   const known = await knownCommits(repository, heads);
   const knownHeads = heads.filter((head) => known.has(head));
-  const offGraph =
-    knownHeads.length > 0 ? await offMainGraph(repository, knownHeads, input.main) : new Map();
+  const offGraph = new Map<string, CommitNode>();
+  const unreadableHeads = new Set<string>();
+  if (knownHeads.length > 0) {
+    try {
+      for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
+        offGraph.set(id, node);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const head of knownHeads) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, [head], input.main))
+            offGraph.set(id, node);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+          unreadableHeads.add(head);
+        }
+      }
+    }
+  }
   const landings = new Map<string, Merge[]>();
   const add = (commit: string, merge: Merge) => {
     let held = landings.get(commit);
@@ -80,6 +101,13 @@ async function readAims(repository: string, input: MarkInput) {
   const above = new Map<string, readonly string[]>();
   const onMainHeads: string[] = [];
   for (const head of knownHeads) {
+    if (unreadableHeads.has(head)) {
+      if ((await isAncestor(repository, head, input.main)) === true) {
+        onMain.add(head);
+        onMainHeads.push(head);
+      }
+      continue;
+    }
     if (!offGraph.has(head)) {
       onMain.add(head);
       onMainHeads.push(head);
@@ -98,10 +126,12 @@ async function readAims(repository: string, input: MarkInput) {
     }
     above.set(head, reachable);
     const tree = offGraph.get(head)!.tree;
-    for (const merge of mergesByTree.get(tree) ?? []) add(head, merge);
+    const matched = new Set<Merge>(mergesByTree.get(tree) ?? []);
     const decidedDelivery = input.decided?.get(head);
     if (decidedDelivery !== undefined)
-      for (const merge of mergesByDelivery.get(decidedDelivery) ?? []) add(head, merge);
+      for (const merge of mergesByDelivery.get(decidedDelivery) ?? []) matched.add(merge);
+    for (const merge of [...matched].sort((a, b) => mergeIndex.get(a)! - mergeIndex.get(b)!))
+      add(head, merge);
   }
   // Build one in-memory DAG over the merge window for fast `firstHolding`/`brought` ancestry checks.
   let windowGraph: ReadonlyMap<string, readonly string[]> | null = null;

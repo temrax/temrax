@@ -23,7 +23,6 @@ export class GitReadFailure extends Error {
 export const gitReadForms: ReadonlySet<string> = new Set([
   'branch-tips',
   'first-parent-log',
-  'first-parent-tip',
   'off-main-graph',
   'range-graph',
   'process-history',
@@ -73,7 +72,6 @@ function run(
   timeout = 0,
   git = 'git',
   input?: string,
-  maxBuffer = 256 * 1024 * 1024,
 ) {
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
@@ -84,7 +82,7 @@ function run(
         env: environment(),
         windowsHide: true,
         encoding: 'utf8',
-        maxBuffer,
+        maxBuffer: 256 * 1024 * 1024,
         timeout,
         killSignal: 'SIGKILL',
       },
@@ -188,30 +186,18 @@ export async function checkedOutCommit(
   return fullId.test(head.trim()) ? head.trim() : null;
 }
 
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
-
 /** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
-export function firstParentLog(repository: string, main: string, since?: string): Promise<string> {
-  checked(refName.test(main) && (since === undefined || ISO_TIME.test(since)));
+export function firstParentLog(repository: string, main: string): Promise<string> {
+  checked(refName.test(main));
   return run(repository, 'first-parent-log', [
     'log',
     '--first-parent',
     '--reverse',
     '--no-show-signature',
-    ...(since === undefined ? [] : [`--since=${since}`]),
     '--format=%H%x00%T%x00%cI%x00%s%x00%P',
     main,
     '--',
   ]);
-}
-
-/** The tip commit of a branch ref, or `null` when the ref holds no commit. */
-export async function firstParentTip(repository: string, main: string): Promise<string | null> {
-  checked(refName.test(main));
-  const out = (
-    await run(repository, 'first-parent-tip', ['rev-list', '-n', '1', main, '--']).catch(() => '')
-  ).trim();
-  return fullId.test(out) ? out : null;
 }
 
 export interface CommitNode {
@@ -343,9 +329,6 @@ export function processLog(
       '--',
     ],
     timeout,
-    'git',
-    undefined,
-    64 * 1024 * 1024,
   );
 }
 
@@ -504,32 +487,42 @@ export async function recordBlobs(
 ): Promise<readonly (string | null)[]> {
   checked(blobs.every((blob) => fullId.test(blob)));
   if (blobs.length === 0) return [];
-  const input = blobs.map((blob) => `${blob}\n`).join('');
-  const raw = await runBuffer(repository, 'record-blobs', ['cat-file', '--batch'], 0, 'git', input);
   const results: (string | null)[] = [];
-  let offset = 0;
-  for (const expected of blobs) {
-    const nl = raw.indexOf(10, offset);
-    if (nl === -1) throw new GitReadFailure('record-blobs', null);
-    const header = raw.subarray(offset, nl).toString('utf8');
-    offset = nl + 1;
-    if (header === `${expected} missing` || header.endsWith(' missing')) {
-      results.push(null);
-      continue;
+  for (let start = 0; start < blobs.length; start += 500) {
+    const part = blobs.slice(start, start + 500);
+    const input = part.map((blob) => `${blob}\n`).join('');
+    const raw = await runBuffer(
+      repository,
+      'record-blobs',
+      ['cat-file', '--batch'],
+      0,
+      'git',
+      input,
+    );
+    let offset = 0;
+    for (const expected of part) {
+      const nl = raw.indexOf(10, offset);
+      if (nl === -1) throw new GitReadFailure('record-blobs', null);
+      const header = raw.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      if (header === `${expected} missing` || header.endsWith(' missing')) {
+        results.push(null);
+        continue;
+      }
+      const parts = header.split(' ');
+      const size = Number(parts[2]);
+      if (
+        parts.length !== 3 ||
+        parts[0] !== expected ||
+        !Number.isSafeInteger(size) ||
+        size < 0 ||
+        offset + size + 1 > raw.length
+      )
+        throw new GitReadFailure('record-blobs', null);
+      const body = raw.subarray(offset, offset + size);
+      offset += size + 1;
+      results.push(parts[1] === 'blob' ? body.toString('utf8') : null);
     }
-    const parts = header.split(' ');
-    const size = Number(parts[2]);
-    if (
-      parts.length !== 3 ||
-      parts[0] !== expected ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      offset + size + 1 > raw.length
-    )
-      throw new GitReadFailure('record-blobs', null);
-    const body = raw.subarray(offset, offset + size);
-    offset += size + 1;
-    results.push(parts[1] === 'blob' ? body.toString('utf8') : null);
   }
   return results;
 }
