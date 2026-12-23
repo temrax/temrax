@@ -1,7 +1,9 @@
 // `temrax agents review`: writes who reviews the work of a vendor or of one model into
 // `temrax.config.json` in the working folder. All works named in one call are written at once.
+import { isDeepStrictEqual } from 'node:util';
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
+import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import type { Host } from '../host.ts';
 import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -70,6 +72,14 @@ function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config
 
 const nameOf = ({ author }: Pairing) => author.model ?? authorLabel(author);
 
+/** A list for a name that no work carries would never be used. */
+const unknownModel = (model: string | null, config: EffectiveConfig): Notice[] =>
+  model === null ||
+  priceEntry(bundledCatalog, model) !== null ||
+  config.models.some((profile) => profile.model === model)
+    ? []
+    : [{ check: true, text: `Temrax does not know the model ${model}. Is its name right?` }];
+
 /** Who reviews what now, in the words of the table, and what a second review still needs. */
 function noticesOf(
   file: ConfigFile,
@@ -93,8 +103,33 @@ function noticesOf(
     ];
   });
   const isAsked = (file.review?.second?.tags?.length ?? 0) > 0;
+  const isNew = !file.router?.assignments?.some(({ role }) => role === second);
+  const twice = pairings.flatMap((pairing): Notice[] => {
+    const first = pairings.find(
+      ({ agent, author }) => agent === review && isDeepStrictEqual(author, pairing.author),
+    )?.reviewer;
+    return pairing.agent === second &&
+      rowOf(pairing.author)?.second &&
+      first?.model === pairing.reviewer?.model
+      ? [
+          {
+            check: true,
+            text: `Both reviews of work of ${nameOf(pairing)} are by ${first!.model}. Name another model with --second.`,
+          },
+        ]
+      : [];
+  });
   return [
     ...said,
+    ...twice,
+    ...(isNew && pairings.some(({ author }) => rowOf(author)?.second)
+      ? [
+          {
+            check: false,
+            text: 'Work of every other author gets its second review from the first of these lists.',
+          },
+        ]
+      : []),
     ...(pairings.some(({ author }) => rowOf(author)?.second) && !isAsked
       ? [
           {
@@ -111,18 +146,22 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
   const options = parseOptions(common, WRITE_OPTIONS);
   if (works.length === 0) throw new CliRefusal('missing_option', `option ${WORK} is required`);
   return changeAgents(options, host, (file, config) => {
+    const rows = worksOf(works, file, config);
     const { length } = file.review?.required ?? [];
-    if (length === 0)
+    if (length === 0) {
+      const writers = Object.values(PROVIDERS).flatMap(({ family, writer }) =>
+        rows.some((row) => row.family === family) ? [writer] : [],
+      );
       throw new CliRefusal(
         'role_unassigned',
-        'No model reviews changes here yet. Turn that on first: temrax agents apply --setup review. Nothing was written.',
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup review --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
       );
+    }
     if (length > 1)
       throw new CliRefusal(
         'agents_unsupported',
         'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
       );
-    const rows = worksOf(works, file, config);
     // In that mode the table has a line for each model, and a vendor stands for all of them.
     const isWhole = reviewSettings(config).familyMode === 'single-family';
     const rowOf = ({ family, model }: Author) =>
@@ -131,7 +170,10 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       next: withReviewers(file, rows),
       isAuthor: (author) => rowOf(author) !== undefined,
       option: '--by',
-      notices: ({ pairings }) => noticesOf(file, rowOf, pairings),
+      notices: ({ pairings }) => [
+        ...rows.flatMap(({ model }) => unknownModel(model, config)),
+        ...noticesOf(file, rowOf, pairings),
+      ],
     };
   });
 }

@@ -1,0 +1,276 @@
+// What `temrax agents apply` must not do on the way: release what a project withholds, take a helper
+// for a writer, end a review by hand, lay a file out anew, or print a command that cannot run.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { describeAgents } from '../src/agents/matrix.ts';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { gitPath } from './support/world.ts';
+
+type Project = ReturnType<typeof makeProject>;
+const place = ({ folder }: Project) => join(folder, 'temrax.config.json');
+const textOf = (project: Project) => readFileSync(place(project), 'utf8');
+const fileOf = (project: Project) => JSON.parse(textOf(project));
+const call = (project: Project, ...options: string[]) =>
+  project.run('agents', 'apply', '--repository', project.folder, ...options);
+async function apply(project: Project, ...options: string[]) {
+  const { exit, text } = await call(project, ...options);
+  assert.equal(exit, EXIT.passed, text);
+  return text;
+}
+/** The refusal of a call that must leave the file as it is. */
+async function refused(project: Project, ...options: string[]) {
+  const before = textOf(project);
+  const { exit, text } = await call(project, ...options);
+  assert.equal(exit, EXIT.refused, text);
+  assert.equal(textOf(project), before);
+  return JSON.parse(text) as { refusal: string; message: string };
+}
+const review = ['--setup', 'review'];
+
+test('what a project withholds from a provider is withheld from the next one, and its end is marked', async (t) => {
+  const file = example();
+  file.security.providerData[0].exclude = ['secrets/**'];
+  const project = makeProject(t, file);
+  const moved = await apply(project, ...review, '--reviewers', 'gemini-4-neon:high');
+  const [release, ...others] = fileOf(project).security.providerData;
+  assert.deepEqual([release.provider, release.exclude, others], ['google', ['secrets/**'], []]);
+  assert.match(moved, /Check: Google may receive .* base and candidate, without secrets\/\*\*\./u);
+  assert.match(moved, /\n {2}OpenAI no longer receives project data\.\n/u);
+
+  const off = await apply(project, '--setup', 'verify');
+  assert.match(
+    off,
+    /Check: Google no longer receives project data\. .*: secrets\/\*\*\. Put that/u,
+  );
+});
+
+test('a helper in a client is no writer, so a repeated setup brings no new provider', async (t) => {
+  const helper = { agent: 'helper', client: 'codex', profiles: ['openai-small'] };
+  const small = { id: 'openai-small', provider: 'openai', family: 'gpt', model: 'gpt-6.3-astra' };
+  const file = { ...example(), schemaVersion: 10, agents: [helper] };
+  file.models.push({ ...small, effort: 'low' });
+  const project = makeProject(t, file);
+  assert.match(await apply(project, ...review), /Nothing was written/u);
+  // A writer that is named does bring one.
+  const text = await apply(project, ...review, '--writers', 'claude,codex');
+  assert.match(text, /Check: Anthropic may receive project data/u);
+});
+
+test('review turns off beside a review by hand, which keeps its writers, and takes the second along', async (t) => {
+  const file = example();
+  for (const [role, policy] of [
+    ['by-hand', 'other-family'],
+    ['second-review', 'other-model'],
+  ] as const) {
+    file.router.assignments.push({ role, profiles: ['openai-review'] });
+    file.review.familyPolicy.push({ role, policy });
+  }
+  const project = makeProject(t, file);
+  await apply(project, '--setup', 'verify');
+  const { router, review: left, models, security } = fileOf(project);
+  assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
+  assert.deepEqual(left, { familyPolicy: [{ role: 'by-hand', policy: 'other-family' }] });
+  assert.deepEqual(models.map(({ id }: { id: string }) => id).sort(), [
+    'claude-author',
+    'openai-review',
+  ]);
+  // The review by hand still sends the change.
+  assert.deepEqual(security.providerData, example().security.providerData);
+});
+
+test('a setup ends the review within one family only when the reviewers are named', async (t) => {
+  const file = example();
+  file.review.familyMode = 'single-family';
+  file.models[0] = {
+    ...file.models[0],
+    provider: 'anthropic',
+    family: 'claude',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+  };
+  file.security.providerData[0].provider = 'anthropic';
+  const project = makeProject(t, file);
+  const { refusal, message } = await refused(project, ...review);
+  assert.equal(refusal, 'agents_unsupported');
+  assert.match(message, /review\.familyMode/u);
+  await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:xhigh');
+  assert.equal(fileOf(project).review.familyMode, 'cross-family');
+});
+
+test('a gate that only observes is named', () => {
+  const codes = (file: object) =>
+    describeAgents(resolveConfig({ project: JSON.stringify(file) }), READY).hints.map(
+      ({ code }) => code,
+    );
+  const file = example();
+  assert.ok(!codes(file).includes('delivery_mode'));
+  assert.ok(
+    codes({ ...file, mergeGovernance: { gate: { effectLevel: 'observing' } } }).includes(
+      'delivery_mode',
+    ),
+  );
+  assert.ok(
+    codes({ ...file, evidence: { verify: { effectLevel: 'observing' } } }).includes(
+      'delivery_mode',
+    ),
+  );
+});
+
+test('every layout of a file stays as its author wrote it', async (t) => {
+  const project = makeProject(t, example());
+  const one = JSON.stringify(example(), null, 2);
+  const spaced = '{ "role": "own",   "profiles": ["openai-review"] }';
+  const oneLine = one.replace(
+    /"assignments": \[[\s\S]*?\n {4}\]/u,
+    `"assignments": [{ "role": "review", "profiles": ["openai-review"] }, ${spaced}]`,
+  );
+  for (const [what, text] of [
+    ['the first member beside the brace', one.replace(/^\{\n {2}/u, '{ ')],
+    ['a blank line behind the brace', one.replace('{\n', '{\n\n')],
+    ['no line end at the end', one],
+    ['four spaces', JSON.stringify(example(), null, 4) + '\n'],
+    ['a list on one line', oneLine],
+  ] as const) {
+    assert.notEqual(text, one + '\n', what);
+    writeFileSync(place(project), text);
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
+    const lines = new Set(textOf(project).split('\n'));
+    // Only the lines of the reviewers, their profiles and the releases may differ.
+    const gone = text.split('\n').filter((line) => !lines.has(line));
+    assert.ok(gone.length <= 3, `${what}: ${gone.join('|')}`);
+    if (what === 'a list on one line')
+      assert.ok(
+        textOf(project).includes(`["openai-review-2", "anthropic-review"] }, ${spaced}]`),
+        textOf(project),
+      );
+    assert.equal(textOf(project).endsWith('\n'), text.endsWith('\n'), what);
+    if (what === 'four spaces')
+      assert.equal(textOf(project), JSON.stringify(fileOf(project), null, 4) + '\n');
+  }
+});
+
+test('a file that changes while the command works keeps the change', async (t) => {
+  const project = makeProject(t, example());
+  const { host, folder } = project;
+  const other = {
+    ...example(),
+    pricing: undefined,
+    operation: { mode: 'single-user' },
+    evidence: {},
+  };
+  const lines: string[] = [];
+  const racing = {
+    ...host,
+    write: (line: string) => void lines.push(line),
+    get home() {
+      project.write(other);
+      return host.home;
+    },
+  };
+  const options = ['agents', 'apply', '--repository', folder, '--setup', 'verify'];
+  assert.equal(await run(options, racing), EXIT.refused);
+  assert.equal(JSON.parse(lines.at(-1)!).refusal, 'config_changed');
+  assert.deepEqual(fileOf(project), JSON.parse(JSON.stringify(other)));
+});
+
+test('the number that temrax agents shows is the one --expect takes', async (t) => {
+  const project = makeProject(t, example());
+  const [, shown] = /In the working folder \(([0-9a-f]{12})\): the same\./u.exec(
+    (await project.show()).text,
+  )!;
+  await apply(project, '--setup', 'verify', '--expect', shown!);
+});
+
+test('the same model at another effort keeps its endpoint, and an agent in two places says which one', async (t) => {
+  const file = { ...example(), schemaVersion: 10, agents: [] as object[] };
+  file.models[0].endpoint = 'https://models.example.invalid/v1';
+  const project = makeProject(t, file);
+  await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high');
+  const [profile] = fileOf(project).models.filter(
+    ({ provider }: { provider: string }) => provider === 'openai',
+  );
+  assert.deepEqual(
+    [profile.effort, profile.endpoint],
+    ['high', 'https://models.example.invalid/v1'],
+  );
+
+  project.write({
+    ...verifyOnly,
+    schemaVersion: 10,
+    agents: [{ agent: 'review', client: 'codex', callerModel: true }],
+  });
+  const { refusal, message } = await refused(project, ...review, '--writers', 'claude');
+  assert.equal(refusal, 'agent_routed');
+  assert.match(message, /agent review itself, .* names it for codex already/u);
+});
+
+test('a budget that only warns is not called a limit', async (t) => {
+  const file = { ...verifyOnly, schemaVersion: 9, router: { budgetPolicy: 'warn' } };
+  const project = makeProject(t, file);
+  const text = await apply(project, ...review, '--writers', 'claude', '--pay', 'api');
+  assert.match(text, /costs more than 10 USD is reported and goes on/u);
+  assert.doesNotMatch(text, /may cost up to/u);
+});
+
+test('the printed commands run where Git ignores a folder, follows a link or has the branch', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const { folder } = project;
+  const git = (...args: string[]) =>
+    execFileSync(
+      gitPath(),
+      ['-C', folder, '-c', 'user.name=Example', '-c', 'user.email=e@example.invalid', ...args],
+      { encoding: 'utf8', stdio: 'pipe' },
+    );
+  const setUp = async () => {
+    const { exit, text } = await project.run('init', '--repository', folder);
+    assert.equal(exit, EXIT.passed, text);
+    const answer = await apply(project, ...review, '--writers', 'claude');
+    const [, files] = /\n {2}git add (.*)\n/u.exec(answer)!;
+    git('add', ...files!.split(' '));
+    return answer;
+  };
+  const start = () => {
+    rmSync(place(project));
+    writeFileSync(join(folder, 'package.json'), '{}');
+    git('add', '--all');
+    git('commit', '--quiet', '--message', 'without');
+  };
+  start();
+  writeFileSync(join(folder, '.gitignore'), '.claude/\n');
+  assert.match(
+    await setUp(),
+    /Git ignores \.claude\/settings\.json, \.claude\/skills\/temrax-\*, so/u,
+  );
+  assert.equal(
+    git('status', '--porcelain', '--untracked-files=all').replace(/^A .*\n/gmu, ''),
+    '?? .gitignore\n',
+  );
+
+  git('reset', '--quiet', '--hard');
+  git('clean', '--quiet', '-dfx');
+  mkdirSync(join(folder, 'shared/skills'), { recursive: true });
+  mkdirSync(join(folder, '.claude'));
+  symlinkSync(join(folder, 'shared/skills'), join(folder, '.claude/skills'), 'junction');
+  await setUp();
+  const staged = git('diff', '--cached', '--name-only').split('\n');
+  assert.ok(staged.includes('shared/skills/temrax-ship/SKILL.md'), staged.join(' '));
+
+  // The next setup finds the branch of the last one.
+  git('commit', '--quiet', '--message', 'Set up Temrax');
+  assert.match(
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
+    /git switch -c temrax-agents\n/u,
+  );
+  git('branch', 'temrax-agents');
+  const again = await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:xhigh');
+  assert.match(
+    again,
+    /git switch -c temrax-agents-2\n[\s\S]*git push -u origin temrax-agents-2\n/u,
+  );
+});

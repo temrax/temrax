@@ -75,6 +75,8 @@ export interface ConfigOptions {
   readonly second?: { role: string; tags: readonly string[] };
   readonly approvers?: readonly string[];
   readonly gateEffect?: 'observing' | 'required';
+  /** The reviewers for single authors, from version 10 on. */
+  readonly writtenBy?: readonly object[];
   /** Further sections of a version-5 project layer, such as `evidence`. */
   readonly extra?: Readonly<Record<string, unknown>>;
 }
@@ -113,6 +115,7 @@ export function projectText(options: ConfigOptions = {}): string {
             required: merged.required,
             second: merged.second,
             ...(merged.familyMode ? { familyMode: merged.familyMode } : {}),
+            ...(merged.writtenBy ? { writtenBy: merged.writtenBy } : {}),
             ...(merged.acceptNonStrict === undefined
               ? {}
               : { acceptNonStrict: merged.acceptNonStrict }),

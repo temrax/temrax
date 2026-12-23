@@ -265,16 +265,18 @@ export interface Applied {
   /** The main branch, or `null` when Git has no record of it. */
   readonly main: string | null;
   readonly inEffect: boolean;
+  /** The name of a new branch that is still free. */
+  readonly branch: string;
   /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
   readonly setupFiles: readonly string[] | null;
 }
 
 // The commands work in PowerShell and in a POSIX shell alike.
-const DELIVERY = [
-  'git switch -c temrax-agents',
+const delivery = (branch: string) => [
+  `git switch -c ${branch}`,
   'git add temrax.config.json',
   'git commit -m "Set who reviews changes"',
-  'git push -u origin temrax-agents',
+  `git push -u origin ${branch}`,
   'gh pr create --fill',
   'temrax deliver',
 ];
@@ -286,14 +288,14 @@ const setup = (files: readonly string[]) => [
   'git push',
 ];
 
-function deliveryLines({ main, inEffect, setupFiles }: Applied): string[] {
+function deliveryLines({ main, inEffect, branch, setupFiles }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
   return [
     setupFiles
       ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch:`
       : `Not in effect yet. To bring the file to ${place}:`,
-    ...(setupFiles ? setup(setupFiles) : DELIVERY).map((line) => `  ${line}`),
+    ...(setupFiles ? setup(setupFiles) : delivery(branch)).map((line) => `  ${line}`),
   ];
 }
 
@@ -330,15 +332,14 @@ export function agentsText(
     branch === null
       ? 'on the main branch'
       : `on ${branch} (${commit?.slice(0, 12)}, as last fetched)`;
+  const fingerprint = workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : '';
   const folder =
     workingFolder.agentsDiffer === false
       ? [
-          workingFolder.differs
-            ? 'In the working folder: the file differs, the agents are the same.'
-            : 'In the working folder: the same.',
+          `In the working folder${fingerprint}: ${workingFolder.differs ? 'the file differs, the agents are the same' : 'the same'}.`,
         ]
       : [
-          `In the working folder, not in effect${workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : ''}:`,
+          `In the working folder, not in effect${fingerprint}:`,
           ...readingLines(workingFolder, all),
         ];
   return [

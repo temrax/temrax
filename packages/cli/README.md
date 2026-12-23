@@ -394,11 +394,12 @@ experimental.
   of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
-  the file has none. That is the most one job may cost.
-- `--expect` takes the fingerprint `temrax agents` shows. The command stops when the file has changed
-  since then (`config_changed`).
+  the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
+- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
+  stops when the file has changed since then (`config_changed`).
 
-An option you leave out keeps what the file says. Without an earlier choice every change is reviewed
+An option you leave out keeps what the file says. The writers are then those the file has a profile for
+that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
 on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
 QA plan comes from `claude-fable-5-2:high`.
 
@@ -407,13 +408,17 @@ The command also writes what the setup needs: the family rule, the data release 
 time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
 A provider gets no more than its agent needs: base and candidate for a review, the base for a QA plan
 and for an image check.
+What the project withholds from one provider (`exclude`) is withheld from a new one too.
 The output marks each new release and each protection that ends with `Check`.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
-family (`no_eligible_profile`). Other sections stay as they are. A file that asks for several review
-or QA agents is refused (`agents_unsupported`). The command changes nothing in Git, and nothing is in
-effect until the file is on the main branch. Reviewers written with `temrax agents review` stay, and
-leave when the review turns off.
+family (`no_eligible_profile`). Other sections stay as they are, each line as you wrote it.
+A file that asks for several review or QA agents is refused (`agents_unsupported`), and so is one that
+reviews within one family while `--reviewers` is not given. Turning the review off takes the second
+review along and leaves the agents that review by hand.
+
+The command changes nothing in Git, and nothing is in effect until the file is on the main branch.
+Reviewers written with `temrax agents review` stay, and leave when the review turns off.
 
 ## `temrax agents review`
 
@@ -436,8 +441,8 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
   that the review agent has, else the one `temrax agents apply` suggests, and `gemini-4-neon:high` for
   Google. Temrax takes the first one that may review. When its model is unavailable, the next one of
   the same vendor follows. The others review when you name their profile (`--profile`).
-- `--second` lists who gives the second review. It takes another model than the first review. Nothing
-  asks for a second review until `review.second.tags` names the risks that need one.
+- `--second` lists who gives the second review. It takes another model than the first review when its
+  list has one, also of the family that wrote. Nothing asks for a second review until `review.second.tags` names the risks that need one.
 - `--expect` works as in `temrax agents apply`.
 
 The command writes `review.writtenBy`, which needs configuration version 10:
@@ -450,12 +455,13 @@ The command writes `review.writtenBy`, which needs configuration version 10:
 ```
 
 **An entry only chooses the list.** The family rule still decides who of the list may review, so an
-entry can leave a work without a reviewer (`no_eligible_profile`) and never give it to a model of its
-own family. When models with different lists wrote one change, the general list of the role in
+entry can leave a work without a reviewer (`no_eligible_profile`) and never give its first review to a
+model of its own family. When models with different lists wrote one change, the general list of the role in
 `router.assignments` counts. Co-authors choose no list, but the family rule sees them.
 
-It makes the same checks as `temrax agents apply`. A project without a review turns it on first
-(`role_unassigned`).
+It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
+the release of project data, the time and, over an API key, a budget. A project without a review turns
+it on first (`role_unassigned`).
 
 ## `temrax route`
 

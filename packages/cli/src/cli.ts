@@ -159,10 +159,15 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
-  if (name === 'agents' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
-    // Its part of the help above, behind the empty line.
-    host.write(HELP.agents.split('\n\n')[1]!);
-    return EXIT.passed;
+  if (name === 'agents' && rest.length === 2 && isHelpFlag(rest[1])) {
+    // Its part of the help above, between empty lines.
+    const own = HELP.agents
+      .split('\n\n')
+      .find((part) => part.startsWith(`temrax agents ${rest[0]} `));
+    if (own) {
+      host.write(own);
+      return EXIT.passed;
+    }
   }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
     host.write(REVIEW_RUN_HELP);

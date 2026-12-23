@@ -99,7 +99,7 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 
 All listed keys are **stable** within their schema version. Start with
 [`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
-commands or a written list of its agents. The
+commands, a written list of its agents or reviewers for each author. The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -127,8 +127,9 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `evidence.stack` | `adapter checks commands environment` |
 | `evidence.stack.commands[]` | `name cwd tool wrapper args format reports` |
 | `evidence.stack.commands[].reports[]` | `files modules optional` |
-| `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict` |
+| `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict writtenBy` |
 | `review.familyPolicy[]` | `role policy` |
+| `review.writtenBy[]` | `role family model profiles` |
 | `review.required[]` | `role paths` |
 | `qa` | `required` |
 | `qa.required[]` | `role paths` |

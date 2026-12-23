@@ -167,6 +167,70 @@ test('a setup keeps the reviewers of an author with all they need, and no review
   assert.deepEqual(providers(), []);
 });
 
+test('review turns off with everything that the reviewers of single authors brought', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const on = ['--setup', 'review', '--writers'];
+  const off = async () => {
+    await written(project, 'apply', '--setup', 'verify');
+    const { schemaVersion: _, router, ...rest } = fileOf(project);
+    const { schemaVersion: __, ...before } = verifyOnly;
+    assert.deepEqual([router, rest], [{ route: 'subscription-only' }, before]);
+  };
+  await written(project, 'apply', ...on, 'claude');
+  await written(
+    project,
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'openai',
+    '--second',
+    'google',
+  );
+  await off();
+  await written(project, 'apply', ...on, 'claude,codex,antigravity');
+  await written(
+    project,
+    'review',
+    ...['--written-by', 'anthropic', '--by', ASTRA, '--second', `${OPUS},${CARBON}`],
+    ...['--written-by', 'gpt-6.1-sol', '--by', FABLE],
+  );
+  await off();
+
+  // A list that is replaced leaves no profile behind. It would look like that of a writer.
+  await written(project, 'apply', ...on, 'claude');
+  const { models } = fileOf(project);
+  await written(project, 'review', '--written-by', 'anthropic', '--by', 'google');
+  await written(project, 'review', '--written-by', 'anthropic', '--by', 'openai');
+  assert.deepEqual(fileOf(project).models, models);
+});
+
+test('one model for both reviews, an unknown name and the general second list are said', async (t) => {
+  const project = await reviewed(t);
+  const anthropic = ['--written-by', 'anthropic', '--by', 'openai'];
+  const same = await written(project, 'review', ...anthropic, '--second', 'openai');
+  assert.match(same, /Check: Both reviews of work of Anthropic are by gpt-6\.1-sol\./u);
+  assert.match(same, /Work of every other author gets its second review from the first of these/u);
+  const other = await written(project, 'review', ...anthropic, '--second', 'google');
+  assert.doesNotMatch(other, /Both reviews|every other author/u);
+  const typo = await written(
+    project,
+    'review',
+    '--written-by',
+    'claude-opuss-5-5',
+    '--by',
+    'openai',
+  );
+  assert.match(typo, /Check: Temrax does not know the model claude-opuss-5-5\./u);
+
+  // The way out of a project without a review is a command that works.
+  project.write(verifyOnly);
+  const { text } = await write(project, 'review', ...anthropic);
+  const [, command] = /first: temrax (agents apply [^.]+)\./u.exec(JSON.parse(text).message)!;
+  const { exit } = await project.run(...command!.split(' '), '--repository', project.folder);
+  assert.equal(exit, EXIT.passed);
+});
+
 test('what cannot be a reviewer or an author is refused, and the file stays', async (t) => {
   const project = await reviewed(t);
   const before = textOf(project);
