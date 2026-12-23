@@ -5,9 +5,9 @@ the expected result and the run or refusal that contradicts it. Check the
 [stage plan](self-hosting.md#stage-plan) at the base. The required gate blocks on every reason.
 Check the [workflow](../../.github/workflows/queue-gate.yml) and CI separately.
 
-The [owner](../../AGENTS.md#owner-reservations) decides whether to use the emergency path.
+The [owner](../../AGENTS.md#owner-decisions) decides whether to use the emergency path.
 Record the decision and reason on **one repair PR only**. Keep applicable contracts,
-hooks, unaffected checks and [reviews](../../AGENTS.md#delivery). Keep product changes
+hooks, unaffected checks and [reviews](../../AGENTS.md#project-delivery). Keep product changes
 out of a rule or tool PR. Use the [merge queue](merge-queue.md) throughout. If GitHub
 is down, prepare locally and wait. Never extend an exception to a second PR.
 
@@ -23,7 +23,7 @@ is down, prepare locally and wait. Never extend an exception to a second PR.
 - **A control lets a defect through.** A later test, review or [main audit](../../.github/workflows/main-audit.yml)
   contradicts a pass. Identify the affected commits, stop relying on that pass and alert the
   owner. If a merge turned `main` red, only the fix or revert may land, within 60 minutes
-  ([Delivery](../../AGENTS.md#delivery)). Isolate the faulty control as above. A real test
+  ([Delivery](../../AGENTS.md#project-delivery)). Isolate the faulty control as above. A real test
   failure is never grounds to lift a CI check.
 - **The pin does not start.** If [the starter](../../scripts/pinned-review.ts) refuses before
   review, compare the [pin record](../../temrax.pin.json) at the base with the clean,
@@ -72,7 +72,7 @@ the ruleset. Appointment of a Temrax deputy is **open**. Until then only the own
 3. **Name the exception before use.** In **Evidence** of the [PR template](../../.github/pull_request_template.md)
    identify the PR, base and head, failed run, cause, `main` check to be lifted, operator,
    authorizer and restoration plan. Put the decision and its reason under **Owner words**.
-   Check public text and use a body file as [AGENTS.md](../../AGENTS.md#texts-outside-git)
+   Check public text and use a body file as [AGENTS.md](../../AGENTS.md#project-delivery)
    requires. A changed base or head needs fresh evidence.
 4. **Lift only the failed requirement.** In repository [Settings → Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository#editing-a-ruleset),
    edit `main`. Temporarily clear **Require status checks to pass** (the `required_status_checks`

@@ -115,14 +115,14 @@ const byTime = (a: Point, b: Point) => instant(a.at).localeCompare(instant(b.at)
 export const visitSpan = (session: string, digest: string, start: string) =>
   sha256(['git-work-window', session, digest, instant(start)].join('\n'));
 
-export const markSpan = (session: string, delivery: string, start: string) =>
-  sha256(['git-mark-window', session, delivery, instant(start)].join('\n'));
+export const markSpan = (session: string, delivery: string | undefined, start: string) =>
+  sha256(['git-mark-window', session, delivery ?? '', instant(start)].join('\n'));
 
 type Edge = Extract<ObserverEvent, { kind: 'time_span' }>;
 
 // Marks made this window when its name says so, also when the marks themselves are gone.
 const isMarkWindow = ({ context: { session, delivery }, occurredAt, payload }: Edge) =>
-  !!session && !!delivery && payload.span === markSpan(session, delivery, occurredAt!);
+  !!session && payload.span === markSpan(session, delivery, occurredAt!);
 
 /** The work windows of the journal: their starts, and when each one ends so far. */
 function journaledWindows(events: readonly ObserverEvent[]) {

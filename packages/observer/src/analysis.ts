@@ -39,6 +39,7 @@ import { instant, readEvents } from './event-content.ts';
 import { privateTime, resolvedWorkflowGaps, phaseTotals, timedSource } from './timing.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { withQueueDecisions } from './queue-decisions.ts';
+import { WINDOW_SOURCE } from './work-windows.ts';
 import { gitFacts, observedHistory, roleRuns, type ProcessFacts } from './process-facts.ts';
 import type { ProcessRevision } from './process-state.ts';
 import { COST_PARTS, copyHistory } from './report-input.ts';
@@ -295,8 +296,12 @@ interface RouterAttempt {
   /** Only attempts attached to a review outcome have a result digest. */
   readonly result?: string;
   readonly recordedUsd: number | null;
+  /** The gap that says of this attempt that a cost is not recorded. */
+  readonly costGap: string | undefined;
   readonly operation: 'review' | 'qa' | 'role' | 'work';
 }
+const costGapOf = (gap: ObserverEvent | undefined) =>
+  gap?.kind === 'gap' && gap.payload.reason === 'missing_cost' ? gap.eventId : undefined;
 
 // Two records that disagree about a result leave its role open.
 function rolesByResult(events: readonly ObserverEvent[]) {
@@ -612,7 +617,8 @@ function workAttempt(
     cost.payload.basis === 'api_equivalent'
       ? cost.payload.amountUsd
       : null;
-  return { usage, recordedUsd, operation: 'work' };
+  const costGap = costGapOf(byId.get(adapterEventId(WORK, run, 'gap', 'attempt-0-cost')));
+  return { usage, recordedUsd, costGap, operation: 'work' };
 }
 
 // Router calls by their usage event id, paired with the recorded API-equivalent amount through the
@@ -661,6 +667,7 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
             cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
               ? cost.payload.amountUsd
               : null,
+          costGap: costGapOf(byId.get(id('gap', `${place}-cost`))),
           operation: outcome.payload.operation,
         });
       }
@@ -857,6 +864,11 @@ export interface UsageMeasurement {
   /** The digest of the review result this call belongs to. */
   readonly result?: string;
   readonly valuation: Valuation | 'superseded';
+  /**
+   * The cost gap of a router attempt that says only that the amount paid is unknown. The attempt has
+   * its tokens, a price and a recorded API equivalent, so nothing of its API equivalent is missing.
+   */
+  readonly unknownPayment?: string;
 }
 
 /**
@@ -916,6 +928,14 @@ export function analyze(
       'attribution.ambiguous',
     ),
   );
+  // Marks say what a session worked for. What they leave open is nobody's architect either.
+  const decided = new Map<string, string>();
+  for (const { source, context, occurredAt } of events)
+    if (source.adapter === WINDOW_SOURCE && context.session && !context.delivery && occurredAt) {
+      const since = instant(occurredAt);
+      const known = decided.get(context.session);
+      if (known === undefined || since < known) decided.set(context.session, since);
+    }
   for (const event of events) {
     if (event.kind !== 'usage' || !PER_RESPONSE.has(event.source.adapter) || !event.occurredAt)
       continue;
@@ -931,6 +951,8 @@ export function analyze(
       workDelivery(event) !== undefined
     )
       continue;
+    const since = decided.get(session);
+    if (since !== undefined && since <= instant(event.occurredAt)) continue;
     const owner = architect.get(event.stream)?.delivery(session, event.occurredAt);
     if (owner) units.set(event.eventId, { delivery: owner, role: 'architect' });
   }
@@ -982,6 +1004,7 @@ export function analyze(
     if (event.kind !== 'usage') continue;
     const run = runOf(event);
     const work = run === undefined ? undefined : workValues.get(run);
+    const attempt = attempts.get(event.eventId);
     let valuation: Valuation;
     let part: CostPart | null = null;
     if (PER_RESPONSE.has(event.source.adapter)) {
@@ -1018,13 +1041,12 @@ export function analyze(
         measurements?.set(event.eventId, {
           delivery: deliveryOf(event),
           role: roleOf(event),
-          result: attempts.get(event.eventId)?.result,
+          result: attempt?.result,
           valuation: 'superseded',
         });
         superseded += 1;
         continue;
       }
-      const attempt = attempts.get(event.eventId);
       valuation = valueAttempt(input.catalog, {
         usage: event.payload,
         recordedUsd: attempt?.recordedUsd ?? null,
@@ -1042,8 +1064,12 @@ export function analyze(
       delivery,
       role: roleOf(event),
       part,
-      result: attempts.get(event.eventId)?.result,
+      result: attempt?.result,
       valuation,
+      ...(attempt?.costGap !== undefined &&
+        attempt.recordedUsd !== null &&
+        valuation.status === 'valued' &&
+        valuation.method !== 'lower' && { unknownPayment: attempt.costGap }),
     });
     if (delivery === undefined) {
       unattributed.push(valuation);

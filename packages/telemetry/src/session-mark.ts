@@ -78,12 +78,19 @@ const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 export const markedRole = /^[a-z][a-z0-9_-]{0,63}$/u;
 
 /**
+ * `temrax route` tells its worker so, whose session the result of the job counts already. No client
+ * gets a variable whose name starts with `TEMRAX_`, since keys are named so.
+ */
+export const ROUTED_WORKER = 'ROUTED_BY_TEMRAX';
+
+/**
  * The session that started this command, or `null`. A client started by another one inherits its
- * name, so two names leave the caller open.
+ * name, so two names leave the caller open. A routed worker is no caller.
  */
 export function callingSession(
   environment: Readonly<Record<string, string | undefined>>,
 ): Pick<SessionMark, 'client' | 'session'> | null {
+  if (environment[ROUTED_WORKER]) return null;
   const named = (Object.keys(clients) as MarkClient[]).flatMap((client) => {
     const id = environment[clients[client].variable];
     return id ? [{ client, id }] : [];

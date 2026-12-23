@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -123,14 +124,18 @@ test('the CLI writes without a temporary directory and releases a stalled pipe',
     ...args,
     'claude-code',
   ];
-  const completed = spawnSync(process.execPath, command, {
-    env,
-    cwd: world.root,
-    input: JSON.stringify(input),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  assert.deepEqual([completed.status, completed.stdout, completed.stderr], [0, '', '']);
+  // The hook leaves the client alone after less than two seconds, its own start included. A busy
+  // computer needs longer for one start, and this case is not about speed.
+  for (let call = 0; call < 5 && !existsSync(hooks); call += 1) {
+    const completed = spawnSync(process.execPath, command, {
+      env,
+      cwd: world.root,
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.deepEqual([completed.status, completed.stdout, completed.stderr], [0, '', '']);
+  }
   const files = readdirSync(hooks);
   assert.equal(files.length, 1);
   assert.equal(

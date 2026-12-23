@@ -33,6 +33,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blob',
   'record-additions',
   'known-commits',
+  'blobs-at',
   'origin',
   'checked-out',
   'common-folder',
@@ -60,11 +61,24 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(folder: string, form: string, args: readonly string[], timeout = 0, git = 'git') {
+function run(
+  folder: string,
+  form: string,
+  args: readonly string[],
+  timeout = 0,
+  git = 'git',
+  input?: string,
+) {
   return new Promise<string>((resolve, reject) => {
-    execFile(
+    const child = execFile(
       git,
-      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
+      [
+        // Neither a watcher of files nor the program that checks signatures starts here.
+        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
+          (setting) => ['-c', setting],
+        ),
+        ...args,
+      ],
       {
         cwd: folder,
         env: environment(),
@@ -79,6 +93,10 @@ function run(folder: string, form: string, args: readonly string[], timeout = 0,
         else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
       },
     );
+    if (input === undefined) return;
+    // A Git that ends early closes its input. Its exit code says what happened.
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
   });
 }
 
@@ -247,6 +265,25 @@ export async function knownCommits(
       if (fullId.test(commit)) known.add(commit);
   }
   return known;
+}
+
+/**
+ * The blob of a file at the top of the tree for each commit, in the order of the commits; `null`
+ * where Git has no such commit or file. One call answers for all of them.
+ */
+export async function blobsAt(
+  repository: string,
+  commits: readonly string[],
+  file: string,
+): Promise<readonly (string | null)[]> {
+  checked(
+    commits.every((commit) => fullId.test(commit)) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(file),
+  );
+  if (commits.length === 0) return [];
+  const args = ['cat-file', '--batch-check=%(objecttype) %(objectname)'];
+  const input = commits.map((commit) => `${commit}:${file}\n`).join('');
+  const answers = (await run(repository, 'blobs-at', args, 0, 'git', input)).split('\n');
+  return commits.map((_, index) => /^blob ([0-9a-f]+)$/u.exec(answers[index] ?? '')?.[1] ?? null);
 }
 
 /**

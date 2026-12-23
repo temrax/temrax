@@ -36,7 +36,8 @@ The collector never looks up a folder from a stored marker or transcript.
 
 A hook marks a client's time. A session mark says for which commit a session worked, and needs no
 hook of a client. `temrax verify run`, `review run`, `qa` and `deliver` leave one before they start, and
-the Git hook `post-commit` of this repository leaves one for each commit. The client names its session in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+the Git hook `post-commit` of this repository leaves one for each commit. The client names its session
+in the environment of its commands: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID`. A client started by another one inherits that name, so two names leave
 no mark. An empty or malformed name leaves none either.
 
@@ -44,7 +45,7 @@ A mark is one file in `<home>/.temrax/state/session-marks`. The one of a commit 
 `schemaVersion` 1, `kind` (`session-mark`), `client`, `session`, `worktree`, `head` and `at`. The session
 and the worktree are the digests a hook record holds. No path, name or text is kept. All projects of a
 host share the folder, because a session can serve several. A command waits until Git has named the
-commit and the project, ten seconds at most, and runs the same without a mark.
+commit and the project, twenty seconds at most, and runs the same without a mark.
 
 The collector reads the marks of each session in time:
 
@@ -53,7 +54,8 @@ The collector reads the marks of each session in time:
   worktree replaced by it, count as well.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
-- A mark on a commit that main held before says nothing and is ignored.
+- A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
+  reached main without a pull request.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
@@ -64,7 +66,8 @@ counts as the author's (`author`), so `implementer` is always the session's own 
 **The project.** A repository and its fork can hold the same commit on one computer. So the mark of a
 command has `schemaVersion` 2 with three more members: `project`, the digests that `project.json` keeps
 beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. Each of them can be
-null. A mark of another project counts nothing here and only ends what the session did before it.
+null. A mark of another project counts nothing here and only ends what the session did before it, also for a
+session that began here and left no other mark. A mark without a project, such as the one of a commit, counts where its commit or its worktree is known.
 
 **A session that steers several changes** commits little, so it names the pull request instead:
 `--pull-request 21`. The work before that mark counts for this change, and nothing after it does until
@@ -72,15 +75,43 @@ the next mark. This is an estimate, because such a session often works on severa
 `temrax-spec` and `temrax-define` name theirs before they stop, because planning may start none of the
 commands that leave a mark by themselves.
 
-**A worker that `temrax route` starts** has no such session. Its result does not hold the configured role,
-so the command leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
+**A worker that `temrax route` starts** leaves no such mark, because the result of its job counts the session
+already. The variable `ROUTED_BY_TEMRAX` tells its commands so. The result does not hold the configured
+role, so `temrax route` leaves a mark of the job: `kind` `job-mark`, `job` as its events name it, and `role`.
 
-**The collection.** `temrax deliver` starts one after each decision, also after one that blocks, and none
-after a refusal. The configuration of the base decides whether it does.
+**The collection.** `temrax deliver` starts one after each decision, also after red tests or a decision
+that blocks, and none after a refusal. The configuration of the base decides whether it does.
 
-These windows replace every other placement of the session from the first mark on. The landings that
-the session served before keep theirs. Git needs neither the worktree nor its reflog, except for a
-commit that was amended. A session is read by its mark also when its file lies with another project.
+It runs no program that the project names. Temrax reads the project's `temrax.config.json` from the main line.
+`temrax deliver` refuses a checkout whose `.git/config` can name a program, and a refusal starts no collection.
+The tests of the project run after that check and could write the file. So the run reads it again before it
+fetches. With such a setting it fetches nothing, and neither when the remote-tracking branch is a symbolic ref
+that stands for another one. The tests have the user's rights, so this is no wall against what a test does
+itself.
+
+The environment of the run is made and not inherited, so a setting meant for another program does not reach
+it. That is no wall against the user's own shell, since `temrax deliver` itself takes its environment from
+there. Home, temporary folder, search path, keyring and the folder of the GitHub CLI come from the user's
+account and the operating system, on Windows from `C:\Windows`. Only two kinds of variables are taken over: the
+tokens of the GitHub CLI and the proxies. The Git and the GitHub CLI of the delivery serve the run. Both come
+from their usual installation places. The run does not start when the home of the delivery is not the one of
+the account, or when Windows stands elsewhere.
+
+So a moved folder of the GitHub CLI, certificates that a variable names and the folders that the host names for
+the observer do not count here. Nothing is lost by that: after a `git fetch` the next `temrax observe` catches
+up, since it runs with the whole environment of the user.
+
+Its fetch reads GitHub over HTTPS, also when the origin has an SSH address. It asks under a name of its own,
+so no section for a remote in `.git/config` leads it elsewhere, and the GitHub CLI answers with
+the sign-in it holds. It starts no hook, no SSH and no configured credential helper, leaves the user's global
+Git configuration aside and moves only `refs/remotes/origin/<main>`. It gets 35 seconds and is ended with
+every program it started. All questions to GitHub together get 15 seconds. The collection then goes on with
+what is there.
+
+These windows replace every other placement of the session from the first mark on. The journal says from when
+(a work window without a delivery), so no later reading takes the session for the architect of another
+change either. The landings that the session served before keep theirs. Git needs neither the worktree nor
+its reflog, except for a commit that was amended. A session is read by its mark also when its file lies with another project.
 The threads that a Codex session starts have names and files of their own and are placed as before.
 
 ## Times from the client's own files
