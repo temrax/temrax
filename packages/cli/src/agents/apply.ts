@@ -1,4 +1,4 @@
-// `temrax roles apply`: writes one of three setups into `temrax.config.json` in the working folder.
+// `temrax agents apply`: writes one of three setups into `temrax.config.json` in the working folder.
 // It uses no Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
 import { randomBytes } from 'node:crypto';
@@ -17,8 +17,8 @@ import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
-import { authorsOf, describeRoles, effortsOf } from './matrix.ts';
-import type { RoleMatrix } from './matrix.ts';
+import { authorsOf, describeAgents, effortsOf } from './matrix.ts';
+import type { AgentMatrix } from './matrix.ts';
 import { checkout, fingerprintOf, isCommitted, readMain } from './read.ts';
 import { applyTemplate, exceedsSetups, OWN_FILE, SETUPS } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
@@ -175,7 +175,7 @@ function accepted(text: string, otherwise: string): EffectiveConfig {
 }
 
 /** Every named writer has a reviewer of another family, and nothing else stops the setup. */
-function checkSetup({ pairings, hints }: RoleMatrix, writers: readonly string[]) {
+function checkSetup({ pairings, hints }: AgentMatrix, writers: readonly string[]) {
   const unserved = pairings.find(
     ({ author, reviewer }) =>
       writers.includes(author.family) && (!reviewer || reviewer.family === author.family),
@@ -195,7 +195,7 @@ function checkSetup({ pairings, hints }: RoleMatrix, writers: readonly string[])
 
 interface State {
   readonly config: EffectiveConfig;
-  readonly matrix: RoleMatrix;
+  readonly matrix: AgentMatrix;
 }
 
 function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
@@ -306,14 +306,14 @@ function replaceFile(root: string, previous: string, text: string) {
 const changedMeanwhile = () =>
   new CliRefusal(
     'config_changed',
-    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax roles and choose again.`,
+    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
 
-export async function applyRoles(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function applyAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, APPLY_OPTIONS);
   const expected = options.value('--expect');
   if (expected !== undefined && !/^[0-9a-f]{12}$/u.test(expected))
-    throw invalid('--expect', 'the fingerprint that temrax roles shows');
+    throw invalid('--expect', 'the fingerprint that temrax agents shows');
   const root = checkout(host, options);
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
@@ -329,8 +329,8 @@ export async function applyRoles(argv: readonly string[], host: Host): Promise<E
     throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
   if (exceedsSetups(file))
     throw new CliRefusal(
-      'roles_unsupported',
-      'This file asks for more than one review or QA role. No setup covers that, so change it by hand.',
+      'agents_unsupported',
+      'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
     );
   const choice = choiceOf(options, config, root);
   const next = applyTemplate(file, choice);
@@ -338,8 +338,8 @@ export async function applyRoles(argv: readonly string[], host: Host): Promise<E
   const edited = changes.length === 0 ? text : editJson(text, { ...next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = readComputer(host, configuredKeyNames(nextConfig));
-  const before = { config, matrix: describeRoles(config, computer) };
-  const after = { config: nextConfig, matrix: describeRoles(nextConfig, computer) };
+  const before = { config, matrix: describeAgents(config, computer) };
+  const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
   checkSetup(after.matrix, choice.writers);
 
   if (changes.length > 0) replaceFile(root, text, edited);

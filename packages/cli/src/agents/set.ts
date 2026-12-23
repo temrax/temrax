@@ -1,12 +1,12 @@
-// `temrax roles set`: edits one or more cells of the role matrix in `temrax.config.json` in the
-// working folder (both `clientRoles` and `router.assignments`, including configurations with
-// several review roles). Writes atomically through the product's schema reader, preserves every
-// unknown section byte for byte via `json-edit.ts`, and writes nothing on mismatch or refusal.
+// `temrax agents set`: edits one or more cells of the agent matrix and/or Smart API Router
+// settings (payment, limits, provider data releases) in `temrax.config.json` in the working
+// folder. Writes atomically through the product's schema reader, preserves every unknown section
+// byte for byte via `json-edit.ts`, and writes nothing on mismatch or refusal.
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
-import type { ClientRole, EffectiveConfig } from '@temrax/core/config';
+import type { ClientAgent, EffectiveConfig } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
@@ -17,18 +17,25 @@ import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
-import { describeRoles, effortsOf } from './matrix.ts';
-import type { RoleMatrix } from './matrix.ts';
+import { describeAgents, effortsOf } from './matrix.ts';
+import type { AgentMatrix } from './matrix.ts';
 import { fingerprintOf, isCommitted, readMain } from './read.ts';
 import { OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
 import type { Notice } from './text.ts';
 
-type ClientName = ClientRole['client'];
+type ClientName = ClientAgent['client'];
+type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
+type ReleaseOperation = Release['operations'][number];
+type ReleaseSide = Release['sides'][number];
+
 const CLIENTS: readonly ClientName[] = ['claude-code', 'codex', 'antigravity'];
+const OPERATIONS: readonly ReleaseOperation[] = ['review', 'qa', 'role', 'work'];
+const SIDES: readonly ReleaseSide[] = ['base', 'candidate'];
 const IDENTIFIER = /^[a-z][a-z0-9_-]{0,63}$/u;
 const FINGERPRINT = /^[0-9a-f]{12}$/u;
+const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000);
 const INIT_FILES = [
   OWN_FILE,
   'AGENTS.md',
@@ -39,29 +46,47 @@ const INIT_FILES = [
 ];
 
 type ModelProfile = NonNullable<ConfigFile['models']>[number];
-type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
 
 export interface CellEdit {
-  readonly role: string;
+  readonly agent: string;
   readonly client: ClientName | null;
   readonly remove: boolean;
   readonly callerModel: boolean;
   readonly models: readonly string[];
 }
 
+export interface ShareEdit {
+  readonly provider: string;
+  readonly remove: boolean;
+  readonly operations: readonly ReleaseOperation[];
+  readonly sides: readonly ReleaseSide[];
+  readonly attachments: boolean;
+}
+
+export interface RouterEdits {
+  readonly pay?: 'subscription' | 'api' | undefined;
+  readonly budget?: number | undefined;
+  readonly atBudget?: 'stop' | 'warn' | undefined;
+  readonly timeoutMinutes?: number | undefined;
+  readonly shares: readonly ShareEdit[];
+}
+
 interface ParsedSet {
   readonly edits: readonly CellEdit[];
+  readonly router: RouterEdits;
   readonly expect: string | undefined;
   readonly repository: string | undefined;
   readonly git: string | undefined;
 }
 
 const SET_HELP = [
-  'temrax roles set --role <name> [--client <claude-code|codex|antigravity>]',
-  '  --models <model>:<effort>[,...] | --remove [--expect <fingerprint>]',
-  '  [--repository <path>] [--git <path>]',
+  'temrax agents set [--agent <name> [--client <claude-code|codex|antigravity>]',
+  '  --models <model>:<effort>[,...] | --remove]... [--pay subscription|api]',
+  '  [--budget <usd>] [--at-budget stop|warn] [--timeout <minutes>]',
+  '  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...',
+  '  [--expect <fingerprint>] [--repository <path>] [--git <path>]',
   '',
-  'Repeat --role ... to change several cells in one write. For a client cell,',
+  'Repeat --agent ... to change several cells in one write. For a client cell,',
   'include "caller" in --models to try the caller model first. For a model',
   'outside the price catalog, prefix the provider: <provider>/<model>:<effort>.',
 ].join('\n');
@@ -72,13 +97,66 @@ const invalid = (name: string, takes: string) =>
 const changedMeanwhile = () =>
   new CliRefusal(
     'config_changed',
-    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax roles and choose again.`,
+    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
+
+function parseShareSpec(spec: string): ShareEdit {
+  const parts = spec.split(':');
+  const provider = parts[0]?.trim() ?? '';
+  if (!IDENTIFIER.test(provider))
+    throw invalid(
+      '--share',
+      '<provider>:<ops>:<sides>[:attachments|no-attachments] or <provider>:none',
+    );
+  if (parts.length === 2 && parts[1] === 'none') {
+    return { provider, remove: true, operations: [], sides: [], attachments: false };
+  }
+  if (parts.length !== 3 && parts.length !== 4)
+    throw invalid(
+      '--share',
+      '<provider>:<ops>:<sides>[:attachments|no-attachments] or <provider>:none',
+    );
+  const ops = parts[1]!
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (ops.length === 0 || new Set(ops).size < ops.length)
+    throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
+  for (const op of ops) {
+    if (!(OPERATIONS as readonly string[]).includes(op))
+      throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
+  }
+  const sides = parts[2]!
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (sides.length === 0 || new Set(sides).size < sides.length)
+    throw invalid('--share', `sides from ${SIDES.join(', ')}`);
+  for (const side of sides) {
+    if (!(SIDES as readonly string[]).includes(side))
+      throw invalid('--share', `sides from ${SIDES.join(', ')}`);
+  }
+  const flag = parts[3]?.trim() ?? 'no-attachments';
+  if (flag !== 'attachments' && flag !== 'no-attachments')
+    throw invalid('--share', 'attachments or no-attachments as the fourth part');
+  return {
+    provider,
+    remove: false,
+    operations: ops as ReleaseOperation[],
+    sides: sides as ReleaseSide[],
+    attachments: flag === 'attachments',
+  };
+}
 
 function parseSetArgs(argv: readonly string[]): ParsedSet {
   const edits: CellEdit[] = [];
+  const shares: ShareEdit[] = [];
+  let pay: 'subscription' | 'api' | undefined;
+  let budget: number | undefined;
+  let atBudget: 'stop' | 'warn' | undefined;
+  let timeoutMinutes: number | undefined;
   let current: {
-    role: string;
+    agent: string;
     client?: ClientName;
     remove?: boolean;
     models?: string;
@@ -92,12 +170,12 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     if (current.remove && current.models !== undefined)
       throw new CliRefusal(
         'invalid_option',
-        'use either --models or --remove for a role, not both',
+        'use either --models or --remove for an agent, not both',
       );
     if (!current.remove && current.models === undefined)
       throw new CliRefusal(
         'missing_option',
-        `option --models or --remove is required for --role ${current.role}`,
+        `option --models or --remove is required for --agent ${current.agent}`,
       );
     const tokens =
       current.models === undefined ? [] : current.models.split(',').map((item) => item.trim());
@@ -112,7 +190,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     if (new Set(models).size < models.length)
       throw invalid('--models', 'each <model>:<effort> once');
     edits.push({
-      role: current.role,
+      agent: current.agent,
       client: current.client ?? null,
       remove: Boolean(current.remove),
       callerModel: callerCount > 0,
@@ -130,46 +208,99 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
-    if (arg === '--role') {
+    if (arg === '--agent') {
       flush();
-      const role = nextValue(index, '--role');
-      if (!IDENTIFIER.test(role))
-        throw invalid('--role', 'a lowercase role identifier (a-z, 0-9, -, _)');
-      current = { role };
+      const agent = nextValue(index, '--agent');
+      if (!IDENTIFIER.test(agent))
+        throw invalid('--agent', 'a lowercase agent identifier (a-z, 0-9, -, _)');
+      current = { agent };
       index += 1;
     } else if (arg === '--client') {
-      if (!current) throw new CliRefusal('invalid_option', 'give --role before --client');
+      if (!current) throw new CliRefusal('invalid_option', 'give --agent before --client');
       if (current.client !== undefined)
-        throw new CliRefusal('invalid_option', 'option --client is given twice for one role');
+        throw new CliRefusal('invalid_option', 'option --client is given twice for one agent');
       const value = nextValue(index, '--client');
       if (!(CLIENTS as readonly string[]).includes(value))
         throw invalid('--client', `one of ${CLIENTS.join(', ')}`);
       current.client = value as ClientName;
       index += 1;
     } else if (arg === '--models') {
-      if (!current) throw new CliRefusal('invalid_option', 'give --role before --models');
+      if (!current) throw new CliRefusal('invalid_option', 'give --agent before --models');
       if (current.models !== undefined)
-        throw new CliRefusal('invalid_option', 'option --models is given twice for one role');
+        throw new CliRefusal('invalid_option', 'option --models is given twice for one agent');
       current.models = nextValue(index, '--models');
       index += 1;
     } else if (arg === '--remove') {
-      if (!current) throw new CliRefusal('invalid_option', 'give --role before --remove');
+      if (!current) throw new CliRefusal('invalid_option', 'give --agent before --remove');
       if (current.remove)
-        throw new CliRefusal('invalid_option', 'option --remove is given twice for one role');
+        throw new CliRefusal('invalid_option', 'option --remove is given twice for one agent');
       current.remove = true;
+    } else if (arg === '--pay') {
+      flush();
+      if (pay !== undefined) throw new CliRefusal('invalid_option', 'option --pay is given twice');
+      const value = nextValue(index, '--pay');
+      if (value !== 'subscription' && value !== 'api')
+        throw invalid('--pay', 'subscription or api');
+      pay = value;
+      index += 1;
+    } else if (arg === '--budget') {
+      flush();
+      if (budget !== undefined)
+        throw new CliRefusal('invalid_option', 'option --budget is given twice');
+      const raw = nextValue(index, '--budget');
+      if (!/^\d+(?:\.\d+)?$/u.test(raw))
+        throw invalid('--budget', 'a non-negative USD number, for example 10 or 2.5');
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0)
+        throw invalid('--budget', 'a non-negative USD number');
+      budget = parsed;
+      index += 1;
+    } else if (arg === '--at-budget') {
+      flush();
+      if (atBudget !== undefined)
+        throw new CliRefusal('invalid_option', 'option --at-budget is given twice');
+      const value = nextValue(index, '--at-budget');
+      if (value !== 'stop' && value !== 'warn') throw invalid('--at-budget', 'stop or warn');
+      atBudget = value;
+      index += 1;
+    } else if (arg === '--timeout') {
+      flush();
+      if (timeoutMinutes !== undefined)
+        throw new CliRefusal('invalid_option', 'option --timeout is given twice');
+      const raw = nextValue(index, '--timeout');
+      if (!/^[1-9]\d*$/u.test(raw))
+        throw invalid('--timeout', `a whole number of minutes (1 to ${MAX_TIMEOUT_MINUTES})`);
+      const minutes = Number(raw);
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > MAX_TIMEOUT_MINUTES)
+        throw invalid('--timeout', `a whole number of minutes (1 to ${MAX_TIMEOUT_MINUTES})`);
+      timeoutMinutes = minutes;
+      index += 1;
+    } else if (arg === '--share') {
+      flush();
+      const spec = parseShareSpec(nextValue(index, '--share'));
+      if (shares.some((entry) => entry.provider === spec.provider))
+        throw new CliRefusal(
+          'invalid_option',
+          `option --share is given twice for ${spec.provider}`,
+        );
+      shares.push(spec);
+      index += 1;
     } else if (arg === '--expect') {
+      flush();
       if (expect !== undefined)
         throw new CliRefusal('invalid_option', 'option --expect is given twice');
       expect = nextValue(index, '--expect');
       if (!FINGERPRINT.test(expect))
-        throw invalid('--expect', 'the 12-character fingerprint that temrax roles shows');
+        throw invalid('--expect', 'the 12-character fingerprint that temrax agents shows');
       index += 1;
     } else if (arg === '--repository') {
+      flush();
       if (repository !== undefined)
         throw new CliRefusal('invalid_option', 'option --repository is given twice');
       repository = nextValue(index, '--repository');
       index += 1;
     } else if (arg === '--git') {
+      flush();
       if (git !== undefined) throw new CliRefusal('invalid_option', 'option --git is given twice');
       git = nextValue(index, '--git');
       index += 1;
@@ -181,11 +312,27 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     }
   }
   flush();
-  if (edits.length === 0) throw new CliRefusal('missing_option', 'option --role is required');
-  const keys = edits.map(({ role, client }) => `${role}@${client ?? 'temrax'}`);
+  const hasRouterEdit =
+    pay !== undefined ||
+    budget !== undefined ||
+    atBudget !== undefined ||
+    timeoutMinutes !== undefined ||
+    shares.length > 0;
+  if (edits.length === 0 && !hasRouterEdit)
+    throw new CliRefusal(
+      'missing_option',
+      'give --agent or a router option (--pay, --budget, --at-budget, --timeout, --share)',
+    );
+  const keys = edits.map(({ agent, client }) => `${agent}@${client ?? 'temrax'}`);
   if (new Set(keys).size < keys.length)
-    throw new CliRefusal('invalid_option', 'the same role cell is given twice');
-  return { edits, expect, repository, git };
+    throw new CliRefusal('invalid_option', 'the same agent cell is given twice');
+  return {
+    edits,
+    router: { pay, budget, atBudget, timeoutMinutes, shares },
+    expect,
+    repository,
+    git,
+  };
 }
 
 function parseUnit(spec: string, config: EffectiveConfig, payment: 'subscription' | 'api'): Unit {
@@ -251,7 +398,8 @@ function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
 function ensureReleases(
   before: ConfigFile,
   after: ConfigFile,
-  touchedTemraxRoles: ReadonlySet<string>,
+  touchedTemraxAgents: ReadonlySet<string>,
+  explicitShares: readonly ShareEdit[],
 ): readonly Release[] | undefined {
   const existing = before.security?.providerData;
   const requiredReview = new Set((after.review?.required ?? []).map(({ role }) => role));
@@ -259,6 +407,7 @@ function ensureReleases(
   const policyRoles = new Set((after.review?.familyPolicy ?? []).map(({ role }) => role));
   const hasEnforced =
     existing !== undefined ||
+    explicitShares.length > 0 ||
     requiredReview.size > 0 ||
     requiredQa.size > 0 ||
     policyRoles.size > 0;
@@ -287,27 +436,27 @@ function ensureReleases(
   const oldReview = providersOf(
     before.router?.assignments ?? [],
     beforeModels,
-    (r) => touchedTemraxRoles.has(r) && isReview(before, r),
+    (r) => touchedTemraxAgents.has(r) && isReview(before, r),
   );
   const oldQa = providersOf(
     before.router?.assignments ?? [],
     beforeModels,
-    (r) => touchedTemraxRoles.has(r) && isQa(before, r),
+    (r) => touchedTemraxAgents.has(r) && isQa(before, r),
   );
   const nowReview = providersOf(after.router?.assignments ?? [], models, (r) => isReview(after, r));
   const nowQa = providersOf(after.router?.assignments ?? [], models, (r) => isQa(after, r));
   const touchedReview = providersOf(
     after.router?.assignments ?? [],
     models,
-    (r) => touchedTemraxRoles.has(r) && isReview(after, r),
+    (r) => touchedTemraxAgents.has(r) && isReview(after, r),
   );
   const touchedQa = providersOf(
     after.router?.assignments ?? [],
     models,
-    (r) => touchedTemraxRoles.has(r) && isQa(after, r),
+    (r) => touchedTemraxAgents.has(r) && isQa(after, r),
   );
 
-  const releases: Release[] = (existing ?? []).flatMap((release): Release[] => {
+  let releases: Release[] = (existing ?? []).flatMap((release): Release[] => {
     const ended: ('review' | 'qa')[] = [];
     if (oldReview.has(release.provider) && !nowReview.has(release.provider)) ended.push('review');
     if (oldQa.has(release.provider) && !nowQa.has(release.provider)) ended.push('qa');
@@ -334,25 +483,53 @@ function ensureReleases(
 
   for (const provider of touchedReview) need(provider, 'review', ['base', 'candidate']);
   for (const provider of touchedQa) need(provider, 'qa', ['base']);
+
+  for (const share of explicitShares) {
+    const at = releases.findIndex((r) => r.provider === share.provider);
+    if (share.remove) {
+      if (at >= 0) releases = releases.filter((r) => r.provider !== share.provider);
+      continue;
+    }
+    const existingEntry = at >= 0 ? releases[at]! : null;
+    const nextEntry: Release = {
+      provider: share.provider,
+      operations: [...share.operations],
+      sides: [...share.sides],
+      attachments: share.attachments,
+      ...(existingEntry?.exclude ? { exclude: existingEntry.exclude } : {}),
+    };
+    if (at >= 0) releases[at] = nextEntry;
+    else releases.push(nextEntry);
+  }
+
   return releases.length > 0 ? releases : undefined;
 }
 
-export function applyRoleEdits(
+const EMPTY_ROUTER_EDITS: RouterEdits = { shares: [] };
+
+export function applyAgentEdits(
   file: ConfigFile,
   config: EffectiveConfig,
   edits: readonly CellEdit[],
+  routerEdits: RouterEdits = EMPTY_ROUTER_EDITS,
 ): ConfigFile {
-  const payment = config.router.route === 'api-first' ? 'api' : 'subscription';
+  const nextRoute =
+    routerEdits.pay === 'api'
+      ? 'api-first'
+      : routerEdits.pay === 'subscription'
+        ? 'subscription-only'
+        : (file.router?.route ?? config.router.route);
+  const payment = nextRoute === 'api-first' ? 'api' : 'subscription';
   const models: ModelProfile[] = [...(file.models ?? [])];
   let assignments = [...(file.router?.assignments ?? [])];
-  let clientList = [...(file.clientRoles ?? [])];
+  let clientList = [...(file.agents ?? [])];
   let reviewRequired = file.review?.required ? [...file.review.required] : undefined;
   let familyPolicy = file.review?.familyPolicy ? [...file.review.familyPolicy] : undefined;
   let qaRequired = file.qa?.required ? [...file.qa.required] : undefined;
   let workRoles = file.work?.roles ? [...file.work.roles] : undefined;
 
   const touchedProfileIds = new Set<string>();
-  const touchedTemraxRoles = new Set<string>();
+  const touchedTemraxAgents = new Set<string>();
 
   const idFor = (unit: Unit): string => {
     const known = models.find((profile) => sameUnit(unit, profile));
@@ -365,28 +542,28 @@ export function applyRoleEdits(
     return id;
   };
 
-  // First apply removals so a role moving between client and Temrax in one call is accepted.
+  // First apply removals so an agent moving between client and Smart API Router in one call passes.
   for (const edit of edits) {
     if (!edit.remove) continue;
     if (edit.client !== null) {
       const idx = clientList.findIndex(
-        (entry) => entry.role === edit.role && entry.client === edit.client,
+        (entry) => entry.agent === edit.agent && entry.client === edit.client,
       );
       if (idx >= 0) {
         for (const id of clientList[idx]!.profiles ?? []) touchedProfileIds.add(id);
         clientList.splice(idx, 1);
       }
     } else {
-      touchedTemraxRoles.add(edit.role);
-      const idx = assignments.findIndex((entry) => entry.role === edit.role);
+      touchedTemraxAgents.add(edit.agent);
+      const idx = assignments.findIndex((entry) => entry.role === edit.agent);
       if (idx >= 0) {
         for (const id of assignments[idx]!.profiles) touchedProfileIds.add(id);
         assignments.splice(idx, 1);
       }
-      if (reviewRequired) reviewRequired = reviewRequired.filter((e) => e.role !== edit.role);
-      if (familyPolicy) familyPolicy = familyPolicy.filter((e) => e.role !== edit.role);
-      if (qaRequired) qaRequired = qaRequired.filter((e) => e.role !== edit.role);
-      if (workRoles) workRoles = workRoles.filter((role) => role !== edit.role);
+      if (reviewRequired) reviewRequired = reviewRequired.filter((e) => e.role !== edit.agent);
+      if (familyPolicy) familyPolicy = familyPolicy.filter((e) => e.role !== edit.agent);
+      if (qaRequired) qaRequired = qaRequired.filter((e) => e.role !== edit.agent);
+      if (workRoles) workRoles = workRoles.filter((role) => role !== edit.agent);
     }
   }
 
@@ -396,19 +573,19 @@ export function applyRoleEdits(
     const profileIds = [...new Set(units.map(idFor))];
 
     if (edit.client !== null) {
-      if (assignments.some((entry) => entry.role === edit.role))
+      if (assignments.some((entry) => entry.role === edit.agent))
         throw new CliRefusal(
-          'client_role_routed',
-          `Temrax starts ${edit.role} itself. Change it without --client, or remove the Temrax role first.`,
+          'agent_routed',
+          `Temrax starts ${edit.agent} itself. Change it without --client, or remove the router agent first.`,
         );
-      const nextEntry: ClientRole = {
-        role: edit.role,
+      const nextEntry: ClientAgent = {
+        agent: edit.agent,
         client: edit.client,
         ...(edit.callerModel ? { callerModel: true as const } : {}),
         ...(profileIds.length > 0 ? { profiles: profileIds } : {}),
       };
       const idx = clientList.findIndex(
-        (entry) => entry.role === edit.role && entry.client === edit.client,
+        (entry) => entry.agent === edit.agent && entry.client === edit.client,
       );
       if (idx >= 0) {
         for (const id of clientList[idx]!.profiles ?? []) touchedProfileIds.add(id);
@@ -417,18 +594,18 @@ export function applyRoleEdits(
         clientList.push(nextEntry);
       }
     } else {
-      if (clientList.some((entry) => entry.role === edit.role))
+      if (clientList.some((entry) => entry.agent === edit.agent))
         throw new CliRefusal(
-          'client_role_routed',
-          `${edit.role} is a client role. Pass --client to edit it, or remove its client entries first.`,
+          'agent_routed',
+          `${edit.agent} is a client agent. Pass --client to edit it, or remove its client entries first.`,
         );
-      touchedTemraxRoles.add(edit.role);
-      const idx = assignments.findIndex((entry) => entry.role === edit.role);
+      touchedTemraxAgents.add(edit.agent);
+      const idx = assignments.findIndex((entry) => entry.role === edit.agent);
       if (idx >= 0) {
         for (const id of assignments[idx]!.profiles) touchedProfileIds.add(id);
-        assignments[idx] = { role: edit.role, profiles: profileIds };
+        assignments[idx] = { role: edit.agent, profiles: profileIds };
       } else {
-        assignments.push({ role: edit.role, profiles: profileIds });
+        assignments.push({ role: edit.agent, profiles: profileIds });
       }
     }
   }
@@ -460,21 +637,34 @@ export function applyRoleEdits(
       }
     : undefined;
 
+  const hasRouterFieldChange =
+    routerEdits.pay !== undefined ||
+    routerEdits.budget !== undefined ||
+    routerEdits.atBudget !== undefined ||
+    routerEdits.timeoutMinutes !== undefined;
+  const nextRouter =
+    file.router || assignments.length > 0 || hasRouterFieldChange
+      ? {
+          ...file.router,
+          ...(routerEdits.pay !== undefined ? { route: nextRoute } : {}),
+          ...(routerEdits.budget !== undefined ? { maxBudgetUsd: routerEdits.budget } : {}),
+          ...(routerEdits.atBudget !== undefined ? { budgetPolicy: routerEdits.atBudget } : {}),
+          ...(routerEdits.timeoutMinutes !== undefined
+            ? { timeoutMs: routerEdits.timeoutMinutes * 60_000 }
+            : {}),
+          assignments: assignments.length > 0 ? assignments : undefined,
+        }
+      : undefined;
+
   const draft: ConfigFile = {
     ...file,
     schemaVersion: clientList.length > 0 ? Math.max(file.schemaVersion, 10) : file.schemaVersion,
-    router:
-      file.router || assignments.length > 0
-        ? {
-            ...file.router,
-            assignments: assignments.length > 0 ? assignments : undefined,
-          }
-        : undefined,
+    router: nextRouter,
     models: prunedModels.length > 0 ? prunedModels : undefined,
     ...(clientList.length > 0
-      ? { clientRoles: clientList }
-      : file.clientRoles !== undefined
-        ? { clientRoles: undefined }
+      ? { agents: clientList }
+      : file.agents !== undefined
+        ? { agents: undefined }
         : {}),
     ...(nextReview !== undefined ? { review: nextReview } : {}),
     ...(file.qa !== undefined ? { qa: nextQa } : {}),
@@ -484,11 +674,14 @@ export function applyRoleEdits(
       : {}),
   };
 
-  const releases = ensureReleases(file, draft, touchedTemraxRoles);
+  const releases = ensureReleases(file, draft, touchedTemraxAgents, routerEdits.shares);
   const byKey =
-    (file.router?.route ?? config.router.route) === 'api-first' && touchedTemraxRoles.size > 0;
-  const touchedJobs = assignments
-    .filter(({ role }) => touchedTemraxRoles.has(role))
+    nextRoute === 'api-first' && (touchedTemraxAgents.size > 0 || routerEdits.pay === 'api');
+  const relevantAssignments =
+    routerEdits.pay === 'api'
+      ? assignments
+      : assignments.filter(({ role }) => touchedTemraxAgents.has(role));
+  const touchedJobs = relevantAssignments
     .flatMap(({ profiles }) => profiles)
     .map((id) => prunedModels.find((profile) => profile.id === id))
     .filter((profile): profile is ModelProfile => profile !== undefined);
@@ -551,8 +744,8 @@ function replaceFile(root: string, previous: string, text: string) {
 }
 
 function noticesFor(
-  before: { readonly config: EffectiveConfig; readonly matrix: RoleMatrix },
-  after: { readonly config: EffectiveConfig; readonly matrix: RoleMatrix },
+  before: { readonly config: EffectiveConfig; readonly matrix: AgentMatrix },
+  after: { readonly config: EffectiveConfig; readonly matrix: AgentMatrix },
 ): Notice[] {
   const notices: Notice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
@@ -561,7 +754,7 @@ function noticesFor(
     if (!nowReview.has(role))
       notices.push({
         check: true,
-        text: `Review turns off for role ${role}. Changes then merge without that review.`,
+        text: `Review turns off for agent ${role}. Changes then merge without that review.`,
       });
   }
   const oldQa = new Set(
@@ -572,7 +765,7 @@ function noticesFor(
   );
   for (const role of oldQa) {
     if (!nowQa.has(role))
-      notices.push({ check: true, text: `The QA plan turns off for role ${role}.` });
+      notices.push({ check: true, text: `The QA plan turns off for agent ${role}.` });
   }
   const providers = new Set([
     ...before.matrix.shares.map(({ provider }) => provider),
@@ -587,17 +780,18 @@ function noticesFor(
     }
     const more =
       now.operations.some((op) => !old?.operations.includes(op)) ||
-      now.sides.some((side) => !old?.sides.includes(side));
+      now.sides.some((side) => !old?.sides.includes(side)) ||
+      (now.attachments && !old?.attachments);
     if (more)
       notices.push({
         check: true,
-        text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}.`,
+        text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
   }
   return notices;
 }
 
-export async function setRoles(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function setAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
     host.write(SET_HELP);
     return EXIT.passed;
@@ -626,13 +820,13 @@ export async function setRoles(argv: readonly string[], host: Host): Promise<Exi
   if (file.schemaVersion < 7)
     throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
 
-  const next = applyRoleEdits(file, config, parsed.edits);
+  const next = applyAgentEdits(file, config, parsed.edits, parsed.router);
   const changes = changesOf(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = readComputer(host, configuredKeyNames(nextConfig));
-  const before = { config, matrix: describeRoles(config, computer) };
-  const after = { config: nextConfig, matrix: describeRoles(nextConfig, computer) };
+  const before = { config, matrix: describeAgents(config, computer) };
+  const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
 
   if (changes.length > 0) replaceFile(root, text, edited);
   const main = await readMain(root, git);

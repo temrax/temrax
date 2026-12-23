@@ -1,0 +1,639 @@
+// Android and Kotlin Multiplatform unit tests for Gradle projects (`docs/technologies/java.md`).
+// Build files and version catalogs are read as text and never evaluated, so ambiguous build
+// variants or opaque target setups refuse with the choices and a ready command line to copy.
+import { posix } from 'node:path';
+import type { ReportPlace } from '@temrax/schema/config';
+import { gradleNotRun } from './java-not-run.ts';
+import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+
+const gradleScript = /\.gradle(?:\.kts)?$/u;
+const buildFile = /^(?:(.*)\/)?build\.gradle(?:\.kts)?$/u;
+const settingsFile = /^settings\.gradle(?:\.kts)?$/u;
+const versionCatalog = /^gradle\/([^/]+)\.versions\.toml$/u;
+const androidManifest = /^(?:(.*?)\/)?src\/[^/]+\/AndroidManifest\.xml$/u;
+const kmpTestFolder = /(?:^|\/)src\/(?:commonTest|jvmTest|androidUnitTest|androidHostTest)\//u;
+const testSource =
+  /^(?:(.*?)\/)?src\/([^/]*[tT]est[^/]*)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
+const anySource = /^(?:(.*?)\/)?src\/([^/]+)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
+
+const ANDROID_PLUGINS = new Set([
+  'com.android.application',
+  'com.android.library',
+  'com.android.dynamic-feature',
+]);
+const ANDROID_TEST_PLUGIN = 'com.android.test';
+const ANDROID_KMP_PLUGIN = 'com.android.kotlin.multiplatform.library';
+const KMP_PLUGINS = new Set(['org.jetbrains.kotlin.multiplatform', 'kotlin-multiplatform']);
+
+const ANDROID_ENV = ['JAVA_HOME', 'GRADLE_USER_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const;
+const JVM_ENV = ['JAVA_HOME', 'GRADLE_USER_HOME'] as const;
+
+const BUILTIN_BUILD_TYPES = new Set(['debug', 'release', 'all', 'configureEach']);
+const DEVICE_TEST_SETS = new Set(['androidTest', 'androidInstrumentedTest', 'androidDeviceTest']);
+const KMP_HOST_TEST_SETS = new Set(['commonTest', 'jvmTest', 'androidUnitTest', 'androidHostTest']);
+const NON_JVM_KMP_TEST_SET =
+  /^(?:ios|apple|macos|tvos|watchos|linux|mingw|native|js|wasm|wasmJs|wasmWasi|web|androidNative)\w*Test$/u;
+
+const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
+const capitalize = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word);
+const gradleProjectPath = (folder: string) =>
+  folder === '.' ? '' : `:${folder.split('/').join(':')}`;
+
+/** Strips line and block comments so commented plugins or flavors never count. */
+function stripComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:\/\/|#).*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
+    .join('\n');
+}
+
+/** Parses `[plugins]` from `gradle/*.versions.toml` into `catalog.plugins.accessor -> id`. */
+function catalogPlugins({ paths, read }: PresetProject): ReadonlyMap<string, string> {
+  const aliases = new Map<string, string>();
+  for (const path of paths) {
+    const match = versionCatalog.exec(path);
+    if (!match) continue;
+    const catalog = match[1]!;
+    let inPlugins = false;
+    for (const raw of (read(path) ?? '').split('\n')) {
+      const line = raw.replace(/#.*$/u, '').trim();
+      if (!line) continue;
+      if (line.startsWith('[')) {
+        inPlugins = line === '[plugins]';
+        continue;
+      }
+      if (!inPlugins) continue;
+      const entry = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/u.exec(line);
+      if (!entry) continue;
+      const key = entry[1]!.replace(/[-_]/gu, '.');
+      const rhs = entry[2]!.trim();
+      const id =
+        /\bid\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1] ??
+        /^["']([^"':]+):[^"']+["']$/u.exec(rhs)?.[1];
+      if (id) aliases.set(`${catalog}.plugins.${key}`, id);
+    }
+  }
+  return aliases;
+}
+
+const isSpecialPlugin = (id: string) =>
+  ANDROID_PLUGINS.has(id) ||
+  id === ANDROID_TEST_PLUGIN ||
+  id === ANDROID_KMP_PLUGIN ||
+  KMP_PLUGINS.has(id);
+
+/** Literal and catalog-resolved plugin IDs actively applied in one Gradle script. */
+function appliedPlugins(text: string, aliases: ReadonlyMap<string, string>): ReadonlySet<string> {
+  const plugins = new Set<string>();
+  for (const line of stripComments(text).split('\n')) {
+    if (/\bapply\s*\(\s*false\s*\)|\bapply\s+false\b/u.test(line)) continue;
+    for (const match of line.matchAll(/\bid\s*\(?\s*["']([^"']+)["']/gu)) plugins.add(match[1]!);
+    for (const match of line.matchAll(/\bapply\s*\(?\s*plugin\s*[:=]\s*["']([^"']+)["']/gu))
+      plugins.add(match[1]!);
+    if (/\bkotlin\s*\(\s*["']multiplatform["']\s*\)/u.test(line))
+      plugins.add('org.jetbrains.kotlin.multiplatform');
+    for (const match of line.matchAll(/\balias\s*\(?\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/gu)) {
+      const resolved = aliases.get(match[1]!);
+      if (resolved) plugins.add(resolved);
+    }
+  }
+  return plugins;
+}
+
+/** Directories included as separate builds (`build-logic`, `buildSrc`), not app modules. */
+function auxiliaryBuilds(project: PresetProject): readonly string[] {
+  const folders = new Set<string>();
+  if (project.paths.some((path) => path.startsWith('buildSrc/'))) folders.add('buildSrc');
+  for (const path of project.paths) {
+    if (!settingsFile.test(path)) continue;
+    const text = stripComments(project.read(path) ?? '');
+    for (const match of text.matchAll(/\bincludeBuild\s*\(?\s*["']([^"'$]+)["']/gu)) {
+      const folder = posix.join(match[1]!, '.').replace(/\/$/u, '');
+      if (folder !== '.' && !folder.startsWith('..')) folders.add(folder);
+    }
+  }
+  return [...folders];
+}
+
+const insideAny = (path: string, folders: readonly string[]) =>
+  folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
+
+/** Extracts brace-delimited bodies following a named DSL block such as `buildTypes { ... }`. */
+function blockBodies(text: string, name: string): readonly string[] {
+  const bodies: string[] = [];
+  const pattern = new RegExp(`\\b${name}\\s*\\{`, 'gu');
+  for (const match of text.matchAll(pattern)) {
+    let depth = 1;
+    let index = match.index! + match[0].length;
+    const start = index;
+    while (index < text.length && depth > 0) {
+      if (text[index] === '{') depth += 1;
+      else if (text[index] === '}') depth -= 1;
+      index += 1;
+    }
+    if (depth === 0) bodies.push(text.slice(start, index - 1));
+  }
+  return bodies;
+}
+
+/** Reads named entries declared inside a DSL block (Kotlin `create("x")` or Groovy `x {`). */
+function blockEntryNames(
+  text: string,
+  blockName: string,
+  ignored: ReadonlySet<string>,
+): readonly string[] {
+  const names = new Set<string>();
+  for (const body of blockBodies(text, blockName)) {
+    for (const match of body.matchAll(
+      /\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)/gu,
+    ))
+      if (!ignored.has(match[1]!)) names.add(match[1]!);
+    let depth = 0;
+    for (const line of body.split('\n')) {
+      if (depth === 0) {
+        const direct = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*\{/u.exec(line);
+        if (direct && !ignored.has(direct[1]!)) names.add(direct[1]!);
+      }
+      for (const ch of line) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth = Math.max(0, depth - 1);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+const FLAVOR_IGNORED = new Set(['all', 'configureEach']);
+
+/** True if the project applies an Android or Kotlin Multiplatform plugin or uses its layout. */
+export function isAndroidOrMultiplatform(project: PresetProject): boolean {
+  const aliases = catalogPlugins(project);
+  for (const path of project.paths) {
+    if (androidManifest.test(path) && isModuleFolder(androidManifest.exec(path)![1] ?? '.'))
+      return true;
+    if (kmpTestFolder.test(path)) return true;
+    if (!gradleScript.test(path)) continue;
+    const plugins = appliedPlugins(project.read(path) ?? '', aliases);
+    if ([...plugins].some(isSpecialPlugin)) return true;
+  }
+  const aux = auxiliaryBuilds(project);
+  return project.paths.some(
+    (path) =>
+      insideAny(path, aux) &&
+      /\.(?:kt|groovy)$/u.test(path) &&
+      /["'](?:com\.android\.(?:application|library|test|dynamic-feature|kotlin\.multiplatform\.library)|org\.jetbrains\.kotlin\.multiplatform|kotlin-multiplatform)["']/u.test(
+        stripComments(project.read(path) ?? ''),
+      ),
+  );
+}
+
+export interface GradleBase {
+  readonly tool: string;
+  readonly wrapper?: readonly string[];
+  readonly baseArgs: readonly string[];
+}
+
+interface ModuleInfo {
+  readonly folder: string;
+  readonly file: string;
+  readonly text: string;
+  readonly plugins: ReadonlySet<string>;
+  readonly androidAppOrLib: boolean;
+  readonly androidTestOnly: boolean;
+  readonly androidKmpLib: boolean;
+  readonly kmp: boolean;
+  readonly testSets: ReadonlySet<string>;
+  readonly hasAnySource: boolean;
+}
+
+function setupLine(
+  base: GradleBase,
+  task: string,
+  reports: string,
+  environment: readonly string[],
+): string {
+  const command = [base.tool, ...base.baseArgs, task].join(' ');
+  const envFlags = environment.map((name) => ` --test-environment ${name}`).join('');
+  return `temrax init --test-command '${command}' --test-reports '${reports}'${envFlags}`;
+}
+
+const kmpJvmTargetName = (text: string): string | null => {
+  const named = /\bjvm\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)/u.exec(text);
+  if (named) return named[1]!;
+  return /\bjvm\s*(?:\(\s*\)|\{)/u.test(text) ? 'jvm' : null;
+};
+
+const hasKmpAndroidHostTest = (text: string) => /\bwithHostTest(?:Builder)?\b/u.test(text);
+const hasLegacyKmpAndroid = (text: string, plugins: ReadonlySet<string>) =>
+  (/\bandroidTarget\s*(?:\(|\{)/u.test(text) || /\bandroid\s*\{/u.test(text)) &&
+  plugins.has('com.android.library');
+
+const distinctNotRun = (entries: readonly NotRun[]) => [
+  ...new Map(entries.map((entry) => [JSON.stringify(entry), entry])).values(),
+];
+
+/** Collects per-module Gradle metadata outside `buildSrc` and `includeBuild` directories. */
+function collectModules(
+  project: PresetProject,
+  ownPaths: readonly string[],
+  aliases: ReadonlyMap<string, string>,
+): {
+  readonly modules: readonly ModuleInfo[];
+  readonly rootText: string;
+  readonly hasManifest: boolean;
+} {
+  const moduleTestSets = new Map<string, Set<string>>();
+  const moduleAnySource = new Set<string>();
+  const moduleHasManifest = new Set<string>();
+  for (const path of ownPaths) {
+    const manifest = androidManifest.exec(path);
+    if (manifest && isModuleFolder(manifest[1] ?? '.')) moduleHasManifest.add(manifest[1] ?? '.');
+    const src = anySource.exec(path);
+    if (src && isModuleFolder(src[1] ?? '.')) moduleAnySource.add(src[1] ?? '.');
+    const match = testSource.exec(path);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    const set = match[2]!;
+    if (!isModuleFolder(folder) || set === 'testFixtures') continue;
+    const sets = moduleTestSets.get(folder) ?? new Set<string>();
+    sets.add(set);
+    moduleTestSets.set(folder, sets);
+  }
+
+  const buildByFolder = new Map<string, string>();
+  for (const path of ownPaths) {
+    const match = buildFile.exec(path);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    if (isModuleFolder(folder)) buildByFolder.set(folder, path);
+  }
+  const fallbackFile =
+    buildByFolder.get('.') ?? ownPaths.find((path) => settingsFile.test(path)) ?? ownPaths[0] ?? '';
+  const rootText = buildByFolder.has('.')
+    ? stripComments(project.read(buildByFolder.get('.')!) ?? '')
+    : '';
+
+  const allFolders = new Set<string>([
+    ...buildByFolder.keys(),
+    ...moduleTestSets.keys(),
+    ...moduleHasManifest,
+  ]);
+  const modules: ModuleInfo[] = [];
+  for (const folder of [...allFolders].sort()) {
+    const file = buildByFolder.get(folder) ?? fallbackFile;
+    const text = buildByFolder.has(folder) ? stripComments(project.read(file) ?? '') : '';
+    const plugins = appliedPlugins(text, aliases);
+    const sets = moduleTestSets.get(folder) ?? new Set<string>();
+    const androidTestOnly = plugins.has(ANDROID_TEST_PLUGIN);
+    const androidKmpLib = plugins.has(ANDROID_KMP_PLUGIN);
+    const kmp =
+      [...plugins].some((id) => KMP_PLUGINS.has(id)) ||
+      androidKmpLib ||
+      [...sets].some((set) => KMP_HOST_TEST_SETS.has(set));
+    const androidAppOrLib =
+      !androidTestOnly &&
+      !androidKmpLib &&
+      ([...plugins].some((id) => ANDROID_PLUGINS.has(id)) ||
+        (moduleHasManifest.has(folder) && !kmp));
+    modules.push({
+      folder,
+      file,
+      text,
+      plugins,
+      androidAppOrLib,
+      androidTestOnly,
+      androidKmpLib,
+      kmp,
+      testSets: sets,
+      hasAnySource: moduleAnySource.has(folder),
+    });
+  }
+  return { modules, rootText, hasManifest: moduleHasManifest.size > 0 };
+}
+
+/** Returns a refusal naming choices when Android build variants cannot be chosen from text alone. */
+function variantRefusal(
+  project: PresetProject,
+  aux: readonly string[],
+  modules: readonly ModuleInfo[],
+  base: GradleBase,
+  environment: readonly string[],
+): string | null {
+  const variantFiles = project.paths.filter(
+    (path) => gradleScript.test(path) || (insideAny(path, aux) && /\.(?:kt|groovy)$/u.test(path)),
+  );
+  const variantTexts = variantFiles.map((path) => stripComments(project.read(path) ?? ''));
+  const hasFlavors = variantTexts.some((text) =>
+    /\b(?:productFlavors|flavorDimensions)\b/u.test(text),
+  );
+  const flavors = [
+    ...new Set(
+      variantTexts.flatMap((text) => blockEntryNames(text, 'productFlavors', FLAVOR_IGNORED)),
+    ),
+  ].sort();
+  const customTypes = [
+    ...new Set(
+      variantTexts.flatMap((text) => blockEntryNames(text, 'buildTypes', BUILTIN_BUILD_TYPES)),
+    ),
+  ].sort();
+
+  const variantTestSets = new Set<string>();
+  for (const mod of modules) {
+    if (!mod.androidAppOrLib) continue;
+    for (const set of mod.testSets) {
+      if (set === 'test' || set === 'testDebug' || DEVICE_TEST_SETS.has(set)) continue;
+      if (/^test[A-Z]/u.test(set)) variantTestSets.add(set);
+    }
+  }
+  if (!hasFlavors && customTypes.length === 0 && variantTestSets.size === 0) return null;
+
+  const reasons: string[] = [];
+  const choices: string[] = [];
+  if (hasFlavors) {
+    reasons.push(
+      flavors.length > 0 ? `product flavors (${flavors.join(', ')})` : 'product flavors',
+    );
+    choices.push(
+      ...(flavors.length > 0
+        ? flavors.map((name) => `test${capitalize(name)}DebugUnitTest`)
+        : ['test<Flavor>DebugUnitTest']),
+    );
+  }
+  if (customTypes.length > 0) {
+    reasons.push(`custom build types (${customTypes.join(', ')})`);
+    choices.push(
+      'testDebugUnitTest',
+      ...customTypes.map((name) => `test${capitalize(name)}UnitTest`),
+    );
+  }
+  if (variantTestSets.size > 0) {
+    const sorted = [...variantTestSets].sort();
+    reasons.push(`variant test folders (${sorted.join(', ')})`);
+    if (choices.length === 0)
+      choices.push(
+        'testDebugUnitTest',
+        ...sorted.map((set) => `test${set.slice('test'.length)}UnitTest`),
+      );
+  }
+  const distinctChoices = [...new Set([...choices, 'test'])];
+  const exampleTask =
+    distinctChoices[0] === 'test<Flavor>DebugUnitTest' ? 'test' : distinctChoices[0]!;
+  const exampleReports =
+    exampleTask === 'test'
+      ? '**/build/test-results/*/TEST-*.xml'
+      : `**/build/test-results/${exampleTask}/TEST-*.xml`;
+  return (
+    `This Android project defines ${reasons.join(' and ')}, so Temrax cannot choose one unit test variant from reading alone. ` +
+    `Choices: ${distinctChoices.join(', ')}. ` +
+    `Run \`${setupLine(base, exampleTask, exampleReports, environment)}\` ` +
+    'with the variant task that counts (or `test` for all variants). ' +
+    'Device tests (connectedAndroidTest) need a device or emulator and are not run.'
+  );
+}
+
+/** Exclusions for sibling modules that have test files matching `sets` under another task. */
+function siblingExclusions(
+  modules: readonly ModuleInfo[],
+  included: readonly string[],
+  sets: readonly string[],
+): readonly string[] {
+  const includedSet = new Set(included);
+  return modules
+    .filter((mod) => !includedSet.has(mod.folder) && sets.some((set) => mod.testSets.has(set)))
+    .map((mod) => `!${mod.folder}`);
+}
+
+export function androidOrMultiplatformCommands(
+  project: PresetProject,
+  base: GradleBase,
+): PresetAnswer {
+  const aliases = catalogPlugins(project);
+  const aux = auxiliaryBuilds(project);
+  const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
+  const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aliases);
+
+  const usesAndroid =
+    hasManifest ||
+    modules.some(
+      (mod) =>
+        mod.androidAppOrLib ||
+        mod.androidTestOnly ||
+        mod.androidKmpLib ||
+        hasLegacyKmpAndroid(mod.text, mod.plugins),
+    );
+  const environment = usesAndroid ? ANDROID_ENV : JVM_ENV;
+
+  if (usesAndroid) {
+    const refusal = variantRefusal(project, aux, modules, base, environment);
+    if (refusal !== null) return refusal;
+  }
+
+  const androidUnitModules: string[] = [];
+  const kmpLegacyAndroidModules: string[] = [];
+  const kmpHostAndroidModules: string[] = [];
+  const jvmTaskModules = new Map<string, string[]>();
+  const pureJvmModules: string[] = [];
+  const notRun: NotRun[] = [];
+  const handledSets = new Set<string>(['test', 'testDebug', ...DEVICE_TEST_SETS]);
+
+  for (const mod of modules) {
+    if (mod.androidTestOnly) {
+      if (mod.hasAnySource)
+        notRun.push({
+          folder: mod.folder,
+          file: mod.file,
+          reason:
+            'uses com.android.test (instrumented tests need a device or emulator and are not run)',
+        });
+      continue;
+    }
+
+    for (const set of mod.testSets) {
+      if (DEVICE_TEST_SETS.has(set))
+        notRun.push({
+          folder: mod.folder,
+          file: mod.file,
+          reason: `has device tests in "src/${set}" (connectedAndroidTest needs a device or emulator and is not run)`,
+        });
+    }
+
+    if (mod.kmp) {
+      const hasKmpHostUnitTests = [...KMP_HOST_TEST_SETS].some((set) => mod.testSets.has(set));
+      const hasNonJvmTests = [...mod.testSets].some((set) => NON_JVM_KMP_TEST_SET.test(set));
+      const combined = `${mod.text}\n${rootText}`;
+      const jvmName = kmpJvmTargetName(combined);
+      const hasModernAndroidHost = mod.androidKmpLib && hasKmpAndroidHostTest(combined);
+      const hasLegacyAndroid = hasLegacyKmpAndroid(combined, mod.plugins);
+
+      if (hasKmpHostUnitTests) {
+        let matched = false;
+        if (jvmName !== null && (mod.testSets.has('commonTest') || mod.testSets.has('jvmTest'))) {
+          const task = `${jvmName}Test`;
+          const list = jvmTaskModules.get(task) ?? [];
+          list.push(mod.folder);
+          jvmTaskModules.set(task, list);
+          handledSets.add('commonTest');
+          handledSets.add(task);
+          matched = true;
+        }
+        if (
+          hasModernAndroidHost &&
+          (mod.testSets.has('commonTest') || mod.testSets.has('androidHostTest'))
+        ) {
+          kmpHostAndroidModules.push(mod.folder);
+          handledSets.add('commonTest');
+          handledSets.add('androidHostTest');
+          matched = true;
+        }
+        if (
+          hasLegacyAndroid &&
+          (mod.testSets.has('commonTest') || mod.testSets.has('androidUnitTest'))
+        ) {
+          kmpLegacyAndroidModules.push(mod.folder);
+          handledSets.add('commonTest');
+          handledSets.add('androidUnitTest');
+          matched = true;
+        }
+        if (!matched)
+          return (
+            `This Kotlin Multiplatform module ("${mod.folder}") has tests in src/, but Temrax cannot determine its unit test task from reading "${mod.file}". ` +
+            'Choices: jvmTest, allTests, testDebugUnitTest, testAndroidHostTest. ' +
+            `For JVM tests run \`${setupLine(base, 'jvmTest', '**/build/test-results/jvmTest/TEST-*.xml', environment)}\`, ` +
+            `for all host targets run \`${setupLine(base, 'allTests', '**/build/test-results/*/TEST-*.xml', environment)}\`.`
+          );
+      } else if (hasNonJvmTests) {
+        return (
+          `This Kotlin Multiplatform module ("${mod.folder}") has only non-JVM platform tests, so Temrax cannot pick a host-independent unit test task from reading "${mod.file}". ` +
+          'Choices: allTests or a target-specific test task (such as linuxX64Test or iosSimulatorArm64Test on macOS). ' +
+          `Run \`${setupLine(base, 'allTests', '**/build/test-results/*/TEST-*.xml', environment)}\`.`
+        );
+      }
+
+      for (const set of mod.testSets) {
+        if (NON_JVM_KMP_TEST_SET.test(set)) {
+          handledSets.add(set);
+          notRun.push({
+            folder: mod.folder,
+            file: mod.file,
+            reason: `has platform tests in "src/${set}" that the unit test command does not run on every host`,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (mod.androidAppOrLib) {
+      if (mod.testSets.has('test') || mod.testSets.has('testDebug'))
+        androidUnitModules.push(mod.folder);
+      continue;
+    }
+
+    if (mod.testSets.has('test')) pureJvmModules.push(mod.folder);
+  }
+
+  const hasCustomProjectDir = ownPaths.some(
+    (path) =>
+      settingsFile.test(path) && /\.projectDir\s*=/u.test(stripComments(project.read(path) ?? '')),
+  );
+  if (pureJvmModules.length > 0 && hasCustomProjectDir)
+    return (
+      'This Gradle project mixes Android or Multiplatform modules with JVM modules and remaps projectDir in settings.gradle, ' +
+      'so Temrax cannot derive the Gradle task path for every module from reading alone. ' +
+      `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/*/TEST-*.xml', environment)}\` ` +
+      'and add each JVM module test task (such as :module:test).'
+    );
+
+  const allNotRun = distinctNotRun([...notRun, ...gradleNotRun(project, handledSets)]);
+  const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
+
+  const tasks: string[] = [];
+  const reports: ReportPlace[] = [];
+
+  const debugUnitModules = [...new Set([...androidUnitModules, ...kmpLegacyAndroidModules])];
+  if (debugUnitModules.length > 0) {
+    tasks.push('testDebugUnitTest');
+    const patterns: string[] = [];
+    const setsToCheck: string[] = [];
+    if (androidUnitModules.length > 0) {
+      patterns.push(
+        '{module}/src/test/java/**/*.java',
+        '{module}/src/test/java/**/*.kt',
+        '{module}/src/test/kotlin/**/*.kt',
+        '{module}/src/test/groovy/**/*.groovy',
+        '{module}/src/testDebug/java/**/*.java',
+        '{module}/src/testDebug/java/**/*.kt',
+        '{module}/src/testDebug/kotlin/**/*.kt',
+      );
+      setsToCheck.push('test', 'testDebug');
+    }
+    if (kmpLegacyAndroidModules.length > 0) {
+      patterns.push('{module}/src/commonTest/**/*.kt', '{module}/src/androidUnitTest/**/*.kt');
+      setsToCheck.push('commonTest', 'androidUnitTest');
+    }
+    reports.push({
+      files: '{module}/build/test-results/testDebugUnitTest/TEST-*.xml',
+      modules: [...patterns, ...siblingExclusions(modules, debugUnitModules, setsToCheck)],
+    });
+  }
+
+  if (kmpHostAndroidModules.length > 0) {
+    tasks.push('testAndroidHostTest');
+    reports.push({
+      files: '{module}/build/test-results/testAndroidHostTest/TEST-*.xml',
+      modules: [
+        '{module}/src/commonTest/**/*.kt',
+        '{module}/src/androidHostTest/**/*.kt',
+        ...siblingExclusions(modules, kmpHostAndroidModules, ['commonTest', 'androidHostTest']),
+      ],
+    });
+  }
+
+  for (const [task, folders] of [...jvmTaskModules.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    tasks.push(task);
+    reports.push({
+      files: `{module}/build/test-results/${task}/TEST-*.xml`,
+      modules: [
+        '{module}/src/commonTest/**/*.kt',
+        `{module}/src/${task}/**/*.kt`,
+        `{module}/src/${task}/**/*.java`,
+        ...siblingExclusions(modules, folders, ['commonTest', task]),
+      ],
+    });
+  }
+
+  if (pureJvmModules.length > 0) {
+    for (const folder of pureJvmModules.sort()) tasks.push(`${gradleProjectPath(folder)}:test`);
+    reports.push({
+      files: '{module}/build/test-results/test/TEST-*.xml',
+      modules: [
+        '{module}/src/test/java/**/*.java',
+        '{module}/src/test/java/**/*.kt',
+        '{module}/src/test/kotlin/**/*.kt',
+        '{module}/src/test/groovy/**/*.groovy',
+        ...siblingExclusions(modules, pureJvmModules, ['test']),
+      ],
+    });
+  }
+
+  if (tasks.length === 0) return { commands: [], environment: [], ...left };
+
+  reports.push({ files: '{module}/build/test-results/*/TEST-*.xml', optional: true });
+
+  return {
+    commands: [
+      {
+        name: 'gradle',
+        tool: base.tool,
+        ...(base.wrapper ? { wrapper: base.wrapper } : {}),
+        args: [...base.baseArgs, ...tasks],
+        format: 'junit-xml',
+        reports,
+      },
+    ],
+    environment,
+    ...left,
+  };
+}

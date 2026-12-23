@@ -14,7 +14,7 @@ import { gitExecutable } from './settings.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
-import { rolesModel } from './ui/roles-model.ts';
+import { agentsModel } from './ui/agents-model.ts';
 
 const UI_OPTIONS = { ...SOURCE_OPTIONS, '--no-open': 'flag' } as const;
 
@@ -89,7 +89,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
-  const roles = await rolesModel(
+  const agents = await agentsModel(
     { repository: project.repository, git: gitExecutable(host, options) },
     host,
   );
@@ -102,7 +102,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
       project: { name: github ?? project.name, github },
       journal,
       cost: view === null ? null : costModel(view, history),
-      roles,
+      agents,
     }),
   );
   const opened = !options.flag('--no-open') && ((await host.showPage?.(page)) ?? false);

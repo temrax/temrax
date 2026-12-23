@@ -1,4 +1,4 @@
-// The project folder and its two configurations, as both `temrax roles` commands read them.
+// The project folder and its two configurations, as both `temrax agents` commands read them.
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
@@ -29,7 +29,7 @@ export function checkout(host: Host, options: ParsedOptions): string {
   if (found === null)
     throw new CliRefusal(
       'checkout_refused',
-      'Type temrax roles in a project folder, or name the project with --repository.',
+      'Type temrax agents in a project folder, or name the project with --repository.',
     );
   return found;
 }
@@ -58,8 +58,8 @@ export async function readFile(
           code,
           cause: 'Temrax does not accept temrax.config.json.',
           next:
-            code === 'client_role_routed'
-              ? 'Temrax starts a role of clientRoles itself. Set its models in router.assignments only.'
+            code === 'agent_routed'
+              ? 'Temrax starts an agent of the section agents itself. Set its models in router.assignments only.'
               : refused,
         };
   }

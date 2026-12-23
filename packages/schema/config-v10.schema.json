@@ -63,10 +63,10 @@
       "required": ["required"],
       "additionalProperties": false
     },
-    "clientRoles": {
+    "agents": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/clientRole"
+        "$ref": "#/$defs/clientAgent"
       },
       "minItems": 0,
       "maxItems": 256
@@ -866,10 +866,10 @@
       "required": [],
       "additionalProperties": false
     },
-    "clientRole": {
+    "clientAgent": {
       "type": "object",
       "properties": {
-        "role": {
+        "agent": {
           "$ref": "#/$defs/identifier"
         },
         "client": {
@@ -887,7 +887,7 @@
           "maxItems": 256
         }
       },
-      "required": ["role", "client"],
+      "required": ["agent", "client"],
       "additionalProperties": false
     }
   }

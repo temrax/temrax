@@ -1,4 +1,4 @@
-// What this computer has for the roles of a project: clients, the subscriptions its owner allowed
+// What this computer has for the agents of a project: clients, the subscriptions its owner allowed
 // and the names of keys. It reads no key file and keeps no value.
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
