@@ -221,7 +221,30 @@ test('a commit without a readable time ends nothing', async (t) => {
   assert.equal(line?.committedAt, at('09:00'));
 });
 
-test('a landing that did not change every file of a commit casts no doubt on it', async (t) => {
+test('a file that came and went on the lower branch does not hide its landing', async (t) => {
+  const repo = toy(t);
+  const lower = repo.worktree('lower', 'toy/lower', at('09:00'));
+  writeFileSync(join(lower, 'draft.txt'), 'draft\n');
+  git(lower, null, 'add', 'draft.txt');
+  repo.commitIn(lower, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  const work = git(lower, null, 'rev-parse', 'HEAD').trim();
+  git(lower, null, 'rm', '--quiet', 'draft.txt');
+  repo.commitIn(lower, at('09:10'), 'one.txt', 'one, better\n', 'TOY.1 Drop the draft');
+  git(lower, at('09:20'), 'checkout', '--quiet', '-b', 'toy/upper');
+  repo.commitIn(lower, at('09:20'), 'two.txt', 'two\n', 'TOY.2 Work');
+  const top = git(lower, null, 'rev-parse', 'HEAD').trim();
+  repo.write(at('10:00'), 'one.txt', 'one, edited\n', 'TOY.1 The lower change (#1)');
+  repo.write(at('11:00'), 'two.txt', 'two\n', 'TOY.2 The upper change (#2)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const sessions = await readMarkedSessions(repo.repository, {
+    ...{ merges, main: MAIN, roots: new Map(), heads: [{ head: top, pullRequest: 2 }] },
+    marks: [{ session: SESSION, worktree: null, head: work, at: at('09:30') }],
+  });
+  const [mark] = sessions.get(stored)!.marks;
+  assert.deepEqual([mark!.aim, mark!.doubt], [null, 'TOY.2']);
+});
+
+test('a landing that leaves a file of a commit to the upper one casts no doubt on it', async (t) => {
   const repo = toy(t);
   const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
   // Everybody writes to the list of changes.
@@ -319,4 +342,44 @@ test('a change says that work is left out only where the session did some', () =
   );
   assert.equal(settled.size, 0);
   for (const gap of doubts) assert.deepEqual(parseObserverEvent(JSON.stringify(gap)), gap);
+});
+
+test('a recorded head with a damaged history costs only what it would have said', async (t) => {
+  const repo = toy(t);
+  const lower = repo.worktree('lower', 'toy/lower', at('09:00'));
+  repo.commitIn(lower, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  const work = git(lower, null, 'rev-parse', 'HEAD').trim();
+  const upper = repo.worktree('upper', 'toy/upper', at('09:05'));
+  git(upper, at('09:05'), 'reset', '--quiet', '--hard', work);
+  repo.commitIn(upper, at('09:05'), 'two.txt', 'two\n', 'TOY.2 Work');
+  const top = git(upper, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(lower, at('09:10'), 'more.txt', 'more\n', 'TOY.1 More');
+  const lost = git(lower, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(lower, at('09:15'), 'last.txt', 'last\n', 'TOY.1 Last');
+  const head = git(lower, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/lower', at('10:00'), 'TOY.1 The lower change (#1)');
+  repo.write(at('10:10'), 'other.txt', 'other\n', 'TOY.3 Another change (#3)');
+  repo.squash('toy/upper', at('11:00'), 'TOY.2 The upper change (#2)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const aims = async () => {
+    const marks = [work, top].map((commit, index) => ({
+      ...{ session: `${index}`.repeat(64), worktree: null, head: commit, at: at('09:30') },
+    }));
+    const heads = [
+      { head, pullRequest: 1 },
+      { head: top, pullRequest: 2 },
+    ];
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ marks, merges, main: MAIN, heads, roots: new Map() },
+    });
+    return marks.map(
+      ({ session }) => sessions.get(pseudonym('session', session))?.marks[0]!.aim?.delivery,
+    );
+  };
+  assert.deepEqual(await aims(), ['TOY.1', 'TOY.2']);
+  const file = join(repo.repository, '.git', 'objects', lost.slice(0, 2), lost.slice(2));
+  chmodSync(file, 0o666);
+  rmSync(file);
+  // The lower landing can hold the first commit, and its head cannot say so any more.
+  assert.deepEqual(await aims(), [undefined, 'TOY.2']);
 });

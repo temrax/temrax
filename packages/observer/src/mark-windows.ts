@@ -97,7 +97,8 @@ async function readAims(repository: string, input: MarkInput) {
   const known = await knownCommits(repository, heads);
   const knownHeads = heads.filter((head) => known.has(head));
   const offGraph = new Map<string, CommitNode>();
-  const unreadableHeads = new Set<string>();
+  const onMain = new Set<string>();
+  const onMainHeads: string[] = [];
   if (knownHeads.length > 0) {
     try {
       for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
@@ -105,30 +106,29 @@ async function readAims(repository: string, input: MarkInput) {
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
       for (const head of knownHeads) {
-        try {
-          for (const [id, node] of await offMainGraph(repository, [head], input.main))
-            offGraph.set(id, node);
-        } catch (singleError) {
-          if (!(singleError instanceof GitReadFailure)) throw singleError;
-          unreadableHeads.add(head);
+        if ((await isAncestor(repository, head, input.main)) === true) {
+          onMain.add(head);
+          onMainHeads.push(head);
+          continue;
         }
+        // A recorded head whose history is damaged says nothing. The marks of the sessions still count.
+        const graph = await offMainGraph(repository, [head], input.main).catch(
+          (failure: unknown) => {
+            if (marked.has(head) || !(failure instanceof GitReadFailure)) throw failure;
+            return new Map<string, CommitNode>();
+          },
+        );
+        for (const [id, node] of graph) offGraph.set(id, node);
       }
     }
   }
   const landings = new Map<string, Brought>();
   const landedHeads: Brought[] = [];
-  const onMain = new Set<string>();
-  const onMainHeads: string[] = [];
   for (const head of knownHeads) {
-    if (unreadableHeads.has(head)) {
-      if (marked.has(head) && (await isAncestor(repository, head, input.main)) === true) {
-        onMain.add(head);
-        onMainHeads.push(head);
-      }
-      continue;
-    }
+    if (onMain.has(head)) continue;
     const node = offGraph.get(head);
-    if (!node) {
+    // `rev-list --not main` can stop early when main commit dates are out of order.
+    if (!node || (marked.has(head) && (await isAncestor(repository, head, input.main)) === true)) {
       if (!marked.has(head)) continue;
       onMain.add(head);
       onMainHeads.push(head);
@@ -168,8 +168,9 @@ async function readAims(repository: string, input: MarkInput) {
   const knownAs = (head: string, merge: Merge | undefined) => {
     if (merge) headsOf.set(merge, (headsOf.get(merge) ?? new Set()).add(head));
   };
+  // Only a head whose commits can be read explains its landing.
   for (const { head, pullRequest } of input.heads ?? [])
-    if (known.has(head))
+    if (offGraph.has(head) || graph?.has(head))
       for (const merge of mergesByPull.get(pullRequest) ?? []) knownAs(head, merge);
   for (const { head, merges: landed } of landedHeads) knownAs(head, landed[0]);
   if (graph !== null) {
@@ -303,8 +304,8 @@ async function readAims(repository: string, input: MarkInput) {
 /**
  * Those of the commits that an earlier landing may have brought whose head nobody knows. A branch
  * can stand on another one that somebody merged by hand. Then the commits of the lower one are no
- * work on the upper one. Such a landing changed every file of each commit. One that shares only some
- * of them, as a list of changes that everybody writes to, is somebody else's.
+ * work on the upper one. Such a landing leaves nothing of a commit to the upper landing alone. One
+ * that only shares a file, as a list of changes that everybody writes to, is somebody else's.
  */
 async function perhapsEarlier(
   repository: string,
@@ -320,40 +321,54 @@ async function perhapsEarlier(
     readonly parentsOf: (commit: string) => readonly string[] | undefined;
   },
 ): Promise<ReadonlySet<string>> {
-  const below = new Map<string, { readonly work: string; readonly until: string }>();
+  const below = new Map<string, { readonly work: string; readonly upper: Merge }>();
   for (const commit of unknown.length > 0 ? commits : []) {
     const landing = landings.get(commit);
     if (!landing || landing.head === commit) continue;
     // A merge into the branch is not its work. The commit before it is.
     let work = commit;
     for (let own = parentsOf(work); own && own.length > 1; own = parentsOf(work)) work = own[0]!;
-    if (parentsOf(work)) below.set(commit, { work, until: landing.merges[0]!.mergedAt });
+    if (parentsOf(work)) below.set(commit, { work, upper: landing.merges[0]! });
   }
-  const times = await commitTimes(repository, [
-    ...new Set([...below.values()].map(({ work }) => work)),
-  ]);
-  const suspects = new Map<string, { readonly work: string; readonly earlier: string[] }>();
-  for (const [commit, { work, until }] of below) {
-    const { placed } = times.get(work)!;
-    const earlier = unknown
-      .filter(({ mergedAt }) => !before(mergedAt, placed) && before(mergedAt, until))
-      .map((merge) => merge.commit);
-    if (earlier.length > 0) suspects.set(commit, { work, earlier });
-  }
-  const read = new Set([...suspects.values()].flatMap(({ work, earlier }) => [work, ...earlier]));
-  const files = await changedFiles(repository, [...read]).catch((error: unknown) => {
-    if (error instanceof GitReadFailure) return null;
-    throw error;
+  const works = [...new Set([...below.values()].map(({ work }) => work))];
+  const times = await commitTimes(repository, works);
+  const between = ({ work, upper }: { readonly work: string; readonly upper: Merge }) =>
+    unknown.filter(
+      ({ mergedAt }) =>
+        !before(mergedAt, times.get(work)!.placed) && before(mergedAt, upper.mergedAt),
+    );
+  const suspects = [...below]
+    .map(([commit, item]) => ({ commit, ...item, earlier: between(item) }))
+    .filter(({ earlier }) => earlier.length > 0);
+  if (suspects.length === 0) return new Set();
+  const uppers = new Set(suspects.map(({ upper }) => upper));
+  const since = [...uppers].flatMap((upper) => {
+    const base = baseOf(upper);
+    return base ? [[upper.commit, base] as const] : [];
   });
+  let files: ReadonlyMap<string, ReadonlySet<string>>;
+  let landed: ReadonlyMap<string, ReadonlySet<string>>;
+  try {
+    const read = suspects.flatMap(({ work, earlier }) => [work, ...earlier.map((m) => m.commit)]);
+    files = await changedFiles(repository, [...new Set(read)]);
+    const commits = [...uppers].map(({ commit }) => commit);
+    landed = await changedFiles(repository, commits, new Map(since));
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return new Set(suspects.map(({ commit }) => commit));
+  }
   return new Set(
-    [...suspects]
-      .filter(
-        ([, { work, earlier }]) =>
-          files === null ||
-          (files.get(work)!.size > 0 &&
-            earlier.some((landing) => files.get(work)!.isSubsetOf(files.get(landing)!))),
-      )
-      .map(([commit]) => commit),
+    suspects
+      .filter(({ work, upper, earlier }) => {
+        const own = files.get(work)!;
+        // A file that came and went on the lower branch is in no landing.
+        const left = own.intersection(landed.get(upper.commit)!);
+        return earlier.some(({ commit }) => {
+          const others = files.get(commit)!;
+          return !own.isDisjointFrom(others) && left.isSubsetOf(others);
+        });
+      })
+      .map(({ commit }) => commit),
   );
 }
 
