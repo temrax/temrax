@@ -2,7 +2,7 @@ import { mergedPull, store } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
@@ -23,7 +23,6 @@ import {
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
 import {
-  keepMark,
   gitMergeSource,
   localGateSource,
   queueGateSourceFor,
@@ -36,7 +35,6 @@ import { eventsOf, fixtureObject, recordOf, telemetry } from '../../telemetry/te
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { placesOf } from '../src/places.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
 
@@ -83,20 +81,10 @@ test('M7.6c: the journal reproduces the recorded agreement of pull request 212',
 function projectWithRecords(
   t: TestContext,
   mode: 'required' | 'observing',
-  change?:
-    | 'missing'
-    | 'moved'
-    | 'conflict'
-    | 'damaged'
-    | 'other-tree'
-    | 'unknown'
-    | 'advanced'
-    | 'provable',
+  change?: 'missing' | 'moved' | 'conflict' | 'damaged' | 'other-tree' | 'unknown' | 'advanced',
 ) {
   const world = makeWorld(t);
-  // Only a record can name the branch of an advanced landing. Git shows that of a provable one.
-  const moved = change === 'advanced' ? 'edited' : change === 'provable' && 'moved';
-  const project = observed(world, { schemaVersion: 2 }, {}, moved);
+  const project = observed(world, { schemaVersion: 2 }, {}, change === 'advanced');
   for (const folder of ['queue', 'results']) mkdirSync(join(world.root, folder));
   const { repository, merged: head } = project;
   const rev = (name: string) => git(repository, null, 'rev-parse', name);
@@ -123,7 +111,7 @@ function projectWithRecords(
   Object.assign(gate, { decision: 'merge', effectLevel: 'required', disclosures: [], reasons: [] });
   gate.inputs.verify = sha(proof);
   const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
-  if (!moved) store(repository, 'decisions', [canonicalGovernanceText(decision)]);
+  if (change !== 'advanced') store(repository, 'decisions', [canonicalGovernanceText(decision)]);
   const queue = fixtureObject('queue-run-212.json');
   Object.assign(queue, subject, { group, tree: { group: tree, merge: tree } });
   queue.records.recorded.repository = subject.repository;
@@ -492,6 +480,27 @@ test('a queue head places router costs exactly once after a squash on a newer ba
   }
 });
 
+test('the fetched head of a pull request binds its review, and a broken reference costs only that', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { project, subject } = collect;
+  const approve = ['--router-results', join(project.runs, 'approve')];
+  const refused = async () => {
+    const { line, awaiting } = await collect(approve);
+    const folder = join(project.store, line.reportJson as string);
+    const { run } = JSON.parse(readFileSync(folder, 'utf8')) as ObservationReport;
+    return [awaiting, run!.sources.find(({ adapter }) => adapter === 'git-merge')?.refused ?? 0];
+  };
+  assert.deepEqual(await refused(), [1, 0]);
+  // It names a commit that this clone does not hold, so Git cannot read any of these references.
+  const broken = join(project.repository, '.git', 'refs', 'pull', '12', 'head');
+  mkdirSync(join(broken, '..'), { recursive: true });
+  writeFileSync(broken, `${'1'.repeat(40)}\n`);
+  git(project.repository, null, 'update-ref', 'refs/pull/11/head', subject.head);
+  assert.deepEqual(await refused(), [1, 1]);
+  rmSync(broken);
+  assert.deepEqual(await refused(), [0, 0]);
+});
+
 test('a session binds through the queue record when main moved before the landing', async (t) => {
   const collect = projectWithRecords(t, 'required', 'advanced');
   // The landed tree is not the tree of the head, and no decision record is stored.
@@ -520,37 +529,6 @@ test('a session that held only a commit below the queue head stays without a del
   const { placed, events } = await collect(options.slice(0, 4));
   assert.ok(events.some((event) => event.kind === 'gate_decision'));
   assert.equal(placed, 0);
-});
-
-test('Git shows the branch of a landing only where no record names its head', async (t) => {
-  const collect = projectWithRecords(t, 'required', 'provable');
-  const { world, project, subject, options } = collect;
-  const approve = ['--router-results', join(project.runs, 'approve')];
-  assert.equal((await collect(approve)).awaiting, 1);
-  // Only a mark makes it a question whose work the commit was.
-  const marks = placesOf(world.home).sessionMarks;
-  mkdirSync(marks, { recursive: true });
-  keepMark(marks, {
-    ...{ schemaVersion: 1, kind: 'session-mark', client: 'claude-code', worktree: null },
-    ...{ session: sha('toy session'), head: subject.head, at: '2030-01-01T01:30:00Z' },
-  });
-  assert.equal((await collect(approve)).awaiting, 0);
-  // The queue says that a later commit landed, so the session's own one stays open.
-  const identity = ['-c', 'user.name=toy', '-c', 'user.email=toy@example.invalid'];
-  const tree = `${subject.head}^{tree}`;
-  const commit = [...identity, 'commit-tree', tree, '-p', subject.head, '-m', 'Later work'];
-  const head = git(project.repository, null, ...commit);
-  const read = (name: string) => JSON.parse(readFileSync(join(world.root, 'queue', name), 'utf8'));
-  const [entry, gate] = [read('queue-run.json'), read('decision.json')];
-  gate.subject.head = head;
-  entry.head = head;
-  for (const view of [entry.entry.first, entry.entry.last]) view.entry.head = head;
-  const decision = parseGovernanceRecord(JSON.stringify(gate), 'gate-decision');
-  entry.decision.digest = governanceRecordDigest(decision);
-  world.file('queue/queue-run.json', JSON.stringify(entry));
-  world.file('queue/decision.json', JSON.stringify(gate));
-  const { awaiting } = await collect([...options.slice(0, 4), ...approve]);
-  assert.equal(awaiting, 1);
 });
 
 test('a queue head does not place a work result on the same commit', async (t) => {

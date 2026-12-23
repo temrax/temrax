@@ -33,42 +33,27 @@ replace its provisional gap in the report. Branch names are never evidence.
 
 ## A landing without a decision
 
-`temrax deliver` stores a decision that names the head of the branch. A merge by hand on GitHub stores none:
+`temrax deliver` stores a decision that names the head of the branch. A merge by hand on GitHub stores none.
+Then the observer takes only what names the branch exactly:
 
-- **"Create a merge commit":** the merge commit holds the branch, so its commits lead to the change. Its preset
-  title names the pull request.
-- **"Squash and merge":** the title ends with the number. When the main line did not move before, the landed tree
-  is the one of the branch. When it did, the observer looks for the branch as described below.
+- **"Create a merge commit":** the merge commit holds the branch as its second parent. Its preset title names
+  the pull request. A project with a name pattern of its own reads the name from the title as always.
+- **"Squash and merge":** the title ends with the number of the pull request. Its head is known when somebody
+  fetched `refs/pull/<number>/head`, or when the call asks GitHub for this pull request anyway. Without it
+  the landed files have to be those of a marked commit. That is so when the main line did not move before.
 - **"Rebase and merge":** nothing on the main line names the pull request, so the change is unknown.
 
-For a squash the observer takes the marked commits that lead nowhere yet, and the branches that hold them. It
-asks Git alone, writes nothing and fetches nothing. Two things prove a branch:
-
-1. The head of the pull request itself, fetched as `refs/pull/<number>/head`, or named by GitHub when the
-   call asks GitHub for that pull request anyway.
-2. The same change by the same author. The branch, squashed onto the main line of then, gives the landed
-   content of every file. Where both sides changed a file, Git merges it and prints the result. The landing
-   names the author of the branch: with the same address, in a line for co-authors, or with the address that an
-   earlier landing used for this author, one whose tree shows its branch.
-
-The commits of that branch then belong to the change, also when the branch is deleted, as long as Git still
-holds them. A commit below a merge of the main line, or below another landing, belongs to it only when the
-landing brought every file that the commit changed. These stay unknown:
-
-- two marked branches for one landing, unless one session made both, as after a rebase;
-- one branch for two landings, for example after a revert;
-- a landing whose content somebody edited, and one that changed no content;
-- everything that could not be compared, because a content is missing or there was too much of it.
-
-A record of the queue or a stored decision that names the head counts alone. Two people cannot be told apart
-when they share an address: when one of two equal branches is gone with its commits, the other one counts.
-
-Fetching the head of a pull request settles two branches for one landing and an edited landing. For the pull
-requests 12 and 15:
+Equal content is no proof once a head is known: somebody else can have made the same change. A commit belongs
+to the first landing whose head holds it. Everything else stays unknown until somebody fetches the heads. For
+the pull requests 12 and 15:
 
 ```sh
 git fetch origin refs/pull/12/head:refs/pull/12/head refs/pull/15/head:refs/pull/15/head
 ```
+
+The page of `temrax ui` shows this command with the missing numbers, at most twenty. The observer itself fetches
+none of them and writes nothing. When Git cannot read these references, the report counts it as refused by
+`git-merge`.
 
 ## What the journal retains
 

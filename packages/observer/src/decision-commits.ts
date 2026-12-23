@@ -3,15 +3,18 @@
 // So windows and results keep their delivery after the branch is deleted and when the merge queue
 // lands the head on a moved base, where no tree of the main line equals the head's.
 import { createHash } from 'node:crypto';
-import { checkMerges, type DeliveryMerge } from './deliveries.ts';
+import { checkMerges, type DeliveryMerge, type LandedHead } from './deliveries.ts';
 import {
-  commitsOffMain,
   fullId,
   GitReadFailure,
+  knownCommits,
+  offMainGraph,
   recordBlob,
+  recordBlobs,
   recordStore,
   recordTimes,
   refName,
+  type CommitNode,
 } from './local-git.ts';
 
 /** The local store of gate decision records (`governanceRefs['gate-decision']` of the schema). */
@@ -60,21 +63,50 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
  * A damaged entry cannot take healthy siblings out of collection. */
 export async function* storedRecords(repository: string, ref: string) {
   const listing = await recordStore(repository, ref);
+  const parsed: (
+    | { readonly kind: 'bad'; readonly digest: string }
+    | { readonly kind: 'blob'; readonly blobId: string; readonly digest: string }
+  )[] = [];
+  const blobIds: string[] = [];
   for (const line of listing.split('\n')) {
     if (line === '') continue;
     const entry = entryForm.exec(line);
     if (!entry) {
-      yield { digest: sha256(line), text: null };
+      parsed.push({ kind: 'bad', digest: sha256(line) });
       continue;
     }
-    const digest = entry[2]!;
+    parsed.push({ kind: 'blob', blobId: entry[1]!, digest: entry[2]! });
+    blobIds.push(entry[1]!);
+  }
+  let texts: (string | null)[] | null = null;
+  if (blobIds.length > 0) {
     try {
-      const text = await recordBlob(repository, entry[1]!);
-      yield { digest, text: sha256(text) === digest ? text : null };
+      texts = [...(await recordBlobs(repository, blobIds))];
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
-      yield { digest, text: null };
+      texts = [];
+      for (const blobId of blobIds) {
+        try {
+          texts.push(await recordBlob(repository, blobId));
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+          texts.push(null);
+        }
+      }
     }
+  }
+  let blobIndex = 0;
+  for (const item of parsed) {
+    if (item.kind === 'bad') {
+      yield { digest: item.digest, text: null };
+      continue;
+    }
+    const text = texts === null ? null : (texts[blobIndex] ?? null);
+    blobIndex += 1;
+    yield {
+      digest: item.digest,
+      text: text !== null && sha256(text) === item.digest ? text : null,
+    };
   }
 }
 
@@ -102,6 +134,27 @@ export async function readDecisions(
 }
 
 /**
+ * Those of the heads whose pull request is on the main line, each with its delivery. A stored gate
+ * decision names a head, and so does the reference that somebody fetched from GitHub.
+ */
+export function decidedHeads(
+  merges: readonly DeliveryMerge[],
+  decisions: readonly LandedHead[],
+): readonly (LandedHead & { readonly delivery: string })[] {
+  // A head on the main line is no sign of work: every later branch and pull holds it too.
+  // `readOutcomeWindows` binds its commits by when a worktree held them.
+  const byPull = new Map(
+    checkMerges(merges)
+      .filter((merge) => !merge.decision?.headOnMain)
+      .map((merge) => [merge.pullRequest, merge.delivery]),
+  );
+  return decisions.flatMap(({ pullRequest, head }) => {
+    const delivery = byPull.get(pullRequest);
+    return delivery === undefined ? [] : [{ head, pullRequest, delivery }];
+  });
+}
+
+/**
  * The commits of decided heads, by delivery: every gate decision whose pull request the main line
  * merged binds its head, and each commit off the main line that head holds, to that merge's
  * delivery. A commit that two deliveries' heads hold binds to neither. A head whose commits Git no
@@ -112,22 +165,13 @@ export async function readDecisionCommits(
   input: {
     readonly merges: readonly DeliveryMerge[];
     readonly main: string;
-    readonly decisions: readonly StoredDecision[];
+    readonly decisions: readonly LandedHead[];
   },
 ): Promise<ReadonlyMap<string, string>> {
   if (typeof input?.main !== 'string' || !refName.test(input.main))
     throw new TypeError('main must be a branch ref');
-  // A head on the main line is no sign of work: every later branch and pull holds it too.
-  // `readOutcomeWindows` binds its commits by when a worktree held them.
-  const byPull = new Map(
-    checkMerges(input.merges)
-      .filter((merge) => !merge.decision?.headOnMain)
-      .map((merge) => [merge.pullRequest, merge.delivery]),
-  );
   const heads = new Map<string, Set<string>>();
-  for (const { pullRequest, head } of input.decisions) {
-    const delivery = byPull.get(pullRequest);
-    if (delivery === undefined) continue;
+  for (const { head, delivery } of decidedHeads(input.merges, input.decisions)) {
     const deliveries = heads.get(head) ?? new Set<string>();
     deliveries.add(delivery);
     heads.set(head, deliveries);
@@ -138,18 +182,41 @@ export async function readDecisionCommits(
     for (const delivery of deliveries) known.add(delivery);
     bound.set(commit, known);
   };
+  const headList = [...heads.keys()];
+  const known = headList.length > 0 ? await knownCommits(repository, headList) : new Set<string>();
+  const knownHeads = headList.filter((head) => known.has(head));
+  const graph = new Map<string, CommitNode>();
+  if (knownHeads.length > 0) {
+    try {
+      for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
+        graph.set(id, node);
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const head of knownHeads) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, [head], input.main))
+            graph.set(id, node);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
+  }
   for (const [head, deliveries] of heads) {
     bind(head, deliveries);
-    let held: string;
-    try {
-      held = await commitsOffMain(repository, [head], input.main);
-    } catch (error) {
-      if (error instanceof GitReadFailure) continue;
-      throw error;
-    }
-    for (const line of held.split('\n')) {
-      const commit = line.split('\0')[0];
-      if (commit) bind(commit, deliveries);
+    if (!graph.has(head)) continue;
+    const seen = new Set<string>([head]);
+    const stack: string[] = [head];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      const node = graph.get(current);
+      if (!node) continue;
+      for (const parent of node.parents) {
+        if (!graph.has(parent) || seen.has(parent)) continue;
+        seen.add(parent);
+        bind(parent, deliveries);
+        stack.push(parent);
+      }
     }
   }
   const commits = new Map<string, string>();

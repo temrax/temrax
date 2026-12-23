@@ -51,8 +51,18 @@ The collector reads the marks of each session in time:
 
 - The work before a mark went into the change of its commit. That is the change whose landing holds
   the commit, has its tree or was decided for it. A commit below such a head, and one that the same
-  worktree replaced by it, count as well. Where nobody decided, because somebody merged on GitHub by hand,
-  Git shows the branch ([a landing without a decision](observing-work.md#a-landing-without-a-decision)).
+  worktree replaced by it, count as well. Which heads are known without a decision stands in
+  [a landing without a decision](observing-work.md#a-landing-without-a-decision).
+- A commit below several landed heads counts for the landing that brought it first. A branch can also
+  stand on another one that somebody merged by hand, so that nobody here knows its head. When such a
+  landing came in between and changed a file of the commit, the commit stays without a change.
+- The work before a session's first mark counts from the state of main that the branch of its commit was
+  built on, because the branch cannot be older. After a rebase it counts from the last landing before the
+  first commit of the branch was written. What the session did before belongs to no change. The report
+  keeps it under `unattributed`, and the page of `temrax ui` names the amount.
+- A session counts from its beginning when nothing else is known of it: it stayed in the folder of its
+  first mark, and no commit was made there before the branch began. So does one that names a pull request,
+  because planning comes before the branch.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored. So does one on a commit that

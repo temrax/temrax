@@ -419,6 +419,7 @@ function measurementOfRow(outcome) {
           ),
         ),
     reasonList(unknown),
+    fetchHead(outcome),
     unpaidReview
       ? h(
           'p',
@@ -428,6 +429,24 @@ function measurementOfRow(outcome) {
         )
       : null,
   );
+}
+
+/** How to show Temrax the branch of a change that was merged by hand. */
+function fetchHead(outcome) {
+  if (DATA.project.github === null || !mergedByHand(outcome)) return null;
+  const refs = headsToFetch(outcome, COST.outcomes).map((number) => `refs/pull/${number}/head`);
+  return [
+    h(
+      'p',
+      null,
+      'It was merged without ',
+      code('temrax deliver'),
+      '. If a session did work on it, run this once in the project, then ',
+      code('temrax ui'),
+      ' again:',
+    ),
+    command(`git fetch origin ${refs.map((ref) => `${ref}:${ref}`).join(' ')}`),
+  ];
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */

@@ -52,6 +52,7 @@ export { ObservationPathError, streamLayout, type StreamLayout } from './layout.
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
   DECISION_STORE,
+  decidedHeads,
   readDecisionCommits,
   readDecisions,
   storedRecords,
@@ -61,7 +62,6 @@ export {
   type StoredDecision,
   type StoredDecisions,
 } from './decision-commits.ts';
-export { readLandedHeads } from './landed-heads.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
   checkedOutCommit,
@@ -71,8 +71,10 @@ export {
   GitReadFailure,
   gitReadForms,
   knownCommits,
+  pullHeads,
   recordAdditions,
   recordBlob,
+  recordBlobs,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
@@ -83,6 +85,7 @@ export {
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
+  type LandedHead,
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';

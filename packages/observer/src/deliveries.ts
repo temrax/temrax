@@ -54,6 +54,12 @@ export interface DeliveryMerges {
 
 export type Landing = Pick<DeliveryMerge, 'commit' | 'base' | 'mergedAt'>;
 
+/** The head of a pull request that is on the main line, as Git or a record names it. */
+export interface LandedHead {
+  readonly head: string;
+  readonly pullRequest: number;
+}
+
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // The subject of "Squash and merge" on GitHub ends with the pull request number.
@@ -190,6 +196,8 @@ export async function readMainLine(
   const parts = fastForwarded(commits, byHead);
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
+  /** A merge commit names the branch it brought itself. */
+  const heads: LandedHead[] = [];
   let unregistered = 0;
   for (const { commit, tree, parents, committedAt, subject } of commits) {
     if (parts.has(commit)) continue;
@@ -213,6 +221,7 @@ export async function readMainLine(
     };
     landings.push(landing);
     if (pullRequest === undefined) continue;
+    if (parents.length === 2) heads.push({ head: parents[1]!, pullRequest });
     const delivery = nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
     else
@@ -226,7 +235,7 @@ export async function readMainLine(
         ...(decided === undefined ? {} : { decision: landingDecision(decided, commit, parents) }),
       });
   }
-  return { merges, unregistered, landings };
+  return { merges, unregistered, landings, heads };
 }
 
 const landingDecision = (

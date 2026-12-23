@@ -79,8 +79,7 @@ export function observed(
   world: World,
   config: unknown,
   lineFiles: Readonly<Record<string, string>> = {},
-  /** The main line moved before the landing, and `edited`: its content is not the branch's alone. */
-  advanceBase: false | 'moved' | 'edited' = false,
+  advanceBase = false,
   landedAt = '2030-01-03T00:00:00Z',
 ): Observed {
   const repository = join(world.root, 'observed');
@@ -125,10 +124,6 @@ export function observed(
   if (advanceBase)
     commit(repository, '2030-01-02T00:00:00Z', 'parallel.txt', 'other work\n', 'base moved');
   git(repository, landedAt, 'merge', '--squash', '--quiet', 'toy/one');
-  if (advanceBase === 'edited') {
-    writeFileSync(join(repository, 'one.txt'), 'one, edited on the way\n');
-    git(repository, null, 'add', '--', 'one.txt');
-  }
   git(repository, landedAt, 'commit', '--quiet', '--no-gpg-sign', '-m', 'TOY.1 One thing (#11)');
   const other = join(world.root, 'wt-toy-two');
   git(

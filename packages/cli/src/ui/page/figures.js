@@ -99,6 +99,17 @@ function idleLine(item, { work, absence, demanded, notYet }) {
   if (work.some(keyless)) return line('unrecorded', 'keyless');
   return absence[role] === 'unused' ? line('unused', null) : line('unrecorded', absence[role]);
 }
+/** Somebody merged it on GitHub by hand, and no session is known that wrote it. */
+const mergedByHand = ({ headless, implementer, evidence }) =>
+  headless && implementer === null && evidence.gate.length === 0;
+/** The pull requests to fetch for an outcome: its own one, and the latest others like it, 20 in all. */
+function headsToFetch(outcome, outcomes) {
+  const others = outcomes
+    .filter((item) => mergedByHand(item) && item.pullRequest !== outcome.pullRequest)
+    .toSorted((a, b) => Date.parse(b.landedAt) - Date.parse(a.landedAt))
+    .slice(0, 19);
+  return [outcome, ...others].map((item) => item.pullRequest).toSorted((a, b) => b - a);
+}
 /**
  * One outcome's lines: first what worked, each setup of each role with the largest cost of a role
  * on top, then every role of the `matrix` without a run. `gap` says why a line has no cost: the role

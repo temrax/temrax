@@ -48,6 +48,8 @@ interface PageFigures {
   money(total: Total): string | null;
   select(model: CostModel, filters: object, now: number): object;
   openRoles(outcome: Outcome): readonly string[];
+  mergedByHand(outcome: Outcome): boolean;
+  headsToFetch(outcome: Outcome, outcomes: readonly Outcome[]): readonly number[];
   timingOf(outcome: Outcome): { readonly state: string };
   linesOf(
     outcome: Outcome,
@@ -85,7 +87,7 @@ interface PageFigures {
   }[];
 }
 const page: PageFigures = runInNewContext(
-  `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+  `${read('figures.js')};({ totalOf, money, select, openRoles, mergedByHand, headsToFetch, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
 const FACTS = {
@@ -230,7 +232,8 @@ function view(more: readonly ObserverEvent[] = []) {
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
   const stored = { decisions: [], runs: null };
-  return { report, analysis, measurements, lines, deliveries, ...stored, config, unfetched: 0 };
+  const none = { unfetched: 0, headless: new Set<number>() };
+  return { report, analysis, measurements, lines, deliveries, ...stored, config, ...none };
 }
 
 /** Each kind of record was read and names no run. */
@@ -282,6 +285,29 @@ test('the page adds up to the figures of the report for the same journal', () =>
       ['TOY.4', 'open', '6.00', []],
     ],
   );
+});
+
+test('the page asks for the heads of changes that somebody merged by hand, the latest first', () => {
+  const [, second, third] = costModel({ ...view(), headless: new Set([12]) }).outcomes as [
+    ...[Outcome, Outcome, Outcome],
+  ];
+  assert.deepEqual([second.headless, third.headless], [true, false]);
+  const byHand = (pullRequest: number, day = pullRequest): Outcome => ({
+    ...{ ...third, pullRequest, headless: true, implementer: null },
+    landedAt: new Date(Date.UTC(2026, 0, day)).toISOString(),
+    evidence: { ...third.evidence, gate: [] },
+  });
+  const change = byHand(1);
+  assert.ok(page.mergedByHand(change));
+  // Its head or its author is known, or the gate decided it and named the head itself.
+  assert.ok(!page.mergedByHand({ ...change, headless: false }));
+  assert.ok(!page.mergedByHand({ ...change, implementer: 'several' }));
+  const gate = [{ decision: 'merge', reasons: [], digest: null, at: null }];
+  assert.ok(!page.mergedByHand({ ...change, evidence: { ...change.evidence, gate } }));
+
+  const others = Array.from({ length: 30 }, (_, index) => byHand(index + 2));
+  const numbers = [...page.headsToFetch(change, [change, third, ...others])];
+  assert.deepEqual(numbers, [...Array.from({ length: 19 }, (_, index) => 31 - index), 1]);
 });
 
 test('a sum is an upper bound only when nothing in it is unknown', () => {

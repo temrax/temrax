@@ -4,7 +4,6 @@
 // talks to a remote.
 import { isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -22,7 +21,10 @@ export class GitReadFailure extends Error {
 
 /** The read-only forms, by name; each builds its own argv from checked parts. */
 export const gitReadForms: ReadonlySet<string> = new Set([
+  'branch-tips',
   'first-parent-log',
+  'off-main-graph',
+  'range-graph',
   'process-history',
   'reflog',
   'refs-containing',
@@ -32,17 +34,16 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'tree-files',
   'record-store',
   'record-blob',
+  'record-blobs',
   'record-additions',
   'known-commits',
+  'commit-times',
+  'changed-files',
+  'pull-heads',
   'blobs-at',
   'origin',
   'checked-out',
   'common-folder',
-  'branches-holding',
-  'branch-graph',
-  'commit-authors',
-  'changes-between',
-  'merged-file',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -67,11 +68,46 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-async function run(...call: Parameters<typeof runBytes>): Promise<string> {
-  return (await runBytes(...call)).toString('utf8');
+function run(
+  folder: string,
+  form: string,
+  args: readonly string[],
+  timeout = 0,
+  git = 'git',
+  input?: string,
+) {
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile(
+      git,
+      [
+        // Neither a watcher of files nor the program that checks signatures starts here.
+        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
+          (setting) => ['-c', setting],
+        ),
+        ...args,
+      ],
+      {
+        cwd: folder,
+        env: environment(),
+        windowsHide: true,
+        encoding: 'utf8',
+        maxBuffer: 256 * 1024 * 1024,
+        timeout,
+        killSignal: 'SIGKILL',
+      },
+      (error, stdout) => {
+        if (error === null) resolve(stdout);
+        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+      },
+    );
+    if (input === undefined) return;
+    // A Git that ends early closes its input. Its exit code says what happened.
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
 }
 
-function runBytes(
+function runBuffer(
   folder: string,
   form: string,
   args: readonly string[],
@@ -82,13 +118,7 @@ function runBytes(
   return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(
       git,
-      [
-        // Neither a watcher of files nor the program that checks signatures starts here.
-        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
-          (setting) => ['-c', setting],
-        ),
-        ...args,
-      ],
+      ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
       {
         cwd: folder,
         env: environment(),
@@ -104,7 +134,6 @@ function runBytes(
       },
     );
     if (input === undefined) return;
-    // A Git that ends early closes its input. Its exit code says what happened.
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
   });
@@ -180,6 +209,107 @@ export function firstParentLog(repository: string, main: string): Promise<string
   ]);
 }
 
+export interface CommitNode {
+  readonly commit: string;
+  readonly tree: string;
+  readonly committedAt: string;
+  readonly parents: readonly string[];
+}
+
+/**
+ * Every commit reachable from `tips` and not from `main`, with its tree, committer time and
+ * parents, in one batched read per 400 tips. A known tip absent from the returned map is an
+ * ancestor of `main`.
+ */
+export async function offMainGraph(
+  repository: string,
+  tips: readonly string[],
+  main: string,
+): Promise<ReadonlyMap<string, CommitNode>> {
+  checked(tips.every((tip) => fullId.test(tip)) && (refName.test(main) || fullId.test(main)));
+  const nodes = new Map<string, CommitNode>();
+  if (tips.length === 0) return nodes;
+  for (let start = 0; start < tips.length; start += 400) {
+    const part = tips.slice(start, start + 400);
+    const out = await run(repository, 'off-main-graph', [
+      'rev-list',
+      '--parents',
+      '--format=%H%x00%T%x00%cI%x00%P',
+      ...part,
+      '--not',
+      main,
+      '--',
+    ]);
+    for (const line of out.split('\n')) {
+      if (!line.includes('\0')) continue;
+      const [commit, tree, committedAt, parentsText] = line.split('\0');
+      if (!commit || !tree || !committedAt || !fullId.test(commit) || !fullId.test(tree)) continue;
+      if (nodes.has(commit)) continue;
+      const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
+      // Git writes the time with the offset of the committer's clock.
+      const utc = new Date(committedAt).toISOString();
+      nodes.set(commit, { commit, tree, committedAt: utc, parents });
+    }
+  }
+  return nodes;
+}
+
+/**
+ * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
+ * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ */
+export async function rangeGraph(
+  repository: string,
+  tip: string,
+  exclude: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
+  const args = [
+    'rev-list',
+    '--parents',
+    tip,
+    ...(exclude.length > 0 ? ['--not', ...exclude] : []),
+    '--',
+  ];
+  const out = await run(repository, 'range-graph', args);
+  const graph = new Map<string, readonly string[]>();
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    const [commit, ...parents] = line.split(' ');
+    if (commit && fullId.test(commit))
+      graph.set(
+        commit,
+        parents.filter((p) => fullId.test(p)),
+      );
+  }
+  return graph;
+}
+
+/** Whether `ancestor` is reachable from `descendant` by following parent edges in `graph`. */
+export function isDescendantInGraph(
+  graph: ReadonlyMap<string, readonly string[]>,
+  ancestor: string,
+  descendant: string,
+): boolean {
+  if (ancestor === descendant) return true;
+  if (!graph.has(descendant)) return false;
+  const seen = new Set<string>([descendant]);
+  const stack: string[] = [descendant];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const parents = graph.get(current);
+    if (!parents) continue;
+    for (const parent of parents) {
+      if (parent === ancestor) return true;
+      if (!seen.has(parent)) {
+        seen.add(parent);
+        if (graph.has(parent)) stack.push(parent);
+      }
+    }
+  }
+  return false;
+}
+
 /** First-parent changes after the baseline through the last reported landing. */
 export function processLog(
   repository: string,
@@ -240,6 +370,19 @@ export function refsContaining(repository: string, commit: string): Promise<stri
   ]);
 }
 
+/** Unique tip object ids of all local and remote-tracking branches, in one call. */
+export async function branchTips(repository: string): Promise<readonly string[]> {
+  const out = await run(repository, 'branch-tips', [
+    'for-each-ref',
+    '--format=%(objectname)',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+  const tips = new Set<string>();
+  for (const line of out.split('\n')) if (fullId.test(line)) tips.add(line);
+  return [...tips];
+}
+
 /**
  * Whether a commit is an ancestor of (or equal to) another commit or the main line (Git's
  * `merge-base --is-ancestor`): exit code 0 is yes, 1 is no; anything else (an unknown commit) is no
@@ -275,6 +418,59 @@ export async function knownCommits(
       if (fullId.test(commit)) known.add(commit);
   }
   return known;
+}
+
+/** The heads of pull requests that somebody fetched from GitHub, by their number. */
+export async function pullHeads(repository: string): Promise<ReadonlyMap<number, string>> {
+  const format = '--format=%(objecttype) %(objectname) %(refname)';
+  const out = await run(repository, 'pull-heads', ['for-each-ref', format, 'refs/pull/']);
+  return new Map(
+    [
+      ...out.matchAll(
+        /^commit ([0-9a-f]{40}|[0-9a-f]{64}) refs\/pull\/([1-9][0-9]{0,8})\/head$/gmu,
+      ),
+    ].map(([, head, number]) => [Number.parseInt(number!, 10), head!]),
+  );
+}
+
+/** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
+export async function commitTimes(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const times = new Map<string, { written: string; placed: string }>();
+  const utc = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
+  for (let start = 0; start < commits.length; start += 400) {
+    const part = commits.slice(start, start + 400);
+    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
+    for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
+      const [commit, written, placed] = line.split('\0');
+      if (commit && written && placed)
+        times.set(commit, { written: utc(written), placed: utc(placed) });
+    }
+  }
+  return times;
+}
+
+/** The files that each commit changed, by the names Git writes. A merge commit has none of its own. */
+export async function changedFiles(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  checked(commits.every((commit) => fullId.test(commit)));
+  const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
+  if (commits.length === 0) return files;
+  // A renamed file counts with both names.
+  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const out = await run(repository, 'changed-files', args, 0, 'git', commits.join('\n') + '\n');
+  let own: Set<string> | undefined;
+  for (const line of out.split('\n')) {
+    // A commit's own line comes before its files. A file of such a name would only add doubt.
+    if (files.has(line)) own = files.get(line);
+    else if (line) own?.add(line);
+  }
+  return files;
 }
 
 /**
@@ -345,6 +541,56 @@ export function recordBlob(repository: string, blob: string): Promise<string> {
   return run(repository, 'record-blob', ['cat-file', 'blob', blob]);
 }
 
+/**
+ * The bytes of many blobs of a record store as UTF-8 text, in the order asked, using one batched
+ * `git cat-file --batch` call. Missing or non-blob entries answer `null`.
+ */
+export async function recordBlobs(
+  repository: string,
+  blobs: readonly string[],
+): Promise<readonly (string | null)[]> {
+  checked(blobs.every((blob) => fullId.test(blob)));
+  if (blobs.length === 0) return [];
+  const results: (string | null)[] = [];
+  for (let start = 0; start < blobs.length; start += 500) {
+    const part = blobs.slice(start, start + 500);
+    const input = part.map((blob) => `${blob}\n`).join('');
+    const raw = await runBuffer(
+      repository,
+      'record-blobs',
+      ['cat-file', '--batch'],
+      0,
+      'git',
+      input,
+    );
+    let offset = 0;
+    for (const expected of part) {
+      const nl = raw.indexOf(10, offset);
+      if (nl === -1) throw new GitReadFailure('record-blobs', null);
+      const header = raw.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      if (header === `${expected} missing` || header.endsWith(' missing')) {
+        results.push(null);
+        continue;
+      }
+      const parts = header.split(' ');
+      const size = Number(parts[2]);
+      if (
+        parts.length !== 3 ||
+        parts[0] !== expected ||
+        !Number.isSafeInteger(size) ||
+        size < 0 ||
+        offset + size + 1 > raw.length
+      )
+        throw new GitReadFailure('record-blobs', null);
+      const body = raw.subarray(offset, offset + size);
+      offset += size + 1;
+      results.push(parts[1] === 'blob' ? body.toString('utf8') : null);
+    }
+  }
+  return results;
+}
+
 // Only called with a tip validated by the store reader. Walk that immutable snapshot,
 // even when the ref has moved since.
 export function recordAdditions(repository: string, git: string, tip: string) {
@@ -396,140 +642,4 @@ async function additions(repository: string, tip: string, git?: string) {
     } else if (at && /^[a-f0-9]{64}$/u.test(line) && !times.has(line)) times.set(line, at);
   }
   return times;
-}
-
-export interface BranchTip {
-  readonly commit: string;
-  /** The number of the pull request whose head was fetched as `refs/pull/<n>/head`. */
-  readonly pullRequest: number | null;
-}
-
-/** A longer list of branches is cut, the newest first. */
-export const HOLDING_BRANCHES = 1000;
-
-/** The branches and fetched pull request heads whose history holds one of the commits, newest first. */
-export async function branchesHolding(
-  repository: string,
-  commits: readonly string[],
-): Promise<readonly BranchTip[]> {
-  checked(commits.every((commit) => fullId.test(commit)));
-  const tips: BranchTip[] = [];
-  // Parts keep the command line below the system's limit.
-  for (let start = 0; start < commits.length; start += 400) {
-    const held = commits.slice(start, start + 400).map((commit) => `--contains=${commit}`);
-    const listing = await run(repository, 'branches-holding', [
-      ...['for-each-ref', ...held, '--sort=-committerdate', `--count=${HOLDING_BRANCHES}`],
-      ...['--format=%(objectname)%00%(refname)', 'refs/heads', 'refs/remotes', 'refs/pull'],
-    ]);
-    for (const line of listing.split('\n')) {
-      const [commit, ref] = line.split('\0');
-      if (commit === undefined || ref === undefined || !fullId.test(commit)) continue;
-      const number = /^refs\/pull\/([1-9][0-9]{0,8})\/head$/u.exec(ref)?.[1];
-      tips.push({ commit, pullRequest: number === undefined ? null : Number(number) });
-    }
-  }
-  return tips;
-}
-
-/** How many commits off the main line one collection looks at, the newest first. */
-export const GRAPH_COMMITS = 5000;
-
-/** The commits that the tips hold and the main line does not: id, parents, committer time, tree and author. */
-export function branchGraph(repository: string, tips: readonly string[], main: string) {
-  checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
-  const args = ['log', '--stdin', '--date-order', `--max-count=${GRAPH_COMMITS}`];
-  const input = [...tips, `^${main}`, ''].join('\n');
-  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI%x00%T%x00%ae'];
-  return run(repository, 'branch-graph', [...args, ...format], 0, 'git', input);
-}
-
-/** The addresses that a commit names, in small letters: its author, then its lines for co-authors. */
-export async function commitAuthors(
-  repository: string,
-  commits: readonly string[],
-): Promise<ReadonlyMap<string, readonly string[]>> {
-  checked(commits.every((commit) => fullId.test(commit)));
-  if (commits.length === 0) return new Map();
-  const others = '%(trailers:key=Co-authored-by,valueonly,separator=%x00)';
-  const args = ['log', '--stdin', '--no-walk=unsorted', '--no-show-signature'];
-  const input = `${commits.join('\n')}\n`;
-  const format = `--format=%x01%H%x00%ae%x00${others}`;
-  const answer = await run(repository, 'commit-authors', [...args, format], 0, 'git', input);
-  return new Map(
-    answer.split('\x01').flatMap((entry) => {
-      const [commit, author, ...lines] = entry.trimEnd().split('\0');
-      if (commit === undefined || author === undefined || !fullId.test(commit)) return [];
-      const named = lines.flatMap((line) => /<([^<>]+)>\s*$/u.exec(line)?.[1] ?? []);
-      return [[commit, [author, ...named].map((address) => address.toLowerCase())] as const];
-    }),
-  );
-}
-
-/** One changed file: its modes and its content before and after, as Git names them. */
-export interface FileChange {
-  readonly path: string;
-  /** Both modes, `100644 100644`. */
-  readonly modes: string;
-  readonly from: string;
-  readonly to: string;
-}
-
-/** What changed from the second commit of each pair to its first, for all pairs in one call. */
-export async function changesBetween(
-  repository: string,
-  pairs: readonly (readonly [commit: string, base: string])[],
-): Promise<readonly (readonly FileChange[])[]> {
-  checked(pairs.flat().every((id) => fullId.test(id)));
-  if (pairs.length === 0) return [];
-  // A commit followed by another one is compared with that one instead of its parent.
-  const input = pairs.map((pair) => `${pair.join(' ')}\n`).join('');
-  // A project can hide changes of a submodule from every other question.
-  const args = [
-    'diff-tree',
-    '--stdin',
-    '--always',
-    '-r',
-    '--raw',
-    '-z',
-    '--ignore-submodules=none',
-  ];
-  const rest = ['--no-abbrev', '--no-ext-diff', '--no-textconv'];
-  const answer = await runBytes(repository, 'changes-between', [...args, ...rest], 0, 'git', input);
-  // A path is only compared, so its bytes stay apart also where they are no text.
-  const parts = answer.toString('latin1').split('\0');
-  const all: FileChange[][] = [];
-  for (let at = 0; at < parts.length - 1; at += 1) {
-    const entry = /^:([0-7]{6} [0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z][0-9]*$/u.exec(parts[at]!);
-    if (entry) {
-      at += 1;
-      all.at(-1)?.push({ path: parts[at]!, modes: entry[1]!, from: entry[2]!, to: entry[3]! });
-    } else if (parts[at] === pairs[all.length]?.[0]) all.push([]);
-    else throw new GitReadFailure('changes-between', null);
-  }
-  if (all.length !== pairs.length) throw new GitReadFailure('changes-between', null);
-  return all;
-}
-
-/** What Git answers for a file whose two changes do not go together. */
-export const CONFLICT = 'conflict';
-
-/**
- * The name of the content that Git makes of one file changed on both sides, or `CONFLICT`. `null`: no
- * answer, for a content that is not here or an older Git. Git prints the content and keeps nothing.
- */
-export async function mergedFile(
-  repository: string,
-  { ours, base, theirs }: { readonly ours: string; readonly base: string; readonly theirs: string },
-): Promise<string | null> {
-  checked([ours, base, theirs].every((id) => fullId.test(id)));
-  const args = ['merge-file', '-p', '--quiet', '--object-id', ours, base, theirs];
-  try {
-    const content = await runBytes(repository, 'merged-file', args, 10_000);
-    const hash = createHash(ours.length === 40 ? 'sha1' : 'sha256');
-    return hash.update(`blob ${content.byteLength}\0`).update(content).digest('hex');
-  } catch (error) {
-    if (!(error instanceof GitReadFailure)) throw error;
-    // Git counts the conflicts, up to 127. Above that it could not even read the three contents.
-    return error.exitCode !== null && error.exitCode < 128 ? CONFLICT : null;
-  }
 }
