@@ -10,11 +10,12 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createOwnFolder, placesOf } from './places.ts';
+import { vcsChoice } from './pull-vcs.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 
-const UI_OPTIONS = { ...SOURCE_OPTIONS, '--no-open': 'flag' } as const;
+const UI_OPTIONS = { ...SOURCE_OPTIONS, '--gh': 'value', '--no-open': 'flag' } as const;
 
 /** Refusals that say something about the project and nothing about the command line. */
 const UNREADABLE: ReadonlySet<string> = new Set([
@@ -80,6 +81,8 @@ function writePage(host: Host, name: string, html: string): string {
 
 export async function ui(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
+  // GitHub answers one question only, whose account this is, and only where `--vcs github` asks it.
+  vcsChoice(host, options);
   const project = await observedProject(host, options);
   const github = await githubOrigin(project.repository);
   const { view, journal } = await readJournalOf(project);
