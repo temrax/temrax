@@ -33,7 +33,22 @@ const looseObject = (repository: string, id: string) => {
 };
 
 const writeGit = (repository: string, args: readonly string[], input: string) =>
-  execFileSync('git', args, { cwd: repository, input, encoding: 'utf8' }).trim();
+  execFileSync('git', args, {
+    cwd: repository,
+    input,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  }).trim();
 
 test('readMainLine keeps full history including landings behind an old commit date', async (t) => {
   const repo = toy(t);
