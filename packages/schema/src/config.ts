@@ -318,7 +318,8 @@ function checkReportPattern(pattern: string, inCheckout: boolean): void {
 
 function checkTestCommands(commands: readonly TestCommandConfig[]): void {
   checkUnique(commands.map((command) => command.name));
-  for (const { cwd = '.', tool, wrapper, args = [], reports } of commands) {
+  for (const { cwd = '.', tool, wrapper, args = [], reports, paths } of commands) {
+    if (paths !== undefined && paths !== 'repository') checkSortedUnique(paths);
     // A wrapper script names its files, and is itself one of them.
     if (tool.startsWith('./') !== (wrapper !== undefined))
       throw new ConfigRefusal('invalid_document');

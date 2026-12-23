@@ -2,8 +2,7 @@
 
 A project that is neither a plain Node nor a plain Python project names its own test commands.
 Temrax runs them, reads the test reports they write and decides from both. This is
-[support tier](../requirements/stack.md) one: the whole suite on every change, no impact selection
-and no evidence reuse.
+[support tier](../requirements/stack.md) one. Each selected command runs its whole suite.
 
 ## Configuration
 
@@ -100,6 +99,37 @@ On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds
 starts such a script through the command interpreter. It refuses arguments the interpreter would
 change: `"`, `%`, `!`, `^`, `&`, `|`, `<` and `>`.
 
+## Which commands run
+
+By default every command runs. To limit a command, add `paths` to its entry in
+`evidence.stack.commands`. These examples show the selection fields. Keep each command's
+`format` and `reports` as well.
+
+```json
+[
+  { "name": "backend", "tool": "mvn", "args": ["verify"], "paths": ["backend/", "shared/"] },
+  { "name": "web", "tool": "npx", "args": ["vitest", "run"], "paths": ["shared/", "web/"] }
+]
+```
+
+A change in `web/` runs only `web`. A change in `shared/` or a move from `backend/` to
+`web/` runs both. **The project says what depends on what, and a dependency it forgets is
+not tested.** This is why `temrax init` leaves the choice to the project.
+
+Paths follow `review.required`. Use `"repository"` or a sorted list of distinct files and
+folders relative to the repository root, even for commands with a different `cwd`.
+End folder names with `/`. A command without `paths` always runs. If even one changed path
+matches no declared scope, every command runs. The same applies to a change to
+`temrax.config.json` or a declared wrapper, an empty or unknown change list, or an empty
+selection. If Git cannot list the diff, Temrax compares both trees for the safety checks
+and runs all commands. An unreadable tree still blocks verification. Wrapper changes
+still require a separate delivery.
+
+Only the protected base supplies these rules. The plan stores the required steps.
+`verify run` and `deliver` explain path omissions in `skippedCommands`. The gate reads the
+base and the Git diff again, checks the exact steps before accepting receipts and reports
+the omissions on the pull request.
+
 ## Green, red and blocked
 
 Each command is one test step. Its result follows from the exit code and the reports, in this order:
@@ -112,7 +142,7 @@ Each command is one test step. Its result follows from the exit code and the rep
 3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
    least one passed.
 
-The change is green only when every command is green. After the first red command the others do not
+The change is green only when every selected command is green. After the first red command the others do not
 run. The rules for a second attempt, the runtime limit and the end of every started process are the
 ones of every test step. See [the verify command](verify-command.md).
 

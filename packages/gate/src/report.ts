@@ -1,7 +1,7 @@
 // The gate's report (REQ-GATE-008, -019): a decision record as English Markdown, with every
-// disclosure and what it means. It is rendered from the record alone, so a replay renders the same
-// text. `docs/design/gate.md` is the note.
+// disclosure and what it means. Command omissions come from the bound base and diff.
 import type { Disclosure, GateDecision } from '@temrax/schema/governance';
+import type { CommandSelection } from '@temrax/verify';
 
 const outcomes: Readonly<Record<GateDecision['decision'], string>> = {
   merge: 'merge',
@@ -28,7 +28,11 @@ const listOr = (items: readonly string[], none: string) =>
   items.length === 0 ? [none] : items.map((item) => `- ${item}`);
 
 /** The report of the decision record `decision`, stored under `digest`. */
-export function renderGateReport(decision: GateDecision, digest: string): string {
+export function renderGateReport(
+  decision: GateDecision,
+  digest: string,
+  skipped: CommandSelection['skipped'] = [],
+): string {
   const { subject, inputs, required } = decision;
   const reasons = decision.reasons.map((reason) => {
     const parts = [
@@ -79,6 +83,7 @@ export function renderGateReport(decision: GateDecision, digest: string): string
     `- Configuration: ${code(inputs.configuration)}`,
     `- Diff: ${code(inputs.diff)}`,
     `- Verify: ${inputs.verify === null ? 'none' : code(inputs.verify)}`,
+    ...skipped.map(({ name, reason }) => `- Skipped ${code(name)}. ${reason}`),
     digests('Verdicts', inputs.verdicts),
     digests('Results', inputs.results),
     digests('Acceptances', inputs.acceptances),

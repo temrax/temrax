@@ -56,11 +56,14 @@ test('configuration 10 adds only the test commands, environment names and one sw
     reportPattern,
     modulePattern,
     testCommand,
+    pathScope,
     ...definitions
   } = structuredClone(v10.$defs);
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  assert.deepEqual(pathScope, v9.$defs.requiredReview.properties.paths);
+  assert.deepEqual(testCommand.properties.paths, definitions.requiredReview.properties.paths);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
@@ -71,6 +74,10 @@ test('configuration 10 adds only the test commands, environment names and one sw
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
+        requiredReview: {
+          ...definitions.requiredReview,
+          properties: { ...definitions.requiredReview.properties, paths: pathScope },
+        },
         stackSettings: { ...definitions.stackSettings, properties: stack },
       },
     },
@@ -164,4 +171,11 @@ test('names of credentials and of variables that change the watching program are
   ])
     assert.equal(code(document({ environment: [name] })), 'environment_name', name);
   assert.equal(code(document({ environment: ['JAVA_HOME', 'java_home'] })), 'invalid_document');
+});
+
+test('command paths use the required review scope', () => {
+  for (const paths of ['repository', ['backend/', 'shared/'], ['Makefile']])
+    assert.equal(code(commands({ ...command, paths })), 'accepted');
+  for (const paths of [[], ['../a'], ['a', 'a'], ['b', 'a'], ['/outside'], 'web/'])
+    assert.equal(code(commands({ ...command, paths })), 'invalid_document');
 });

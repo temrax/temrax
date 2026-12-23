@@ -6,6 +6,8 @@ import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
 import { approvalAccountAllowed } from './approval.ts';
 import { baseConfiguration } from './provenance.ts';
+import { changedPaths } from './git.ts';
+import { commandPlanMatches } from './command-selection.ts';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
@@ -179,6 +181,11 @@ export async function checkGreenRecord(
   // Rechecking a green result must enforce the same account rule as admission.
   const base = await baseConfiguration(input.store, binding.base).catch(() => null);
   if (base === null) return invalid('unbound_record');
+  const stack = base.settings.stack;
+  if (stack.adapter === 'command') {
+    const changed = await changedPaths(input.store, binding.base, binding.head).catch(() => null);
+    if (!changed || !commandPlanMatches(plan, base, changed)) return invalid('unbound_record');
+  }
   let expected: Set<string>;
   if (full) {
     if (operationSettings(base.config).mode !== 'single-user') return invalid('unbound_record');
@@ -199,6 +206,9 @@ export async function checkGreenRecord(
     );
   }
   const named = green.steps.map((entry) => entry.step);
+  // A scoped command required by the base cannot be waived through a smaller approval.
+  if (stack.adapter === 'command' && stack.commands?.some((command) => command.paths !== undefined))
+    for (const step of plan.steps) expected.add(step.id);
   const uncovered = [
     ...[...expected].filter((step) => !named.includes(step)),
     ...named.filter((step) => !expected.has(step)),

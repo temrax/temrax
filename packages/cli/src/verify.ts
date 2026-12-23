@@ -1146,6 +1146,8 @@ async function verifyOperation(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    const skipped = planned.commands.skipped;
+    const omissions = skipped.length ? { skippedCommands: skipped } : {};
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
       layout = await layoutOf(planned);
@@ -1164,6 +1166,7 @@ async function verifyOperation(
       );
       if (digest) {
         onOriginal(digest);
+        if (skipped.length) host.write(JSON.stringify(omissions));
         return EXIT.passed;
       }
     }
@@ -1291,10 +1294,8 @@ async function verifyOperation(
         bound,
       ),
     };
-    using commands = watchCommands(
-      planned.reportRoot!,
-      commandsOf(planned.configuration.settings.stack),
-      (line) => host.output('stderr', Buffer.from(`${line}\n`)),
+    using commands = watchCommands(planned.reportRoot!, planned.commands.run, (line) =>
+      host.output('stderr', Buffer.from(`${line}\n`)),
     );
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
@@ -1325,6 +1326,7 @@ async function verifyOperation(
         plan: view,
         ...runView(verification, planned),
         ...commands.answer(),
+        ...omissions,
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
@@ -1402,6 +1404,12 @@ function verificationWork(
 }
 
 async function layoutOf(planned: PlannedChange) {
+  // Scoped commands run in full on an empty diff. The layout protocol needs at least one path.
+  if (
+    planned.basePlan.changed.length === 0 &&
+    planned.commands.run.some((command) => command.paths !== undefined)
+  )
+    return [];
   const layout = await planned.adapter.layout(planned.basePlan.changed);
   return layout.outcome === 'answered' ? layout.output.classes : [];
 }

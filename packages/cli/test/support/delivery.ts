@@ -53,7 +53,11 @@ if (existsSync('build/bad')) process.exitCode = 1;
 });
 
 /** The configuration `temrax init` writes for a project whose test command the caller names. */
-async function setUp(t: TestContext, files: Files): Promise<string> {
+async function setUp(
+  t: TestContext,
+  files: Files,
+  mode: 'command' | 'scoped' | 'shared',
+): Promise<string> {
   const { root, host, lines } = makeHost(t);
   const folder = makeRepository(root, files);
   const command = ['unit', 'slow'].flatMap((name) => [
@@ -62,6 +66,11 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
   ]);
   assert.equal(await run(['init', '--repository', folder, ...command], host), 0, lines.at(-1));
   const config = JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8'));
+  if (mode !== 'command') {
+    const [unit, slow] = config.evidence.stack.commands;
+    unit.paths = ['src/', 'ui/'];
+    slow.paths = mode === 'shared' ? ['slow/', 'src/'] : ['slow/'];
+  }
   // This project wants no collection after a delivery.
   return JSON.stringify({ ...config, observation: { collectAfterDelivery: false } }, null, 2);
 }
@@ -73,6 +82,8 @@ export async function setup(
     | 'python'
     | 'command'
     | 'cached-command'
+    | 'scoped'
+    | 'shared'
     | 'failing-command'
     | 'red'
     | 'observing'
@@ -81,9 +92,22 @@ export async function setup(
   /** Whether main has a merge queue. */
   queue = false,
 ) {
-  const own = mode === 'command' || mode === 'failing-command' || mode === 'cached-command';
+  const own =
+    mode === 'command' ||
+    mode === 'failing-command' ||
+    mode === 'cached-command' ||
+    mode === 'scoped' ||
+    mode === 'shared';
   const world = await gateWorld(t, {
-    ...(own ? { configText: await setUp(t, commandProject()) } : {}),
+    ...(own
+      ? {
+          configText: await setUp(
+            t,
+            commandProject(),
+            mode === 'scoped' || mode === 'shared' ? mode : 'command',
+          ),
+        }
+      : {}),
     config: {
       required: [],
       gateEffect: 'required',

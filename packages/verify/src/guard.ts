@@ -1,6 +1,7 @@
 // Verify and the queue gate use the same rule for a mixed change (REQ-VERIFY-017, REQ-PROC-010).
 // The installation, the trusted caller and the base supply the rules. The candidate supplies none.
 import { reviewSettings, type EffectiveConfig } from '@temrax/core/config';
+import type { PathScope } from '@temrax/schema/verify';
 
 export type RuleKind = 'configuration' | 'ci' | 'hooks' | 'rule_text';
 
@@ -60,6 +61,12 @@ export function enforcingCovers(prefix: string, path: string): boolean {
   if (!prefix.endsWith('/')) return target === foldedPath(prefix);
   const folder = foldedPath(prefix.slice(0, -1));
   return target === folder || target.startsWith(`${folder}/`);
+}
+
+/** The paths of `changed` that `scope` covers, in the order of `changed`. */
+export function coveredPaths(scope: PathScope, changed: readonly string[]): string[] {
+  if (scope === 'repository') return [...changed];
+  return changed.filter((path) => scope.some((prefix) => enforcingCovers(prefix, path)));
 }
 
 export type ChangeKind = 'none' | 'product' | 'rule' | 'mixed';
