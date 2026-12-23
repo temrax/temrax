@@ -381,8 +381,10 @@ test(
       for (const name of refused) assert.ok(!names.includes(name), name);
       // On Linux the child's environment is exactly what the supervisor was given; on Windows the
       // test's starter program adds the system's own variables, so only the refused names are checked.
+      // macOS itself adds one name to every process that uses its text functions.
+      const own = process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [];
       if (process.platform !== 'win32')
-        for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
+        for (const name of names) assert.ok(['PATH', 'CODEX_HOME', ...own].includes(name), name);
     }
   },
 );
