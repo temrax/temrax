@@ -154,6 +154,6 @@ export const previousProcedures = [
 export const procedure = planningProcedure.replace(
   `For Python, activate a trusted external \`venv --copies\` with pytest.
 Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
-  `For Python, activate a trusted external virtual environment with pytest.
-Any \`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
+  `For Python, activate a trusted external \`python3 -m venv\` with pytest.
+\`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
 );

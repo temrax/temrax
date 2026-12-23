@@ -31,8 +31,10 @@ export {
   type CollectStatus,
 } from './collector.ts';
 export {
+  entryReader,
   journalLines,
   readJournal,
+  type EntryReader,
   type JournalRead,
   type JournalTip,
   type ReadOptions,
@@ -44,7 +46,9 @@ export {
   type JournalDestination,
 } from './destination.ts';
 export { fileDestination } from './file-destination.ts';
+export { leaveOutKnown } from './known-events.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
+export { observerProgram } from './git-program.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
@@ -69,6 +73,7 @@ export {
   knownCommits,
   recordAdditions,
   recordBlob,
+  recordBlobs,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {

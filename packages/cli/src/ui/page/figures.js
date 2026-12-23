@@ -179,15 +179,20 @@ const isMeasured = (outcome) => measurementOf(outcome) === 'complete';
 /** What outcomes cost together. It is a bound only when nothing in any of them is unknown. */
 const costOf = (outcomes) => ({ ...totalOf(costs(outcomes)), sure: outcomes.every(isMeasured) });
 
+/** Sessions work in these roles. Their time is recorded for all sessions of a role together. */
+const isOfSession = (role) => role === 'architect' || role === 'implementer';
 /** Whether the time of an outcome is recorded, and which of the roles that worked have none. */
 function timingOf(outcome) {
-  const { startToLandedSeconds, secondsByPhase, work } = outcome;
+  const { startToLandedSeconds, sessionSeconds, work } = outcome;
   // An advisor or a helper works inside the turn of the session that called it.
   const untimed = work.filter(
     ({ role, caller, seconds, timed, runs }) =>
-      role !== 'implementer' && caller === null && (seconds === null || timed < runs),
+      !isOfSession(role) && caller === null && (seconds === null || timed < runs),
   );
-  const turn = secondsByPhase.turn === undefined ? ['implementer'] : [];
+  const planned = work.some(({ role }) => role === 'architect');
+  const turn = [...(planned ? ['architect'] : []), 'implementer'].filter(
+    (role) => sessionSeconds[role] === undefined,
+  );
   const roles = [...new Set([...turn, ...untimed.map(roleOf)])];
   if (startToLandedSeconds === null) return { state: 'unknown', roles };
   return { state: roles.length === 0 ? 'complete' : 'partial', roles };

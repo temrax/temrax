@@ -10,8 +10,8 @@ export interface PresetProject {
   readonly read: (path: string) => string | null;
 }
 
-/** A command relative to the project folder; `init` adds `cwd` and the folder of `wrapper`. */
-export type PresetCommand = Omit<TestCommandConfig, 'cwd'>;
+/** A command relative to the project folder; `init` adds `cwd` (or prefixes an existing one) and the folder of `wrapper`. */
+export type PresetCommand = TestCommandConfig;
 
 /** Tests a preset sees and its commands do not start, because the build of the project says so. */
 export interface NotRun {

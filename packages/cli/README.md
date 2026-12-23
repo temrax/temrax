@@ -140,13 +140,15 @@ files; when an earlier setup keeps its root adapter alongside another covered te
 with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
-Run it again to check the installation or to add files that a newer version installs.
-Identical files stay unchanged. An instruction block from an earlier version stays as it is.
-The result then names `AGENTS.md` under `outdated`. To renew the block, delete it from
-`<!-- temrax:start -->` to `<!-- temrax:end -->` and run setup again. A different
-configuration, conflicting settings or an edited procedure block stops setup with
-`init_conflict` before any file changes. The same holds for a foreign file in the place of a
-command.
+Run it again to check the installation or to update files that a newer version installs.
+When everything is already current, setup changes nothing and reports `Already set up.`.
+An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+`<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
+renewed automatically while keeping every surrounding line. A different configuration, conflicting
+settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
+setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
+of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
+the listed setup files belong in the setup commit.
 
 ## `temrax deliver`
 
@@ -159,8 +161,9 @@ both verification and the gate.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
-files, must be unchanged since that run ended. An ignored cache that the run's first step
-rewrote is no obstacle, but a change by a later step prevents a match.
+files, must be unchanged since that run ended. Several [project test commands](../../docs/design/test-commands.md)
+may each write ignored files if every command starts with the files its predecessor left
+and passes on its first attempt. For other plans only the first step may change its inputs.
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
@@ -1169,7 +1172,8 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      trailing separator, `.`), no link at its own name or among its parents.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
-   holds is not appended again.
+   holds is not appended again, and where the comparison before the inbox shows it, it does not go
+   through the inbox either.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
@@ -1183,7 +1187,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
-collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
+collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or

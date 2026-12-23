@@ -11,6 +11,7 @@ import {
   ObserverEventRefusal,
   readObserverEvent,
   type GapReason,
+  type JournalEntry,
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -21,7 +22,7 @@ import {
   type JournalDestination,
 } from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { addsFacts, comparableContent, sameContent } from './event-content.ts';
+import { comparableContent } from './event-content.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
 import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
@@ -43,6 +44,7 @@ import {
   untilFirstMark,
   type PlacedMark,
 } from './mark-windows.ts';
+import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
 import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
@@ -106,6 +108,8 @@ export interface CollectOptions {
   };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
+  /** The journal's lines that this run has validated already, each with its entry. */
+  readonly seen?: Map<string, JournalEntry>;
 }
 
 /** The destination the settings name, for one stream's layout. */
@@ -173,15 +177,7 @@ async function readInbox(
   observedAt: string,
 ): Promise<InboxRead> {
   const { settings, stream } = options;
-  // A journal entry matches a reading in the form it was stored in, which the filter wrote once,
-  // as it writes every inbox record once; or in the form the current settings keep of it, so that
-  // free text switched off since it was written does not make the same reading differ. The filter
-  // is not applied twice to the stored form alone: a second pass may rewrite an identifier again.
-  const forms = (event: ObserverEvent): readonly ObserverEvent[] => {
-    const kept = filterStored(event, settings);
-    return kept.status === 'kept' ? [event, kept.event] : [event];
-  };
-  const known = new Map<string, (readonly ObserverEvent[])[]>();
+  const known = new Map<string, Reading[]>();
   const journalTimes = new Map<string, string>();
   const workIds = options.workResults?.size
     ? workGapLinks(
@@ -194,8 +190,9 @@ async function readInbox(
     if (marker && marker.at > (journalTimes.get(marker.key) ?? ''))
       journalTimes.set(marker.key, marker.at);
     const prior = known.get(event.eventId);
-    if (prior) prior.push(forms(event));
-    else known.set(event.eventId, [forms(event)]);
+    const reading = storedReading(event, settings);
+    if (prior) prior.push(reading);
+    else known.set(event.eventId, [reading]);
   }
   const read: InboxRead = {
     events: [],
@@ -210,19 +207,19 @@ async function readInbox(
     const prior = known.get(event.eventId);
     if (prior === undefined) {
       read.events.push(event);
-      known.set(event.eventId, [[event]]);
+      known.set(event.eventId, [newReading(event)]);
     } else {
-      if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
-        return false;
+      const answer = compareReading(prior, event);
+      if (answer === 'different') return false;
       // A fuller reading is appended once. The report then uses it in place of the earlier one.
-      if (prior.every((reading) => reading.every((earlier) => addsFacts(earlier, event)))) {
+      if (answer === 'fuller') {
         read.events.push(event);
-        prior.push([event]);
+        prior.push(newReading(event));
         return true;
       }
       // Remember each richer reading for this batch without backfilling the journal.
-      if (!prior.some((reading) => reading[0]!.schemaVersion >= event.schemaVersion))
-        prior.push([event]);
+      if (!prior.some((reading) => reading.event.schemaVersion >= event.schemaVersion))
+        prior.push(newReading(event));
       read.duplicates++;
     }
     return true;
@@ -265,6 +262,48 @@ async function readInbox(
     );
     if (gap.status === 'kept' && !known.has(gap.event.eventId)) add(gap.event);
   };
+  const admit = (name: string, bytes: Uint8Array, text: string, consumePath: string | null) => {
+    const event = readInboxEvent(text);
+    if (typeof event === 'string') {
+      disclose(fileGap(name, bytes), event);
+      if (event === 'unknown_format_version') read.pending++;
+      else if (consumePath !== null) read.consumed.push(consumePath);
+      return;
+    }
+    const filtered = filterStored(event, settings);
+    if (consumePath !== null) read.consumed.push(consumePath);
+    if (
+      filtered.status !== 'kept' ||
+      filtered.event.stream !== stream ||
+      !validProcessEvent(filtered.event) ||
+      (event.source.adapter === OPERATION_SOURCE &&
+        event.kind === 'time_span' &&
+        !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
+    ) {
+      disclose(fileGap(name, bytes), 'invalid_record', event);
+      return;
+    }
+    // Test only new identities against the journal tip. Replaying an older accepted
+    // marker is a duplicate. A new backdated position must never reach either the
+    // file window's end or the next visit's start.
+    const marker = markerPosition(filtered.event);
+    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
+      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
+      return;
+    }
+    // The same event identity with other content: the first record stands.
+    const links =
+      event.kind === 'gap' && event.source.adapter === 'router-work-result'
+        ? workIds?.get(event.eventId)
+        : undefined;
+    const accepted = links
+      ? [...links].every((eventId) => add({ ...filtered.event, eventId }))
+      : add(filtered.event);
+    if (!accepted) {
+      read.olderReadingKept++;
+      disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
+    }
+  };
   const names = readdirSync(folder)
     .filter((name) => inboxFilePattern.test(name))
     .sort();
@@ -280,46 +319,7 @@ async function readInbox(
       read.consumed.push(path);
       continue;
     }
-    const event = readInboxEvent(text);
-    if (typeof event === 'string') {
-      disclose(fileGap(name, bytes), event);
-      if (event === 'unknown_format_version') read.pending++;
-      else read.consumed.push(path);
-      continue;
-    }
-    const filtered = filterStored(event, settings);
-    read.consumed.push(path);
-    if (
-      filtered.status !== 'kept' ||
-      filtered.event.stream !== stream ||
-      !validProcessEvent(filtered.event) ||
-      (event.source.adapter === OPERATION_SOURCE &&
-        event.kind === 'time_span' &&
-        !isOperationSpan(event.context.role, event.payload.phase, options.assignmentRoles))
-    ) {
-      disclose(fileGap(name, bytes), 'invalid_record', event);
-      continue;
-    }
-    // Test only new identities against the journal tip. Replaying an older accepted
-    // marker is a duplicate. A new backdated position must never reach either the
-    // file window's end or the next visit's start.
-    const marker = markerPosition(filtered.event);
-    if (marker && !known.has(event.eventId) && marker.at < (journalTimes.get(marker.key) ?? '')) {
-      disclose(sha256('late-marker\n' + event.eventId), 'late_marker');
-      continue;
-    }
-    // The same event identity with other content: the first record stands.
-    const links =
-      event.kind === 'gap' && event.source.adapter === 'router-work-result'
-        ? workIds?.get(event.eventId)
-        : undefined;
-    const accepted = links
-      ? [...links].every((eventId) => add({ ...filtered.event, eventId }))
-      : add(filtered.event);
-    if (!accepted) {
-      read.olderReadingKept++;
-      disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
-    }
+    admit(name, bytes, text, path);
   }
   if (options.readable?.size) {
     const own = journal.entries
@@ -341,7 +341,7 @@ async function readInbox(
       const remember = (event: ObserverEvent, folder: string | null | undefined) => {
         const place = sessionPlace(event, folder ? folder === placement.primary : null, observedAt);
         if (!place) return;
-        const prior = known.get(place.eventId)?.[0]?.[0];
+        const prior = known.get(place.eventId)?.[0]?.event;
         if (prior) {
           if (prior.kind === 'session_place' && prior.payload.primary !== place.payload.primary) {
             const gap = activityGap(place, place.eventId, 'missing_source');
@@ -489,7 +489,10 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       torn = (await destination.resume()).torn || torn;
-      const journal = await readJournal(destination, { account: settings.privateAccount });
+      const journal = await readJournal(destination, {
+        account: settings.privateAccount,
+        seen: options.seen,
+      });
       invalidLines = journal.invalid;
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
