@@ -34,7 +34,17 @@ type Program = (typeof PROVIDERS)[keyof typeof PROVIDERS]['program'];
 
 export const providerOf = (id: string) =>
   Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id as keyof typeof PROVIDERS] : null;
+/** The profile that makes a writing family known. Temrax never calls it. */
+export const authorId = (family: string) => `${family}-author`;
 export const labelOf = (id: string) => providerOf(id)?.label ?? id;
+/** Who wrote a work, in words: the vendor, or the family when Temrax does not know its vendor. */
+export const authorLabel = ({
+  provider,
+  family,
+}: {
+  readonly provider: string | null;
+  readonly family: string;
+}) => (provider === null ? `the family ${family}` : labelOf(provider));
 
 export interface Computer {
   readonly clients: Readonly<Record<Program, boolean>>;

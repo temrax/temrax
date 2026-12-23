@@ -1,6 +1,6 @@
 // `temrax agents`: who reviews whom, with which model at which effort, in effect on the main branch
 // and in the working folder. It reads both files and this computer, and changes nothing. The
-// writing command, `temrax agents apply`, lies beside it.
+// commands that write, `temrax agents apply` and `temrax agents review`, lie beside it.
 import type { Host } from './host.ts';
 import { configuredKeyNames } from './keys.ts';
 import { parseOptions } from './options.ts';
@@ -13,6 +13,7 @@ import { describeAgents } from './agents/matrix.ts';
 import { checkout, readFile, readMain } from './agents/read.ts';
 import type { FileRead } from './agents/read.ts';
 import { agentsText } from './agents/text.ts';
+import { reviewAgents } from './agents/written-by.ts';
 import type { Reading, AgentsReport } from './agents/text.ts';
 import { gitExecutable } from './settings.ts';
 
@@ -67,6 +68,7 @@ async function report(repository: string, git: string, host: Host): Promise<Agen
 
 export async function agents(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'apply') return applyAgents(argv.slice(1), host);
+  if (argv[0] === 'review') return reviewAgents(argv.slice(1), host);
   const options = parseOptions(argv, AGENTS_OPTIONS);
   const answer = await report(checkout(host, options), gitExecutable(host, options), host);
   host.write(

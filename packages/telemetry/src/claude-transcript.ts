@@ -2,10 +2,20 @@ import type {
   OutsideReading,
   StructureTelemetrySource,
   TelemetryContext,
+  TelemetryFile,
   TelemetryRecord,
 } from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
-import { eventLine, gapLine, pseudonym, usageEffort, type RecordFrame } from './event-line.ts';
+import {
+  eventId,
+  eventLine,
+  gapLine,
+  pseudonym,
+  usageEffort,
+  withRole,
+  type RecordFrame,
+} from './event-line.ts';
+import type { ReadingContext } from './read.ts';
 import {
   isCountToken,
   isPlainObject,
@@ -19,11 +29,11 @@ import { clientVersionOf, isInside, outsideMembers, versionFreeIdentity } from '
 import { claudeSessionPseudonym } from './session-mark.ts';
 
 const adapter = 'claude-transcript';
-const adapterVersion = 2;
+// Version 3 reads the turns, the advisor's and the subagents' answers and how each one was paid.
+const adapterVersion = 3;
 // The client writes no format version into a transcript; each line carries the version of the
 // client that wrote it, which is an attribute of the events read from that line and never decides
 // what is read. The member names below are the closed reading of an assistant line.
-const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
 
 // Members added after a check on recorded lines: names, flags, a list of tool names and statuses
 // per tool use. They are read only while they hold no number at any depth, so none can carry a
@@ -33,6 +43,7 @@ const lineCountFree = new Set([
   'attributionPlugin',
   'closesQuietTurn',
   'isApiErrorMessage',
+  'entrypointInherited',
 ]);
 const messageCountFree = new Set(['safeguard_results']);
 const lineKeys = new Set([
@@ -89,6 +100,20 @@ const messageKeys = new Set([
   'context_management',
   ...messageCountFree,
 ]);
+// The closed reading of a line that starts a turn. Its time is read, and whether somebody typed it.
+const promptKeys = new Set([
+  ...['type', 'uuid', 'parentUuid', 'promptId', 'timestamp', 'sessionId', 'version', 'message'],
+  ...['cwd', 'gitBranch', 'userType', 'entrypoint', 'entrypointInherited', 'permissionMode'],
+  ...['isSidechain', 'isMeta', 'isCompactSummary', 'isVisibleInTranscriptOnly', 'isVirtual'],
+  ...['origin', 'promptSource', 'turnOrigin', 'turnPromptId', 'turnPosition', 'turnCompanion'],
+  ...['turnAttributionKey', 'summarizedTurnPromptUuids', 'mergedSendUuids', 'sentAtMs'],
+  ...['clientPlatform', 'rowSource', 'hostSaysNotTyped', 'dataFlowOn', 'senderMarks', 'slug'],
+  ...['queueSkipSlashCommands', 'queueSkipAttachments', 'queueTranscriptOnly', 'imagePasteIds'],
+  ...['sourceToolUseID', 'mayBeFromLink', 'textAuthors', 'ownNoteText', 'ownNote', 'noCommandRan'],
+  ...['invokedSkill', 'reportPointer', 'resultEndsInWaitingNote', 'usageLimitNote'],
+  ...['refusedMessageId', 'wakeupSource', 'agentId'],
+]);
+const promptMessageKeys = new Set(['role', 'content']);
 const counterKeys = [
   'input_tokens',
   'cache_creation_input_tokens',
@@ -132,39 +157,81 @@ const countersOf = (json: JsonRecord, holder: unknown): Counters | null => {
     : null;
 };
 
+type Tiers = { fiveMinutes: number; oneHour: number } | null;
+type Tokens = UsagePayload['tokens'];
+/** One answer of the advisor inside a message, with its own model and tokens. */
+interface Advice {
+  readonly model: string;
+  readonly tokens: Tokens;
+  readonly cacheWriteTiers: Tiers;
+}
+
+// The neutral form of @temrax/pricing: every prompt token, cache reads and writes included.
+const neutral = (counters: Counters, thinking: number | null): Tokens => ({
+  input:
+    counters.input_tokens + counters.cache_creation_input_tokens + counters.cache_read_input_tokens,
+  cachedInput: counters.cache_read_input_tokens,
+  cacheWrite: counters.cache_creation_input_tokens,
+  output: counters.output_tokens,
+  reasoning: thinking !== null && thinking <= counters.output_tokens ? thinking : null,
+});
+
+// The two write tiers, when they add up to the written tokens.
+function tiersOf(json: JsonRecord, cache: unknown, written: number): Tiers {
+  const fiveMinutes = countOf(json, cache, 'ephemeral_5m_input_tokens');
+  const oneHour = countOf(json, cache, 'ephemeral_1h_input_tokens');
+  return fiveMinutes !== null && oneHour !== null && fiveMinutes + oneHour === written
+    ? { fiveMinutes, oneHour }
+    : null;
+}
+
 // Iterations without a model of their own must add up to the message's counters; an iteration
-// naming another model is advisor usage those counters do not prove.
-function hasProvenIterations(
+// naming another model proves nothing about them, unless it is an answer of the advisor: that one
+// names its model, and the counters of the message leave it out. `null` is no proof.
+function provenAdvice(
   json: JsonRecord,
   usage: Record<string, unknown>,
   model: string,
   counters: Counters,
-) {
-  if (!Object.hasOwn(usage, 'iterations')) return true;
+): Advice[] | null {
+  const advice: Advice[] = [];
+  if (!Object.hasOwn(usage, 'iterations')) return advice;
   const iterations = usage.iterations;
-  if (!Array.isArray(iterations)) return false;
+  if (!Array.isArray(iterations)) return null;
   const sums: Record<string, number> = Object.fromEntries(counterKeys.map((key) => [key, 0]));
   for (const iteration of iterations) {
-    if (!isPlainObject(iteration) || !hasOnlyKeys(iteration, iterationKeys)) return false;
-    if (Object.hasOwn(iteration, 'model') && iteration.model !== model) return false;
-    if (typeof iteration.type !== 'string') return false;
-    if (!isCountObject(json, iteration.cache_creation, cacheCreationKeys)) return false;
+    if (!isPlainObject(iteration) || !hasOnlyKeys(iteration, iterationKeys)) return null;
+    if (typeof iteration.type !== 'string') return null;
+    if (!isCountObject(json, iteration.cache_creation, cacheCreationKeys)) return null;
     const own = countersOf(json, iteration);
-    if (own === null) return false;
+    if (own === null) return null;
+    if (iteration.type === 'advisor_message') {
+      const advisor = textOf(iteration, 'model');
+      if (advisor === null) return null;
+      advice.push({
+        model: advisor,
+        tokens: neutral(own, null),
+        cacheWriteTiers: tiersOf(json, iteration.cache_creation, own.cache_creation_input_tokens),
+      });
+      continue;
+    }
+    if (Object.hasOwn(iteration, 'model') && iteration.model !== model) return null;
     for (const key of counterKeys) sums[key] = (sums[key] ?? 0) + own[key];
   }
-  return counterKeys.every((key) => sums[key] === counters[key]);
+  return counterKeys.every((key) => sums[key] === counters[key]) ? advice : null;
 }
 
 const isScalarText = (value: unknown) => typeof value === 'string';
 
-// The usage of one assistant message in the neutral token form, or why it is a gap.
+// The usage of one assistant message in the neutral token form with the advisor's answers in it, or
+// why it is a gap.
 function tokensOf(
   json: JsonRecord,
   usage: Record<string, unknown>,
   model: string,
-): UsagePayload['tokens'] | 'invalid_record' {
+): { readonly tokens: Tokens; readonly advice: readonly Advice[] } | 'invalid_record' {
   const counters = countersOf(json, usage);
+  const advice = counters === null ? null : provenAdvice(json, usage, model, counters);
   if (
     counters === null ||
     !hasOnlyKeys(usage, usageKeys) ||
@@ -175,22 +242,11 @@ function tokensOf(
       !isCountObject(json, usage.output_tokens_details, ['thinking_tokens'])) ||
     (Object.hasOwn(usage, 'server_tool_use') &&
       !isCountObject(json, usage.server_tool_use, ['web_search_requests', 'web_fetch_requests'])) ||
-    !hasProvenIterations(json, usage, model, counters)
+    advice === null
   )
     return 'invalid_record';
-  const output = counters.output_tokens;
   const thinking = countOf(json, usage.output_tokens_details, 'thinking_tokens');
-  return {
-    // The neutral form of @temrax/pricing: every prompt token, cache reads and writes included.
-    input:
-      counters.input_tokens +
-      counters.cache_creation_input_tokens +
-      counters.cache_read_input_tokens,
-    cachedInput: counters.cache_read_input_tokens,
-    cacheWrite: counters.cache_creation_input_tokens,
-    output,
-    reasoning: thinking !== null && thinking <= output ? thinking : null,
-  };
+  return { tokens: neutral(counters, thinking), advice };
 }
 
 // The exact text of a value with every number in its source token, so that two copies of a
@@ -223,12 +279,15 @@ type Reading =
       readonly id: string;
       readonly occurredAt: string;
       readonly identity: string;
-      readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
+      readonly tokens: Tokens | 'invalid_record' | 'missing_usage';
+      readonly advice: readonly Advice[];
+      /** A subagent of the session wrote it. */
+      readonly helper: boolean;
       readonly model: string;
       /** The client version of the line, an attribute only. */
       readonly version: string | null;
       readonly effort: string | null;
-      readonly cacheWriteTiers: { fiveMinutes: number; oneHour: number } | null;
+      readonly cacheWriteTiers: Tiers;
     };
 
 // The members of an assistant line the closed reading does not name, at every level it reads.
@@ -282,23 +341,20 @@ function readLine(line: JsonLine): Reading {
   )
     return { kind: 'invalid', id };
   const usage = message.usage;
-  const tokens = !Object.hasOwn(message, 'usage')
+  const read: ReturnType<typeof tokensOf> | 'missing_usage' = !Object.hasOwn(message, 'usage')
     ? 'missing_usage'
     : isPlainObject(usage)
       ? tokensOf(line.json, usage, model)
       : 'invalid_record';
+  const tokens = typeof read === 'string' ? read : read.tokens;
+  const advice = typeof read === 'string' ? [] : read.advice;
   const cache = isPlainObject(usage) ? usage.cache_creation : null;
-  const fiveMinutes = countOf(line.json, cache, 'ephemeral_5m_input_tokens');
-  const oneHour = countOf(line.json, cache, 'ephemeral_1h_input_tokens');
   return {
     effort: usageEffort(textOf(document, 'effort')),
+    advice,
+    helper: document.isSidechain === true,
     cacheWriteTiers:
-      typeof tokens !== 'string' &&
-      fiveMinutes !== null &&
-      oneHour !== null &&
-      fiveMinutes + oneHour === tokens.cacheWrite
-        ? { fiveMinutes, oneHour }
-        : null,
+      typeof tokens === 'string' ? null : tiersOf(line.json, cache, tokens.cacheWrite ?? -1),
     kind: 'message',
     id,
     occurredAt: document.timestamp as string,
@@ -309,25 +365,145 @@ function readLine(line: JsonLine): Reading {
   };
 }
 
-// The session the transcript belongs to; `undefined` when it names two.
-function sessionOf(lines: readonly JsonLine[]): string | null | undefined {
-  const sessions = new Set(
-    lines.flatMap((line) => {
-      const session = line.json ? textOf(line.json.document, 'sessionId') : null;
-      return session === null ? [] : [session];
-    }),
-  );
-  if (sessions.size > 1) return undefined;
-  return sessions.values().next().value ?? null;
+const routeKeys = new Set(['type', 'provider', 'credential', 'sessionId']);
+const billingBy: Readonly<Record<string, UsagePayload['billing']>> = {
+  login: 'subscription',
+  key: 'api',
+};
+/**
+ * How the client was signed in for each message, by its id. `note` takes every line in order: the
+ * client writes how it is signed in before the answers that follow.
+ */
+function readBillings() {
+  const byMessage = new Map<string, UsagePayload['billing']>();
+  let current: UsagePayload['billing'] = null;
+  const note = ({ json }: JsonLine) => {
+    const document = json?.document;
+    if (document?.type === 'api-request-route') {
+      const { credential } = document;
+      const known =
+        hasOnlyKeys(document, routeKeys) &&
+        document.provider === 'anthropic' &&
+        typeof credential === 'string' &&
+        Object.hasOwn(billingBy, credential);
+      current = known ? billingBy[credential]! : null;
+    }
+    const id = isPlainObject(document?.message) ? textOf(document.message, 'id') : null;
+    if (document?.type === 'assistant' && id !== null && !byMessage.has(id))
+      byMessage.set(id, current);
+  };
+  return { byMessage, note };
+}
+
+/** A line that starts or ends a turn, with the client version that wrote it (an attribute only). */
+type TurnLine =
+  | {
+      readonly kind: 'prompt';
+      readonly at: string;
+      readonly version: string | null;
+      readonly id: string;
+      readonly typed: boolean;
+    }
+  | { readonly kind: 'answered'; readonly at: string; readonly version: string | null }
+  | { readonly kind: 'outside'; readonly members: readonly string[] };
+type TurnEnd = Extract<TurnLine, { kind: 'answered' }>;
+
+// What a line of the main conversation says about its turns. A tool result, a summary of earlier
+// turns and a subagent's lines say nothing. The text of a prompt is never looked at.
+function readTurnLine({ json }: JsonLine): TurnLine | null {
+  const document = json?.document;
+  const message = document?.message;
+  if (!document || !isPlainObject(message) || document.isSidechain === true) return null;
+  const at = document.timestamp;
+  const version = clientVersionOf(document, 'version');
+  if (document.type === 'assistant') {
+    const ends = message.stop_reason === 'end_turn' || message.stop_reason === 'stop_sequence';
+    return ends && isUtcTimestamp(at) ? { kind: 'answered', at, version } : null;
+  }
+  const { content } = message;
+  const asks =
+    typeof content === 'string' ||
+    (Array.isArray(content) &&
+      content.some((part) => isPlainObject(part) && part.type !== 'tool_result'));
+  if (document.type !== 'user' || !asks || document.isCompactSummary === true) return null;
+  const id = textOf(document, 'uuid') ?? textOf(document, 'timestamp');
+  const members = [
+    ...outsideMembers(document, promptKeys),
+    ...outsideMembers(message, promptMessageKeys, 'message.'),
+  ];
+  if (id === null || !isUtcTimestamp(at) || members.length > 0) return { kind: 'outside', members };
+  // The client says so when it started the turn itself, for a finished task or another session.
+  const typed = document.isMeta !== true && document.promptSource !== 'system';
+  return { kind: 'prompt', at, version, id, typed };
+}
+
+/**
+ * The turns of the main conversation, from the prompt to the first answer that ends one, and the
+ * waits from there to the next prompt somebody typed. A prompt sent into a running turn belongs to
+ * it. A turn that was broken off has no end.
+ */
+function turnLines(turns: readonly TurnLine[], frame: RecordFrame): string[] {
+  const out: string[] = [];
+  let outside = 0;
+  const edge = (
+    id: string,
+    side: 'start' | 'end',
+    { at, version }: Pick<TurnEnd, 'at' | 'version'>,
+    wait: boolean,
+  ) =>
+    out.push(
+      eventLine(
+        { ...frame, clientVersion: version },
+        'time_span',
+        `${wait ? 'wait' : 'turn'}-${side}\n${id}`,
+        {
+          span: pseudonym(wait ? 'claude-file-wait' : 'claude-file-turn', frame.session!, id),
+          edge: side,
+          phase: 'turn',
+          ...(wait
+            ? { activity: 'wait', waitReason: 'owner' }
+            : { activity: 'work', waitReason: null }),
+        },
+        at,
+      ),
+    );
+  let open: string | null = null;
+  let answered: TurnEnd | null = null;
+  for (const line of turns) {
+    if (line.kind === 'outside') {
+      outside++;
+      // Whatever this prompt began or ended is not known.
+      open = answered = null;
+    } else if (line.kind === 'prompt') {
+      if (open !== null) continue;
+      if (answered !== null && line.typed) {
+        edge(line.id, 'start', answered, true);
+        edge(line.id, 'end', line, true);
+      }
+      edge(line.id, 'start', line, false);
+      open = line.id;
+      answered = null;
+    } else if (open !== null) {
+      edge(open, 'end', line, false);
+      open = null;
+      answered = line;
+    }
+  }
+  if (outside > 0)
+    out.push(
+      gapLine(frame, 'prompts-outside', {
+        dimension: 'time',
+        reason: 'invalid_record',
+        records: outside,
+      }),
+    );
+  return out;
 }
 
 // A transcript that cannot be read as one session is one gap of the record, whose identity no
 // client version decides.
-function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): string[] {
-  const recordDigest = versionFreeIdentity(
-    lines.map((line) => line.json?.document ?? null),
-    ({ version, ...rest }) => rest,
-  );
+function recordGap(record: TelemetryRecord | TelemetryFile, telemetry: TelemetryContext): string[] {
+  const recordDigest = versionFreeIdentity(record, ({ version, ...rest }) => rest);
   const frame: RecordFrame = {
     schemaVersion: 2,
     adapter,
@@ -340,24 +516,35 @@ function recordGap(lines: readonly JsonLine[], telemetry: TelemetryContext): str
 }
 
 function decodeTranscript(
-  record: TelemetryRecord,
-  telemetry: TelemetryContext,
+  record: TelemetryRecord | TelemetryFile,
+  telemetry: ReadingContext,
   outside: OutsideReading,
 ): string[] {
-  const { lines, incompleteTail } = readJsonLines(record, bounds);
-  const session = sessionOf(lines);
-  // The reading judges every assistant line; one that carries a member it does not name is outside.
-  for (const line of lines) {
+  const sessions = new Set<string>();
+  const turns: TurnLine[] = [];
+  const assistant: Exclude<Reading, { readonly kind: 'skip' }>[] = [];
+  const billings = readBillings();
+  // Only what a line says about usage and turns stays in memory, never the line itself.
+  const incompleteTail = readJsonLines(record, (line) => {
     const document = line.json?.document;
+    const named = textOf(document, 'sessionId');
+    if (named !== null) sessions.add(named);
+    // The reading judges every assistant line; one with a member it does not name is outside.
     if (document?.type === 'assistant') outside(outsideOf(document));
-  }
-  const readings = lines.map(readLine);
-  const assistant = readings.filter((reading) => reading.kind !== 'skip');
+    const turn = readTurnLine(line);
+    if (turn !== null) turns.push(turn);
+    if (turn?.kind === 'outside') outside(turn.members);
+    const reading = readLine(line);
+    if (reading.kind !== 'skip') assistant.push(reading);
+    billings.note(line);
+  });
+  // The session the transcript belongs to.
+  const session = sessions.values().next().value ?? null;
   if (
-    session === undefined ||
+    sessions.size > 1 ||
     (session === null && assistant.some((reading) => reading.kind === 'message'))
   )
-    return recordGap(lines, telemetry);
+    return recordGap(record, telemetry);
   const identity = claudeSessionPseudonym(session ?? '');
   // Gaps that stand for several lines name no client version; an event read from one message
   // carries the version of the line that wrote it.
@@ -410,28 +597,43 @@ function decodeTranscript(
 ${id}`;
     const tokens = first!.tokens;
     const written = { ...frame, clientVersion: first!.version };
-    out.push(
-      typeof tokens === 'string'
-        ? gapLine(written, place, { dimension: 'usage', reason: tokens, records: 1 })
-        : eventLine(
-            written,
-            'usage',
-            place,
-            {
-              provider: 'anthropic',
-              model: first!.model,
-              billing: null,
-              tokens,
-              effort: first!.effort,
-              contextWindow: null,
-              contextTokens: tokens.input,
-              cacheWriteTiers: first!.cacheWriteTiers,
-            },
-            first!.occurredAt,
-          ),
-    );
+    if (typeof tokens === 'string') {
+      out.push(gapLine(written, place, { dimension: 'usage', reason: tokens, records: 1 }));
+      continue;
+    }
+    const answer = (
+      at: string,
+      role: 'advisor' | 'helper' | null,
+      usage: Advice,
+      effort: string | null,
+    ) =>
+      out.push(
+        eventLine(
+          role === null ? written : withRole(written, role),
+          'usage',
+          at,
+          {
+            provider: 'anthropic',
+            model: usage.model,
+            billing: billings.byMessage.get(id) ?? null,
+            tokens: usage.tokens,
+            effort,
+            contextWindow: null,
+            contextTokens: usage.tokens.input,
+            cacheWriteTiers: usage.cacheWriteTiers,
+          },
+          first!.occurredAt,
+        ),
+      );
+    const { model, cacheWriteTiers, advice, helper } = first!;
+    answer(place, helper ? 'helper' : null, { model, tokens, cacheWriteTiers }, first!.effort);
+    // The client names no effort of the advisor. An older reader left one gap for such a message.
+    for (const [index, usage] of advice.entries())
+      answer(`${place}\nadvisor-${index}`, 'advisor', usage, null);
+    if (advice.length > 0) telemetry.readable?.add(eventId(frame, 'gap', place));
   }
   counted('messages-refused', 'usage', 'invalid_record', refused);
+  if (session !== null) out.push(...turnLines(turns, frame));
   return out;
 }
 
@@ -440,8 +642,8 @@ ${id}`;
  * structure, whatever client version wrote it (REQ-OBS-018): an assistant line, its message and
  * its usage may carry only the members the reading names, and a line with another member is
  * outside the reading and a gap. Only the client version of each line (an attribute), the session
- * id (as a SHA-256 pseudonym), and per assistant message its id, time, model and usage counters
- * are read; prompts, answers, tool calls and paths are not.
+ * id (as a SHA-256 pseudonym), per assistant message its id, time, model and usage counters, and
+ * the times at which turns start and end are read; prompts, answers, tool calls and paths are not.
  */
 export const claudeTranscriptSource: StructureTelemetrySource = Object.freeze({
   adapter,

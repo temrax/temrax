@@ -1,7 +1,8 @@
 // What would stop a review or a QA plan, before the first one runs: the cause in a sentence, the
 // product's own code and the next step. Pure.
+import { bundledCatalog, modelProvider } from '@temrax/pricing';
 import { enforcingCovers } from '@temrax/verify';
-import { labelOf, providerOf, PROVIDERS } from './computer.ts';
+import { authorLabel, labelOf, providerOf } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type { Hint, Pairing, AgentEntry, AgentMatrix } from './matrix.ts';
 
@@ -16,7 +17,8 @@ const unitOf = ({ model, effort }: { readonly model: string; readonly effort: st
   `${model}:${effort}`;
 const listOf = (items: readonly string[]) => [...new Set(items)].join(', ');
 const minutesOf = (milliseconds: number) => `${Math.round(milliseconds / 6000) / 10} minutes`;
-const writerOf = ({ author }: Pairing) => author.client ?? `the family ${author.family}`;
+const writerOf = ({ author }: Pairing) =>
+  [authorLabel(author), ...(author.model === null ? [] : [author.model])].join(' ');
 
 function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 'next'> {
   return {
@@ -25,8 +27,8 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
   };
 }
 
-/** `apply` is the command that makes the writer of this pairing known and finds it a reviewer. */
-function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' | 'next'> {
+/** `command` makes the author of this pairing known and finds a reviewer. */
+function refusalOf(pairing: Pairing, command: string | null): Pick<Hint, 'cause' | 'next'> {
   const { agent, author, code, reviewer } = pairing;
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
@@ -43,12 +45,12 @@ function refusalOf(pairing: Pairing, apply: string | null): Pick<Hint, 'cause' |
     case 'author_unknown':
       return {
         cause: `${FILE} has no profile of the family ${author.family}, so work written by ${writerOf(pairing)} is refused.`,
-        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a profile of the family ${author.family} to models`}.`,
+        next: `If ${writerOf(pairing)} writes here, ${command ? `run ${command}` : `add a profile of the family ${author.family} to models`}.`,
       };
     default:
       return {
-        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the agent ${agent} is of its own family, ${author.family}.`,
-        next: `If ${writerOf(pairing)} writes here, ${apply ? `run ${apply}` : `add a model of another family to the agent ${agent}`}.`,
+        cause: `Nobody may review work written by ${writerOf(pairing)}: every model of the agent ${agent}${pairing.chosenBy === null ? '' : ' for this work'} is of its own family, ${author.family}.`,
+        next: `If ${writerOf(pairing)} writes here, ${command ? `run ${command}` : `add a model of another family to the agent ${agent}`}.`,
       };
   }
 }
@@ -61,52 +63,82 @@ const LEADING = [
   'provider_data_unreleased',
 ];
 
-const writerNameOf = ({ author }: Pairing) =>
-  Object.values(PROVIDERS).find(({ family }) => family === author.family)?.writer;
+// The model itself cannot start. `modelHints` and `budgetHints` say why.
+const OF_THE_MODEL: ReadonlySet<string | null> = new Set([
+  'provider_mismatch',
+  'route_unsupported',
+  'endpoint_mismatch',
+  'unsupported_profile',
+  'budget_exceeded',
+]);
 
-function reviewHints({ pairings, setup }: Omit<AgentMatrix, 'hints'>): Hint[] {
-  // A second review waits for the first one. Its file is not at fault.
-  const judged = pairings.filter(({ code }) => code !== 'first_review_missing');
-  return [...Map.groupBy(judged, ({ agent }) => agent)].flatMap(([agent, rows]): Hint[] => {
-    const stopped = rows.filter(({ code }) => code !== null);
-    const applyFor = (row: Pairing) => {
-      const writer = writerNameOf(row);
-      if (!writer) return null;
-      const known = rows.filter(({ author }) => author.named).flatMap((r) => writerNameOf(r) ?? []);
-      const writers = [...new Set([...known, writer])].join(',');
-      const chosen = setup === 'review-and-qa' ? setup : 'review';
-      return `temrax agents apply --setup ${chosen} --writers ${writers}`;
-    };
-    if (stopped.length < rows.length)
-      return stopped.map((row) => ({
-        level: row.author.named || row.reviewer ? 'warning' : 'info',
-        code: row.code,
-        ...refusalOf(row, applyFor(row)),
-      }));
-    const leading =
-      LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
-      stopped.find(({ author }) => author.named);
-    if (leading)
-      return [{ level: 'blocking', code: leading.code, ...refusalOf(leading, applyFor(leading)) }];
-    // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
-    return [
-      {
-        level: 'blocking',
-        code: 'author_unknown',
-        cause: `Only the reviewers of the agent ${agent} have a profile, so every author is unknown or of their family.`,
-        next: `Name who writes here, for example with temrax agents apply --setup ${setup === 'review-and-qa' ? setup : 'review'} --writers claude.`,
-      },
-    ];
-  });
+/** Reviews that wait for nothing. A second review waits for the first one, whose file is not at fault. */
+const judgedOf = ({ pairings }: Pick<AgentMatrix, 'pairings'>) =>
+  pairings.filter(({ code }) => code !== 'first_review_missing');
+const noReviewRuns = (matrix: Pick<AgentMatrix, 'pairings'>) =>
+  judgedOf(matrix).length > 0 && judgedOf(matrix).every(({ code }) => code !== null);
+
+const writerNameOf = ({ author }: Pairing) =>
+  author.provider === null ? undefined : providerOf(author.provider)?.writer;
+
+function reviewHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
+  // While one agent still reviews, another one that cannot is no reason to stop.
+  const level = noReviewRuns(matrix) ? 'blocking' : 'warning';
+  const setup = matrix.setup.includes('qa') ? 'review-and-qa' : 'review';
+  const isRequired = (agent: string) =>
+    matrix.agents.some((entry) => entry.agent === agent && entry.required !== null);
+  return [...Map.groupBy(judgedOf(matrix), ({ agent }) => agent)].flatMap(
+    ([agent, rows]): Hint[] => {
+      const stopped = rows.filter(({ code }) => code !== null);
+      const commandFor = (row: Pairing) => {
+        const writer = writerNameOf(row);
+        if (!writer) return null;
+        // The list of an author wins over what a setup writes.
+        if (row.chosenBy !== null) {
+          const author = `temrax agents review --written-by ${row.author.model ?? row.author.provider}`;
+          return isRequired(agent)
+            ? `${author} --by <another vendor>`
+            : `${author} --by <vendor> --second <another vendor>`;
+        }
+        const known = rows
+          .filter(({ author }) => author.named)
+          .flatMap((r) => writerNameOf(r) ?? []);
+        const writers = [...new Set([...known, writer])].join(',');
+        return `temrax agents apply --setup ${setup} --writers ${writers}`;
+      };
+      if (stopped.length < rows.length)
+        return stopped
+          .filter(({ code }) => !OF_THE_MODEL.has(code))
+          .map((row) => ({
+            level: row.author.named || row.reviewer ? 'warning' : 'info',
+            code: row.code,
+            ...refusalOf(row, commandFor(row)),
+          }));
+      const leading =
+        LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
+        stopped.find(({ author, code }) => author.named && !OF_THE_MODEL.has(code));
+      if (leading)
+        return [{ level, code: leading.code, ...refusalOf(leading, commandFor(leading)) }];
+      if (stopped.some(({ code }) => OF_THE_MODEL.has(code))) return [];
+      // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
+      return [
+        {
+          level,
+          code: 'author_unknown',
+          cause: `Only the reviewers of the agent ${agent} have a profile, so every author is unknown or of their family.`,
+          next: `Name who writes here, for example with temrax agents apply --setup ${setup} --writers claude.`,
+        },
+      ];
+    },
+  );
 }
 
 function qaHints(matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]): Hint[] {
-  return required.flatMap((agent): Hint[] => {
+  const stopped = required.flatMap((agent): Omit<Hint, 'level'>[] => {
     const planner = matrix.agents.find((entry) => entry.agent === agent);
     if (planner?.provider !== 'anthropic')
       return [
         {
-          level: 'blocking',
           code: 'role_unassigned',
           cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
           next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
@@ -115,8 +147,10 @@ function qaHints(matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]
     const share = matrix.shares.find(({ provider }) => provider === planner.provider);
     if (share?.operations.includes('qa')) return [];
     const code = matrix.shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing';
-    return [{ level: 'blocking', code, ...releaseHint(planner.provider, 'qa') }];
+    return [{ code, ...releaseHint(planner.provider, 'qa') }];
   });
+  const level = stopped.length === required.length ? 'blocking' : 'warning';
+  return stopped.map((hint) => ({ level, ...hint }));
 }
 
 function imageHints({ agents, shares }: Omit<AgentMatrix, 'hints'>): Hint[] {
@@ -165,20 +199,17 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
           : `Run temrax host mark-personal --subscription ${wanted.join(',')} once.`,
       };
     default:
-      return client
-        ? {
-            cause: `${client} was not found on this computer.`,
-            next: `Install ${client} and sign in.`,
-          }
-        : {
-            cause: `Temrax has no client for the provider ${entry.provider}.`,
-            next: 'Choose a model of OpenAI, Anthropic or Google.',
-          };
+      return {
+        cause: `${client} was not found on this computer.`,
+        next: `Install ${client} and sign in.`,
+      };
   }
 }
 
 function accessHints(agents: readonly AgentEntry[], computer: Computer): Hint[] {
-  const refused = agents.filter(({ access }) => access.code !== null);
+  const refused = agents.filter(
+    ({ access, refusal }) => access.code !== null && refusal !== 'route_unsupported',
+  );
   // The mark names every provider at once; a second call replaces the first.
   const wanted = new Set([
     ...computer.subscriptions,
@@ -194,7 +225,7 @@ function accessHints(agents: readonly AgentEntry[], computer: Computer): Hint[] 
     return {
       level: 'warning',
       code: entries[0]!.access.code,
-      cause: `${cause} It stops ${listOf(entries.map(({ agent }) => agent))} here.`,
+      cause: `${cause} Here ${listOf(entries.map(({ agent }) => agent))} cannot use ${listOf(entries.map(unitOf))}.`,
       next,
     };
   });
@@ -214,42 +245,67 @@ function budgetHints({ agents, limits }: Omit<AgentMatrix, 'hints'>): Hint[] {
   ];
 }
 
-function modelHints({ agents }: Omit<AgentMatrix, 'hints'>): Hint[] {
-  const units = [...Map.groupBy(agents, (entry) => unitOf(entry)).values()].map(
-    (group) => group[0]!,
-  );
-  return units.flatMap((entry): Hint[] => {
-    if (!entry.priced && entry.provider === 'google')
-      return [
-        {
-          level: 'warning',
-          code: 'unsupported_profile',
-          cause: `Temrax does not know the model ${entry.model}, and refuses an unknown one of Google.`,
-          next: 'Check the name, or choose a model that this version knows.',
-        },
-      ];
-    if (entry.effortAccepted === false)
-      return [
-        {
-          level: 'warning',
-          code: 'unsupported_profile',
-          cause: `${labelOf(entry.provider)} has no effort "${entry.effort}" for ${entry.model}.`,
-          next: `Correct the effort of the profile ${entry.id}.`,
-        },
-      ];
-    if (entry.priced) return [];
-    // Without a price the router cannot bound the cost, whatever the budget is.
-    const stops = entry.access.payments[0] === 'api';
-    return [
-      {
-        level: 'warning',
-        code: stops ? 'budget_exceeded' : null,
-        cause: `No price is known for ${entry.model}. Its cost is unknown, not zero.${stops ? ' Over an API key its jobs do not start.' : ''}`,
-        next: stops
-          ? 'Pay by subscription, or choose a model with a known price.'
-          : 'Nothing to do. A later version of Temrax can bring the price.',
-      },
-    ];
+/** What is wrong with the profile of an agent, or `null`: the cause and the next step. */
+function modelFault(entry: AgentEntry): Pick<Hint, 'cause' | 'next'> | null {
+  const { id, model, provider, effort } = entry;
+  switch (entry.refusal) {
+    case 'provider_mismatch':
+      return {
+        cause: `${model} is a model of ${labelOf(modelProvider(bundledCatalog, model)!)}, but the profile ${id} names ${labelOf(provider)}. Nothing starts with it.`,
+        next: `Correct the provider of the profile ${id}.`,
+      };
+    case 'route_unsupported':
+      return {
+        cause: `Temrax has no client for the provider ${provider}. Nothing starts with ${model}.`,
+        next: 'Choose a model of OpenAI, Anthropic or Google.',
+      };
+    case 'endpoint_mismatch':
+      return {
+        cause: `The profile ${id} names another address than the one Temrax sends to. Over an API key nothing starts with it.`,
+        next: `Take the endpoint out of the profile ${id}, or set router.route to subscription-only.`,
+      };
+    case 'unsupported_profile':
+      return entry.effortAccepted === null
+        ? {
+            cause: `Temrax does not know the model ${model}, and refuses an unknown one of Google.`,
+            next: 'Check the name, or choose a model that this version knows.',
+          }
+        : {
+            cause: `${labelOf(provider)} has no effort "${effort}" for ${model}.`,
+            next: `Correct the effort of the profile ${id}.`,
+          };
+    case 'budget_exceeded':
+      return entry.priced
+        ? null
+        : {
+            cause: `No price is known for ${model}. Its cost is unknown, not zero. Over an API key its jobs do not start.`,
+            next: 'Pay by subscription, or choose a model with a known price.',
+          };
+    case null:
+      return entry.priced
+        ? null
+        : {
+            cause: `No price is known for ${model}. Its cost is unknown, not zero.`,
+            next: 'Nothing to do. A later version of Temrax can bring the price.',
+          };
+  }
+}
+
+function modelHints(matrix: Omit<AgentMatrix, 'hints'>): Hint[] {
+  const waiting = noReviewRuns(matrix) ? judgedOf(matrix) : [];
+  // A model stops the work when no plan or no review can start because of it.
+  const stops = ({ id, duty, required }: AgentEntry) =>
+    duty === 'qa'
+      ? required !== null
+      : duty === 'review' &&
+        waiting.some(({ reviewer, fallback }) => reviewer?.id === id || fallback?.id === id);
+  const groups = Map.groupBy(matrix.agents, ({ id, refusal }) => `${id} ${refusal}`);
+  return [...groups.values()].flatMap((entries): Hint[] => {
+    const { refusal } = entries[0]!;
+    const fault = modelFault(entries[0]!);
+    if (fault === null) return [];
+    const level = refusal !== null && entries.some(stops) ? 'blocking' : 'warning';
+    return [{ level, code: refusal, ...fault }];
   });
 }
 
@@ -286,6 +342,19 @@ function scopeHints(agents: readonly AgentEntry[]): Hint[] {
   ];
 }
 
+function gateHints({ gate }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  if (gate === 'required') return [];
+  return [
+    {
+      level: 'warning',
+      code: 'delivery_mode',
+      cause:
+        'The merge gate or the verification only observes here, so a merge waits for neither, and temrax deliver refuses.',
+      next: `Set evidence.verify.effectLevel and mergeGovernance.gate.effectLevel to "required" in ${FILE}.`,
+    },
+  ];
+}
+
 const ORDER = ['blocking', 'warning', 'info'] as const;
 
 /** `plans` are the agents that must write a QA plan. */
@@ -295,6 +364,7 @@ export function hintsOf(
   computer: Computer,
 ): Hint[] {
   const hints = [
+    ...gateHints(matrix),
     ...reviewHints(matrix),
     ...qaHints(matrix, plans),
     ...imageHints(matrix),

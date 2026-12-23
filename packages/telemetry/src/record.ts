@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { TelemetryRecord } from '@temrax/core/observation';
+import type { TelemetryFile, TelemetryRecord } from '@temrax/core/observation';
 
 /**
  * An adapter's refusal of a record it cannot read: not UTF-8, not JSON, too large, a duplicate or
@@ -143,37 +143,103 @@ export function schemaVersionOf(json: JsonRecord): string | null {
   return String(version);
 }
 
+const piecesOf = (record: TelemetryRecord | TelemetryFile) =>
+  'bytes' in record ? [record.bytes] : record.pieces();
+
+/** The SHA-256 of a record's bytes. */
+export function digestOf(record: TelemetryRecord | TelemetryFile): string {
+  const hash = createHash('sha256');
+  for (const piece of piecesOf(record)) hash.update(piece);
+  return hash.digest('hex');
+}
+
+/** A longer line is not held in memory. It counts as a line that is no JSON object. */
+const LINE_BYTES = 8 * 1024 * 1024;
+
+export interface TextLine {
+  /** Without its line end. `null`: longer than a line may be. */
+  readonly text: string | null;
+  /** `false` for what follows the last line feed: a line that is still being written, or nothing. */
+  readonly ended: boolean;
+}
+
+/** The lines of a record in strict UTF-8. Only one line of it is in memory at a time. */
+export function* textLines(record: TelemetryRecord | TelemetryFile): Generator<TextLine> {
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const decode = (bytes: Uint8Array, stream: boolean) => {
+    try {
+      return decoder.decode(bytes, { stream });
+    } catch {
+      throw new TelemetryRecordRefusal();
+    }
+  };
+  let held: Uint8Array[] = [];
+  let size = 0;
+  let blank = true;
+  const hold = (bytes: Uint8Array) => {
+    held.push(bytes);
+    size += bytes.length;
+    // One more byte can be the carriage return of the line end.
+    if (size <= LINE_BYTES + 1) return;
+    for (const part of held) blank = decode(part, true).trim() === '' && blank;
+    held = [];
+  };
+  const finish = (): string | null => {
+    const long = size > LINE_BYTES + 1;
+    const rest = decode(held.length === 1 ? held[0]! : Buffer.concat(held), false);
+    const text = rest.endsWith('\r') ? rest.slice(0, -1) : rest;
+    const fits = !long && size - (rest.length - text.length) <= LINE_BYTES;
+    if (long) blank = rest.trim() === '' && blank;
+    else blank = text.trim() === '';
+    const line = blank ? '' : fits ? text : null;
+    [held, size, blank] = [[], 0, true];
+    return line;
+  };
+  for (const piece of piecesOf(record)) {
+    let from = 0;
+    for (let end = piece.indexOf(0x0a); end >= 0; end = piece.indexOf(0x0a, from)) {
+      hold(piece.subarray(from, end));
+      yield { text: finish(), ended: true };
+      from = end + 1;
+    }
+    if (from < piece.length) hold(piece.subarray(from));
+  }
+  // The file can end inside a character of the line that is still being written.
+  if (size > LINE_BYTES + 1) yield { text: blank ? '' : null, ended: false };
+  else yield { text: new TextDecoder().decode(Buffer.concat(held)), ended: false };
+}
+
 export interface JsonLine {
   /** Zero-based line number in the record. */
   readonly index: number;
-  /** The line read closed, or `null` when it is no JSON object. */
+  /** The line read closed, or `null` when it is no JSON object or too long. */
   readonly json: JsonRecord | null;
 }
 
 /**
- * The lines of a JSON-lines record: strict UTF-8 within `maximumBytes`, each complete line at most
- * `maximumLineBytes` and read closed. A last line without its line feed is still being written and
- * is reported in `incompleteTail`, not read.
+ * Gives every complete line of a JSON-lines record that is not blank to `take`, read closed. A last
+ * line without its line feed is still being written: it is not read, and the answer is `true`.
  */
 export function readJsonLines(
-  record: TelemetryRecord,
-  bounds: { readonly maximumBytes: number; readonly maximumLineBytes: number },
-): { readonly lines: readonly JsonLine[]; readonly incompleteTail: boolean } {
-  const text = recordText(record, bounds.maximumBytes);
-  const parts = text.split('\n');
-  const tail = parts.pop() ?? '';
-  const lines = parts.flatMap((raw, index): JsonLine[] => {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (line.trim() === '') return [];
-    if (Buffer.byteLength(line) > bounds.maximumLineBytes) return [{ index, json: null }];
-    try {
-      return [{ index, json: parseJsonObject(line) }];
-    } catch (error) {
-      if (error instanceof TelemetryRecordRefusal) return [{ index, json: null }];
-      throw error;
-    }
-  });
-  return { lines, incompleteTail: tail.trim() !== '' };
+  record: TelemetryRecord | TelemetryFile,
+  take: (line: JsonLine) => void,
+): boolean {
+  let index = 0;
+  for (const { text, ended } of textLines(record)) {
+    if (!ended) return text === null || text.trim() !== '';
+    if (text !== '') take({ index, json: text === null ? null : jsonOf(text) });
+    index++;
+  }
+  return false;
+}
+
+function jsonOf(text: string): JsonRecord | null {
+  try {
+    return parseJsonObject(text);
+  } catch (error) {
+    if (error instanceof TelemetryRecordRefusal) return null;
+    throw error;
+  }
 }
 
 /** A string member of an object, or `null` when it is absent or no string. */

@@ -48,6 +48,7 @@ interface PageFigures {
   money(total: Total): string | null;
   select(model: CostModel, filters: object, now: number): object;
   openRoles(outcome: Outcome): readonly string[];
+  timingOf(outcome: Outcome): { readonly state: string };
   linesOf(
     outcome: Outcome,
     matrix?: CostModel['matrix'],
@@ -84,7 +85,7 @@ interface PageFigures {
   }[];
 }
 const page: PageFigures = runInNewContext(
-  `${read('figures.js')};({ totalOf, money, select, openRoles, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+  `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
 const FACTS = {
@@ -361,6 +362,22 @@ test('an outcome belongs to the setup with more than half of its implementer cos
   assert.deepEqual(first.evidence.reviews[0]?.reviewer, reviewer);
   assert.equal(second.evidence.reviews[0]?.reviewer, null);
   assert.deepEqual(model.current, [{ role: 'review', name: 'review', ...reviewer }]);
+  // The reviewer of one author's work is set as well.
+  const own = { model: 'invented-second', effort: 'low' };
+  const { config } = rest;
+  const profile = { ...config.models.find(({ model: name }) => name === reviewer.model)!, ...own };
+  const more = {
+    ...{ ...config, schemaVersion: 10 },
+    models: [...config.models, { ...profile, id: 'second' }],
+    review: {
+      ...reviewSettings(config),
+      writtenBy: [{ role: 'review', family: 'toy', profiles: ['second'] }],
+    },
+    work: workSettings(config),
+  } as unknown as typeof config;
+  assert.deepEqual(costModel({ report, ...rest, config: more }).current, [
+    ...[reviewer, own].map((setup) => ({ role: 'review', name: 'review', ...setup })),
+  ]);
   // Two verified outcomes are too few for a figure, three are enough.
   const sizeFor = (...items: Outcome[]) => page.setupsOf(items)[0]!.size;
   assert.equal(sizeFor(second, second), null);
@@ -561,6 +578,42 @@ test('an advisor and a helper have lines of their own under the session that cal
   assert.deepEqual(cost, costModel(view()).outcomes[1]!.cost);
 });
 
+test('only the sessions of a change prove that nobody planned it, advised or helped', () => {
+  const { lines, measurements, ...rest } = view();
+  const session = 'd'.repeat(64);
+  const provenWith = (adapterVersion: number, role: string, ...more: ObserverEvent[]) => {
+    const read = analysisEvents(lines).events.map((item) =>
+      item.kind === 'usage' && item.context.delivery === 'TOY.4'
+        ? readObserverEvent(
+            JSON.stringify({
+              ...{ ...item, source: { ...item.source, adapterVersion } },
+              context: { ...item.context, session },
+            }),
+          )
+        : item,
+    );
+    const said = [...measurements].map(
+      ([id, item]) => [id, item.delivery === 'TOY.4' ? { ...item, role } : item] as const,
+    );
+    const { absence } = costModel({
+      ...{ ...rest, lines: journal([...read, ...more]) },
+      measurements: new Map(said),
+    }).outcomes[3]!;
+    return [absence.architect, absence.advisor, absence.helper];
+  };
+  // A session that says nothing goes as the author, and an older reader knew no advisor.
+  assert.deepEqual(provenWith(3, 'author'), [undefined, 'unused', 'unused']);
+  assert.deepEqual(provenWith(2, 'author'), [undefined, undefined, undefined]);
+  assert.deepEqual(provenWith(2, 'implementer'), ['unused', undefined, undefined]);
+  // An answer that nobody could read may have been the one that asked for advice.
+  const refused = event(
+    'gap',
+    { dimension: 'usage', reason: 'invalid_record', records: 1 },
+    { adapter: 'claude-transcript', context: { session } },
+  );
+  assert.deepEqual(provenWith(3, 'implementer', refused), ['unused', undefined, undefined]);
+});
+
 test('an unknown amount paid is no gap of an attempt whose API equivalent is recorded', () => {
   const outcome = { operation: 'review', status: 'finished', verdict: 'approve' } as const;
   const findings = { blocker: 0, major: 0, minor: 0 };
@@ -585,6 +638,22 @@ test('an unknown amount paid is no gap of an attempt whose API equivalent is rec
   const second = [sha256('toy-result-paid'), 'usage', 'attempt-1'];
   const tokens = sha256(['router-result', ...second].join('\n'));
   assert.deepEqual(openWith([attempt, attempt], tokens), partial);
+});
+
+test('a missing time leaves the cost complete, and a missing cost leaves the time complete', () => {
+  const stateWith = (dimension: 'time' | 'cost', reason: 'missing_time' | 'missing_cost') => {
+    const about = { adapter: 'github-pull', at: null, context: { delivery: 'TOY.4' } };
+    const gap = event('gap', { dimension, reason, records: 1 }, about);
+    const outcome = costModel(view([gap])).outcomes[3]!;
+    const timed = { ...outcome, startToLandedSeconds: 60, sessionSeconds: { implementer: 30 } };
+    return [outcome.complete, outcome.missing, page.timingOf(timed).state];
+  };
+  assert.deepEqual(stateWith('time', 'missing_time'), [true, {}, 'complete']);
+  assert.deepEqual(stateWith('cost', 'missing_cost'), [
+    false,
+    { 'cost/missing_cost': 1 },
+    'complete',
+  ]);
 });
 
 test('a line says what its runs were paid by, and for how many that is known', () => {

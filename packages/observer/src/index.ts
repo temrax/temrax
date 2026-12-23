@@ -31,8 +31,10 @@ export {
   type CollectStatus,
 } from './collector.ts';
 export {
+  entryReader,
   journalLines,
   readJournal,
+  type EntryReader,
   type JournalRead,
   type JournalTip,
   type ReadOptions,
@@ -44,22 +46,27 @@ export {
   type JournalDestination,
 } from './destination.ts';
 export { fileDestination } from './file-destination.ts';
+export { leaveOutKnown } from './known-events.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
+export { observerProgram } from './git-program.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
   DECISION_STORE,
+  decidedHeads,
   readDecisionCommits,
   readDecisions,
   storedRecords,
   type DecisionReader,
   type GateDecisionFacts,
+  type LandedHead,
   type MergeProof,
   type StoredDecision,
   type StoredDecisions,
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
+  checkedOutCommit,
   blobsAt,
   commonGitFolder,
   githubOrigin,
@@ -69,6 +76,7 @@ export {
   originDefault,
   recordAdditions,
   recordBlob,
+  recordBlobs,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
@@ -82,6 +90,7 @@ export {
   type LandingDecision,
   type OutcomeLevel,
 } from './deliveries.ts';
+export type { PlacedMark } from './mark-windows.ts';
 export { withQueueDecisions } from './queue-decisions.ts';
 export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';

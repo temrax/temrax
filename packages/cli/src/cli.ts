@@ -13,7 +13,9 @@ import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
 import { route } from './route.ts';
+import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
+import { ui } from './ui.ts';
 import { verify } from './verify.ts';
 
 const COMMANDS = {
@@ -24,6 +26,7 @@ const COMMANDS = {
   route,
   doctor,
   observe,
+  ui,
   slot,
   verify,
   review: reviewCommand,
@@ -39,13 +42,14 @@ const HELP = {
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   agents:
-    'temrax agents [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.',
+    'temrax agents [--all | --json] [--repository <dir>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
     'temrax doctor [--git <file>] [--config-dir <dir>] [--probe-profiles] [options]\nCheck the launcher, configured clients, WSL and slot state. Supply client settings for profile probes.',
   observe:
-    'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation or hook --client claude-code for one time marker.',
+    'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation, session --role <name> for the role of the calling session or hook --client claude-code for one time marker.',
+  ui: 'temrax ui [--no-open]\nCollect as observe does and show the cost per verified outcome of this project in the browser.\nThe page is one local file. With --no-open the command only names it.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
     'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
@@ -97,7 +101,9 @@ export const USAGE = [
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
   '           emit --kind <kind> records one operation in the inbox',
+  '           session --role <name> notes what the calling session works as',
   '           hook --client claude-code reads one time marker from standard input',
+  '  ui       show the cost per verified outcome of this project in the browser',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
   '  review   inspect or run a review and authorize a single extra check',
@@ -139,10 +145,15 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
-  if (name === 'agents' && rest.length === 2 && rest[0] === 'apply' && isHelpFlag(rest[1])) {
-    // Its part of the help above, behind the empty line.
-    host.write(HELP.agents.split('\n\n')[1]!);
-    return EXIT.passed;
+  if (name === 'agents' && rest.length === 2 && isHelpFlag(rest[1])) {
+    // Its part of the help above, between empty lines.
+    const own = HELP.agents
+      .split('\n\n')
+      .find((part) => part.startsWith(`temrax agents ${rest[0]} `));
+    if (own) {
+      host.write(own);
+      return EXIT.passed;
+    }
   }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
     host.write(REVIEW_RUN_HELP);
@@ -157,6 +168,7 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(version);
       return EXIT.passed;
     }
+    if (showsWork(argv)) await markCaller(host, argv);
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);

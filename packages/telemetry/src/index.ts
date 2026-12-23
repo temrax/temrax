@@ -24,8 +24,8 @@ export {
 export { queueBinding, queueGateSourceFor } from './queue-run.ts';
 export { recordGap, recordLimit, repositoryName } from './record-source.ts';
 export { readTelemetryRecord, type ReadingContext } from './read.ts';
-export { readRecordFile } from './record-file.ts';
-export { TelemetryRecordRefusal } from './record.ts';
+export { openRecordFile, readRecordFile } from './record-file.ts';
+export { TelemetryRecordRefusal, textLines } from './record.ts';
 export {
   attemptBillingsOf,
   jobRecordIdentity,
@@ -37,11 +37,15 @@ export type { AttemptBilling } from './router-result.ts';
 export {
   callingSession,
   fileSession,
-  keepSessionMark,
+  keepMark,
   MARK_BYTES,
-  parseSessionMark,
+  markedRole,
+  parseMark,
+  ROUTED_WORKER,
+  type JobMark,
   type MarkClient,
   type SessionMark,
+  workJobPseudonym,
 } from './session-mark.ts';
 export { verifyResultSource, verifyTimingSource } from './verify-result.ts';
 export { attemptSourceFor, greenStepPlan, readGreenSteps } from './verify-step.ts';

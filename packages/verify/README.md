@@ -679,11 +679,14 @@ same common Git directory and approval ref. `deliveryGreen` compares the current
 contract digest, profile and complete base plan. It admits the current obligations against
 the recorded inventory. Each original dispatch must still have a recorded completion and
 matching tools, host, policy and outputs. What a test step wrote into its private report
-folder counts by its stored records. The current inputs, including ignored files, must
-equal those recorded right after every command of the run, a failed attempt before a retry
-included. Only the run's first dispatch may have moved its inputs, for example by rewriting
-a test runner's ignored cache. If a later one did, the records cannot show that nothing
-changed between two steps, and there is no match. A later
+folder counts by its stored records. For a series of project test commands with private
+reports and repository-wide inputs, each command must start with the inputs the preceding
+command left. Each must pass on its first attempt. The current inputs, including ignored
+files, must match the last command's recorded end state. A missing observation breaks the
+chain. Older series without comparable observations need a fresh run.
+
+For other plans the inputs must still match those recorded after every command, including
+failed attempts before a retry. Only the first dispatch may have changed its inputs. A later
 overlapping failure or an incomplete proof also prevents reuse. A match returns the original
 digest without writing a new run. A miss requires fresh verification. This lookup grants no
 step reuse. The server does its own work.

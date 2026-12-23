@@ -10,6 +10,7 @@ import {
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import { isText, readList } from './read-list.ts';
 
 // Compare UTC instants at the same precision as the telemetry attribution.
@@ -72,10 +73,32 @@ export function comparableContent(
   });
 }
 
+// Facts of a usage that an earlier reader did not know: whose answer it was, and how it was paid.
+// What only one of two readings knows does not contradict the other.
+function sharedFacts(event: ObserverEvent, other: ObserverEvent): ObserverEvent {
+  if (event.kind !== 'usage' || other.kind !== 'usage') return event;
+  const { role, ...context } = event.context;
+  const billing = other.payload.billing === null ? null : event.payload.billing;
+  return {
+    ...event,
+    context: other.context.role === undefined ? context : event.context,
+    payload: { ...event.payload, billing },
+  } as ObserverEvent;
+}
+
 export function sameContent(a: ObserverEvent, b: ObserverEvent): boolean {
   const shared = a.schemaVersion < b.schemaVersion ? a.schemaVersion : b.schemaVersion;
-  return comparableContent(a, shared) === comparableContent(b, shared);
+  return (
+    comparableContent(sharedFacts(a, b), shared) === comparableContent(sharedFacts(b, a), shared)
+  );
 }
+
+/** Whether a reading of the same event knows a fact that this one does not. */
+export const addsFacts = (known: ObserverEvent, event: ObserverEvent) =>
+  known.kind === 'usage' &&
+  event.kind === 'usage' &&
+  ((known.context.role === undefined && event.context.role !== undefined) ||
+    (known.payload.billing === null && event.payload.billing !== null));
 
 // Every entry is read with the journal reader; an event repeated with the same content (an emitter
 // that sent it twice, or a source read again under another version) is read once, and an id that
@@ -84,9 +107,11 @@ export function readEvents(
   given: readonly string[],
   stream?: ObservationStream,
   excludeAdapter?: string,
+  readEntry: EntryReader = readJournalEntry,
 ) {
   const lines = readList(given, isText, 'journalLines');
   const first: ObserverEvent[] = [];
+  const places = new Map<string, number>();
   const comparisons = new Map<string, ObserverEvent>();
   const conflicting = new Set<string>();
   let refused = 0;
@@ -94,7 +119,7 @@ export function readEvents(
   for (const line of lines) {
     let event: ObserverEvent;
     try {
-      event = readJournalEntry(line).event;
+      event = readEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refused += 1;
@@ -104,9 +129,16 @@ export function readEvents(
     if (event.source.adapter === excludeAdapter) continue;
     const earlier = comparisons.get(event.eventId);
     if (earlier === undefined) {
+      places.set(event.eventId, first.length);
       first.push(event);
       comparisons.set(event.eventId, event);
     } else if (sameContent(earlier, event)) {
+      // The collector appended a fuller reading of the same event. It takes the first one's place.
+      if (addsFacts(earlier, event)) {
+        first[places.get(event.eventId)!] = event;
+        comparisons.set(event.eventId, event);
+        continue;
+      }
       duplicates += 1;
       // Compare subsequent readings against the richest matching one.
       if (event.schemaVersion > earlier.schemaVersion) comparisons.set(event.eventId, event);

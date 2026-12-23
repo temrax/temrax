@@ -4,6 +4,7 @@ import {
   ConfigRefusal,
   fromVersion2,
   fromVersion7,
+  fromVersion10,
   observationDefaults,
   observationVariablePrefix,
   type EffectiveConfig,
@@ -18,6 +19,11 @@ export type { ObservationDestinationKind, ObservationSettings } from '@temrax/sc
 /** One raw record of an external telemetry format, as the entry layer read it. */
 export interface TelemetryRecord {
   readonly bytes: Uint8Array;
+}
+/** A client's own session file. One can be larger than the memory, so it is read in pieces. */
+export interface TelemetryFile {
+  /** The bytes from the start, with each call again, up to the length the file had when opened. */
+  pieces(): Iterable<Uint8Array>;
 }
 export interface TelemetryContext {
   readonly stream: ObservationStream;
@@ -63,7 +69,11 @@ export interface StructureTelemetrySource extends TelemetrySourceBase {
    * Returns observer events of schema version 1 as JSON text, one line per event, and calls
    * `outside` once for every line the reading judged.
    */
-  decode(record: TelemetryRecord, context: TelemetryContext, outside: OutsideReading): string[];
+  decode(
+    record: TelemetryRecord | TelemetryFile,
+    context: TelemetryContext,
+    outside: OutsideReading,
+  ): string[];
 }
 /**
  * A replaceable storage destination of the append-only journal (REQ-OBS-002, REQ-OBS-007, record
@@ -111,6 +121,10 @@ export function observationSettings(config: EffectiveConfig): ObservationSetting
     throw new ConfigRefusal('invalid_reference', 'effective');
   return observationDefaults;
 }
+
+/** Whether `temrax deliver` starts a collection. Version 10 can switch it off. */
+export const collectsAfterDelivery = (config: EffectiveConfig): boolean =>
+  !fromVersion10(config) || config.observation.collectAfterDelivery !== false;
 
 /** Older projects allow local requests and opt in to posting through their own namespace. */
 export function measurementLineEnabled(

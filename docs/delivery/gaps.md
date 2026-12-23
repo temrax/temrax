@@ -119,9 +119,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
 - **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
-  Anthropic. The rule for reviewers knows the family of an author's model, not the model, so it
-  cannot choose different reviewers for two models of one family. A further reviewer of another
-  provider runs only when `review run --profile` names it.
+  Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
+  also when the first one is unavailable.
 
 ## Verification and local trust
 
@@ -160,6 +159,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- `temrax observe` and `temrax ui` read the full first-parent history of the
+  main line without a time cut-off. On a very large repository (`microsoft/vscode`,
+  ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
+  the initial full collection took 153 s while subsequent `observe` and `ui`
+  runs took 32–33 s.
 
 ## Process and capacity limits
 

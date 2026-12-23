@@ -1,7 +1,7 @@
 // The matrix as text for a terminal. Model and effort stand right behind the agent as one word, in
 // the form `temrax agents` reads them too: `<model>:<effort>`.
 import type { ExitCode } from '../outcome.ts';
-import { labelOf, PROVIDERS } from './computer.ts';
+import { authorLabel, labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type {
   Access,
@@ -124,17 +124,21 @@ function readyText({ ready, code }: Access): string {
 }
 const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
 
+/** An agent has one general list, and one more for each author with reviewers of its own. */
+const listName = ({ agent, writtenBy }: AgentEntry) =>
+  writtenBy === null ? agent : `${agent} (work of ${writtenBy.model ?? authorLabel(writtenBy)})`;
+
 /** One line for each agent with the model tried first, or with `all` one line for each model. */
 function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   const later = Map.groupBy(
     agents.filter(({ place }) => place > 1),
-    ({ agent }) => agent,
+    listName,
   );
   const shown = all ? agents : agents.filter(({ place }) => place === 1);
   const [head, ...lines] = table([
     ['Agent', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
     ...shown.map((entry) => [
-      all && later.has(entry.agent) ? `${entry.agent} ${entry.place}` : entry.agent,
+      all && later.has(listName(entry)) ? `${listName(entry)} ${entry.place}` : listName(entry),
       unitOf(entry),
       DUTIES[entry.duty] + scopeOf(entry),
       labelOf(entry.provider),
@@ -145,7 +149,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   return [
     head!,
     ...lines.flatMap((line, index) => {
-      const others = all ? [] : (later.get(shown[index]!.agent) ?? []);
+      const others = all ? [] : (later.get(listName(shown[index]!)) ?? []);
       return others.length === 0
         ? [line]
         : [
@@ -161,19 +165,27 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
   ];
 }
 
-const writerOf = ({ client, family, model }: Pairing['author']) =>
-  `${client ?? 'Another client'} (${model ?? family})`;
-
 function pairingsTable(pairings: readonly Pairing[]): string[] {
+  const whole = new Set(pairings.flatMap(({ author }) => (author.model ? [] : author.family)));
+  // A model with reviewers of its own stands below its vendor.
+  const writerOf = ({ author }: Pairing) => {
+    if (author.model === null) return authorLabel(author);
+    return whole.has(author.family)
+      ? `  only ${author.model}`
+      : `${authorLabel(author)}: ${author.model}`;
+  };
   const several = new Set(pairings.map(({ agent }) => agent)).size > 1;
   return table([
-    ['Written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
-    ...pairings.map(({ agent, author, reviewer, fallback, code }) => [
-      writerOf(author),
-      code === null ? unitOf(reviewer!) : `nobody (${code})`,
-      code === null && fallback ? unitOf(fallback) : '-',
-      ...(several ? [agent] : []),
-    ]),
+    ['Work written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
+    ...pairings.map((pairing) => {
+      const { agent, reviewer, fallback, code } = pairing;
+      return [
+        writerOf(pairing),
+        code === null ? unitOf(reviewer!) : `nobody (${code})`,
+        code === null && fallback ? unitOf(fallback) : '-',
+        ...(several ? [agent] : []),
+      ];
+    }),
   ]);
 }
 
@@ -253,35 +265,39 @@ export interface Applied {
   /** The main branch, or `null` when Git has no record of it. */
   readonly main: string | null;
   readonly inEffect: boolean;
+  /** The name of a new branch that is still free. */
+  readonly branch: string;
   /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
   readonly setupFiles: readonly string[] | null;
 }
 
-// The commands work in PowerShell and in a POSIX shell alike.
-const DELIVERY = [
-  'git switch -c temrax-agents',
+// The commands work in PowerShell and in a POSIX shell alike. A commit names its files, so what somebody
+// has staged beside them stays out.
+const delivery = (branch: string) => [
+  `git switch -c ${branch}`,
   'git add temrax.config.json',
-  'git commit -m "Set who reviews changes"',
-  'git push -u origin temrax-agents',
+  'git commit -m "Set who reviews changes" temrax.config.json',
+  `git push -u origin ${branch}`,
   'gh pr create --fill',
   'temrax deliver',
 ];
 
+const quoted = (path: string) => (/^[\w./*@+-]+$/u.test(path) ? path : `"${path}"`);
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
 const setup = (files: readonly string[]) => [
-  `git add ${files.join(' ')}`,
-  'git commit -m "Set up Temrax"',
+  `git add ${files.map(quoted).join(' ')}`,
+  `git commit -m "Set up Temrax" ${files.map(quoted).join(' ')}`,
   'git push',
 ];
 
-function deliveryLines({ main, inEffect, setupFiles }: Applied): string[] {
+function deliveryLines({ main, inEffect, branch, setupFiles }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
   return [
     setupFiles
       ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch:`
       : `Not in effect yet. To bring the file to ${place}:`,
-    ...(setupFiles ? setup(setupFiles) : DELIVERY).map((line) => `  ${line}`),
+    ...(setupFiles ? setup(setupFiles) : delivery(branch)).map((line) => `  ${line}`),
   ];
 }
 
@@ -318,15 +334,14 @@ export function agentsText(
     branch === null
       ? 'on the main branch'
       : `on ${branch} (${commit?.slice(0, 12)}, as last fetched)`;
+  const fingerprint = workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : '';
   const folder =
     workingFolder.agentsDiffer === false
       ? [
-          workingFolder.differs
-            ? 'In the working folder: the file differs, the agents are the same.'
-            : 'In the working folder: the same.',
+          `In the working folder${fingerprint}: ${workingFolder.differs ? 'the file differs, the agents are the same' : 'the same'}.`,
         ]
       : [
-          `In the working folder, not in effect${workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : ''}:`,
+          `In the working folder, not in effect${fingerprint}:`,
           ...readingLines(workingFolder, all),
         ];
   return [

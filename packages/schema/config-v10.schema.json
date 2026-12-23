@@ -555,6 +555,14 @@
         },
         "acceptNonStrict": {
           "type": "boolean"
+        },
+        "writtenBy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/writtenBy"
+          },
+          "minItems": 0,
+          "maxItems": 256
         }
       },
       "required": [],
@@ -604,6 +612,9 @@
           "$ref": "#/$defs/identifier"
         },
         "measurementLine": {
+          "type": "boolean"
+        },
+        "collectAfterDelivery": {
           "type": "boolean"
         }
       },
@@ -864,6 +875,30 @@
         }
       },
       "required": [],
+      "additionalProperties": false
+    },
+    "writtenBy": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "family": {
+          "$ref": "#/$defs/identifier"
+        },
+        "model": {
+          "$ref": "#/$defs/text"
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": ["role", "profiles"],
       "additionalProperties": false
     },
     "clientAgent": {

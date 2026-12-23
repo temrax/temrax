@@ -5,11 +5,14 @@ import {
   clientAgents,
   fromVersion5,
   fromVersion8,
+  mergeGovernanceSettings,
   reviewSettings,
+  writtenByEntries,
   workSettings,
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, RequiredReview } from '@temrax/core/config';
-import { bundledCatalog, priceEntry } from '@temrax/pricing';
+import { evidenceSettings } from '@temrax/core/evidence';
+import { bundledCatalog, modelProvider, priceEntry } from '@temrax/pricing';
 import { judgeEntries, resolveRole, unknownAuthor } from '@temrax/review';
 import {
   CLAUDE_EFFORTS,
@@ -58,7 +61,9 @@ export interface AgentEntry extends Profile {
   /** Its name: the `role` of `router.assignments`. */
   readonly agent: string;
   readonly duty: Duty;
-  /** The place in the agent's list, from 1. The first one that may do the job does it. */
+  /** Whose work this list is for: a vendor or one model. `null` for the general list. */
+  readonly writtenBy: Pick<Author, 'provider' | 'family' | 'model'> | null;
+  /** The place in its list, from 1. The first one that may do the job does it. */
   readonly place: number;
   /** What needs this agent before it merges, or `null` when nothing does. */
   readonly required: RequiredReview['paths'] | null;
@@ -67,15 +72,25 @@ export interface AgentEntry extends Profile {
   readonly priced: boolean;
   /** Whether the client accepts the effort; `null` when Temrax cannot tell. */
   readonly effortAccepted: boolean | null;
+  /** Why no job starts with this profile on any computer, or `null` when the file allows it. */
+  readonly refusal: FileRefusal | null;
 }
+
+/** The refusals of the router that follow from the configuration alone. */
+export type FileRefusal =
+  | 'provider_mismatch'
+  | 'route_unsupported'
+  | 'endpoint_mismatch'
+  | 'unsupported_profile'
+  | 'budget_exceeded';
 
 export interface Author {
   readonly family: string;
-  /** The client that usually writes with models of this family. */
-  readonly client: string | null;
-  /** Named only where the reviewer depends on it, in the single-family mode. */
+  /** The vendor whose models have this family. */
+  readonly provider: string | null;
+  /** Named only where the reviewer depends on it: with a list of its own or in the single-family mode. */
   readonly model: string | null;
-  /** Whether the file has a profile of this family that writes, or that no agent uses. */
+  /** Whether the file says that this family writes: with a profile that no agent of Temrax reads. */
   readonly named: boolean;
 }
 
@@ -86,6 +101,8 @@ export interface Pairing {
   readonly reviewer: Profile | null;
   /** Tried when the reviewer's model is unavailable. */
   readonly fallback: Profile | null;
+  /** The entry of `review.writtenBy` that chose the list, or `null` for the general one. */
+  readonly chosenBy: 'model' | 'family' | null;
   /** Why the review would be refused, or `null` when it would start. */
   readonly code: string | null;
 }
@@ -126,6 +143,8 @@ export interface Hint {
 
 export interface AgentMatrix {
   readonly schemaVersion: number;
+  /** Whether a merge waits for the tests and the gate. `observing` only records what they say. */
+  readonly gate: 'required' | 'observing';
   readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
   /** The whole matrix: the agents a client starts and those Temrax starts. */
   readonly matrix: readonly MatrixRow[];
@@ -150,6 +169,10 @@ const profileOf = ({ id, provider, family, model, effort }: ModelProfile): Profi
   effort,
 });
 
+/** The vendor whose models have this family. */
+const vendorOf = (family: string) =>
+  Object.entries(PROVIDERS).find(([, vendor]) => vendor.family === family)?.[0] ?? null;
+
 const qaRequired = (config: EffectiveConfig) =>
   fromVersion8(config) ? (config.qa?.required ?? []) : [];
 
@@ -164,6 +187,45 @@ export function effortsOf(
   const entry = priceEntry(bundledCatalog, model);
   return entry?.provider === 'google' ? entry.thinkingLevels : null;
 }
+
+/** The one address the adapter of each provider sends to with a key. */
+export const ADDRESSES: Readonly<Record<string, string>> = {
+  anthropic: 'https://api.anthropic.com/',
+  google: 'https://generativelanguage.googleapis.com/v1beta',
+  openai: 'https://api.openai.com/v1',
+};
+function hasOtherAddress({ provider, endpoint }: ModelProfile): boolean {
+  if (endpoint === undefined) return false;
+  const plain = (address: string) => new URL(address).href.replace(/\/+$/u, '');
+  try {
+    return plain(endpoint) !== plain(ADDRESSES[provider]!);
+  } catch {
+    return true;
+  }
+}
+
+/** Why the router starts no job with a profile because of the file alone, in the order it checks. */
+function refusalOf(config: EffectiveConfig, profile: ModelProfile, duty: Duty): FileRefusal | null {
+  const { provider, model, effort } = profile;
+  const listed = modelProvider(bundledCatalog, model);
+  if (listed !== null && listed !== provider) return 'provider_mismatch';
+  if (providerOf(provider) === null) return 'route_unsupported';
+  const byKey = duty !== 'work' && config.router.route === 'api-first';
+  if (byKey && hasOtherAddress(profile)) return 'endpoint_mismatch';
+  if (!effortsOf(provider, model, byKey ? 'api' : 'subscription')?.includes(effort))
+    return 'unsupported_profile';
+  // Without a price the router cannot bound the cost, whatever the budget is.
+  const { maxBudgetUsd, budgetPolicy } = config.router;
+  const isPriced = priceEntry(bundledCatalog, model) !== null;
+  const isSpent = maxBudgetUsd <= 0 && budgetPolicy !== 'warn';
+  return byKey && (!isPriced || isSpent) ? 'budget_exceeded' : null;
+}
+// The router checks these for the fallback as well, before the first call.
+const CHECKED_AHEAD: ReadonlySet<string | null> = new Set([
+  'provider_mismatch',
+  'route_unsupported',
+  'endpoint_mismatch',
+]);
 
 // In the order the router checks: the subscription, the client, the key.
 function accessOf(
@@ -197,7 +259,15 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
   const workers = new Set(workSettings(config).roles);
   const plans = qaRequired(config);
   const reviews = reviewSettings(config).required;
-  return config.router.assignments.flatMap(({ role, profiles }) => {
+  const lists = [
+    ...config.router.assignments.map((assignment) => ({ ...assignment, writtenBy: null })),
+    ...writtenByEntries(config).map(({ role, family, model = null, profiles }) => {
+      const written = family ?? config.models.find((profile) => profile.model === model)!.family;
+      const writtenBy = { provider: vendorOf(written), family: written, model };
+      return { role, profiles, writtenBy };
+    }),
+  ];
+  return lists.flatMap(({ role, profiles, writtenBy }) => {
     const plan = plans.find((entry) => entry.role === role);
     const duty: Duty = workers.has(role)
       ? 'work'
@@ -217,11 +287,13 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         ...profileOf(profile),
         agent: role,
         duty,
+        writtenBy,
         place: index + 1,
         required: required?.paths ?? null,
         access,
         priced: priceEntry(bundledCatalog, profile.model) !== null,
         effortAccepted: efforts === null ? null : efforts.includes(profile.effort),
+        refusal: refusalOf(config, profile, duty),
       };
     });
   });
@@ -267,31 +339,39 @@ function rowsOf(config: EffectiveConfig, routed: readonly AgentEntry[]): MatrixR
     .sort((a, b) => placeOf(a.agent, dutyOf(a.agent)) - placeOf(b.agent, dutyOf(b.agent)));
 }
 
+/** The profiles that no reviewing agent of Temrax reads, so their families write here. */
+export function writingProfiles(config: EffectiveConfig): readonly ModelProfile[] {
+  const workers = new Set(workSettings(config).roles);
+  const lists = [...config.router.assignments, ...writtenByEntries(config)];
+  const reading = new Set(
+    lists.filter(({ role }) => !workers.has(role)).flatMap(({ profiles }) => profiles),
+  );
+  return config.models.filter(({ id }) => !reading.has(id));
+}
+
 // Every family the file knows, and the family of each client Temrax works with: a review of work
 // from a family without a profile is refused, and the reader should see that before it happens.
-export function authorsOf(config: EffectiveConfig): Author[] {
-  const workers = new Set(workSettings(config).roles);
-  const reading = new Set(
-    config.router.assignments
-      .filter(({ role }) => !workers.has(role))
-      .flatMap(({ profiles }) => profiles),
-  );
-  const clients = Object.values(PROVIDERS);
+function authorsOf(config: EffectiveConfig): Author[] {
+  const writing = new Set(writingProfiles(config).map(({ family }) => family));
+  const singled = new Set(writtenByEntries(config).flatMap(({ model }) => model ?? []));
   const families = new Set([
-    ...clients.map((provider) => provider.family),
+    ...Object.values(PROVIDERS).map((vendor) => vendor.family),
     ...config.models.map((model) => model.family),
   ]);
   const authors = [...families].flatMap((family): Author[] => {
     const profiles = config.models.filter((model) => model.family === family);
     const author = {
       family,
-      client: clients.find((provider) => provider.family === family)?.client ?? null,
+      provider: vendorOf(family),
       model: null,
-      named: profiles.some(({ id }) => !reading.has(id)),
+      named: writing.has(family),
     };
-    if (reviewSettings(config).familyMode !== 'single-family' || profiles.length === 0)
-      return [author];
-    return [...new Set(profiles.map(({ model }) => model))].map((model) => ({ ...author, model }));
+    const models = [...new Set(profiles.map(({ model }) => model))].map((model) => ({
+      ...author,
+      model,
+    }));
+    if (reviewSettings(config).familyMode === 'single-family' && models.length > 0) return models;
+    return [author, ...models.filter(({ model }) => singled.has(model))];
   });
   return [...authors.filter(({ named }) => named), ...authors.filter(({ named }) => !named)];
 }
@@ -302,33 +382,38 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
     author,
     reviewer: null,
     fallback: null,
+    chosenBy: null,
     code,
   });
   if (!fromVersion5(config)) return refused('review_unconfigured');
   const found = resolveRole(config, role);
   if ('status' in found) return refused(found.reason.code);
-  const model =
-    author.model ?? config.models.find(({ family }) => family === author.family)?.model ?? '';
-  const declared = { kind: 'author', family: author.family, model } as const;
+  // Without a name it is any model of the family that has no list of its own.
+  const declared = { kind: 'author', family: author.family, model: author.model ?? '' } as const;
   if (unknownAuthor(config, declared)) return refused('author_unknown');
   const first = found.policy === 'other-model' ? firstReviewer(config, author) : null;
   if (found.policy === 'other-model' && first === null) return refused('first_review_missing');
+  const { entries, chosenBy } = found.listFor([declared]);
   const { eligible } = judgeEntries({
-    entries: found.entries,
+    entries,
     policy: found.policy,
     familyMode: config.review.familyMode,
     authors: [declared],
     firstReview: first,
   });
   const [reviewer, fallback] = jobProfiles(eligible, null);
-  if (!reviewer) return refused('no_eligible_profile');
+  if (!reviewer) return { ...refused('no_eligible_profile'), chosenBy };
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
+  const ahead = fallback ? refusalOf(config, fallback, 'review') : null;
+  const refusal =
+    refusalOf(config, reviewer, 'review') ?? (CHECKED_AHEAD.has(ahead) ? ahead : null);
   return {
     agent: role,
     author,
     reviewer: profileOf(reviewer),
     fallback: fallback ? profileOf(fallback) : null,
-    code: release.released ? null : release.refusal,
+    chosenBy,
+    code: release.released ? refusal : release.refusal,
   };
 }
 
@@ -342,11 +427,13 @@ function firstReviewer(config: EffectiveConfig, author: Author): Profile | null 
 }
 
 function pairingsOf(config: EffectiveConfig): Pairing[] {
-  const { required, second, familyPolicy } = reviewSettings(config);
+  const { required, second, familyPolicy, familyMode } = reviewSettings(config);
   const plans = new Set(qaRequired(config).map(({ role }) => role));
   const needed = [
     ...required.map(({ role }) => role),
-    ...(second.tags.length > 0 ? [second.role] : []),
+    ...(second.tags.length > 0 || writtenByEntries(config).some(({ role }) => role === second.role)
+      ? [second.role]
+      : []),
   ];
   // A file that requires no review can still name reviewers for a review by hand.
   const roles =
@@ -356,7 +443,25 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
           .map(({ role }) => role)
           .filter((role) => !plans.has(role) && role !== IMAGE_ROLE);
   const authors = authorsOf(config);
-  return [...roles].flatMap((role) => authors.map((author) => pairingOf(config, role, author)));
+  const pairings = [...roles].flatMap((role) =>
+    authors.map((author) => pairingOf(config, role, author)),
+  );
+  if (familyMode === 'single-family') return pairings;
+  // A model stands beside its family where it has a list, or where its other first review leads to
+  // another second one.
+  const answerOf = ({ reviewer, fallback, code }: Pairing) =>
+    JSON.stringify([reviewer?.id, fallback?.id, code]);
+  return pairings.filter((pairing) => {
+    const { agent, author, chosenBy } = pairing;
+    if (author.model === null || chosenBy === 'model') return true;
+    const whole = pairings.find(
+      (other) =>
+        other.agent === agent &&
+        other.author.family === author.family &&
+        other.author.model === null,
+    );
+    return whole !== undefined && answerOf(whole) !== answerOf(pairing);
+  });
 }
 
 /**
@@ -370,6 +475,12 @@ export function describeAgents(config: EffectiveConfig, computer: Computer): Age
   const agents = routedAgents(config, computer);
   const described = {
     schemaVersion: config.schemaVersion,
+    gate: [
+      evidenceSettings(config).verify.effectLevel,
+      mergeGovernanceSettings(config).gate.effectLevel,
+    ].every((level) => level === 'required')
+      ? 'required'
+      : 'observing',
     setup: review
       ? plans.length > 0
         ? 'review-and-qa'
