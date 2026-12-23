@@ -44,8 +44,7 @@ function project(t: TestContext, files: Files) {
       const base = commitAll(folder, {});
       commitAll(folder, { 'src/change.txt': 'changed\n' });
       const argv = ['--repository', folder, '--base', base, '--git', gitPath()];
-      const contract = operation === 'plan' ? ['--contract', join(root, 'contract.json')] : [];
-      const exit = await run(['verify', operation, ...argv, ...contract], host);
+      const exit = await run(['verify', operation, ...argv], host);
       return { exit, line: JSON.parse(lines.at(-1)!) };
     },
     untouched: () =>

@@ -94,7 +94,8 @@ run and the queue run, and the gate for the checkout it judges in.
   rules: a step without a confirmed end keeps its load slot, for every checkout.
 - **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
   removes the folders of ended verifications, whatever became of their checkouts. So only a folder
-  that still blocks its checkout stays. `temrax doctor` names it as `jobs.verify`. On Windows it only
+  that still blocks its checkout stays. The private report folder `verify/reports-<run>` of a
+  verification that was ended hard goes in the same way. `temrax doctor` names it as `jobs.verify`. On Windows it only
   counts the folders, since looking into one there would end its job. The refusal names the folder on
   every system.
 - **Before the folders were divided** all checkouts shared `verify/jobs/adapter` and
