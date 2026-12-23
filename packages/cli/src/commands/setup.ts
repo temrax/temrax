@@ -210,7 +210,11 @@ const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
 
 const IGNORED_COUNT_DIRS =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+
+const UNTRACKED_PYTHON_TEST_IGNORED =
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+const MARKERLESS_PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 const RUST_TEST_MARKER = /#\[(?:cfg\(\s*test\s*\)|(?:\w+::)*test\b)\]/u;
 
@@ -331,6 +335,41 @@ function markerFileOf(project: FoundProject, paths: readonly string[]): string {
  * names every refused part under `notRun`. Otherwise setup refuses with the largest refused part
  * first and names every refusal.
  */
+function markerlessPythonFolders(
+  projects: readonly FoundProject[],
+  paths: readonly string[],
+): readonly {
+  readonly folder: string;
+  readonly file: string;
+  readonly testFiles: number;
+}[] {
+  const pythonFolders = projects
+    .filter(({ preset }) => preset.title === 'Python')
+    .map(({ folder }) => folder);
+  if (pythonFolders.includes('.')) return [];
+  const coveredByPython = (path: string) =>
+    pythonFolders.some((folder) => path.startsWith(`${folder}/`));
+  const byFolder = new Map<string, string[]>();
+  for (const path of paths) {
+    if (UNTRACKED_PYTHON_TEST_IGNORED.test(path) || coveredByPython(path)) continue;
+    if (!MARKERLESS_PYTHON_TEST.test(path)) continue;
+    const base = posix.basename(path);
+    if (base === '__init__.py' || base === 'conftest.py') continue;
+    let dir = posix.dirname(path);
+    const parentBase = posix.basename(dir);
+    if (parentBase === 'tests' || parentBase === 'test') {
+      const above = posix.dirname(dir);
+      dir = above === '.' ? '.' : above;
+    }
+    const list = byFolder.get(dir) ?? [];
+    list.push(path);
+    byFolder.set(dir, list);
+  }
+  return [...byFolder.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([folder, files]) => ({ folder, file: files[0]!, testFiles: files.length }));
+}
+
 export function recognizedCommands(
   root: string,
   paths: readonly string[],
@@ -358,6 +397,7 @@ export function recognizedCommands(
       readonly answer: string;
     } => typeof item.answer === 'string',
   );
+  const markerlessPython = markerlessPythonFolders(projects, paths);
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
@@ -373,19 +413,34 @@ export function recognizedCommands(
         );
   const stays = kept !== undefined;
   const refusedNotRun: TestsNotRun[] = [];
-  if (refused.length > 0) {
+  if (refused.length > 0 || markerlessPython.length > 0) {
     const activeCovered = new Set(covered);
     if (kept) activeCovered.add(kept);
     const coveredTestFiles = [...activeCovered].reduce((sum, item) => sum + item.testFiles, 0);
-    const refusedTestFiles = refused.reduce((sum, item) => sum + item.testFiles, 0);
+    const refusedTestFiles =
+      refused.reduce((sum, item) => sum + item.testFiles, 0) +
+      markerlessPython.reduce((sum, item) => sum + item.testFiles, 0);
     const coveredWins =
       activeCovered.size > 0 && coveredTestFiles > 0 && coveredTestFiles >= refusedTestFiles;
     if (!coveredWins) {
-      const ordered = [...refused].sort((a, b) => b.testFiles - a.testFiles || a.order - b.order);
-      throw new CliRefusal(
-        'stack_unsupported',
-        ordered.map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`).join(' '),
-      );
+      const refusalEntries: {
+        readonly testFiles: number;
+        readonly order: number;
+        readonly message: string;
+      }[] = [
+        ...refused.map(({ project, answer, testFiles, order }) => ({
+          testFiles,
+          order,
+          message: `Found ${placeOf(project)}. ${answer}`,
+        })),
+        ...markerlessPython.map(({ folder, file, testFiles }, index) => ({
+          testFiles,
+          order: found.length + index,
+          message: `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file or name the command with --test-command "python -m pytest --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".`,
+        })),
+      ];
+      const ordered = refusalEntries.sort((a, b) => b.testFiles - a.testFiles || a.order - b.order);
+      throw new CliRefusal('stack_unsupported', ordered.map(({ message }) => message).join(' '));
     }
     for (const { project, answer } of refused) {
       refusedNotRun.push({
@@ -393,6 +448,15 @@ export function recognizedCommands(
         folder: project.folder,
         file: markerFileOf(project, paths),
         reason: `could not be configured automatically: ${answer.replace(/\.$/u, '')}`,
+      });
+    }
+    for (const { folder, file } of markerlessPython) {
+      refusedNotRun.push({
+        technology: 'Python',
+        folder,
+        file,
+        reason:
+          'has Python test files without a Python project file (pyproject.toml, pytest.ini, requirements.txt, or setup.py)',
       });
     }
   }

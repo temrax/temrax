@@ -902,6 +902,39 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
       refused.answer.message.indexOf('Found C or C++ in "a".'),
     `expected largest refused part "d" first: ${refused.answer.message}`,
   );
+
+  // V1.114 N3 (FradSer/dotclaude shape): Python test folders without a project manifest are counted
+  // under Rule 1 — refusing largest-first when they outnumber configured tests, or listed in notRun
+  // when a larger main suite dominates.
+  const dotclaude = project(t, {
+    'git/requirements.txt': 'pytest==9.0.0\n',
+    'git/tests/test_git.py': 'def test_git():\n    assert True\n',
+    'plugin-a/tests/test_a1.py': 'def test_a1():\n    assert True\n',
+    'plugin-b/tests/test_b1.py': 'def test_b1():\n    assert True\n',
+    'plugin-b/tests/test_b2.py': 'def test_b2():\n    assert True\n',
+  });
+  const dotRes = await dotclaude.init();
+  assert.equal(dotRes.exit, EXIT.refused);
+  assert.equal(dotRes.answer.refusal, 'stack_unsupported');
+  assert.match(dotRes.answer.message, /Found Python tests without a project file in "plugin-b"/u);
+  assert.match(dotRes.answer.message, /Found Python tests without a project file in "plugin-a"/u);
+  assert.ok(
+    dotRes.answer.message.indexOf('"plugin-b"') < dotRes.answer.message.indexOf('"plugin-a"'),
+    `expected larger markerless folder plugin-b first: ${dotRes.answer.message}`,
+  );
+
+  const sideMarkerlessPy = project(t, {
+    'go.mod': 'module example.com/app\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    'scripts/test_release.py': 'def test_rel():\n    assert True\n',
+  });
+  const sidePyRes = await sideMarkerlessPy.init();
+  assert.equal(sidePyRes.exit, EXIT.passed, JSON.stringify(sidePyRes.answer));
+  assert.equal(sidePyRes.answer.notRun?.length, 1);
+  assert.equal(sidePyRes.answer.notRun[0].technology, 'Python');
+  assert.equal(sidePyRes.answer.notRun[0].folder, 'scripts');
+  assert.equal(sidePyRes.answer.notRun[0].file, 'scripts/test_release.py');
 });
 
 test('init tailors the 64-command hint to the technology', async (t) => {
