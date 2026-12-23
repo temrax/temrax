@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
@@ -16,6 +15,7 @@ import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { reviewOnly } from './review.ts';
 import { claudeStub } from './stub-cli.ts';
+import { typedIn } from './typed-in.ts';
 import { gitPath, KEY_NAME } from './world.ts';
 
 export const title = 'V9.9 TITLE-MARK';
@@ -147,20 +147,8 @@ export async function setup(
     answer,
     during: { script: inspect, args: [capture] },
   });
-  const original = fs.realpathSync;
-  const gh = process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
   // As for flag-free init, the platform is invented and needs no installed gh.
-  fs.realpathSync = new Proxy(original, {
-    apply(fn, self, args) {
-      return args[0] === gh ? process.execPath : Reflect.apply(fn, self, args);
-    },
-  });
-  syncBuiltinESMExports();
-  t.mock.method(process, 'cwd', () => work);
-  t.after(() => {
-    fs.realpathSync = original;
-    syncBuiltinESMExports();
-  });
+  typedIn(t, work);
   const last = () => JSON.parse(world.lines.at(-1)!);
   const invoke = async (...args: string[]) => {
     const exit = await run(args, host);

@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite hostname="runner" name="example.tax.VatSuite" tests="3" errors="0" failures="0" skipped="1" time="0.008" timestamp="2026-12-22T21:23:18">
+          <properties/>
+          <testcase classname="example.tax.VatSuite" name="german standard vat" time="0.008">
+                    </testcase><testcase classname="example.tax.VatSuite" name="swiss standard vat" time="0.0">
+                    </testcase><testcase classname="example.tax.VatSuite" name="unknown country" time="0.0">
+                      <skipped/>
+                    </testcase>
+          <system-out></system-out>
+          <system-err></system-err>
+        </testsuite>

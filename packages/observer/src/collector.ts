@@ -21,7 +21,7 @@ import {
   type JournalDestination,
 } from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { comparableContent, sameContent } from './event-content.ts';
+import { addsFacts, comparableContent, sameContent } from './event-content.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
 import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
@@ -37,12 +37,18 @@ import {
 } from './layout.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
-import { instant, priorClosures, sessionVisits } from './visits.ts';
+import {
+  markWindows,
+  readMarkedSessions,
+  untilFirstMark,
+  type PlacedMark,
+} from './mark-windows.ts';
+import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
-import { workGapLinks } from './work-gaps.ts';
+import { readLaterNotes, workGapLinks } from './work-gaps.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
@@ -81,12 +87,16 @@ export interface CollectOptions {
   readonly assignmentRoles?: readonly string[];
   /** The work results read this turn, keyed by the SHA-256 of the file bytes. */
   readonly workResults?: ReadonlyMap<string, string>;
+  /** The ids of the gaps that an older reader would have left for what was read this turn. */
+  readonly readable?: ReadonlySet<string>;
   /** Git evidence for the session markers of this stream, including earlier collections. */
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
     readonly primary?: string | undefined;
     /** The merges whose commits the main line holds itself (`readLandedLines`). */
     readonly landed?: readonly LandedLine[];
+    /** What the commands noted about their calling sessions, for every project of this host. */
+    readonly marks?: readonly PlacedMark[];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
@@ -204,6 +214,12 @@ async function readInbox(
     } else {
       if (!prior.every((reading) => reading.some((earlier) => sameContent(earlier, event))))
         return false;
+      // A fuller reading is appended once. The report then uses it in place of the earlier one.
+      if (prior.every((reading) => reading.every((earlier) => addsFacts(earlier, event)))) {
+        read.events.push(event);
+        prior.push([event]);
+        return true;
+      }
       // Remember each richer reading for this batch without backfilling the journal.
       if (!prior.some((reading) => reading[0]!.schemaVersion >= event.schemaVersion))
         prior.push([event]);
@@ -305,6 +321,13 @@ async function readInbox(
       disclose(conflictGap(filtered.event), 'invalid_record', filtered.event);
     }
   }
+  if (options.readable?.size) {
+    const own = journal.entries
+      .map(({ event }) => event)
+      .filter((event) => event.stream === stream);
+    for (const note of readLaterNotes(own, options.readable, observedAt))
+      if (!known.has(note.eventId)) add(note);
+  }
   // Only admitted markers participate. Compute the intersections against this exact
   // journal tip, so a replay and a compare-and-swap retry see the same evidence.
   if (options.placement) {
@@ -339,12 +362,18 @@ async function readInbox(
         if (event.schemaVersion === 3)
           remember(event, event.context.worktree && placement.roots.get(event.context.worktree));
     }
-    const { visits, unplaced, switches } = sessionVisits(
+    const marked = await readMarkedSessions(placement.repository, {
+      ...placement,
+      marks: placement.marks ?? [],
+    });
+    const found = sessionVisits(
       placement.sessions,
       placement.roots,
       [...stored, ...read.events],
       stream,
     );
+    const { unplaced, switches } = found;
+    const visits = untilFirstMark(found.visits, marked);
     const windows = await readWorkWindows(placement.repository, {
       ...placement,
       stream,
@@ -358,21 +387,36 @@ async function readInbox(
       stream,
       observedAt,
     });
-    const edges = [...windows.lines, ...landed].map((line) => readObserverEvent(line));
-    read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
-    for (const edge of edges) {
-      // Hook sessions have passed the inbox filter already. Hash file sessions once too.
-      const filtered =
-        edge.context.client === 'claude-code'
-          ? filterStored(edge, settings)
-          : filterEvent(edge, settings);
-      if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
-      else if (!add(filtered.event)) {
-        read.olderReadingKept++;
-        disclose(conflictGap(filtered.event), 'invalid_record');
+    const edges: ObserverEvent[] = [];
+    const place = (lines: readonly string[]) => {
+      for (const edge of lines.map((line) => readObserverEvent(line))) {
+        edges.push(edge);
+        // Hook sessions have passed the inbox filter already. Hash file sessions once too.
+        const filtered =
+          edge.context.client === 'claude-code'
+            ? filterStored(edge, settings)
+            : filterEvent(edge, settings);
+        if (filtered.status === 'refused') disclose(conflictGap(edge), 'invalid_record');
+        else if (!add(filtered.event)) {
+          read.olderReadingKept++;
+          disclose(conflictGap(filtered.event), 'invalid_record');
+        }
       }
-    }
-    for (const edge of priorClosures([...stored, ...read.events], switches, observedAt)) {
+    };
+    place([...windows.lines, ...landed]);
+    const byMarks = markWindows(marked, {
+      merges: placement.merges,
+      events: [...stored, ...read.events],
+      stream,
+      observedAt,
+    });
+    place(byMarks.lines);
+    read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
+    const all = [...stored, ...read.events];
+    for (const edge of [
+      ...priorClosures(all, switches, observedAt),
+      ...closuresAtMarks(all, byMarks.since, observedAt),
+    ]) {
       const filtered = filterStored(edge, settings);
       if (filtered.status === 'kept') add(filtered.event);
     }
@@ -383,9 +427,11 @@ async function readInbox(
 // A hook session is stored under its pseudonym already.
 const placedSessions = (edges: readonly ObserverEvent[]) =>
   new Set(
-    edges.map(({ context: { client, session } }) =>
-      client === 'claude-code' ? session! : pseudonym('session', session!),
-    ),
+    edges
+      .filter(({ context }) => context.delivery !== undefined)
+      .map(({ context: { client, session } }) =>
+        client === 'claude-code' ? session! : pseudonym('session', session!),
+      ),
   ).size;
 
 function removeStaleTemporaries(folder: string, now: Date): void {

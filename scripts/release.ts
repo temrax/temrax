@@ -343,7 +343,7 @@ export function expectedFiles(directory: string, manifest: Manifest): string[] {
       const stem = 'dist/src/' + file.slice(0, -'.ts'.length);
       files.add(stem + '.js');
       files.add(stem + '.d.ts');
-    }
+    } else if (file.startsWith('ui/page/')) files.add('dist/src/' + file);
   const pins = PLATFORM_PINS.get(manifest.name);
   if (pins && 'darwin' in pins) files.add('dist/keeper');
   for (const entry of manifest.files ?? [])

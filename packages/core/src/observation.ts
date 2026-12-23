@@ -4,6 +4,7 @@ import {
   ConfigRefusal,
   fromVersion2,
   fromVersion7,
+  fromVersion10,
   observationDefaults,
   observationVariablePrefix,
   type EffectiveConfig,
@@ -111,6 +112,10 @@ export function observationSettings(config: EffectiveConfig): ObservationSetting
     throw new ConfigRefusal('invalid_reference', 'effective');
   return observationDefaults;
 }
+
+/** Whether `temrax deliver` starts a collection. Version 10 can switch it off. */
+export const collectsAfterDelivery = (config: EffectiveConfig): boolean =>
+  !fromVersion10(config) || config.observation.collectAfterDelivery !== false;
 
 /** Older projects allow local requests and opt in to posting through their own namespace. */
 export function measurementLineEnabled(

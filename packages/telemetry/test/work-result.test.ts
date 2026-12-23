@@ -40,6 +40,7 @@ test('the recorded turn gives author usage, its equivalent, an unknown charge an
     run,
     delivery: 'TOY.1',
     head: binding.head,
+    conversation: null,
   });
   const lines = read(text);
   const events = eventsOf(lines);

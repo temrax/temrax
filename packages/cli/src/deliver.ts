@@ -14,11 +14,17 @@ import {
   isBranchName,
   LocalGitFailure,
   mergeCommit,
+  mergeTree,
   PlatformUnavailable,
   removeCheckout,
 } from '@temrax/vcs-github';
 import { classifyGhFailure, ghCommand, type GhFailure } from '@temrax/core';
-import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
+import {
+  mergeGovernanceSettings,
+  operationSettings,
+  type EffectiveConfig,
+} from '@temrax/core/config';
+import { collectsAfterDelivery } from '@temrax/core/observation';
 import {
   baseChangeImpact,
   checkProvenance,
@@ -30,6 +36,7 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
+import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
@@ -389,6 +396,21 @@ export async function deliver(argv: readonly string[], host: Host) {
 }
 
 export async function deliverProject(host: Host, target: Project) {
+  let pullRequest: number | null = null;
+  const exit = await decide(host, target, (config, number) => {
+    if (collectsAfterDelivery(config)) pullRequest = number;
+  });
+  const { repo, name, gh } = target;
+  if (pullRequest !== null)
+    startCollection(host, { checkout: repo.repository, name, pullRequest, git: repo.git, gh });
+  return exit;
+}
+
+async function decide(
+  host: Host,
+  target: Project,
+  configured: (config: EffectiveConfig, pullRequest: number) => void,
+) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
@@ -458,6 +480,7 @@ export async function deliverProject(host: Host, target: Project) {
     );
     if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
   }
+  configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)

@@ -1,0 +1,874 @@
+// What the page of `temrax ui` knows about cost: one entry per outcome, copied field by field from
+// the analysis and the journal's evidence. No path, session, branch or free text has a field here.
+import {
+  fromVersion8,
+  reviewSettings,
+  workSettings,
+  type EffectiveConfig,
+} from '@temrax/core/config';
+import {
+  analysisEvents,
+  closedSpans,
+  withQueueDecisions,
+  type CostPart,
+  type DeliveryAnalysis,
+  type ProcessView,
+  type UsageMeasurement,
+} from '@temrax/observer';
+import { sumValuations, type Valuation } from '@temrax/pricing';
+import type { ObserverEvent } from '@temrax/schema/observer-event';
+import type { StoredRuns } from '../observe-records.ts';
+import type { JournalView } from '../observe.ts';
+import type { ConfigHistory } from './config-history.ts';
+
+/**
+ * An amount that adds up: the known lower and upper ends in whole nano dollars as decimal text, and
+ * how many usages leave one end open. The page adds entries of a selection and then reads the total
+ * as `sumValuations` does.
+ */
+export interface Amount {
+  readonly valued: number;
+  readonly min: string;
+  readonly max: string;
+  /** Usages with an upper bound alone, and usages with a lower bound alone. */
+  readonly upper: number;
+  readonly lower: number;
+  /** Whether a usage has a range. */
+  readonly interval: boolean;
+  /** Usages without an amount, by reason. */
+  readonly gaps: Readonly<Record<string, number>>;
+}
+
+/** What a role of the matrix does. The journal and its reports say author for the implementer. */
+export type Role = 'architect' | 'implementer' | 'advisor' | 'helper' | 'qa' | 'review' | 'other';
+
+/** One role of the project: what it does and its key. What every client has goes without a key. */
+export interface MatrixRole {
+  readonly role: Role;
+  readonly name: string | null;
+}
+
+/** The roles whose runs leave a record of their own. */
+export type Recorded = 'implementer' | 'qa' | 'review' | 'other';
+/**
+ * What it means that no record of a role names a change. It was not used, or nothing says so: no
+ * store was read, one of its records was not readable, the change has not landed, or the first
+ * record of the role is from a later change.
+ */
+export type Absence = 'unused' | 'unread' | 'damaged' | 'open' | 'earlier';
+
+export type Payment = 'api' | 'subscription';
+
+/** What does the work in a role: a model at an effort, both as recorded. */
+export interface Setup {
+  readonly model: string;
+  /** `null` when the record names none. */
+  readonly effort: string | null;
+}
+
+/** What one setup did for an outcome in one role. */
+export interface Work {
+  readonly role: Role;
+  /** The role's key in the configuration, where a record of the run holds it. */
+  readonly name: string | null;
+  /** Who called an advisor or a helper. */
+  readonly caller: 'architect' | 'implementer' | null;
+  /** `null`: a review counted, and no record says which model gave it. */
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly client: string | null;
+  /** Jobs and sessions, and calls that belong to neither. */
+  readonly runs: number | null;
+  /** For how many of these runs a cost is known. */
+  readonly priced: number;
+  /** What its runs were paid by, and for how many of them that is recorded. */
+  readonly paidBy: readonly Payment[];
+  readonly billed: number;
+  /** How many of its runs went on by subscription after the API refused. */
+  readonly switched: number;
+  /** `null`, both: a record shows the work and no usage of it. */
+  readonly tokens: Tokens | null;
+  readonly cost: Amount | null;
+  /** The first start and the last end that are recorded for it. */
+  readonly from: string | null;
+  readonly to: string | null;
+  /** The time its jobs took, and for how many of them it is recorded. A session has none here. */
+  readonly seconds: number | null;
+  readonly timed: number;
+}
+
+export interface Tokens {
+  /** Everything read, with what came from a cache. */
+  readonly input: number;
+  readonly cached: number;
+  readonly output: number;
+  /** Usages that leave a count open, so the sums are a lower bound. */
+  readonly open: number;
+}
+
+export interface Outcome {
+  readonly id: string;
+  readonly pullRequest: number | null;
+  readonly state: 'verified' | 'not_verified' | 'open';
+  /** What was green, where a stored merge decision shows it. */
+  readonly level: 'tests' | 'tests + review' | null;
+  /**
+   * Whether the merge queue decided to land each commit of it. The gate decides so only with a green
+   * test result for that commit, so the tests passed even where no run of them is recorded here.
+   */
+  readonly queued: boolean;
+  /** Whether the judged head itself became the main line, so it went through no merge queue. */
+  readonly direct: boolean;
+  readonly reasons: readonly string[];
+  /** When it landed, or `null` for work that is still open. */
+  readonly landedAt: string | null;
+  readonly lastUsageAt: string | null;
+  readonly cost: Amount;
+  readonly work: readonly Work[];
+  readonly absence: Readonly<Record<Recorded, Absence>>;
+  /**
+   * Whether the store already held a verdict when it landed. Before that a review can have run and
+   * left nothing, so the ones that are known may not be all.
+   */
+  readonly reviewsKept: boolean;
+  /** Keys that the project did not have yet when the change landed, so they cannot have run. */
+  readonly notYet: readonly string[];
+  /** Roles by their keys that the last gate decision asked for and no run names. */
+  readonly demanded: readonly (MatrixRole & { readonly name: string })[];
+  /** The setup with more than half of the known implementer cost. `null`: no implementer is recorded. */
+  readonly implementer: Setup | 'several' | null;
+  readonly startToLandedSeconds: number | null;
+  /** Closed spans of the phases that were recorded. Phases can lie inside one another. */
+  readonly secondsByPhase: Readonly<Record<string, number>>;
+  /** Waiting time by its reason. */
+  readonly secondsWaited: Readonly<Record<string, number>>;
+  /** The first start and the last end of each phase and each reason to wait. */
+  readonly spans: Readonly<Record<string, readonly [from: string, to: string]>>;
+  /** Blockers and majors of all finished reviews. `null`: not known for each of them. */
+  readonly findings: number | null;
+  readonly complete: boolean;
+  /** Missing records by `dimension/reason`. */
+  readonly missing: Readonly<Record<string, number>>;
+  readonly evidence: Evidence;
+}
+
+export interface Evidence {
+  readonly verification: readonly {
+    readonly status: string;
+    readonly complete: boolean;
+    readonly gateValid: boolean | null;
+    readonly run: string;
+    readonly commit: string;
+    readonly tree: string | null;
+    readonly at: string | null;
+  }[];
+  readonly reviews: readonly {
+    readonly role: string | null;
+    readonly round: number | null;
+    readonly status: string;
+    readonly verdict: string | null;
+    readonly findings: {
+      readonly blocker: number;
+      readonly major: number;
+      readonly minor: number;
+    } | null;
+    readonly reviewer: Setup | null;
+    readonly result: string;
+    readonly at: string | null;
+  }[];
+  readonly gate: readonly {
+    readonly decision: string;
+    readonly reasons: readonly string[];
+    readonly digest: string | null;
+    readonly at: string | null;
+  }[];
+  readonly merges: readonly {
+    readonly commit: string;
+    readonly base: string | null;
+    readonly tree: string;
+    readonly at: string;
+  }[];
+}
+
+export interface CostModel {
+  readonly outcomes: readonly Outcome[];
+  /** Changes that landed before the first one with any record. The outcomes leave them out. */
+  readonly earlier: number;
+  /** Pull requests the gate let through that the local copy of the main line does not hold. */
+  readonly unfetched: number;
+  /** Usage that belongs to no outcome, by UTC day, so a period can take its share. */
+  readonly unbound: readonly { readonly day: string | null; readonly cost: Amount }[];
+  /** What the project's configuration sets for the roles that Temrax starts itself. */
+  readonly current: readonly (Setup & { readonly role: Role; readonly name: string })[];
+  /** Every role of the project: what the clients have, then what its configuration names. */
+  readonly matrix: readonly MatrixRole[];
+  /** The landed changes of the process itself and the marks that someone set, the newest first. */
+  readonly changes: readonly {
+    readonly at: string;
+    /** The name of a mark. `null`: a landed change of the named groups. */
+    readonly mark: string | null;
+    readonly groups: readonly string[];
+  }[];
+}
+
+const ROLES: Readonly<Record<CostPart, Role>> = {
+  worker: 'implementer',
+  review: 'review',
+  qa: 'qa',
+  architect: 'architect',
+  verification: 'other',
+  gate: 'other',
+};
+
+const kindOf = (value: Valuation) =>
+  value.status === 'gap'
+    ? 'gap'
+    : value.method === 'lower'
+      ? 'lower'
+      : value.basis === 'attempt'
+        ? 'upper'
+        : 'response';
+
+/** Splits usages by the ends they leave open. Each group's sum is the product's own. */
+export function amountOf(valuations: readonly Valuation[]): Amount {
+  const groups = Object.groupBy(valuations, kindOf);
+  const response = sumValuations(groups.response ?? []);
+  const upper = sumValuations(groups.upper ?? []);
+  const lower = sumValuations(groups.lower ?? []);
+  const all = sumValuations(valuations);
+  return {
+    valued: all.valued,
+    min: String((response.minNano ?? 0n) + (lower.minNano ?? 0n)),
+    max: String((response.maxNano ?? 0n) + (upper.maxNano ?? 0n)),
+    upper: upper.valued,
+    lower: lower.valued,
+    interval: response.method === 'interval',
+    gaps: Object.fromEntries(Object.entries(all.gaps).filter(([, count]) => count > 0)),
+  };
+}
+
+type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
+const only = <K extends ObserverEvent['kind']>(events: readonly ObserverEvent[], kind: K) =>
+  events.filter((event): event is Of<K> => event.kind === kind);
+
+interface Usage {
+  readonly event: Of<'usage'>;
+  readonly setup: Setup;
+  readonly role: Role;
+  /** The role as a record or a window names it. */
+  readonly name: string | null;
+  readonly caller: Work['caller'];
+  /** The digest of the review or QA result that this call belongs to. */
+  readonly result: string | null;
+  readonly valuation: Valuation;
+}
+
+const keyOf = ({ model, effort }: Setup) => JSON.stringify([model, effort]);
+const amountOfAll = (usages: readonly Usage[]) => amountOf(usages.map((usage) => usage.valuation));
+
+function tokensOf(usages: readonly Usage[]): Tokens {
+  const counts = usages.map(({ event }) => event.payload.tokens);
+  const sum = (key: 'input' | 'cachedInput' | 'output') =>
+    counts.reduce((total, tokens) => total + (tokens[key] ?? 0), 0);
+  return {
+    input: sum('input'),
+    cached: sum('cachedInput'),
+    output: sum('output'),
+    open: counts.filter((tokens) => tokens.input === null || tokens.output === null).length,
+  };
+}
+
+/** What the stored record of a job says about it: its configured role and the setup it used. */
+interface Job {
+  readonly role: Role;
+  readonly name: string | null;
+  readonly setup: Setup | null;
+}
+
+function jobsOf(events: readonly ObserverEvent[]): ReadonlyMap<string, Job> {
+  const byResult = Map.groupBy(only(events, 'review_outcome'), (event) => event.payload.result);
+  return new Map(
+    [...byResult].map(([result, records]) => {
+      const { operation } = records[0]!.payload;
+      const profile = records
+        .flatMap((event) => (event.schemaVersion === 2 ? [event.payload.profile] : []))
+        .find((item) => item !== null);
+      return [
+        result,
+        {
+          role: operation === 'review' || operation === 'qa' ? operation : 'other',
+          name: records.find((event) => event.context.role)?.context.role ?? null,
+          setup: profile ? { model: profile.model, effort: profile.effort } : null,
+        },
+      ];
+    }),
+  );
+}
+
+type Times = Pick<Work, 'from' | 'to' | 'seconds' | 'timed'>;
+const earliest = (times: readonly string[]) =>
+  times.reduce<string | null>(
+    (first, at) => (first === null || Date.parse(at) < Date.parse(first) ? at : first),
+    null,
+  );
+
+/** The time that each job took, by the digest of its result. */
+function jobTimes(events: readonly ObserverEvent[]) {
+  const jobs = only(events, 'time_span').filter(
+    ({ payload: { phase }, context }) => context.run && (phase === 'review' || phase === 'qa'),
+  );
+  return Map.groupBy(closedSpans(jobs).closed, ({ start }) => start.context.run!);
+}
+
+function timesOf(
+  results: readonly string[],
+  usages: readonly Usage[],
+  timed: ReturnType<typeof jobTimes>,
+): Times {
+  const spans = results.flatMap((result) => timed.get(result) ?? []);
+  const calls = usages.flatMap(({ event }) => event.occurredAt ?? []);
+  return {
+    from: earliest([...calls, ...spans.map(({ start }) => start.occurredAt!)]),
+    to: latest([...calls, ...spans.map(({ end }) => end)]),
+    seconds: spans.length === 0 ? null : spans.reduce((sum, { seconds }) => sum + seconds, 0),
+    timed: results.filter((result) => timed.has(result)).length,
+  };
+}
+
+const UNPAID = { priced: 0, paidBy: [], billed: 0, switched: 0 };
+/**
+ * Everything that is recorded about who worked: the usages by role, setup and client. A job that left
+ * a record and no usage joins the jobs of the same setup, or stands alone. `paid` holds the results
+ * that a usage belongs to, `switched` those that changed what pays.
+ */
+function workOf(
+  usages: readonly Usage[],
+  jobs: ReadonlyMap<string, Job>,
+  paid: ReadonlySet<string>,
+  switched: ReadonlySet<string>,
+  timed: ReturnType<typeof jobTimes>,
+): readonly Work[] {
+  const runOf = ({ result, event: { context, eventId } }: Usage) =>
+    result ?? context.session ?? context.run ?? eventId;
+  const measured = Map.groupBy(usages, (usage) =>
+    JSON.stringify([
+      ...[usage.role, usage.name, usage.caller],
+      keyOf(usage.setup),
+      usage.event.context.client ?? null,
+    ]),
+  );
+  const unmeasured = Map.groupBy(
+    [...jobs].filter(([result]) => !paid.has(result)),
+    ([, { role, name, setup }]) => JSON.stringify([role, name, setup]),
+  );
+  return [
+    ...[...measured.values()].map((group): Work => {
+      const [first] = group as [Usage];
+      const { role, name, caller } = first;
+      const paidResults = new Set(group.flatMap(({ result }) => result ?? []));
+      const same = JSON.stringify([role, name, first.setup]);
+      const unpaid = paidResults.size === 0 ? [] : (unmeasured.get(same) ?? []);
+      if (unpaid.length > 0) unmeasured.delete(same);
+      const priced = group.filter(({ valuation }) => valuation.status !== 'gap');
+      const billed = group.filter(({ event }) => event.payload.billing !== null);
+      const paidBy = new Set(billed.map(({ event }) => event.payload.billing!));
+      const tokens = tokensOf(group);
+      return {
+        ...{ role, name, caller, ...first.setup },
+        client: first.event.context.client ?? null,
+        runs: new Set(group.map(runOf)).size + unpaid.length,
+        priced: new Set(priced.map(runOf)).size,
+        paidBy: [...paidBy].toSorted(),
+        billed: new Set(billed.map(runOf)).size,
+        switched: [...paidResults].filter((result) => switched.has(result)).length,
+        tokens: { ...tokens, open: tokens.open + unpaid.length },
+        cost: amountOfAll(group),
+        ...timesOf([...paidResults, ...unpaid.map(([result]) => result)], group, timed),
+      };
+    }),
+    ...[...unmeasured.values()].map((group): Work => {
+      const [, { role, name, setup }] = group[0]!;
+      const results = group.map(([result]) => result);
+      return {
+        ...{ role, name, caller: null, model: setup?.model ?? null, effort: setup?.effort ?? null },
+        ...{ client: null, runs: group.length, tokens: null, cost: null, ...UNPAID },
+        ...timesOf(results, [], timed),
+      };
+    }),
+  ];
+}
+
+// The upper end, or the lower one where that is all there is.
+const sizeOf = ({ min, max, lower }: Amount) => BigInt(lower > 0 ? min : max);
+
+function implementerOf(usages: readonly Usage[]): Outcome['implementer'] {
+  const implementers = usages.filter((usage) => usage.role === 'implementer');
+  const groups = [...Map.groupBy(implementers, ({ setup }) => keyOf(setup)).values()];
+  const sizes = groups.map((group) => sizeOf(amountOfAll(group)));
+  const whole = sizes.reduce((sum, size) => sum + size, 0n);
+  const main = groups.length === 1 ? groups[0] : groups.find((_, i) => sizes[i]! * 2n > whole);
+  if (main) return main[0]!.setup;
+  return groups.length === 0 ? null : 'several';
+}
+
+/**
+ * What each key of the configuration does, as `review run`, `qa` and `route` use it. A key that a
+ * recorded run used for something else goes by that.
+ */
+function dutiesOf(config: EffectiveConfig, jobs: ReadonlyMap<string, Job>) {
+  const works = workSettings(config).roles;
+  const plans = (fromVersion8(config) ? (config.qa?.required ?? []) : []).map((item) => item.role);
+  const others = [...jobs.values()].flatMap(({ role, name }) => (role === 'other' ? [name] : []));
+  const dutyOf = (name: string): Recorded => {
+    if (works.includes(name)) return 'implementer';
+    if (plans.includes(name)) return 'qa';
+    return others.includes(name) ? 'other' : 'review';
+  };
+  const names = [
+    ...config.router.assignments.map((item) => item.role),
+    ...[...works, ...plans, ...reviewSettings(config).required.map((item) => item.role)],
+  ];
+  return { dutyOf, keys: [...new Set(names)].map((name) => ({ role: dutyOf(name), name })) };
+}
+type Duties = ReturnType<typeof dutiesOf>;
+const RAN_BY_TEMRAX = ['implementer', 'qa', 'review'] as const;
+/**
+ * What the project's own configuration rules out for a change: the keys and the kinds of roles that
+ * stood in it at none of the landings. `null` when it is not known for each of them.
+ */
+function ruledOut(
+  landed: JournalView['deliveries'][number]['merges'],
+  history: ConfigHistory,
+  duties: Duties,
+) {
+  const then = landed.map((merge) => history.get(baseOf(merge) ?? ''));
+  if (then.length === 0 || then.includes(undefined)) return null;
+  const had = then.flatMap((config) => dutiesOf(config!, new Map()).keys);
+  return {
+    kinds: RAN_BY_TEMRAX.filter((role) => !had.some((key) => key.role === role)),
+    keys: duties.keys
+      .map(({ name }) => name)
+      .filter((name) => !had.some((key) => key.name === name)),
+  };
+}
+/** What stood on the main line when a change landed on it. */
+export const baseOf = ({ base, decision }: JournalView['deliveries'][number]['merges'][number]) =>
+  decision?.base ?? base ?? null;
+
+/** The roles that every client has. Nothing of the project names them. */
+const CLIENT_ROLES = ['architect', 'implementer', 'advisor', 'helper'] as const;
+
+/** The first profile of a role is the one it runs. A session's model is chosen in the client. */
+function currentOf({ config }: JournalView, { dutyOf }: Duties): CostModel['current'] {
+  return config.router.assignments.flatMap(({ role: name, profiles }) => {
+    const profile = config.models.find((item) => item.id === profiles[0]);
+    const role = dutyOf(name);
+    if (role === 'implementer' || !profile) return [];
+    return [{ role, name, model: profile.model, effort: profile.effort }];
+  });
+}
+
+const latest = (times: readonly (string | null)[]) =>
+  times
+    .filter((at) => at !== null)
+    .reduce<string | null>(
+      (last, at) => (last === null || Date.parse(at) > Date.parse(last) ? at : last),
+      null,
+    );
+const byTime = <T extends { readonly at: string | null }>(items: readonly T[]) =>
+  items.toSorted((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? '') || 0);
+
+// The router and the review store each record the same review under the digest of its result.
+function reviewsOf(
+  events: readonly ObserverEvent[],
+  reviewers: ReadonlyMap<string, Setup>,
+  timed: ReturnType<typeof jobTimes>,
+): Evidence['reviews'] {
+  const byResult = Map.groupBy(
+    only(events, 'review_outcome').filter((event) => event.payload.operation === 'review'),
+    (event) => event.payload.result,
+  );
+  return byTime(
+    [...byResult].map(([result, records]) => {
+      const stored = records.flatMap((event) => (event.schemaVersion === 2 ? [event.payload] : []));
+      const profile = stored.find((payload) => payload.profile)?.profile;
+      const { status, verdict, findings } = records[0]!.payload;
+      return {
+        role: records.find((event) => event.context.role)?.context.role ?? null,
+        round: stored.find((payload) => payload.round !== null)?.round ?? null,
+        status,
+        verdict,
+        findings:
+          findings === null
+            ? null
+            : { blocker: findings.blocker, major: findings.major, minor: findings.minor },
+        reviewer: profile
+          ? { model: profile.model, effort: profile.effort }
+          : (reviewers.get(result) ?? null),
+        result,
+        at: latest([
+          ...records.map((event) => event.occurredAt),
+          ...(timed.get(result) ?? []).map(({ end }) => end),
+        ]),
+      };
+    }),
+  );
+}
+
+/**
+ * The gate's decisions on a change in their order. A record holds no time, but the store of this
+ * computer knows when it took each one. What landed was let through, so on a verified change a
+ * decision to merge stands last.
+ */
+function decisionsOf(
+  events: readonly ObserverEvent[],
+  verified: boolean,
+  decisions: JournalView['decisions'],
+) {
+  const times = new Map(decisions.map((item) => [item.digest, item.decidedAt]));
+  const timed = only(events, 'gate_decision').map((event) => ({
+    ...{ event, at: event.occurredAt ?? times.get(event.payload.digest) ?? null },
+    passed: verified && /^(?:would-)?merge$/u.test(event.payload.decision),
+  }));
+  return byTime(timed).toSorted((a, b) => Number(a.passed) - Number(b.passed));
+}
+
+// Without collected governance records, the decision store of this computer shows what let it land.
+function gateOf(
+  events: readonly ObserverEvent[],
+  collected: ReturnType<typeof decisionsOf>,
+  landed: JournalView['deliveries'][number]['merges'],
+  decisions: JournalView['decisions'],
+): Evidence['gate'] {
+  if (collected.length === 0)
+    return landed.flatMap(({ decision }) => {
+      const stored = decisions.find(
+        (item) => item.head === decision?.head && item.merge?.verify === decision.verify,
+      );
+      if (!stored) return [];
+      return [{ decision: 'merge', reasons: [], digest: stored.digest, at: stored.decidedAt }];
+    });
+  const reasons = Map.groupBy(only(events, 'gate_reason'), (event) => event.payload.decisionId);
+  return collected.map(({ event, at }) => ({
+    decision: event.payload.decision,
+    reasons: (reasons.get(event.eventId) ?? [])
+      .toSorted((a, b) => a.payload.position - b.payload.position)
+      .map((reason) => reason.payload.code),
+    digest: event.payload.digest,
+    at,
+  }));
+}
+
+const verificationOf = (events: readonly ObserverEvent[]): Evidence['verification'] =>
+  byTime(
+    only(events, 'verification_outcome').map(({ schemaVersion, occurredAt, payload }) => ({
+      status: payload.status,
+      complete: payload.complete,
+      gateValid: payload.gateValid,
+      run: payload.run,
+      commit: payload.candidate,
+      tree: schemaVersion === 2 ? payload.tree : null,
+      at: occurredAt,
+    })),
+  );
+
+/** Where each recorded phase or wait began and ended. The model's own work stands with its role. */
+function spansOf(events: readonly ObserverEvent[]): Outcome['spans'] {
+  const { closed } = closedSpans(only(events, 'time_span'));
+  const groups = Map.groupBy(
+    closed,
+    ({ start: { payload } }) => payload.waitReason ?? payload.phase,
+  );
+  return Object.fromEntries(
+    [...groups].map(([name, spans]) => [
+      name,
+      [
+        earliest(spans.map(({ start }) => start.occurredAt!))!,
+        latest(spans.map(({ end }) => end))!,
+      ] as const,
+    ]),
+  );
+}
+
+const RECORDS = [
+  { role: 'qa', operation: 'qa', store: 'role-result' },
+  { role: 'review', operation: 'review', store: 'verdict' },
+  { role: 'other', operation: 'role', store: 'role-result' },
+] as const;
+/**
+ * What the absence of a record means for a change that landed at a moment. Records can only answer
+ * once the store holds one, so from the landing of the first change on that has one. A role that
+ * neither the project nor a record names was never there. `landings` holds the moments of the
+ * landings by delivery, `routed` those with a routed worker.
+ */
+function absenceOf(
+  runs: StoredRuns | null,
+  landings: ReadonlyMap<string, number>,
+  routed: readonly number[],
+  { keys }: Duties,
+) {
+  const recorded = RECORDS.map(({ role, operation, store }) => ({
+    role,
+    moments: only(runs?.events ?? [], 'review_outcome').flatMap(({ payload, context }) =>
+      payload.operation === operation ? (landings.get(context.delivery ?? '') ?? []) : [],
+    ),
+    doubt: runs === null ? 'unread' : runs.unread.has(store) ? 'damaged' : null,
+  }));
+  const workers = { role: 'implementer', moments: routed, doubt: null };
+  const kinds = [...recorded, workers].map(({ moments, ...kind }) => ({
+    ...kind,
+    known: moments.length > 0,
+    since: moments.length > 0 ? Math.min(...moments) : -Infinity,
+    never: moments.length === 0 && !keys.some((key) => key.role === kind.role),
+  }));
+  return (landed: number | null) => {
+    const absence = kinds.map(({ role, doubt, since, never }) => {
+      if (never) return [role, 'unused'];
+      return [role, doubt ?? (landed === null ? 'open' : landed < since ? 'earlier' : 'unused')];
+    });
+    const { known, since, doubt } = kinds.find(({ role }) => role === 'review')!;
+    return {
+      absence: Object.fromEntries(absence) as Outcome['absence'],
+      reviewsKept: known && doubt === null && landed !== null && landed >= since,
+    };
+  };
+}
+
+/** The roles that the last decision of the gate names as missing, unless a run could be theirs. */
+function demandedOf(
+  events: readonly ObserverEvent[],
+  last: ObserverEvent | undefined,
+  work: readonly Work[],
+  { dutyOf }: Duties,
+): Outcome['demanded'] {
+  const names = only(events, 'gate_reason').flatMap(({ payload }) =>
+    payload.decisionId === last?.eventId && payload.role !== null ? [payload.role] : [],
+  );
+  return [...new Set(names)]
+    .map((name) => ({ role: dutyOf(name), name }))
+    .filter(
+      ({ role, name }) =>
+        !work.some((entry) => entry.name === name || (entry.role === role && entry.name === null)),
+    );
+}
+
+/** Names of the journal that say what a role does and are no key of the project. */
+const PLAIN_NAMES = new Set(['author', ...CLIENT_ROLES]);
+/** Who made a call: the role, its key, and for an advisor or a helper of a session who called it. */
+function whoOf(part: UsageMeasurement['part'], name: string | null) {
+  const role = part ? ROLES[part] : 'other';
+  const called = name === 'advisor' || name === 'helper';
+  return {
+    role: called ? name : role,
+    name: name !== null && PLAIN_NAMES.has(name) ? null : name,
+    caller: called && (role === 'architect' || role === 'implementer') ? role : null,
+  };
+}
+
+/**
+ * What is missing for the API equivalent of a change. The page shows nothing else, so an unknown
+ * amount paid is no gap here. `unpaid` holds the gaps that say only this.
+ */
+function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) {
+  const missing = new Map(Object.entries(coverage.gapEvents));
+  for (const [key, records] of Object.entries(coverage.sessionGapEvents))
+    missing.set(key, (missing.get(key) ?? 0) + records);
+  const key = 'cost/missing_cost';
+  const ignored = coverage.gapEventIds.filter((id) => unpaid.has(id)).length;
+  if (ignored > 0) missing.set(key, (missing.get(key) ?? 0) - ignored);
+  return new Map([...missing].filter(([, records]) => records > 0));
+}
+
+function processOf(process: ProcessView | undefined) {
+  return {
+    startToLandedSeconds: process?.startToMergeSeconds ?? null,
+    secondsByPhase: process?.secondsByPhase ?? {},
+    secondsWaited: process?.waitSecondsByReason ?? {},
+  };
+}
+
+/** Blockers and majors of all finished reviews, unless one of them is not known. */
+function findingsOf(reviews: Evidence['reviews']): number | null {
+  const counts = reviews.flatMap(({ status, findings }) =>
+    status === 'finished' ? [findings && findings.blocker + findings.major] : [],
+  );
+  return counts.length === 0 || counts.includes(null)
+    ? null
+    : counts.reduce<number>((sum, count) => sum + count!, 0);
+}
+
+const UNKNOWN_REVIEW: Work = {
+  ...{ role: 'review', name: null, caller: null, model: null, effort: null, client: null },
+  ...{
+    ...UNPAID,
+    runs: null,
+    tokens: null,
+    cost: null,
+    from: null,
+    to: null,
+    seconds: null,
+    timed: 0,
+  },
+};
+
+/** `history` holds the configuration at the base of each landing, where it is known. */
+export function costModel(view: JournalView, history: ConfigHistory = new Map()): CostModel {
+  const { events } = analysisEvents(view.lines);
+  const bound = new Map<string, Usage[]>();
+  const unbound: Usage[] = [];
+  const stored = view.runs?.events ?? [];
+  const jobs = jobsOf([...events, ...stored]);
+  // A review can start on one model and end on another. The last call gave the verdict.
+  const reviewers = new Map<string, Setup>();
+  for (const event of only(events, 'usage')) {
+    const measured = view.measurements.get(event.eventId);
+    if (measured === undefined) continue;
+    const result = measured.result ?? null;
+    const { model } = event.payload;
+    // An older result names no effort. The stored record of the same job does.
+    const named = jobs.get(result ?? '')?.setup;
+    const effort =
+      (event.schemaVersion === 2 ? event.payload.effort : null) ??
+      (named?.model === model ? named.effort : null);
+    const setup = { model, effort };
+    if (result) reviewers.set(result, setup);
+    if (measured.valuation === 'superseded') continue;
+    const name = jobs.get(result ?? '')?.name ?? measured.role ?? event.context.role ?? null;
+    const usage: Usage = {
+      ...{ event, setup, result, valuation: measured.valuation },
+      ...whoOf(measured.part, name),
+    };
+    if (measured.delivery === undefined) unbound.push(usage);
+    else bound.set(measured.delivery, [...(bound.get(measured.delivery) ?? []), usage]);
+  }
+  const unpaid = new Set(
+    [...view.measurements.values()].flatMap(({ unknownPayment }) => unknownPayment ?? []),
+  );
+  const paid = new Set(reviewers.keys());
+  const evidence = Map.groupBy(events, (event) => event.context.delivery);
+  const records = Map.groupBy(stored, (event) => event.context.delivery);
+  const timed = jobTimes(events);
+  const switched = new Set(
+    only(events, 'router_step').flatMap(({ payload }) =>
+      payload.step === 'billing_switch' && payload.result !== null ? [payload.result] : [],
+    ),
+  );
+  const duties = dutiesOf(view.config, jobs);
+  const merges = new Map(view.deliveries.map((item) => [item.delivery, item.merges]));
+  const queued = new Set(
+    withQueueDecisions(view.deliveries, events)
+      .filter(
+        ({ merges: own }) =>
+          own.length > 0 && own.every(({ decision }) => decision?.verify === null),
+      )
+      .map((item) => item.delivery),
+  );
+  const landings = new Map(
+    view.deliveries.flatMap(({ delivery, merges: own }) =>
+      own.length === 0
+        ? []
+        : [[delivery, Math.max(...own.map((merge) => Date.parse(merge.mergedAt)))] as const],
+    ),
+  );
+  const routed = [...bound].flatMap(([delivery, usages]) =>
+    usages.some((usage) => usage.role === 'implementer' && usage.event.context.client === 'router')
+      ? (landings.get(delivery) ?? [])
+      : [],
+  );
+  const recordsAt = absenceOf(view.runs, landings, routed, duties);
+  const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
+  const outcomes = view.analysis.deliveries.map((item): Outcome => {
+    const id = item.delivery;
+    const own = evidence.get(id) ?? [];
+    const usages = bound.get(id) ?? [];
+    const landed = merges.get(id) ?? [];
+    const { checked, reasons, level } = item.judgement;
+    const known = [...own, ...(records.get(id) ?? [])];
+    const reviews = reviewsOf(known, reviewers, timed);
+    const recorded = workOf(usages, jobsOf(known), paid, switched, timed);
+    // The gate counted a review that left no record here.
+    const work =
+      level === 'tests + review' && !recorded.some((entry) => entry.role === 'review')
+        ? [...recorded, UNKNOWN_REVIEW]
+        : recorded;
+    const implementer = implementerOf(usages);
+    const pullRequest = landed.at(-1)?.pullRequest ?? null;
+    const cost = amountOfAll(usages);
+    const out = ruledOut(landed, history, duties);
+    const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
+    const missing = missingOf(item, unpaid);
+    const judged = decisionsOf(own, checked, view.decisions);
+    return {
+      id,
+      pullRequest,
+      state: checked ? 'verified' : landed.length > 0 ? 'not_verified' : 'open',
+      level: level ?? null,
+      queued: checked && queued.has(id),
+      direct:
+        landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
+      reasons: [...reasons],
+      landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
+      cost,
+      work,
+      absence: {
+        ...absence,
+        ...Object.fromEntries((out?.kinds ?? []).map((role) => [role, 'unused'])),
+      },
+      reviewsKept,
+      notYet: out?.keys ?? [],
+      demanded: demandedOf(own, judged.at(-1)?.event, work, duties),
+      implementer,
+      ...processOf(views.get(id)?.process),
+      findings: findingsOf(reviews),
+      spans: spansOf(own),
+      // Someone wrote every change. Without a usage of the implementer its cost is partly unknown.
+      complete:
+        (item.coverage.complete ||
+          (Object.values(item.coverage.sources).every(Boolean) &&
+            missing.size + Object.keys(cost.gaps).length === 0)) &&
+        implementer !== null &&
+        work.every((entry) => entry.cost !== null),
+      missing: Object.fromEntries(missing),
+      evidence: {
+        verification: verificationOf(own),
+        reviews,
+        gate: gateOf(own, judged, landed, view.decisions),
+        merges: landed.map((merge) => ({
+          commit: merge.commit,
+          base: merge.base ?? null,
+          tree: merge.tree,
+          at: merge.mergedAt,
+        })),
+      },
+    };
+  });
+  // A project had a history before Temrax. Those changes say nothing about its work with Temrax.
+  const recorded = outcomes.filter(
+    ({ state, cost, evidence: { verification, reviews, gate } }) =>
+      state !== 'not_verified' ||
+      cost.valued + Object.keys(cost.gaps).length > 0 ||
+      verification.length + reviews.length + gate.length > 0,
+  );
+  const first = Math.min(...recorded.map((item) => Date.parse(item.landedAt ?? '') || Infinity));
+  const counted = outcomes.filter(
+    (item) => recorded.includes(item) || Date.parse(item.landedAt ?? '') >= first,
+  );
+  const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
+  return {
+    outcomes: counted,
+    earlier: outcomes.length - counted.length,
+    unfetched: view.unfetched,
+    unbound: [...days].map(([day, usages]) => ({ day, cost: amountOfAll(usages) })),
+    current: currentOf(view, duties),
+    matrix: [...CLIENT_ROLES.map((role) => ({ role, name: null })), ...duties.keys],
+    changes: view.report.processComparisons.windows
+      .map(({ boundary }) => ({
+        at: boundary.at,
+        ...(boundary.kind === 'mark'
+          ? { mark: boundary.name, groups: [] }
+          : { mark: null, groups: boundary.groups }),
+      }))
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
+  };
+}
