@@ -639,6 +639,8 @@ interface Collected {
   readonly filePlaces: { observation: string; session: string; worktree: string | null }[];
   /** The conversations of routed workers. Their results count them already. */
   readonly workers: Set<string>;
+  /** The helpers of marked Codex threads, with the thread whose marks count for them. */
+  readonly helpers: Map<string, string>;
   readonly tallies: Map<string, SourceTally>;
 }
 
@@ -723,14 +725,22 @@ const parseLine = (line: string): unknown => {
 
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutFolder(bytes: Uint8Array): string | null {
+function rolloutStart(bytes: Uint8Array) {
+  const none = { folder: null, parent: null };
   const end = bytes.indexOf(0x0a);
   const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
   const first = text === null ? null : parseLine(text);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
-    return null;
-  const cwd = first.payload.cwd;
-  return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
+    return none;
+  const { cwd, source } = first.payload;
+  const subagent = plainObject(source) ? source.subagent : null;
+  const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  return {
+    folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
+    // The thread that started this one as its helper.
+    parent: typeof parent === 'string' ? fileSession('codex', `${parent}.jsonl`) : null,
+  };
 }
 
 // The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
@@ -897,11 +907,14 @@ function readClients(
       }
       const record = readSource(collected, codex, folder, found.path);
       if (record === null) continue;
-      // A rollout of another folder belongs to another project and is not read.
-      const worktree = placeOf(
-        rolloutFolder(record.bytes),
-        fileSession('codex', basename(found.path)),
-      );
+      // A rollout of another folder belongs to another project and is not read. A helper works for
+      // the change of the thread that started it, which stands before it in the folder.
+      const { folder: started, parent } = rolloutStart(record.bytes);
+      const session = fileSession('codex', basename(found.path));
+      const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
+      const called = session !== null && caller !== undefined && marked.has(caller);
+      if (called && !marked.has(session)) collected.helpers.set(session, caller);
+      const worktree = placeOf(started, called ? caller : session);
       if (worktree !== undefined)
         readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
     }
@@ -1536,6 +1549,7 @@ async function collectProject(
     workResults: new Map(),
     sessions: [],
     filePlaces: [],
+    helpers: new Map(),
     workers: new Set(),
     tallies: new Map(),
   };
@@ -1721,8 +1735,13 @@ async function collectProject(
       decided: new Map([...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
-      // All of them: a session that began here and marks only another project worked for that one.
-      marks,
+      marks: [
+        // All of them: a session that began here and marks only another project worked for that one.
+        ...marks,
+        ...[...collected.helpers].flatMap(([session, caller]) =>
+          marks.filter((mark) => mark.session === caller).map((mark) => ({ ...mark, session })),
+        ),
+      ],
       filePlaces: collected.filePlaces,
       primary:
         !team || ('evidence' in config && config.evidence.git.contractRef)

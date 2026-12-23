@@ -702,6 +702,10 @@ The `procedure` field reports whether the marked instructions in `AGENTS.md` are
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
 then the working directory. The observation never changes the exit code or rewrites the file.
 
+The `recording` field says for each client what `temrax observe` cannot record of its work on this
+computer, and why. It only looks whether the client's session folder exists. The observation never
+changes the exit code.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
@@ -1060,6 +1064,8 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
   or when one client started the other, a session counts as before, by the worktree it began in.
+- **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
+  same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
   a subscription this is not the price paid. A range stands where a token's rate is not certain.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.

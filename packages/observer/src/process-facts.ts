@@ -13,6 +13,8 @@ export interface RoleRun {
 
 export interface ProcessFacts {
   readonly roles: readonly RoleRun[];
+  /** The first recorded work, or the explicit start of the delivery. */
+  readonly startedAt: string | null;
   readonly mergedAt: string | null;
   /** Time to order a landing against a mark, preferring the platform over Git's clock. */
   readonly comparisonAt: string | null;
@@ -86,13 +88,17 @@ export function roleRuns(
   return [...runs.keys()].sort().map((key) => runs.get(key)!);
 }
 
-export function deliveryStart(events: readonly ObserverEvent[]): number | null {
+function deliveryStart(
+  events: readonly ObserverEvent[],
+  worked: ReadonlyMap<string, number>,
+): number | null {
   let start: number | null = null;
   for (const event of events) {
     if (event.kind !== 'time_span' || event.occurredAt === null) continue;
     const { phase, activity, edge } = event.payload;
     if (phase !== 'delivery' || activity !== 'work' || edge !== 'start') continue;
-    const at = Date.parse(event.occurredAt);
+    // A window can open long before anybody works in it.
+    const at = worked.get(event.payload.span) ?? Date.parse(event.occurredAt);
     if (start === null || at < start) start = at;
   }
   return start;
@@ -147,6 +153,7 @@ export function gitFacts(
   delivery: DeliveryFacts,
   events: readonly ObserverEvent[],
   history: readonly ObservedRevision[],
+  worked: ReadonlyMap<string, number>,
 ): Omit<ProcessFacts, 'roles'> {
   // Keep the Git endpoint for the elapsed interval separate from observed landing order.
   const merges = new Map<string, Set<number>>();
@@ -159,7 +166,7 @@ export function gitFacts(
     if (event.kind === 'merge' && event.schemaVersion === 2 && event.occurredAt !== null)
       record(event.payload.commit, event.occurredAt);
   for (const merge of delivery.merges) record(merge.commit, merge.mergedAt);
-  const start = deliveryStart(events);
+  const start = deliveryStart(events, worked);
   const landing = merges.size === 1 ? [...merges][0] : undefined;
   const gitTime = landing?.[1].size === 1 ? [...landing[1]][0]! : null;
   const end = history.findIndex((revision) => revision.commit === landing?.[0]);
@@ -176,6 +183,7 @@ export function gitFacts(
       : [],
   );
   return {
+    startedAt: start === null ? null : new Date(start).toISOString(),
     mergedAt,
     comparisonAt: platform.length === 0 ? mergedAt : unique(platform),
     size: end > 0 ? last!.size : null,
