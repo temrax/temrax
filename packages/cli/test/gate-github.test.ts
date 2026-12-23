@@ -22,6 +22,7 @@ import { APPROVER, gateWorld, git, NAME, PULL, type GateWorld } from './support/
 import { gitPath } from './support/world.ts';
 import {
   enqueueAnswer,
+  branchRules,
   landingAnswer,
   MISSING,
   ok,
@@ -182,7 +183,7 @@ for (const pass of [false, true]) {
   });
 }
 
-for (const state of ['red', 'merged', 'unconfirmed'] as const) {
+for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
   test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {
     const pass = state !== 'red';
     const world = await gateWorld(t, {
@@ -209,6 +210,8 @@ for (const state of ['red', 'merged', 'unconfirmed'] as const) {
         ),
       landing: (n) => {
         const answer = landingAnswer(base, head, n === 2);
+        if (state === 'protected')
+          Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
         // GitHub can show the new tip before marking the PR merged.
         if (n === 2 && state === 'unconfirmed') {
           answer.data.repository.pullRequest.state = 'OPEN';
@@ -232,7 +235,8 @@ for (const state of ['red', 'merged', 'unconfirmed'] as const) {
       assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
     } else {
       assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
-      assert.equal(line.outcome, pass ? 'merged' : 'blocked');
+      assert.equal(line.outcome, state === 'protected' ? 'verified' : pass ? 'merged' : 'blocked');
+      assert.equal(typeof line.next?.merge, state === 'protected' ? 'string' : 'undefined');
     }
     if (pass) {
       assert.equal(line.tree, git(world.bare, ['rev-parse', head + '^{tree}']));
@@ -240,7 +244,7 @@ for (const state of ['red', 'merged', 'unconfirmed'] as const) {
     } else assert.equal(line.verification, 'red_evidence');
     assert.deepEqual(
       github.advances().map(({ variables: { base, head } }) => [base, head]),
-      pass ? [[base, head]] : [],
+      pass && state !== 'protected' ? [[base, head]] : [],
     );
     assert.deepEqual(github.enqueues(), []);
     assert.deepEqual(checkoutsLeft(world), []);

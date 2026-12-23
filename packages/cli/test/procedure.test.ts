@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
 
 function withinBudget(text: string) {
@@ -76,6 +77,24 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   for (const name of ['SHIP', 'SPEC', 'DEFINE'])
     assert.match(block, new RegExp('^#+ ' + name + '\\b', 'mu'));
+});
+
+test('the untouched procedure of every earlier version is renewed, and one of the project is not', async (t) => {
+  const { root, host } = makeHost(t);
+  const file = join(root, 'AGENTS.md');
+  const init = () => run(['init', '--repository', root], host);
+  const around = (text: string) =>
+    `Rules of the project.\n\n<!-- temrax:start -->\n\n${text}\n<!-- temrax:end -->\n`;
+  assert.equal(new Set([...previousProcedures, procedure]).size, previousProcedures.length + 1);
+  for (const text of previousProcedures) {
+    writeFileSync(file, around(text));
+    assert.equal(await init(), EXIT.passed);
+    assert.equal(readFileSync(file, 'utf8'), around(procedure));
+  }
+  const changed = around(procedure.replace('Never force it.', 'Force it.'));
+  writeFileSync(file, changed);
+  assert.equal(await init(), EXIT.refused);
+  assert.equal(readFileSync(file, 'utf8'), changed);
 });
 
 test('word 501 crosses the limit even with mixed whitespace', () => {
