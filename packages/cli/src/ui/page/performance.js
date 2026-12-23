@@ -7,6 +7,7 @@ const PHASES = {
   verification: 'Tests',
   qa: 'QA plan',
   review: 'Review',
+  image: 'Image check',
   ci: 'CI',
   gate: 'Gate',
   group_ci: 'CI in the merge queue',

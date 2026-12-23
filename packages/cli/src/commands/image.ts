@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import {
   checkPictureCount,
+  emptyView,
   imagePrompt,
   providerDataOf,
   readImageAnswer,
@@ -15,18 +16,23 @@ import {
 } from '@temrax/router';
 import { resolveCommit } from '@temrax/verify';
 import { personalHostPlace, type Host } from '../host.ts';
-import { bindJobRequest, jobSecurity, readJobView, runBoundJob } from '../job-run.ts';
+import { bindJobRequest, jobSecurity, runBoundJob } from '../job-run.ts';
 import { choice, parseOptions, requiredValue, type ParsedOptions } from '../options.ts';
-import { CliRefusal } from '../outcome.ts';
+import { CliRefusal, EXIT } from '../outcome.ts';
 import { createPrivateFolder, placesOf } from '../places.ts';
+import { sha256 } from '../qa-order.ts';
 import { keeperFor, resultExit, writeJobRecordOf } from '../route-output.ts';
 import { requireReadRole } from '../route-release.ts';
 import { clientSettings, gitExecutable } from '../settings.ts';
 import { imageFiles } from './image-input.ts';
 import { batchInput } from './image-reports.ts';
-import { imageStore } from './image-state.ts';
+import { attemptSummary, imageStore } from './image-state.ts';
 
 const role = 'image-checker';
+const TALL_PICTURE_HEIGHT = 2048;
+const EMPTY_DIFF_SHA256 = sha256('');
+const RETRIES_EXHAUSTED_NEXT =
+  'Change the picture or claim, run temrax verify run, then run temrax image check --from-tests.';
 
 async function project(host: Host, options: ParsedOptions) {
   const repository = resolve(options.value('--repository') ?? '.');
@@ -79,7 +85,8 @@ async function project(host: Host, options: ParsedOptions) {
     if (provider !== 'openai')
       throw new CliRefusal('route_unsupported', 'Image checks require OpenAI.');
   }
-  return { commits: { ...target, base, candidate: base }, config, profiles };
+  const headCommit = await resolveCommit(target, 'HEAD');
+  return { commits: { ...target, base, candidate: headCommit ?? base }, config, profiles };
 }
 
 function input(options: ParsedOptions, files: ReturnType<typeof imageFiles>) {
@@ -127,10 +134,12 @@ export async function image(argv: readonly string[], host: Host) {
   )
     throw new CliRefusal('invalid_option', 'Use --from-tests on its own without picture inputs.');
   const settings = clientSettings(host, options);
-  const { commits, config, profiles } = await project(host, options);
-  const files = imageFiles(commits.repository, jobSecurity(config, 'openai'));
+  const { commits: rawCommits, config, profiles } = await project(host, options);
+  const security = jobSecurity(config, 'openai');
+  const files = imageFiles(rawCommits.repository, security);
   const places = placesOf(host.home);
-  const revision = fromTests ? await resolveCommit(commits, 'HEAD') : null;
+  const revision = fromTests ? await resolveCommit(rawCommits, 'HEAD') : null;
+  const commits = revision ? { ...rawCommits, candidate: revision } : rawCommits;
   const store = revision ? imageStore(places.state, commits.repository, revision) : null;
   const batch = store?.current();
   if (fromTests && (!batch || batch.base !== commits.base || !batch.requests.length))
@@ -149,28 +158,47 @@ export async function image(argv: readonly string[], host: Host) {
         command: 'image',
         operation: 'check',
         role,
-        exit: 0,
+        exit: EXIT.passed,
         job: saved.job,
         status: 'finished',
         reused: true,
+        answer: saved.answer,
         claims,
         decisions: saved.decisions,
+        attempts: saved.attempts,
         warnings: [],
       }),
     );
-    return 0;
+    return EXIT.passed;
   }
-  const head = { job: randomUUID(), operation: 'review' as const, route: config.router.route };
+  if (saved?.exhausted) {
+    host.write(
+      JSON.stringify({
+        command: 'image',
+        operation: 'check',
+        role,
+        exit: EXIT.domainBlocked,
+        job: saved.job,
+        status: 'blocked',
+        reason: 'image_retries_exhausted',
+        reused: true,
+        answer: saved.answer,
+        claims,
+        decisions: saved.decisions,
+        attempts: saved.attempts,
+        next: RETRIES_EXHAUSTED_NEXT,
+        warnings: [],
+      }),
+    );
+    return EXIT.domainBlocked;
+  }
+  const head = { job: randomUUID(), operation: 'role' as const, route: config.router.route };
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
-  const read = await readJobView(
-    host,
-    places,
-    commits,
-    config,
-    Date.now() + config.router.timeoutMs,
-    'openai',
-  );
+  const read = {
+    view: emptyView(commits.base, commits.candidate, security),
+    diffSha256: EMPTY_DIFF_SHA256,
+  };
   const bound = bindJobRequest(head, read, {
     operation: 'review',
     prompt,
@@ -178,6 +206,19 @@ export async function image(argv: readonly string[], host: Host) {
   });
   if (bound.result?.status === 'blocked' && bound.result.cause === 'image_invalid')
     throw new CliRefusal('image_invalid', 'Supply a static PNG, JPEG or WebP picture.');
+  const tallWarnings = (bound.bound?.imageCheck?.pictures ?? [])
+    .map((picture, index) =>
+      picture.height > TALL_PICTURE_HEIGHT
+        ? {
+            code: 'tall_picture' as const,
+            picture: index + 1,
+            width: picture.width,
+            height: picture.height,
+            hint: `Picture ${index + 1} is ${picture.height} px tall; clients may shrink pictures taller than ${TALL_PICTURE_HEIGHT} px.`,
+          }
+        : null,
+    )
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   const run = await runBoundJob(host, places, settings, config, {
     head,
     operation: 'review',
@@ -207,6 +248,7 @@ export async function image(argv: readonly string[], host: Host) {
       head.job,
       result.status === 'finished' && written.warnings.length === 0 ? decisions : null,
     );
+  const updated = batch && collected ? store?.answer(batch, collected, keeper) : null;
   host.write(
     JSON.stringify({
       command: 'image',
@@ -214,10 +256,16 @@ export async function image(argv: readonly string[], host: Host) {
       role,
       exit,
       job: head.job,
+      answer: attemptSummary(result),
       claims,
       status: result.status,
       ...(result.status === 'blocked' ? { cause: result.cause } : { decisions }),
-      warnings: [...(run.job?.warnings ?? []), ...written.warnings.map(({ code }) => ({ code }))],
+      ...(updated ? { attempts: updated.attempts } : {}),
+      warnings: [
+        ...(run.job?.warnings ?? []),
+        ...tallWarnings,
+        ...written.warnings.map(({ code }) => ({ code })),
+      ],
     }),
   );
   return exit;

@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -162,6 +169,76 @@ if (existsSync('../swap')) {
     const start = body.indexOf(a.toString('base64'));
     assert.ok(start >= 0 && body.indexOf(b.toString('base64')) > start);
   }
+  // Test Gap 1: verify each claim in the prompt binds to its picture index, not just byte order.
+  const firstPrompt = JSON.parse(calls[0]!).input[0].content[0].text as string;
+  const secondPrompt = JSON.parse(calls[1]!).input[0].content[0].text as string;
+  const claimsOf = (prompt: string) =>
+    JSON.parse(prompt.split('\n').at(-1)!) as { position: string; claim: string }[];
+  const firstClaims = claimsOf(firstPrompt).map((entry) => JSON.parse(entry.claim));
+  const secondClaims = claimsOf(secondPrompt).map((entry) => JSON.parse(entry.claim));
+  assert.deepEqual(
+    firstClaims.map((entry) => entry.picture),
+    [1, 2],
+  );
+  assert.deepEqual(
+    secondClaims.map((entry) => entry.picture),
+    [1, 2],
+  );
+  // Claims map hero -> position 1 and other -> position 2; swapping bytes swaps which bytes sit at 1 and 2.
+  assert.deepEqual(
+    first.line.claims.map((c: { id: string; position: string }) => [c.id, c.position]),
+    [
+      ['hero', '1'],
+      ['other', '2'],
+    ],
+  );
+  assert.deepEqual(
+    second.line.claims.map((c: { id: string; position: string }) => [c.id, c.position]),
+    [
+      ['hero', '1'],
+      ['other', '2'],
+    ],
+  );
+});
+
+test('Major 2 & Gap 9 & Minor 12: wiped images folder passes, bad report invalidates prior batch at same commit, gone commits are pruned', async (t) => {
+  const files = tool(requests());
+  files['tool.mjs'] += `
+import {existsSync, rmSync} from 'node:fs';
+if (existsSync('../wipe')) rmSync(folder, { recursive: true, force: true });
+if (existsSync('../corrupt')) writeFileSync(join(folder, 'bad.json'), '{}');
+`;
+  const world = commandWorld(t, files, baseConfig());
+  const { check } = checker(world);
+  // 1. Valid batch saved at commit C.
+  const first = await world.verify();
+  assert.equal(first.exit, 0, JSON.stringify(first.line));
+  assert.equal(first.line.imageChecks, 1);
+  // Plant a gone commit snapshot and orphaned receipt beside the real one (Minor 12).
+  const stateDir = join(placesOf(world.home).state, 'verify', 'images');
+  const [repoBucket] = readdirSync(stateDir);
+  const bucket = join(stateDir, repoBucket!);
+  const goneCommit = '0'.repeat(40);
+  const orphanDigest = 'f'.repeat(64);
+  writeFileSync(join(bucket, `${goneCommit}.json`), JSON.stringify({ value: null, hash: '' }));
+  writeFileSync(join(bucket, `${orphanDigest}.answer`), JSON.stringify({ attempts: [] }));
+  // 2. Gap 9: a bad report at the SAME commit invalidates the saved batch.
+  writeFileSync(join(world.root, 'corrupt'), '');
+  const bad = await world.verify();
+  assert.equal(bad.exit, 3);
+  assert.equal(bad.line.refusal, 'image_report_invalid');
+  const afterBad = await check();
+  assert.equal(afterBad.exit, 3);
+  assert.equal(afterBad.line.refusal, 'image_batch_missing');
+  unlinkSync(join(world.root, 'corrupt'));
+  // 3. Major 2 & Minor 12: wiping {reports}/images succeeds with 0 requests and prunes gone commits.
+  writeFileSync(join(world.root, 'wipe'), '');
+  const wiped = await world.verify();
+  assert.equal(wiped.exit, 0, JSON.stringify(wiped.line));
+  assert.equal(wiped.line.imageChecks, 0);
+  assert.equal(existsSync(join(bucket, `${goneCommit}.json`)), false);
+  assert.equal(existsSync(join(bucket, `${orphanDigest}.answer`)), false);
+  assert.equal(realpathSync.native(world.repository) !== '', true);
 });
 
 for (const [assigned, attachments, code] of [

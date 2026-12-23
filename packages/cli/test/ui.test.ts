@@ -897,3 +897,19 @@ test('the page carries the brand files unchanged', () => {
       name,
     );
 });
+
+test('Major 4: the UI page labels image-checker runs as Image checker and image phase as Image check', () => {
+  const outcomesJs = read('outcomes.js');
+  const performanceJs = read('performance.js');
+  const helpers = runInNewContext(
+    `const DATA = { cost: null }; ${read('figures.js')}; ${outcomesJs}; ({ roleName, roleOf, ROLE_ORDER })`,
+  ) as {
+    roleName(role: string): string;
+    roleOf(entry: { role: string; name: string | null }): string;
+    ROLE_ORDER: readonly string[];
+  };
+  assert.equal(helpers.roleOf({ role: 'other', name: 'image-checker' }), 'image-checker');
+  assert.equal(helpers.roleName('image-checker'), 'Image checker');
+  assert.ok(helpers.ROLE_ORDER.includes('image-checker'));
+  assert.match(performanceJs, /image:\s*'Image check'/u);
+});

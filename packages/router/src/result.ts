@@ -171,13 +171,10 @@ function readAnswer(
   if (imageExpectations !== undefined) {
     const decisions = readImageAnswer(text, imageExpectations);
     if (!decisions) return { cause: 'image_answer_invalid' };
-    // Only the job summary uses the review schema. No code verdict is issued.
+    // Picture checks record a role result, never a code-review verdict or approval credit.
     return {
       fields: {
-        verdictLine: decisions.every((row) => row.decision === 'yes')
-          ? 'VERDICT: APPROVE'
-          : 'VERDICT: REQUEST_CHANGES',
-        findings: { blocker: 0, major: 0, minor: 0 },
+        reportState: decisions.every((row) => row.decision === 'yes') ? 'finished' : 'blocked',
       },
     };
   }

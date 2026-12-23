@@ -155,7 +155,9 @@ function smallLabel({ role, name, entry }) {
   if (entry?.caller) return sub(`called by the ${small(roleName(entry.caller))}`);
   if (name === null)
     return role === 'implementer' && entry?.client === 'router' ? sub('routed worker') : null;
-  const alone = role === 'qa' && MATRIX.filter((item) => item.role === role).length < 2;
+  const alone =
+    (role === 'qa' || role === 'image-checker') &&
+    MATRIX.filter((item) => roleOf(item) === role).length < 2;
   // A role without a word of its own already goes by its key.
   return alone || !Object.hasOwn(ROLES, role) ? null : sub(code(name));
 }

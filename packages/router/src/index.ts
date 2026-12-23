@@ -135,6 +135,7 @@ export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release
 export {
   buildView,
   changedItems,
+  emptyView,
   isIntactView,
   VIEW_FORMAT,
   viewItems,

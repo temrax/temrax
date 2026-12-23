@@ -1315,7 +1315,12 @@ async function verifyOperation(
           verification.green ? configured : (reports.commands ?? []),
           jobSecurity(planned.configuration.config, 'openai'),
         );
-        if (verification.green) images.save(planned.base, verification.green, batch);
+        if (verification.green) {
+          images.save(planned.base, verification.green, batch);
+          await images.prune(async (commit) =>
+            Boolean(await resolveCommit(candidate, `${commit}^{commit}`).catch(() => null)),
+          );
+        }
         imageChecks = batch.requests.length;
       } catch (error) {
         // A red test remains the primary failure even when it left incomplete reports.

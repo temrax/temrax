@@ -88,9 +88,25 @@ test('the audit version is raised with every change of the audit: both sources a
       evidence: digest('../src/launchers/evidence.ts'),
     },
     {
-      version: 3,
-      audit: 'de05ebee01121ac8d63628cc9cce9e3755e0729e3045dbb40efb4ff3091d6025',
-      evidence: '2ba8579ce6da3f04bac067ec186571ce85780b71589328a914a34b0b803d8118',
+      version: 4,
+      audit: '46a71ad500d4a47965839ebb6d8b2177d47b8bb14ccec6d2fdf87b9e02e97f93',
+      evidence: 'c7ca82ff940094c441ad0e43e8a2baafc3e6d379a58896d5b8706a2dd59702b5',
     },
   );
+});
+
+test('Minor 6: codexArgs places --json after --image pairs so - stays the stdin prompt', () => {
+  const args = codexArgs(
+    '/work',
+    'example-model',
+    'high',
+    codexConfig({ deny: [], denyNames: [] }),
+    ['/work/image-1.png', '/work/image-2.jpg'],
+  );
+  const lastImage = args.lastIndexOf('--image');
+  const jsonIndex = args.indexOf('--json');
+  assert.ok(lastImage > 0, JSON.stringify(args));
+  assert.ok(jsonIndex > lastImage + 1, JSON.stringify(args));
+  assert.equal(args[jsonIndex + 1], '-');
+  assert.equal(args.at(-1), '-');
 });

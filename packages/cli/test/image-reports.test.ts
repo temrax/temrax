@@ -85,6 +85,41 @@ test('C3: collection reads only explicit complete claims and regular files in th
     () => collectImages(root, [{ name: 'other' }], { exclude: [], secretPatterns: [] }),
     { code: 'image_report_invalid' },
   );
+
+  // Major 2: a missing images folder (for example when Playwright empties {reports}) means 0 requests.
+  const wiped = join(root, reportFolder('wiped'), 'new');
+  mkdirSync(wiped, { recursive: true });
+  assert.deepEqual(collectImages(root, [{ name: 'wiped' }], { exclude: [], secretPatterns: [] }), {
+    requests: [],
+    pictures: [],
+  });
+  // A regular file in place of the images folder is still refused.
+  writeFileSync(join(wiped, 'images'), 'not a folder');
+  assert.throws(
+    () => collectImages(root, [{ name: 'wiped' }], { exclude: [], secretPatterns: [] }),
+    { code: 'image_report_invalid' },
+  );
+
+  // Gaps 5 & 6: excluded picture name or secret in test claim (plain or Unicode-escaped) is refused.
+  const secDir = join(root, reportFolder('sec'), 'new', 'images');
+  mkdirSync(secDir, { recursive: true });
+  writeFileSync(join(secDir, 'secret-shot.png'), writing);
+  writeFileSync(join(secDir, 'excl.json'), JSON.stringify({ ...hero, picture: 'secret-shot.png' }));
+  assert.throws(
+    () => collectImages(root, [{ name: 'sec' }], { exclude: ['secret-*'], secretPatterns: [] }),
+    { code: 'image_report_invalid' },
+  );
+  unlinkSync(join(secDir, 'excl.json'));
+  writeFileSync(join(secDir, hero.picture), writing);
+  const escaped = JSON.stringify({ ...hero, expectation: 'TOPSECRET:abc' }).replace(
+    'TOPSECRET',
+    '\\u0054OPSECRET',
+  );
+  writeFileSync(join(secDir, 'secret.json'), escaped);
+  assert.throws(
+    () => collectImages(root, [{ name: 'sec' }], { exclude: [], secretPatterns: ['^TOPSECRET:'] }),
+    { code: 'image_report_invalid' },
+  );
 });
 
 test('Q1 and Q2: only a reserved line demands a check and every field binds', () => {

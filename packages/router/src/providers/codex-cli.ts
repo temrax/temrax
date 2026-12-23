@@ -67,6 +67,7 @@ export interface ModelEvidence {
   readonly effort: string | null;
   readonly toolCalls?: readonly ToolCall[];
   readonly commands?: readonly CommandRun[];
+  readonly inputImages?: number;
 }
 
 export interface CodexCliOptions {
@@ -315,8 +316,8 @@ export function codexArgs(
     'approval_policy="never"',
     '-c',
     'web_search="disabled"',
-    '--json',
     ...pictures.flatMap((file) => ['--image', file]),
+    '--json',
     '-',
   ];
 }
@@ -547,6 +548,17 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         ...classified,
         outcome: 'model_mismatch',
         evidencedModel: evidence?.model ?? null,
+        ...toolCalls,
+      };
+    // Every bound picture must appear as an `input_image` in the session record; a client that
+    // silently dropped or omitted a picture never produces a result.
+    if (request.pictures?.length && evidence.inputImages !== request.pictures.length)
+      return {
+        ...classified,
+        outcome: 'invalid_response',
+        text: null,
+        detail: 'the client did not send every bound picture',
+        evidencedModel: evidence.model,
         ...toolCalls,
       };
     // An answer whose reviewer read nothing in the checkout is no review: it ends the job blocked

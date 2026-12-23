@@ -63,7 +63,9 @@ export function collectImages(
     const folder = join(root, reportFolder(command.name), 'new', 'images');
     let name = 'images';
     try {
-      if (!lstatSync(folder).isDirectory() || realpathSync.native(folder) !== folder) invalid(name);
+      const stat = lstatSync(folder, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isDirectory() || realpathSync.native(folder) !== folder) invalid(name);
       const files = imageFiles(folder, security);
       const names = new Set(readdirSync(folder).sort());
       const known = new Map<string, string>();
@@ -82,6 +84,9 @@ export function collectImages(
           !names.has(picture) ||
           files.secret(text) ||
           files.secret(JSON.stringify(request)) ||
+          files.secret(request.id) ||
+          files.secret(request.expectation) ||
+          files.secret(request.capture) ||
           files.excluded(picture)
         )
           invalid(name);

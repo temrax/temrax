@@ -18,7 +18,7 @@ import {
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
-import { imageStop } from './commands/image-delivery.ts';
+import { imageDelivery } from './commands/image-delivery.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -293,8 +293,9 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const stop = await imageStop(host, target, pull, base, configuration.config, green, own);
-  if (stop) {
+  const images = await imageDelivery(host, target, pull, base, configuration.config, green, own);
+  if (images.blocked) {
+    const { blocked: _blocked, ...stop } = images;
     host.write(
       JSON.stringify({
         command: 'deliver',
@@ -306,12 +307,16 @@ async function decide(
     );
     return EXIT.domainBlocked;
   }
+  const extra = {
+    ...found,
+    ...(images.imageChecks ? { imageChecks: images.imageChecks } : {}),
+  };
   const answering: Host =
-    commands === undefined
+    Object.keys(extra).length === 0
       ? host
       : {
           ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
+          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...extra })),
         };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

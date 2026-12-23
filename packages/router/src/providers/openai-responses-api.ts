@@ -11,6 +11,8 @@ export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 // reaches the provider that the data release did not check.
 export const INSTRUCTIONS =
   'Answer the request. Read the review view only through the read functions; they hold everything released.';
+export const PICTURE_INSTRUCTIONS =
+  'Answer the request from the supplied pictures only. Do not use tools.';
 
 // The most tokens one model response may generate, reasoning included (`max_output_tokens`). The
 // worst case of a response the bound reserves is this output plus its counted input.
@@ -248,6 +250,8 @@ async function runResponses(
 
   // Every response reads the bound request, the router's instructions and the read functions, and
   // each earlier output item and function result: the request below holds nothing else.
+  const pictureOnly = Boolean(request.pictures?.length);
+  const expectedNames = pictureOnly ? [] : names;
   const content = request.pictures
     ? [
         { type: 'input_text', text: request.prompt },
@@ -260,17 +264,16 @@ async function runResponses(
   const input: unknown[] = [{ type: 'message', role: 'user', content }];
   const shape = () => ({
     model: request.model,
-    instructions: INSTRUCTIONS,
+    instructions: pictureOnly ? PICTURE_INSTRUCTIONS : INSTRUCTIONS,
     input,
-    tools: functions.definitions,
-    tool_choice: 'auto',
-    parallel_tool_calls: true,
+    tools: pictureOnly ? [] : functions.definitions,
+    ...(pictureOnly ? {} : { tool_choice: 'auto', parallel_tool_calls: true }),
     reasoning: { effort: request.effort },
     truncation: 'disabled',
   });
 
-  // Checks what the provider says it ran: the requested model and effort, exactly the read
-  // functions as tools, and no stored response.
+  // Checks what the provider says it ran: the requested model and effort, exactly the expected
+  // read functions as tools (none for picture checks), and no stored response.
   const verify = (response: unknown): boolean => {
     evidencedModel = text(field(response, 'model'));
     if (
@@ -283,12 +286,12 @@ async function runResponses(
     const tools = field(response, 'tools');
     const list = Array.isArray(tools) ? tools : [];
     if (
-      list.length !== names.length ||
+      list.length !== expectedNames.length ||
       list.some((tool) => field(tool, 'type') !== 'function') ||
       list
         .map((tool) => String(field(tool, 'name')))
         .sort()
-        .join('\n') !== names.join('\n') ||
+        .join('\n') !== expectedNames.join('\n') ||
       field(response, 'store') !== false
     ) {
       halt('invalid_response', 'the response does not run exactly the read functions unstored');
@@ -440,6 +443,10 @@ async function runResponses(
         break;
       }
       const calls = items.filter((item) => field(item, 'type') === 'function_call');
+      if (pictureOnly && calls.length > 0) {
+        halt('invalid_response', 'a picture check does not allow function calls');
+        break;
+      }
       if (calls.length === 0) {
         answer = items
           .filter((item) => field(item, 'type') === 'message')

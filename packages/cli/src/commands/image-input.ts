@@ -83,6 +83,8 @@ export function imageFiles(repository: string, security: SecurityRules) {
         .filter(Boolean);
       if (!lines.length || text.includes('\0'))
         throw new CliRefusal('expectation_invalid', 'Supply at least one nonblank expectation.');
+      if (rules.secret(text) || lines.some((line) => rules.secret(line)))
+        throw new CliRefusal('expectation_secret', 'Remove secret-like content from expectations.');
       return lines;
     },
   };

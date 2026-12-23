@@ -127,6 +127,28 @@ export function sessionCommands(events: readonly Event[]): CommandRun[] {
   return runs;
 }
 
+// Every picture the client actually attached to a user turn in the session record.
+export function sessionInputImages(events: readonly Event[]): number {
+  let images = 0;
+  for (const { type, payload } of events) {
+    if (type !== 'response_item' || payload?.type !== 'message' || payload?.role !== 'user')
+      continue;
+    const content = payload.content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (
+        part !== null &&
+        typeof part === 'object' &&
+        (part as Record<string, unknown>).type === 'input_image' &&
+        typeof (part as Record<string, unknown>).image_url === 'string' &&
+        ((part as Record<string, unknown>).image_url as string).length > 0
+      )
+        images += 1;
+    }
+  }
+  return images;
+}
+
 export function sessionEvidence(
   thread: string,
   records: readonly string[],
@@ -155,6 +177,7 @@ export function sessionEvidence(
           effort,
           toolCalls: sessionToolCalls(events, platform),
           commands: sessionCommands(events),
+          inputImages: sessionInputImages(events),
         }
       : null;
   } catch {

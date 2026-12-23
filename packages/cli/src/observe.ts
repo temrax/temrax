@@ -124,7 +124,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { fetchMain } from './collection.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
+import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
@@ -1000,7 +1000,9 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<
   string,
-  | ({ readonly delivery: string | null } & Partial<Pick<ResultReading, 'review' | 'qa'>>)
+  | ({ readonly delivery: string | null } & Partial<
+      Pick<ResultReading, 'review' | 'qa' | 'image' | 'role'>
+    >)
   | 'awaiting'
 >;
 
@@ -1058,12 +1060,14 @@ async function readResults(
       records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
     );
     records = records.filter(
-      ({ shared, candidate, digest, qa }) =>
+      ({ shared, candidate, digest, qa, image }) =>
         !shared ||
-        (qa === undefined
-          ? candidate !== null &&
-            [known, commits.decided, commits.landed].some((held) => held.has(candidate))
-          : witnesses.plans.has(digest)),
+        (qa !== undefined
+          ? witnesses.plans.has(digest)
+          : image !== undefined && candidate === null
+            ? true
+            : candidate !== null &&
+              [known, commits.decided, commits.landed].some((held) => held.has(candidate))),
     );
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
@@ -1080,7 +1084,18 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
+  for (const {
+    record,
+    digest,
+    sources,
+    candidate,
+    work,
+    review,
+    qa,
+    image,
+    role,
+    path,
+  } of records) {
     if (work) collected.workResults.set(digest, work.run);
     if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
@@ -1101,10 +1116,11 @@ async function readResults(
       places.set(digest, 'awaiting');
       if (!work) continue;
     } else {
-      places.set(digest, { delivery, review, qa });
+      places.set(digest, { delivery, review, qa, image, role });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
+      ...(role ? { role } : {}),
       ...(work ? { role: jobs.get(work.run) ?? 'author', run: work.run } : {}),
     };
     for (const source of sources)
@@ -1213,8 +1229,13 @@ function readJobRecords(
         unstored(collected, path);
         continue;
       }
+      if (place.delivery !== null || place.role) {
+        context = {
+          ...(place.delivery === null ? {} : { delivery: place.delivery }),
+          ...(place.role ? { role: place.role } : {}),
+        };
+      }
       if (place.delivery !== null) {
-        context = { delivery: place.delivery };
         const witness = reviews.get(job.result);
         const result = place.review;
         if (result && witness && witness.delivery === place.delivery) {
@@ -1237,6 +1258,13 @@ function readJobRecords(
             collected.lines.push(timingGap(input, 'qa-timing', job.result, 'invalid_record'));
           else if (timing) collected.lines.push(...qaTimes(input, job.result, timing));
           else collected.lines.push(timingGap(input, 'qa-timing', job.result, 'missing_time'));
+        }
+        if (place.image !== undefined) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (place.image !== job.job)
+            collected.lines.push(timingGap(input, 'image-timing', job.result, 'invalid_record'));
+          else if (timing) collected.lines.push(...imageTimes(input, job.result, timing));
+          else collected.lines.push(timingGap(input, 'image-timing', job.result, 'missing_time'));
         }
       }
     }

@@ -158,7 +158,12 @@ function setupPanel({ outcomes }, figures) {
 }
 
 const isCurrent = (role, { model, effort }) =>
-  COST.current.some((item) => item.role === role && item.model === model && item.effort === effort);
+  COST.current.some(
+    (item) =>
+      (item.role === role || (item.role === 'other' && item.name === role)) &&
+      item.model === model &&
+      item.effort === effort,
+  );
 
 function rolePanel({ outcomes }, figures) {
   const roles = rolesOf(outcomes);

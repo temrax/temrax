@@ -12,6 +12,8 @@ type Phase =
   | 'review_wait'
   | 'qa'
   | 'qa_wait'
+  | 'image'
+  | 'image_wait'
   | 'gate'
   | 'group_ci'
   | 'gate_estimated'
@@ -33,6 +35,7 @@ export function timingGap(
     | 'ci-disabled'
     | 'review-timing'
     | 'qa-timing'
+    | 'image-timing'
     | 'group-timing'
     | 'group-gate-gap'
     | 'group-ci-gap',
@@ -40,7 +43,13 @@ export function timingGap(
   reason: 'missing_source' | 'missing_time' | 'invalid_record',
 ) {
   return JSON.stringify({
-    ...envelope(input, adapter, adapter === 'review-timing' || adapter === 'qa-timing' ? '3' : '1'),
+    ...envelope(
+      input,
+      adapter,
+      adapter === 'review-timing' || adapter === 'qa-timing' || adapter === 'image-timing'
+        ? '3'
+        : '1',
+    ),
     ...(adapter === 'group-gate-gap' || adapter === 'group-ci-gap'
       ? { context: { delivery: input.delivery, run: key } }
       : {}),
@@ -54,12 +63,19 @@ export function timingGap(
 function interval(input: Source, phase: Phase, run: string, times: JobInterval, attempts?: number) {
   const review = attempts !== undefined;
   const qa = phase === 'qa' || phase === 'qa_wait';
-  const adapter = review ? 'review-timing' : qa ? 'qa-timing' : 'group-timing';
-  const base = envelope(input, adapter, review || qa ? '3' : '1');
+  const image = phase === 'image' || phase === 'image_wait';
+  const adapter = review
+    ? 'review-timing'
+    : qa
+      ? 'qa-timing'
+      : image
+        ? 'image-timing'
+        : 'group-timing';
+  const base = envelope(input, adapter, review || qa || image ? '3' : '1');
   const digest = hash(adapter, run, phase);
   const span = review ? attempts + '-' + digest.slice(0, 60) : digest;
   const activity =
-    phase === 'review_wait' || phase === 'qa_wait'
+    phase === 'review_wait' || phase === 'qa_wait' || phase === 'image_wait'
       ? ({ activity: 'wait', waitReason: 'slot' } as const)
       : ({ activity: 'work', waitReason: null } as const);
   return (['start', 'end'] as const).map((edge) =>
@@ -85,6 +101,13 @@ export function qaTimes(input: Source, result: string, timing: ReviewTiming) {
   return [
     ...interval(input, 'qa', result, timing),
     ...(timing.slot ? interval(input, 'qa_wait', result, timing.slot) : []),
+  ];
+}
+
+export function imageTimes(input: Source, result: string, timing: ReviewTiming) {
+  return [
+    ...interval(input, 'image', result, timing),
+    ...(timing.slot ? interval(input, 'image_wait', result, timing.slot) : []),
   ];
 }
 

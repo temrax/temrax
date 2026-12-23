@@ -13,10 +13,16 @@ temrax image check --before old.png --image hero.png --expect @claims.txt
 ```
 
 Write one claim per nonblank line in a UTF-8 file. You can repeat `--image`.
-Number the pictures from 1 in the order supplied, excluding the earlier reference.
+Number the pictures from 1 in the order supplied. With `--before`, picture 1 is
+the earlier reference and the current pictures follow from 2.
 The earlier reference counts towards the limit of eight pictures. Each must be
 a static PNG, JPEG or WebP of at most 5 MiB. The file name does not decide the
-format. The local check examines file structure and the provider decodes the picture.
+format. Temrax validates picture structure and PNG pixel data before release.
+Model clients may silently scale down tall pictures (for example, Codex caps
+height at 2048 pixels, shrinking 1280 by 4096 to 640 by 2048 and 1280 by 12000
+to 218 by 2048); crop or split screenshots taller than 2048 pixels so fine text
+stays legible. Temrax warns with `tall_picture` when a picture exceeds 2048
+pixels in height.
 
 The trusted base must assign an OpenAI profile to `image-checker` and release `review`
 and attachments to OpenAI. The permission covers the provider. Check for private
@@ -41,7 +47,8 @@ temrax init --test-command "node node_modules/@playwright/test/cli.js test --rep
 ```
 
 Every command gets a fresh, empty `{reports}/images` directory outside the
-checkout in `TEMRAX_IMAGE_REPORTS`. Write one UTF-8 JSON file per request there.
+checkout in `TEMRAX_IMAGE_REPORTS`. If a test tool empties `{reports}` and removes
+`images`, Temrax treats that as zero image requests. Write one UTF-8 JSON file per request there.
 Use a unique ID across commands. The four strings below are required. Describe
 the capture conditions precisely enough to repeat the check.
 
@@ -90,7 +97,10 @@ An empty or missing batch gives `image_batch_missing` at the image command.
 
 One job checks the batch. Its `claims` map the test IDs to decision positions.
 Identical bytes, expectation and capture share one judgement. An unchanged
-successful batch can reuse the recorded result. Changing the checkout commit,
+successful batch can reuse the recorded result. For identical pictures and claims,
+at most one repetition after a failing answer is allowed: two failing answers stand
+until a picture or claim changes, while a passing second answer merges and `deliver`
+reports both attempts with the reason from the first. Changing the checkout commit,
 base, request order, ID, name, bytes, expectation or capture requires a new check.
 The evidence includes private images. Apply the same retention rules as for other
 sensitive test reports.

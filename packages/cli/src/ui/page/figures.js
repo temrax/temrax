@@ -75,7 +75,15 @@ function setupsIn({ work }, role) {
 }
 
 /** The roles in the order of the work. Any other role of the project follows by its name. */
-const ROLE_ORDER = ['architect', 'implementer', 'advisor', 'helper', 'qa', 'review'];
+const ROLE_ORDER = [
+  'architect',
+  'implementer',
+  'advisor',
+  'helper',
+  'qa',
+  'review',
+  'image-checker',
+];
 const rankOf = (role) => (ROLE_ORDER.includes(role) ? ROLE_ORDER.indexOf(role) : ROLE_ORDER.length);
 /** A role of the project that is none of these goes by its configured name. */
 const roleOf = ({ role, name }) => (role === 'other' ? (name ?? role) : role);

@@ -23,6 +23,10 @@ export interface ResultReading {
   readonly review?: { job: string; base: string; head: string; attempts: number } | undefined;
   /** The job of a QA plan. Its candidate is the merge base, so only its stored record places it. */
   readonly qa?: string;
+  /** The job of a picture check. Never binds to the merge base and never counts as a review. */
+  readonly image?: string;
+  /** Fixed role attached to the result's events when the result itself carries none. */
+  readonly role?: string;
   readonly work?: ReturnType<typeof workResultBinding>;
 }
 
@@ -93,12 +97,27 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
         return { candidate: null, sources: [routerResultSource] };
       const result = parseResult(textOf(record));
       const known = input.covered.get(digest);
+      const hasAttachments = (result.binding?.attachments.length ?? 0) > 0;
+      const sameCommit =
+        result.binding !== null && result.binding.candidate === result.binding.base;
+      const isImage =
+        (result.operation === 'role' && hasAttachments) ||
+        (result.operation === 'review' && sameCommit && hasAttachments);
       return {
         ...(result.operation === 'qa'
           ? { candidate: null, qa: result.job }
-          : { candidate: result.binding?.candidate ?? null }),
+          : isImage
+            ? {
+                candidate: sameCommit ? null : (result.binding?.candidate ?? null),
+                image: result.job,
+                role: 'image-checker',
+              }
+            : { candidate: sameCommit ? null : (result.binding?.candidate ?? null) }),
         review:
-          result.operation === 'review' && result.status === 'finished' && result.binding
+          !isImage &&
+          result.operation === 'review' &&
+          result.status === 'finished' &&
+          result.binding
             ? {
                 job: result.job,
                 base: result.binding.base,

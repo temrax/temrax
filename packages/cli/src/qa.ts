@@ -37,7 +37,8 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { commonFolder, approvalAccount } from './pull-vcs.ts';
-import { defaultTestConcept, qaEngineerRole } from './qa-engineer.ts';
+import { defaultTestConcept, qaEngineerRole, qaImageGuidance } from './qa-engineer.ts';
+import { canCheckImages } from './commands/image-delivery.ts';
 import { sha256 } from './qa-order.ts';
 import { keeperFor, writeJobRecordOf } from './route-output.ts';
 import { factsBlock, qaFacts } from './review-input.ts';
@@ -62,6 +63,7 @@ function instruction(
   required: readonly RequiredReview[],
   order: string,
   empty: boolean,
+  roleText: string,
 ) {
   if ('cause' in read) throw new CliRefusal(read.cause, 'Cannot read the QA base.');
   if (
@@ -73,7 +75,7 @@ function instruction(
   const concept =
     read.view.files.base.find((file) => file.path === conceptPath)?.text ?? defaultTestConcept;
   return [
-    qaEngineerRole,
+    roleText,
     'Test concept',
     concept,
     'Protected paths',
@@ -164,11 +166,14 @@ async function runPlanner(
       Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
       true,
     );
-    const prompt = instruction(read, required, order, input.empty);
+    const roleText = canCheckImages(config)
+      ? `${qaEngineerRole}\n\n${qaImageGuidance}`
+      : qaEngineerRole;
+    const prompt = instruction(read, required, order, input.empty, roleText);
     const bound = bindJobRequest(head, read, {
       operation: 'qa',
       prompt,
-      systemLength: qaEngineerRole.length,
+      systemLength: roleText.length,
     });
     job = await runBoundJob(
       host,

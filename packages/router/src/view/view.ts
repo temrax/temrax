@@ -415,6 +415,43 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
   return view;
 }
 
+// An empty view with no code files, changes or Git reads, used for standalone picture checks so
+// the model sees no repository files and repository size limits never block picture checks.
+export function emptyView(base: string, candidate: string, security: SecurityRules): ReviewView {
+  const frozen: SecurityRules = Object.freeze({
+    exclude: Object.freeze([...security.exclude]),
+    secretPatterns: Object.freeze([...security.secretPatterns]),
+    ...(security.sides === undefined ? {} : { sides: Object.freeze([...security.sides]) }),
+    ...(security.providerExclude === undefined
+      ? {}
+      : { providerExclude: Object.freeze([...security.providerExclude]) }),
+  });
+  if (releasedSides(frozen).length === 0) throw new ViewRefusal('no commit side is released');
+  if (!isObjectId(base) || !isObjectId(candidate) || base.length !== candidate.length)
+    throw new ViewRefusal('base and candidate must be full object ids of one format');
+  let rules: ReleaseRules;
+  try {
+    rules = releaseRules(frozen);
+    exclusionMatcher(frozen.providerExclude ?? []);
+  } catch {
+    throw new ViewRefusal('invalid exclusion or secret pattern');
+  }
+  const content = {
+    format: VIEW_FORMAT,
+    base,
+    candidate,
+    rules: rulesDigest(frozen),
+    files: { base: [] as ReleasedFile[], candidate: [] as ReleasedFile[] },
+    changes: [] as Change[],
+    omissions: [] as Omission[],
+  } as const;
+  const manifest = viewManifest(content);
+  const view = deepFreeze({ ...content, manifest, sha256: sha256(manifest) });
+  views.add(view);
+  viewRules.set(view, rules);
+  return view;
+}
+
 // Whether a view was built here and still has the bytes its hash names. A view is frozen; the
 // recomputation also catches an object that only looks like one.
 export function isIntactView(view: unknown): view is ReviewView {

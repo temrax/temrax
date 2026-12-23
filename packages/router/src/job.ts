@@ -90,7 +90,7 @@ function isHalt(dispatched: DispatchResult, limit: LimitCause | undefined): bool
 export async function runJob(request: JobRequest, context: JobContext): Promise<JobResult> {
   const head: ResultHead = {
     job: request.job,
-    operation: request.operation,
+    operation: request.bound?.imageCheck ? 'role' : request.operation,
     route:
       request.profiles[0]?.provider === 'google'
         ? billingRoute({

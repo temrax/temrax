@@ -7,14 +7,25 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
+import {
+  analyze,
+  buildReport,
+  defaultPredicate,
+  mergedWithRouterApprovalPredicate,
+  renderReport,
+  type UsageMeasurement,
+} from '@temrax/observer';
+import { bundledCatalog } from '@temrax/pricing';
 import { parseResult } from '@temrax/schema';
 import { readRouterJobRecord } from '@temrax/schema/router-job-record';
 import { bindPictures, bindRequest, ProviderRegistry, runJob, dispatch } from '@temrax/router';
+import { readTelemetryRecord } from '@temrax/telemetry';
 import { jobAdapters } from '../src/providers.ts';
 import { personalHost } from '../../router/test/support/personal-host.ts';
 import { anthropicPrimary, answer, job, openaiPrimary } from '../../router/test/support/jobs.ts';
@@ -22,7 +33,11 @@ import { config } from '../../router/test/support/fixtures.ts';
 import { google } from '../../router/test/support/google.ts';
 import { run } from '../src/cli.ts';
 import { imageFiles } from '../src/commands/image-input.ts';
+import { resultSources } from '../src/observe-sources.ts';
 import { placesOf } from '../src/places.ts';
+import { costModel } from '../src/ui/cost-model.ts';
+import { ConfigRefusal, loadConfig } from '@temrax/core/config';
+import { journal } from '../../observer/test/support/events.ts';
 import { apiHost, reviewOnly } from './support/review.ts';
 import { makeWorld, gitPath, type World } from './support/world.ts';
 import { writing, jpeg, webp, yes } from '../../router/test/support/pictures.ts';
@@ -181,17 +196,41 @@ test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without rev
     const paths = exit === 1 ? [b, a] : [a, b];
     const host = apiHost(world, () => JSON.stringify(answer));
     let sends = 0;
+    const inferenceBodies: {
+      input?: { content?: { type?: string; text?: string; image_url?: string }[] }[];
+    }[] = [];
     const code = await run([...base, ...paths.flatMap((path) => ['--image', path])], {
       ...host,
       transport: async (url, request) => {
         sends++;
+        if (url.endsWith('/responses')) inferenceBodies.push(JSON.parse(String(request.body)));
         return host.transport(url, request);
       },
     });
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(code, exit, JSON.stringify(line));
     assert.equal(sends, 2);
+    // Test Gap 2: --before must be Picture 1 and current pictures 2..N in both prompt and payload.
+    const parts = inferenceBodies.at(-1)?.input?.[0]?.content ?? [];
+    assert.match(
+      parts[0]?.text ?? '',
+      /Picture 1 is the earlier reference\. Pictures 2 to 3 are the current pictures\./u,
+    );
+    const expectedUrls = [c, ...paths].map((file) => {
+      const bytes = readFileSync(file);
+      const mime = bytes[0] === 0x89 ? 'png' : bytes[0] === 0xff ? 'jpeg' : 'webp';
+      return `data:image/${mime};base64,${bytes.toString('base64')}`;
+    });
+    assert.deepEqual(
+      parts.slice(1).map((part) => part.image_url),
+      expectedUrls,
+    );
     assert.equal(line.role, 'image-checker');
+    assert.equal(line.answer?.model, 'gpt-6.1-sol');
+    assert.equal(line.answer?.effort, 'high');
+    assert.equal(line.answer?.channel, 'openai-agents-api');
+    assert.deepEqual(line.answer?.usage, { inputTokens: 1000, outputTokens: 200 });
+    assert.equal(typeof line.answer?.apiEquivalentCostUsd, 'number');
     assert.deepEqual(line.warnings, []);
     assert.deepEqual(readdirSync(join(placesOf(world.home).routerResults, line.job)).sort(), [
       'job-record.json',
@@ -207,8 +246,10 @@ test('R1, R2, B1, D2, E1, E2: untracked inputs and retained evidence without rev
     if (exit === 2) assert.equal(line.cause, 'image_answer_invalid');
     const raw = at(world, line.job, 'result.json');
     const result = parseResult(raw);
-    assert.equal(result.operation, 'review');
+    assert.equal(result.operation, 'role');
     assert.equal(result.status, exit === 2 ? 'blocked' : 'finished');
+    if (result.status === 'finished' && result.operation === 'role')
+      assert.equal(result.reportState, exit === 0 ? 'finished' : 'blocked');
     assert.equal(result.attempts.length, 1);
     assert.equal(result.attempts[0]!.channel, 'openai-agents-api');
     assert.equal(result.attempts[0]!.usage?.inputTokens, 1000);
@@ -336,4 +377,246 @@ test('D3: nonblank claims keep their order and a missing file never becomes text
   assert.throws(() => files.expectations('@' + world.file('private.txt', lines)), {
     code: 'expectation_unreadable',
   });
+});
+
+test('Minor 11, Gaps 3–6 & 10: secrets in --expect, WSL, links into excluded folders, unreadable inputs and mixed --from-tests are refused', async (t) => {
+  const cfg = {
+    ...project(true),
+    security: {
+      ...project(true).security,
+      exclude: ['secrets/**'],
+      secretPatterns: ['^TOPSECRET:'],
+    },
+  };
+  const world = makeWorld(t, { config: cfg });
+  const good = join(world.root, 'ok.png');
+  writeFileSync(good, writing);
+  const secretDir = join(world.repository, 'secrets');
+  mkdirSync(secretDir, { recursive: true });
+  const excludedImg = join(secretDir, 'hidden.png');
+  writeFileSync(excludedImg, writing);
+  const linkToExcluded = join(world.root, 'link.png');
+  try {
+    symlinkSync(excludedImg, linkToExcluded);
+  } catch {
+    // Windows without symlink privilege: still test direct excluded folder & directory read.
+  }
+  const dirAsImg = join(world.root, 'folder.png');
+  mkdirSync(dirAsImg);
+  const badUtf8 = join(world.root, 'bad.txt');
+  writeFileSync(badUtf8, Buffer.from([0xff, 0xfe]));
+  const secretFile = world.file('secret-claims.txt', 'TOPSECRET:token-123\n');
+  const fakeToken = ['ghp', '_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'].join('');
+
+  let sends = 0;
+  const api = apiHost(world, () => JSON.stringify([yes]));
+  const host = {
+    ...api,
+    transport: ((url, init) => {
+      sends++;
+      return api.transport(url, init);
+    }) as typeof api.transport,
+  };
+  const base = [...args(world), '--base', world.base];
+  const cases: readonly (readonly [readonly string[], string])[] = [
+    [['--launcher', 'wsl', '--image', good, '--expect', 'Red bar'], 'route_unsupported'],
+    [['--from-tests', '--image', good], 'invalid_option'],
+    [['--from-tests', '--before', good], 'invalid_option'],
+    [['--from-tests', '--expect', 'Red bar'], 'invalid_option'],
+    [['--image', good, '--expect', 'TOPSECRET:value'], 'expectation_secret'],
+    [['--image', good, '--expect', `Check ${fakeToken}`], 'expectation_secret'],
+    [['--image', good, '--expect', '@' + secretFile], 'expectation_secret'],
+    [['--image', good, '--expect', '@' + badUtf8], 'expectation_unreadable'],
+    [['--image', excludedImg, '--expect', 'Red bar'], 'image_unreadable'],
+    [['--image', dirAsImg, '--expect', 'Red bar'], 'image_unreadable'],
+    ...(existsSync(linkToExcluded)
+      ? [[['--image', linkToExcluded, '--expect', 'Red bar'], 'image_unreadable'] as const]
+      : []),
+  ];
+  for (const [extra, refusal] of cases) {
+    const exit = await run([...base, ...extra], host);
+    const line = JSON.parse(world.lines.at(-1)!);
+    assert.deepEqual([exit, line.refusal, sends], [3, refusal, 0], JSON.stringify([extra, line]));
+  }
+});
+
+test('Minor 9: a tall picture succeeds with a non-blocking tall_picture warning', async (t) => {
+  const world = makeWorld(t, { config: project(true) });
+  const pngChunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 'latin1');
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, tail]);
+  };
+  const width = 4;
+  const height = 2200;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const tall = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(Buffer.alloc(height * (1 + width * 3)))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const path = join(world.root, 'tall.png');
+  writeFileSync(path, tall);
+  const exit = await run(
+    [...args(world), '--base', world.base, '--image', path, '--expect', 'Header is visible'],
+    apiHost(world, () => JSON.stringify([yes])),
+  );
+  const line = JSON.parse(world.lines.at(-1)!);
+  assert.equal(exit, 0, JSON.stringify(line));
+  assert.equal(line.warnings.length, 1);
+  assert.equal(line.warnings[0].code, 'tall_picture');
+  assert.equal(line.warnings[0].height, 2200);
+});
+
+test('Major 4: image checks never attach to base, never count as review approval, and appear as image checker in report and UI', async (t) => {
+  const world = makeWorld(t, { config: project(true) });
+  const path = join(world.root, 'shot.png');
+  writeFileSync(path, writing);
+  // 1. Run standalone on candidate branch (candidate !== base).
+  const exit = await run(
+    [...args(world), '--base', world.base, '--image', path, '--expect', 'Red bar'],
+    apiHost(world, () => JSON.stringify([yes])),
+  );
+  const line = JSON.parse(world.lines.at(-1)!);
+  assert.equal(exit, 0, JSON.stringify(line));
+  const raw = at(world, line.job, 'result.json');
+  const parsed = parseResult(raw);
+  assert.equal(parsed.operation, 'role');
+  assert.equal(parsed.binding?.base, world.base);
+  assert.equal(parsed.binding?.candidate, world.candidate);
+
+  const router = resultSources[0]!({
+    routerResults: [],
+    verifyResults: [],
+    covered: new Map(),
+    workTimes: () => null,
+  });
+  const record = { bytes: Buffer.from(raw, 'utf8') };
+  const reading = router.inspect(record, digest(raw));
+  assert.equal(reading.candidate, world.candidate);
+  assert.equal(reading.review, undefined);
+  assert.equal(reading.role, 'image-checker');
+
+  // 2. When candidate === base (e.g. checked directly on main), candidate must be null so it never
+  //    attaches to the previous delivery that landed at base.
+  const onBaseRaw = JSON.stringify({
+    ...parsed,
+    binding: { ...parsed.binding!, candidate: world.base },
+  });
+  const onBaseReading = router.inspect(
+    { bytes: Buffer.from(onBaseRaw, 'utf8') },
+    digest(onBaseRaw),
+  );
+  assert.equal(onBaseReading.candidate, null);
+  assert.equal(onBaseReading.review, undefined);
+  assert.equal(onBaseReading.role, 'image-checker');
+
+  // 3. Even a legacy operation:'review' result with candidate===base and attachments is excluded.
+  const legacyRaw = JSON.stringify({
+    ...parsed,
+    operation: 'review',
+    verdictLine: 'VERDICT: APPROVE',
+    findings: { blocker: 0, major: 0, minor: 0 },
+    reportState: undefined,
+    binding: { ...parsed.binding!, candidate: world.base },
+  });
+  const legacyReading = router.inspect(
+    { bytes: Buffer.from(legacyRaw, 'utf8') },
+    digest(legacyRaw),
+  );
+  assert.equal(legacyReading.candidate, null);
+  assert.equal(legacyReading.review, undefined);
+  assert.equal(legacyReading.role, 'image-checker');
+
+  // 4. Feed the image check events into observer + report + UI costModel for PR #2:
+  //    it must NOT approve PR #2, must keep PR #2's review cost separate, and must name image checker.
+  const events = reading.sources.flatMap((source) =>
+    readTelemetryRecord(source, record, {
+      stream: 'operational',
+      observedAt: '2026-02-01T00:00:00.000Z',
+      context: { delivery: 'PR.2', role: reading.role },
+    }),
+  );
+  const parsedEvents = events.map((entry) => JSON.parse(entry));
+  const lines = journal(parsedEvents);
+  const deliveries = [
+    {
+      delivery: 'PR.2',
+      merges: [
+        {
+          delivery: 'PR.2',
+          commit: world.candidate,
+          base: world.base,
+          tree: 'd'.repeat(40),
+          mergedAt: '2026-02-01T00:00:00.000Z',
+          pullRequest: 2,
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(defaultPredicate.judge(deliveries[0]!, parsedEvents).reasons, [
+    'verification_missing',
+    'review_missing',
+  ]);
+  assert.deepEqual(mergedWithRouterApprovalPredicate.judge(deliveries[0]!, parsedEvents).reasons, [
+    'pinned_approval_missing',
+  ]);
+  const measurements = new Map<string, UsageMeasurement>();
+  const analysis = analyze(
+    {
+      journalLines: lines,
+      attribution: { attributed: [] },
+      deliveries,
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog: bundledCatalog,
+      expectedSources: [],
+    },
+    measurements,
+  );
+  assert.equal(analysis.deliveries[0]!.cost.valued, 1);
+  assert.equal(analysis.deliveries[0]!.costByPart.review?.valued, 0);
+  const report = buildReport({
+    analysis,
+    journalLines: lines,
+    stream: 'operational',
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+  const markdown = renderReport(report);
+  assert.match(markdown, /Role `image checker`/u);
+  const loadedConfig = await loadConfig({
+    source: {
+      kind: 'base',
+      repository: world.repository,
+      gitExecutable: gitPath(),
+      commit: world.base,
+    },
+  });
+  const model = costModel({
+    report,
+    analysis,
+    measurements,
+    lines,
+    deliveries,
+    decisions: [],
+    runs: null,
+    config: loadedConfig,
+    unfetched: 0,
+  });
+  assert.equal(model.outcomes[0]!.evidence.reviews.length, 0);
+  assert.equal(model.outcomes[0]!.work[0]?.name, 'image-checker');
+  assert.equal(model.outcomes[0]!.work[0]?.role, 'other');
+  assert.ok(model.matrix.some((entry) => entry.role === 'other' && entry.name === 'image-checker'));
+  assert.ok(
+    !model.matrix.some((entry) => entry.role === 'review' && entry.name === 'image-checker'),
+  );
 });

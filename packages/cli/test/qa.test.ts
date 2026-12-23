@@ -304,3 +304,75 @@ for (const old of [true, false])
       await w.judge('record_stale');
     },
   );
+
+test(
+  'Major 3: QA includes IMAGE guidance only when command tests, OpenAI image-checker and attachments are configured',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    await w.finish();
+    const defaultSystem = w.calls()[0]!.args[w.calls()[0]!.args.indexOf('--system-prompt') + 1]!;
+    assert.ok(!defaultSystem.includes('IMAGE {'));
+
+    const withCommands = (attachments: boolean, stack: unknown) => ({
+      ...w.config,
+      schemaVersion: 10,
+      evidence: {
+        ...w.config.evidence,
+        stack,
+      },
+      router: {
+        ...w.config.router,
+        assignments: [...w.config.router.assignments, { role: 'image-checker', profiles: ['sol'] }],
+      },
+      security: {
+        ...w.config.security,
+        providerData: w.config.security.providerData.map((entry) =>
+          entry.provider === 'openai' ? { ...entry, attachments } : entry,
+        ),
+      },
+    });
+    const commandStack = {
+      adapter: 'command',
+      commands: [
+        {
+          name: 'tests',
+          tool: 'node',
+          args: ['tool.mjs', 'plan.json', '{reports}'],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/out.xml' }],
+        },
+      ],
+    };
+    const nextBase = (config: unknown) => {
+      w.local('switch', '-qc', 'upstream-' + Math.random().toString(16).slice(2), w.row.base);
+      w.row.base = w.commit('temrax.config.json', JSON.stringify(config));
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '-X', 'theirs', '--no-edit', w.row.base);
+      w.row.head = w.local('rev-parse', 'HEAD');
+    };
+    // Enabled: command adapter + image-checker + attachments: true -> guidance included.
+    nextBase(withCommands(true, commandStack));
+    await w.finish();
+    const enabledSystem = w.calls().at(-1)!.args[
+      w.calls().at(-1)!.args.indexOf('--system-prompt') + 1
+    ]!;
+    assert.ok(enabledSystem.includes('IMAGE {'));
+
+    // Node adapter even with image-checker + attachments -> guidance omitted.
+    nextBase(withCommands(true, { adapter: 'node' }));
+    await w.finish();
+    const nodeSystem = w.calls().at(-1)!.args[
+      w.calls().at(-1)!.args.indexOf('--system-prompt') + 1
+    ]!;
+    assert.ok(!nodeSystem.includes('IMAGE {'));
+
+    // Command adapter with attachments: false -> guidance omitted.
+    nextBase(withCommands(false, commandStack));
+    await w.finish();
+    const noAttachmentsSystem = w.calls().at(-1)!.args[
+      w.calls().at(-1)!.args.indexOf('--system-prompt') + 1
+    ]!;
+    assert.ok(!noAttachmentsSystem.includes('IMAGE {'));
+  },
+);

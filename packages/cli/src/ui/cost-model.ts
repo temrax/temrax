@@ -323,7 +323,8 @@ const earliest = (times: readonly string[]) =>
 /** The time that each job took, by the digest of its result. */
 function jobTimes(events: readonly ObserverEvent[]) {
   const jobs = only(events, 'time_span').filter(
-    ({ payload: { phase }, context }) => context.run && (phase === 'review' || phase === 'qa'),
+    ({ payload: { phase }, context }) =>
+      context.run && (phase === 'review' || phase === 'qa' || phase === 'image'),
   );
   return Map.groupBy(closedSpans(jobs).closed, ({ start }) => start.context.run!);
 }
@@ -430,6 +431,7 @@ function dutiesOf(config: EffectiveConfig, jobs: ReadonlyMap<string, Job>) {
   const dutyOf = (name: string): Recorded => {
     if (works.includes(name)) return 'implementer';
     if (plans.includes(name)) return 'qa';
+    if (name === 'image-checker') return 'other';
     return others.includes(name) ? 'other' : 'review';
   };
   const names = [

@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { defaultTestConcept, qaEngineerIntent, qaEngineerRole } from '../src/qa-engineer.ts';
+import {
+  defaultTestConcept,
+  qaEngineerIntent,
+  qaEngineerRole,
+  qaImageGuidance,
+} from '../src/qa-engineer.ts';
 import { demands } from '../src/commands/image-delivery.ts';
 
-test('the QA demand example is readable', () => {
-  assert.deepEqual(demands(qaEngineerRole), [
+test('the QA demand example is readable and omitted from the unconditional role', () => {
+  assert.deepEqual(demands(qaEngineerRole), []);
+  assert.deepEqual(demands(qaImageGuidance), [
     { id: 'hero', picture: 'hero.png', expectation: 'The full heading is visible' },
   ]);
 });
@@ -98,7 +104,7 @@ test('qaEngineerRole carries its level-2 headings in the required order', () => 
 });
 
 test('role text and test concept carry no drive letters, profile paths or forbidden words', () => {
-  for (const text of [qaEngineerRole, defaultTestConcept]) {
+  for (const text of [qaEngineerRole, qaImageGuidance, defaultTestConcept]) {
     assert.equal(hasDriveOrProfilePath(text), false);
     assert.equal(hasForbiddenWord(text), false);
   }
