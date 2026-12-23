@@ -201,15 +201,42 @@ These files lie in `<home>/.temrax/state/verify`. Test output can contain privat
 sends it anywhere and does not delete it. Look at it before you pass it on. See
 [the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
 
-For an unprotected GitHub branch without a queue, a base advance can land without a
+On a GitHub branch without a queue whose rules allow it, a base advance can land without a
 local merge when it is disjoint, has no test impact and GitHub confirms the exact
 merge tree and both parents. If the base affects tests, include it and verify again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
-Temrax moves main itself, so it cannot deliver to a protected main without a merge queue. `deliver`
-says so before the tests (`queue_required`) and gives the command that verifies the change. Merge the
-pull request on GitHub yourself then.
+### A protected default branch
+
+Without a merge queue Temrax moves the default branch itself. It does that only where no rule stands against
+it: rules on deletion, forced pushes and creation do not, since it never forces an update. Every other rule
+is GitHub's to apply. Then Temrax tests and judges the change as always and **lands nothing**. The answer has
+the outcome `verified` and exit 0:
+
+```json
+{
+  "command": "deliver",
+  "exit": 0,
+  "hint": "Nothing has landed yet. ...",
+  "next": {
+    "merge": "gh pr merge 12 --repo <owner/repo> --squash --match-head-commit <head>",
+    "collect": "temrax observe --fetch --github-repository <owner/repo> --github-pull-request 12"
+  },
+  "outcome": "verified"
+}
+```
+
+- `next.merge` lets GitHub merge exactly the checked commit, in the first way that the repository and its
+  rules allow: a squash, a merge commit, a rebase. It is `null` when they allow none that Temrax knows.
+- Run it once. GitHub refuses while an approval or a check is missing, and says why.
+- The result holds for the head and the base in the answer alone. When one of them has moved, run
+  `temrax deliver` again. **A merge on a base that has moved lands files that nobody has tested together**,
+  unless the rules ask for branches that are up to date.
+- `next.collect` fetches what landed, so that `temrax observe` shows the change with its times and cost.
+
+Someone without admin rights sees that a classic protection exists and not what it asks. Temrax hands over
+then, too.
 
 ## CLI protection checks
 
@@ -665,7 +692,7 @@ commit of the tip of the base branch and the head, computed there and never push
 adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
 `merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
 Without a queue a single user with `gh` can land a ready PR from the same repository on its
-unprotected default branch. The head must include the current base and match the checked
+default branch where the rules allow it, and gets [the command to merge](#a-protected-default-branch) elsewhere. The head must include the current base and match the checked
 tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
 `update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
@@ -710,15 +737,15 @@ option form is checked before anything is read. G's `gate queue-run` takes
 the named surfaces, and the approver types the account. The record is written only for an account
 the base lists in `mergeGovernance.approvers`; no option can name the account or answer in advance.
 
-The exit codes are those of `route`: 0 merged, enqueued or an observing decision (accept: written);
+The exit codes are those of `route`: 0 merged, enqueued, verified or an observing decision (accept: written);
 1 a block, or a merge the adapter refused on the request or its target such as `stale_base`
 (accept: not accepted or an unlisted account); 2 a refused composition, a decision that stayed not
 current over three judgements, a failed report or another adapter refusal (accept: a refused write);
 3 a refusal before any judgement (an option, the pull request, the checkout, the base, no terminal);
 4 an unexpected failure. The output line of `gate`: `command`, `exit`, `outcome` (`merged`,
-`enqueued`, `observed`, `blocked`, `merge_refused`, `refused`, `not_current`, `report_failed`),
+`enqueued`, `verified`, `observed`, `blocked`, `merge_refused`, `refused`, `not_current`, `report_failed`),
 `pullRequest`, `base`, `head`, `tree`, `contract`, `green`, `decision`, `report`, `merge`, `reason`
-and `judgements`.
+and `judgements`, with `verified` also `hint` and `next`.
 
 ## `temrax doctor`
 
@@ -778,7 +805,7 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                                                                                                                                 |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                              |
 | `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default branch. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
+| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs write access to the default branch. The path says who lands a change: `queue`, `fast-forward` (Temrax), `hand-over` (you, with the command that `temrax deliver` gives) or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                 |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it

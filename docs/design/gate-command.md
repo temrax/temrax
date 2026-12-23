@@ -34,7 +34,9 @@ temrax gate --repository <bare repository> --repository-name <owner/name> --pull
 The base configuration selects the operation mode. The request and the
 [target capabilities](vcs-contracts.md#target-capabilities) come from `Vcs.readTarget`.
 On GitHub a single user without a queue can use a [conditional fast-forward](vcs-github.md#single-user-fast-forward)
-after the same verification, review and decision checks. The plain command still requires
+after the same verification, review and decision checks. Where the rules of the branch do not allow it,
+the decision is stored and reported in the same way and the landing is
+[handed over](vcs-github.md#the-hand-over): outcome `verified`. The plain command still requires
 the head to include the base. Only `deliver` may proceed on a disjoint, test-neutral base
 advance with the verified GitHub merge commit. In team mode a queue takes precedence. Without a queue the command requires the serialized
 path below, otherwise it exits 1 with `blocked` and `queue_required` before judgement.
@@ -92,15 +94,15 @@ when the head has no confirmation and the base has not moved during the command.
 
 ### Exit codes and output
 
-| Exit | When                                                                                                                                                     |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | merged or enqueued; an observing gate decided (`would-merge` or `would-block`: observing never blocks and never merges)                                  |
-| 1    | the decision is `block`, or the adapter refused the merge on the request or its target (`stale_base`, `non_fast_forward`, `wrong_state`); nothing merged |
-| 2    | the composition refused (its code and detail; nothing written), `not_current`, `report_failed`, any other adapter refusal                                |
-| 3    | the command line or an input was refused before any judgement                                                                                            |
-| 4    | an unexpected failure                                                                                                                                    |
+| Exit | When                                                                                                                                                               |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0    | merged or enqueued; verified, with the landing left to GitHub; an observing gate decided (`would-merge` or `would-block`: observing never blocks and never merges) |
+| 1    | the decision is `block`, or the adapter refused the merge on the request or its target (`stale_base`, `non_fast_forward`, `wrong_state`); nothing merged           |
+| 2    | the composition refused (its code and detail; nothing written), `not_current`, `report_failed`, any other adapter refusal                                          |
+| 3    | the command line or an input was refused before any judgement                                                                                                      |
+| 4    | an unexpected failure                                                                                                                                              |
 
-The output is one JSON line: `outcome` (`merged`, `enqueued`, `observed`, `blocked`,
+The output is one JSON line: `outcome` (`merged`, `enqueued`, `verified`, `observed`, `blocked`,
 `merge_refused`, `refused`, `not_current`, `report_failed`), the pull request, base, head and merge
 tree, the contract's package and digest, the green digest, the decision (kind, effect level, digest,
 `repeated`, `current`, reasons, disclosures, required set), the report's status, the merge answer

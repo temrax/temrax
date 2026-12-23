@@ -122,14 +122,6 @@ List minors in the pull request. Obtain any required acceptance for this head.
 
 const firstStable = withQa(singleUserProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-];
-
 const planning = `## SPEC
 
 For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
@@ -158,4 +150,33 @@ const delivery = firstStable
   .replace('include current main.', 'include its current base.')
   .replace('the checks on main.', 'later checks.');
 
-export const procedure = delivery + planning;
+/** What version 1.1.0 installs. */
+const anyDefaultBranch = delivery + planning;
+
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+  anyDefaultBranch,
+];
+
+// A protected default branch can keep the landing for GitHub. The answer of `temrax deliver` says what
+// is left to do then, so one sentence here is enough. It is paid for with words elsewhere: a wrong
+// interpreter and a moved base are named by the refusal itself. The whole text keeps to 500.
+export const procedure = [
+  [
+    'Obtain any required acceptance for this head.\n',
+    `Obtain any required acceptance for this head.
+\`verified\` landed nothing: run its merge command once and report GitHub's answer. Never force it.
+`,
+  ],
+  ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
+  [
+    'If the base or head changes, refresh both and verify again.',
+    'If the base or head changes, verify again.',
+  ],
+  ['Watch the merge and later checks.', 'Watch later checks.'],
+  ['a different family than', 'another family than'],
+].reduce((text, [before, after]) => text.replace(before!, after!), anyDefaultBranch);

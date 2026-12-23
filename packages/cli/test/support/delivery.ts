@@ -166,10 +166,12 @@ export async function setup(
   // What GitHub reports as the default branch of the repository; a test may switch it.
   // When `tip` is set separately from `row.base`, the fixture reproduces GitHub leaving a PR's
   // `.base.sha` / `baseRefOid` at an older commit after the default branch moved.
-  const remote: { main: string; tip?: string } = { main };
+  /** `rules` and `merges` are what GitHub shows of the branch and of the ways to merge. */
+  const remote: { main: string; tip?: string; rules?: object; merges?: object } = { main };
   let lastMerge = '';
   let hook: (() => void) | undefined;
   let landingHook: (() => void) | undefined;
+  let shown = 0;
   const service = platform({
     read: () => {
       hook?.();
@@ -187,12 +189,17 @@ export async function setup(
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
-    landing: (n) => {
+    landing: () => {
       landingHook?.();
-      const after = n % 2 === 0;
+      // The read behind an update shows it. A hand-over sends none, so it has no second read.
+      const updates = service.advances().length;
+      const after = updates > shown;
+      shown = updates;
       const tip = remote.tip ?? row.base;
       const result = landingAnswer(tip, row.head, after, row.ref);
       result.data.repository.defaultBranchRef.name = remote.main;
+      Object.assign(result.data.repository.defaultBranchRef, remote.rules);
+      Object.assign(result.data.repository, remote.merges);
       result.data.repository.pullRequest.baseRefOid = row.base;
       if (tip !== base) {
         const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);

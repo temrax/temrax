@@ -16,6 +16,14 @@ function someOf(paths: readonly string[]): string {
   return names.join(', ') + more;
 }
 
+interface Verified {
+  readonly target: string;
+  readonly base: string;
+  readonly head: string;
+  /** The command that merges, or `null` when the rules allow none that Temrax knows. */
+  readonly merge: string | null;
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
@@ -51,7 +59,13 @@ export const cures = {
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
-    'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
+    'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
+  verified: ({ target, base, head, merge }: Verified) =>
+    `Nothing has landed yet. The rules of ${target} let only GitHub land a change, so Temrax has tested and judged it and changed nothing. ${
+      merge === null
+        ? 'They allow no way to merge that Temrax knows: merge the pull request on GitHub yourself.'
+        : 'Run the command "merge" under "next" once: it merges exactly this commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.'
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, run temrax deliver again.`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,

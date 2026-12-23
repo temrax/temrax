@@ -15,7 +15,6 @@ import {
   LocalGitFailure,
   mergeCommit,
   PlatformUnavailable,
-  readPersonalTarget,
   removeCheckout,
 } from '@temrax/vcs-github';
 import { classifyGhFailure, ghCommand, type GhFailure } from '@temrax/core';
@@ -25,7 +24,6 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
-import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   baseChangeImpact,
   checkProvenance,
@@ -42,7 +40,7 @@ import { ownCheckout } from './checkout-owner.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
+import { baseCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -425,23 +423,6 @@ export async function deliverProject(host: Host, target: Project) {
   return exit;
 }
 
-/**
- * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
- * again. Whatever else this first look finds, or does not find, is left to that one.
- */
-async function checkLanding(host: Host, { name, gh, repo }: Project, base: string) {
-  try {
-    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
-    await readPersonalTarget({ repository: name, runner });
-  } catch (error) {
-    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
-      throw new CliRefusal(
-        error.reason,
-        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}`,
-      );
-  }
-}
-
 async function decide(
   host: Host,
   target: Project,
@@ -535,7 +516,6 @@ async function decide(
       `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "temrax deliver" again.`,
     );
   }
-  await checkLanding(host, target, base);
   configured(configuration.config, pull.number, pull.main);
   const python =
     configuration.settings.stack.adapter === 'python'

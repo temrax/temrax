@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import {
   AdapterRefusal,
   teamMergePath,
+  type HandOver,
   type PullRequest,
   type RevisionPair,
   type Vcs,
@@ -50,7 +51,7 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { runMergeStep, runSerializedStep, type MergeRun } from './gate-merge.ts';
+import { runMergeStep, runSerializedStep, type MergeRun, type MergeStep } from './gate-merge.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
@@ -351,8 +352,26 @@ function decisionSummary(answer: Decided, main?: string) {
   };
 }
 
+/**
+ * What is left when the rules of the branch keep the landing for GitHub: the command that merges
+ * exactly the checked head in a way the rules allow, and the one that collects what landed.
+ */
+function handOver(repository: string, { pull, target, methods: [method] }: HandOver) {
+  const { id, base, head } = pull;
+  const merge = method
+    ? `gh pr merge ${id} --repo ${repository} --${method} --match-head-commit ${head}`
+    : null;
+  return {
+    hint: cures.verified({ target, base, head, merge }),
+    next: {
+      merge,
+      collect: `temrax observe --fetch --github-repository ${repository} --github-pull-request ${id}`,
+    },
+  };
+}
+
 function mergeSummary(run: MergeRun) {
-  if (run.outcome === 'merged' || run.outcome === 'enqueued')
+  if (run.outcome === 'merged' || run.outcome === 'enqueued' || run.outcome === 'verified')
     return { outcome: run.merge.outcome, state: run.merge.pull.state };
   if (run.outcome === 'merge_refused') return { refused: run.reason };
   return null;
@@ -378,7 +397,7 @@ async function judgeAndMerge(
   checkout: GitRepository,
   configuration: BaseConfiguration,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string;
   },
@@ -418,6 +437,7 @@ function writeMerge(
 ): ExitCode {
   return out(step.exit, {
     outcome: step.outcome,
+    ...(step.outcome === 'verified' ? { landing: step.merge } : {}),
     base: pull.base,
     head: pull.head,
     tree,
@@ -438,7 +458,7 @@ async function decideOnPlatform(
   host: Host,
   delivery: GateDelivery,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string | null;
   },
@@ -799,18 +819,22 @@ async function decide(
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
     }
   }
-  const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+  const out = (
+    exit: ExitCode,
+    { landing, ...fields }: Record<string, unknown> & { readonly landing?: HandOver },
+  ): ExitCode => {
     host.write(
       JSON.stringify({
         command: expected ? 'deliver' : 'gate',
         exit,
+        // Before everything else: this exit of 0 is no landing.
+        ...(landing ? handOver(delivery.name, landing) : {}),
         pullRequest: delivery.number,
         base: pull.base,
         head: pull.head,
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
-        // Without a verdict of its own the platform refuses to move a protected main.
         ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
           ? { hint: cures.queueRequired }
           : {}),

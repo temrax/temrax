@@ -29,6 +29,9 @@ import {
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 import { selectionMismatch } from '../../vcs-github/test/support/graphql-shape.ts';
+import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
+
+const MERGES = { squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMergeAllowed: true };
 
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
@@ -65,12 +68,11 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
                 repository: {
                   viewerPermission: 'ADMIN',
                   mergeQueue: { id: 'MQ_example' },
+                  ...MERGES,
                   defaultBranchRef: {
                     name: 'main',
                     target: { oid: 'a'.repeat(40) },
-                    branchProtectionRule: null,
-                    refUpdateRule: null,
-                    rules: { totalCount: 1 },
+                    ...branchRules(['MERGE_QUEUE']),
                   },
                 },
               },
@@ -146,15 +148,14 @@ async function singleUserCheck(host: Host) {
   return checks[0]!;
 }
 
-test('only a writable, unprotected default branch offers the single-user fast-forward', async () => {
-  const branch = {
-    name: 'main',
-    target: { oid: 'a'.repeat(40) },
-    branchProtectionRule: null,
-    refUpdateRule: null,
-    rules: { totalCount: 0 },
+test('a single user needs a writable default branch, and its rules say who lands the change', async () => {
+  const branch = { name: 'main', target: { oid: 'a'.repeat(40) }, ...branchRules() };
+  const repository = {
+    viewerPermission: 'WRITE',
+    mergeQueue: null,
+    ...MERGES,
+    defaultBranchRef: branch,
   };
-  const repository = { viewerPermission: 'WRITE', mergeQueue: null, defaultBranchRef: branch };
   const check = (fields: Record<string, unknown>) =>
     singleUserCheck(
       hostWith(new Map(), true, { data: { repository: { ...repository, ...fields } } }).host,
@@ -166,12 +167,23 @@ test('only a writable, unprotected default branch offers the single-user fast-fo
   const named = await check({ defaultBranchRef: { ...branch, name: 'release/2.x' } });
   assert.equal(named.status, 'passed');
   assert.equal(named.detail.target, 'release/2.x');
+  for (const [rules, path] of [
+    [branchRules(['DELETION', 'NON_FAST_FORWARD']), 'fast-forward'],
+    [branchRules([], classicRule()), 'fast-forward'],
+    [branchRules(['PULL_REQUEST']), 'hand-over'],
+    [branchRules([], classicRule('requiresApprovingReviews')), 'hand-over'],
+    [{ ...branchRules([], classicRule()), branchProtectionRule: null }, 'hand-over'],
+  ] as const) {
+    const { status, detail } = await check({ defaultBranchRef: { ...branch, ...rules } });
+    assert.deepEqual([status, detail.path, detail.target], ['passed', path, 'main']);
+  }
   for (const fields of [
     { viewerPermission: 'READ' },
+    { viewerPermission: 'READ', defaultBranchRef: { ...branch, ...branchRules(['PULL_REQUEST']) } },
     { viewerPermission: null },
+    { squashMergeAllowed: null },
     { defaultBranchRef: { ...branch, name: 'my main' } },
     { defaultBranchRef: { ...branch, branchProtectionRule: { id: 'rule' } } },
-    { defaultBranchRef: { ...branch, refUpdateRule: { __typename: 'RefUpdateRule' } } },
     { defaultBranchRef: { ...branch, rules: { totalCount: 1 } } },
     { defaultBranchRef: { ...branch, rules: null } },
     { defaultBranchRef: null },
@@ -379,12 +391,11 @@ test('T14: doctor checks a merge queue and team workflow on non-main default bra
       repository: {
         viewerPermission: 'ADMIN',
         mergeQueue: { id: 'MQ_develop' },
+        ...MERGES,
         defaultBranchRef: {
           name: 'develop',
           target: { oid: 'a'.repeat(40) },
-          branchProtectionRule: null,
-          refUpdateRule: null,
-          rules: { totalCount: 1 },
+          ...branchRules(['MERGE_QUEUE']),
         },
       },
     },
@@ -420,23 +431,24 @@ test('T14: doctor checks a merge queue and team workflow on non-main default bra
     JSON.stringify(teamUnbound),
   );
 
-  // Protected develop without a queue (even if main had a queue) blocks.
+  // A protected develop without a queue (even if main had one) is left to GitHub.
   const protectedNoQueue = {
     data: {
       repository: {
         viewerPermission: 'WRITE',
         mergeQueue: null,
+        ...MERGES,
         defaultBranchRef: {
           name: 'develop',
           target: { oid: 'a'.repeat(40) },
-          branchProtectionRule: { id: 'rule' },
-          refUpdateRule: null,
-          rules: { totalCount: 0 },
+          ...branchRules([], classicRule('requiresStatusChecks')),
         },
       },
     },
   };
-  const blocked = await singleUserCheck(hostWith(answers, true, protectedNoQueue).host);
-  assert.equal(blocked.status, 'blocked');
-  assert.equal(blocked.detail.path, 'blocked');
+  const left = await singleUserCheck(hostWith(answers, true, protectedNoQueue).host);
+  assert.deepEqual(
+    [left.status, left.detail.path, left.detail.target],
+    ['passed', 'hand-over', 'develop'],
+  );
 });
