@@ -19,6 +19,7 @@ import {
   dependenciesOf,
   findConfigFile,
   findJsTestFile,
+  fitRefusalAdvice,
   hasConfigKey,
   isRealTestScript,
   isRecord,
@@ -464,7 +465,92 @@ function scanExtraScripts(
   return added;
 }
 
-export function commands({ paths, read }: PresetProject): PresetAnswer {
+function detectAdviceRunner(
+  refusal: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  members: readonly WorkspaceMember[],
+  allDeps: ReadonlySet<string>,
+  pm: PackageManager | null,
+): TestRunner | 'generic' | null {
+  const scripts = [
+    ...Object.values(scriptsOf(root)),
+    ...members.flatMap((member) => Object.values(scriptsOf(member.manifest))),
+  ];
+  const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
+  const hasVitest =
+    allDeps.has('vitest') ||
+    Boolean(findConfigFile(paths, '.', VITEST_CONFIG)) ||
+    members.some((member) => Boolean(member.vitestConfig)) ||
+    mentions(/\bvitest\b/u);
+  const hasJest =
+    allDeps.has('jest') ||
+    Boolean(findConfigFile(paths, '.', JEST_CONFIG)) ||
+    root?.['jest'] !== undefined ||
+    members.some((member) => Boolean(member.jestConfig || member.manifest['jest'] !== undefined)) ||
+    mentions(/\bjest\b/u);
+  const hasPlaywright =
+    allDeps.has('@playwright/test') ||
+    Boolean(findConfigFile(paths, '.', PLAYWRIGHT_CONFIG)) ||
+    members.some((member) => Boolean(member.playwrightConfig)) ||
+    mentions(/\bplaywright\b/u);
+  const hasBun =
+    pm === 'bun' ||
+    allDeps.has('@types/bun') ||
+    allDeps.has('bun-types') ||
+    paths.includes('bunfig.toml') ||
+    mentions(/\bbun\s+test\b/u);
+  const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+
+  if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
+  if (/\bplaywright\b/iu.test(refusal) && hasPlaywright) return 'playwright';
+  if (/\bbun\b/iu.test(refusal) && hasBun) return 'bun';
+  if (/\bnode\s+[^\n]*--test\b/iu.test(refusal) && hasNode) return 'node';
+  if (/\bjest\b/iu.test(refusal) && hasJest) return 'jest';
+  if (hasVitest && !hasJest) return 'vitest';
+  if (hasJest && !hasVitest) return 'jest';
+  if (hasVitest) return 'vitest';
+  if (hasPlaywright) return 'playwright';
+  if (hasBun) return 'bun';
+  if (hasNode) return 'node';
+  if (/Temrax has no preset for .+ yet\./u.test(refusal)) return 'generic';
+  void read;
+  return null;
+}
+
+export function commands(project: PresetProject): PresetAnswer {
+  const { paths, read } = project;
+  const answer = planCommands(project);
+  if (typeof answer !== 'string') return answer;
+  const root = paths.includes('package.json') ? readManifest(read, 'package.json') : null;
+  const memberFolders = workspaceFolders(paths, read, root);
+  const pmResult = classifyPackageManager(paths, read, root, memberFolders);
+  const pm = typeof pmResult === 'string' ? null : pmResult.pm;
+  const allDeps = new Set(dependenciesOf(root));
+  const members: WorkspaceMember[] = [];
+  for (const folder of memberFolders) {
+    const manifest = readManifest(read, `${folder}/package.json`);
+    if (!manifest) continue;
+    const deps = dependenciesOf(manifest);
+    for (const dep of deps) allDeps.add(dep);
+    members.push({
+      folder,
+      name: typeof manifest['name'] === 'string' ? manifest['name'] : null,
+      manifest,
+      deps,
+      jestConfig: findConfigFile(paths, folder, JEST_CONFIG),
+      vitestConfig: findConfigFile(paths, folder, VITEST_CONFIG),
+      playwrightConfig: findConfigFile(paths, folder, PLAYWRIGHT_CONFIG),
+    });
+  }
+  return fitRefusalAdvice(
+    answer,
+    detectAdviceRunner(answer, paths, read, root, members, allDeps, pm),
+  );
+}
+
+function planCommands({ paths, read }: PresetProject): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
