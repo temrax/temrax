@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -6,6 +7,8 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
+
+const VERSION_1_1_0 = '1e723f0b26d39f57905629a6f2ed1bad4c1281d5102fa5358b8117534ab35231';
 
 function withinBudget(text: string) {
   return (text.match(/\S+/gu)?.length ?? 0) <= 500;
@@ -86,6 +89,9 @@ test('the untouched procedure of every earlier version is renewed, and one of th
   const around = (text: string) =>
     `Rules of the project.\n\n<!-- temrax:start -->\n\n${text}\n<!-- temrax:end -->\n`;
   assert.equal(new Set([...previousProcedures, procedure]).size, previousProcedures.length + 1);
+  // What 1.1.0 installed, from its own text: a version that is out never changes.
+  const digests = previousProcedures.map((text) => createHash('sha256').update(text).digest('hex'));
+  assert.ok(digests.includes(VERSION_1_1_0));
   for (const text of previousProcedures) {
     writeFileSync(file, around(text));
     assert.equal(await init(), EXIT.passed);
