@@ -263,6 +263,8 @@ test(
     assert.equal(again.exit, 0, JSON.stringify(again.line));
     assert.equal(again.line.results[0].plan, kept);
     assert.ok(!('unusableAnswer' in again.line.results[0]));
+    assert.ok((await w.records()).some(({ state }) => state === 'finished'));
+    await w.judge();
     // After the order, so that nothing in it can speak last.
     for (const { input } of w.calls())
       assert.ok(input.indexOf(STATE_FORMAT) > input.lastIndexOf('BODY-MARK'), input);

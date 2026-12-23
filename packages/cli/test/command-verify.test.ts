@@ -616,7 +616,7 @@ test('only the step that runs now is asked for what its command left behind', as
     { pid: 50, parent: 41, name: 'daemon' },
     { pid: 60, parent: 44, name: 'foreign' },
   ];
-  const ask = async (step: RunningStep | null) => {
+  const ask = async (step: RunningStep | null, unreadable = 0) => {
     let asked = 0;
     const shown: string[] = [];
     const processes = async () => (asked++, all);
@@ -625,7 +625,7 @@ test('only the step that runs now is asked for what its command left behind', as
       root,
       list,
       (line) => shown.push(line),
-      () => step,
+      () => (unreadable-- > 0 ? null : step),
       processes,
       5,
     );
@@ -637,8 +637,11 @@ test('only the step that runs now is asked for what its command left behind', as
   // The step has ended: nobody waits. Or the next one runs, and what it holds is its own.
   assert.deepEqual(await ask(null), none);
   assert.deepEqual(await ask({ root: 70, processes: () => [50] }), none);
-  const { asked, shown, left } = await ask({ root: runner, processes: () => [50] });
+  const running = { root: runner, processes: () => [50] };
+  const { asked, shown, left } = await ask(running);
   assert.equal(asked, 1);
+  // Its records can be unreadable at one moment. The next look asks again, and only once.
+  assert.equal((await ask(running, 2)).asked, 1);
   if (process.platform !== 'win32') return;
   assert.deepEqual(left, [{ name: 'daemon', pid: 50 }]);
   assert.match(shown[0]!, /"tests" has ended, but daemon \(process 50\) is still running/u);

@@ -89,7 +89,7 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { newerGit, tooOld } from './git-version.ts';
+import { gitAdvice } from './git-version.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
@@ -670,6 +670,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         nativePassed
           ? gitVersionCheck(
               await versionCheck('git', native('git'), gitPath, work.folder, env),
+              gitPath,
               steps,
             )
           : check('git', 'not_run', 'launcher_unqualified'),
@@ -997,12 +998,12 @@ function gitToCheck(host: Host, options: ParsedOptions): string | null {
   }
 }
 
-/** The same check, blocked when the version it observed is too old for every project. */
-function gitVersionCheck(observed: Check, steps: string[]): Check {
-  const old = tooOld(String(observed.detail['version'] ?? ''));
-  if (old === null) return observed;
-  steps.push(newerGit(old));
-  return { ...observed, status: 'blocked', reason: 'git_too_old' };
+/** The same check, blocked when no delivery can land with the version it observed. */
+function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
+  const advice = gitAdvice(String(observed.detail['version'] ?? ''), git);
+  if (advice === null) return observed;
+  steps.push(advice.text);
+  return advice.blocks ? { ...observed, status: 'blocked', reason: 'git_too_old' } : observed;
 }
 
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {

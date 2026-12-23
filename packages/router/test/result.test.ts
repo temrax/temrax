@@ -264,11 +264,17 @@ test('the report state stands first or with its label directly below an opening 
     ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
     ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
     // Words of a plan that are no second state.
-    [
-      'a goal that is blocked',
-      'State: finished\n\nStatus: blocked jobs keep their cost.',
-      'finished',
-    ],
+    // Nobody can tell this one from a second state, so the safe side counts.
+    ['a goal that is blocked', 'State: finished\n\nStatus: blocked jobs keep their cost.', null],
+    ['a second one with a reason', '# P\n\nState: finished\n\nState: blocked (see A3)', null],
+    ['a second one in a sentence', '# P\n\nState: finished\n\nState: blocked because of A3', null],
+    ['a second one in bold', '# P\n\nState: finished\n\n**State:** blocked (see A3)', null],
+    ['a second one in a list', '# P\n\nState: finished\n\n- State: blocked', null],
+    ['a second one in a numbered list', 'State: finished\n\n2. State: owner_needed', null],
+    ['a second one in a quotation', '# P\n\nState: finished\n\n> State: blocked', null],
+    ['a second one with a capital', '# P\n\nState: finished\n\nState: Blocked', null],
+    ['the same state in a list', '# P\n\nState: finished\n\n- State: finished', 'finished'],
+    ['the choices further down', 'State: finished\n\nState: finished | blocked', 'finished'],
     ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
     ['no answer', '', null],
   ];

@@ -213,8 +213,12 @@ const LABELLED = new RegExp(
   `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
   'u',
 );
-/** Behind the opening a heading can state another one as well. */
-const HEADED = /^ {0,3}#{1,6}[ \t]+/u;
+/**
+ * Another state is stated by every line that begins with a labelled one, however it goes on, also in a
+ * heading, a list or a quotation. A question too many costs one call, a wrong `finished` more.
+ */
+const MARKS = /(?:(?:#{1,6}|[-*+>]|[0-9]{1,3}[.)])[ \t]+)*/u;
+const BEGINS = new RegExp(`^ {0,3}${MARKS.source}[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'iu');
 /** The rest of a line that lists the possible states and names none: two more, or one at its end. */
 const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
 const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
@@ -226,7 +230,9 @@ const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
 function statesIn(form: RegExp, line: string | undefined): readonly ReportState[] {
   const [, state, rest = ''] = form.exec(line ?? '') ?? [];
   if (state === undefined || LISTED.test(rest)) return [];
-  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further)] as ReportState[];
+  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further!)].map(
+    (stated) => stated.toLowerCase() as ReportState,
+  );
 }
 
 // The report state of a QA or role answer is its first line. An answer that opens with a heading
@@ -241,8 +247,6 @@ export function parseReportState(text: string | null): ReportState | null {
       )
     : statesIn(FIRST_LINE, first);
   const [state = null] = opening;
-  const stated = proseLines(text ?? '').flatMap((line) =>
-    statesIn(LABELLED, line.replace(HEADED, '')),
-  );
+  const stated = proseLines(text ?? '').flatMap((line) => statesIn(BEGINS, line));
   return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

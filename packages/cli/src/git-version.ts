@@ -7,33 +7,58 @@ import { CliRefusal } from './outcome.ts';
 
 /** `git --attr-source` came with it. A checkout with other line ends than its commit needs it. */
 const NEEDED = [2, 41] as const;
+/** `git merge-tree --write-tree` came with it. No delivery lands without it. */
+const NEEDED_TO_DELIVER = [2, 38] as const;
 
-/** The version in an answer of `git --version` that is older than the needed one, else `null`. */
-export function tooOld(answer: string): string | null {
+/** The version in an answer of `git --version` that is older than `needed`, else `null`. */
+export function tooOld(answer: string, needed: readonly [number, number] = NEEDED): string | null {
   const [, version, major, minor] = /^git version ((\d+)\.(\d+)\S*)/u.exec(answer) ?? [];
   if (version === undefined) return null;
-  const difference = Number(major) - NEEDED[0] || Number(minor) - NEEDED[1];
+  const difference = Number(major) - needed[0] || Number(minor) - needed[1];
   return difference < 0 ? version : null;
 }
 
-export const newerGit = (version: string) =>
-  `Temrax needs Git ${NEEDED.join('.')} or newer; this is ${version}.`;
+/** It names the file as well: a second Git beside it changes nothing. */
+const newerGit = (version: string, git: string) =>
+  `Temrax needs Git ${NEEDED.join('.')} or newer; this is ${version} (${git}).`;
 
-/** The sentence for a call of `git` that failed. */
-export function gitCure(git: string): string {
+/** What `temrax doctor` says of the version that Git answered, and whether it blocks. */
+export function gitAdvice(answer: string, git: string) {
+  const version = tooOld(answer);
+  if (version === null) return null;
+  const blocks = tooOld(answer, NEEDED_TO_DELIVER) !== null;
+  const only = ' Only a project with other line ends in its checkout than in its commits needs it.';
+  return { blocks, text: newerGit(version, git) + (blocks ? '' : only) };
+}
+
+/** The sentence about `git` when it is too old, else `null`. */
+export function olderGit(git: string): string | null {
   try {
-    const old = tooOld(
+    const version = tooOld(
       execFileSync(git, ['--version'], {
         ...{ encoding: 'utf8', timeout: 5000, windowsHide: true, env: gitEnvironment() },
         stdio: ['ignore', 'pipe', 'ignore'],
       }),
     );
-    if (old !== null) return newerGit(old);
+    return version === null ? null : newerGit(version, git);
   } catch {
     // It does not even name its version.
+    return null;
   }
-  return 'Git ended with an error. Run "git fsck" in this repository to see why.';
 }
+
+/** The sentence for a call of `git` that failed. */
+export const gitCure = (git: string): string =>
+  olderGit(git) ?? 'Git ended with an error. Run "git fsck" in this repository to see why.';
+
+/** The refusal of a merge that Git did not compute; `cause` is one of the fixed texts of that call. */
+export const mergeRefused = ({ message }: Error, git: string) =>
+  new CliRefusal(
+    'git_failed',
+    [`The merge of main and this branch could not be computed: ${message}.`, olderGit(git)]
+      .filter((part) => part !== null)
+      .join(' '),
+  );
 
 /** The refusal of the command line for one of verification; `what` stands before its code. */
 export const refusedBy = ({ code }: { readonly code: string }, git: string, what: string) =>

@@ -161,9 +161,11 @@ export function watchCommands(
         const key = `${name}:${index?.process.runner}`;
         if (index?.process.command == null || asked.has(key)) continue;
         if (Date.now() < index.process.endedAt + waitMs) continue;
-        asked.add(key);
         const running = step();
-        if (running?.root !== index.process.runner) continue;
+        // Its record can change at this moment. Then the next look asks again.
+        if (running === null) continue;
+        asked.add(key);
+        if (running.root !== index.process.runner) continue;
         const left = leftoversOf(index.process, running, await processes()).slice(0, SHOWN);
         waitedFor.set(name, left);
         if (left.length > 0)

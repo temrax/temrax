@@ -74,7 +74,7 @@ import {
 import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
 import { parseAuthors, utf8File, pullRequestNumber, repositoryName } from './review-input.ts';
-import { gitCure, isGitFailure } from './git-version.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import { readContract, verifyMerge } from './verify.ts';
@@ -240,6 +240,7 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
       throw unusable('the checkout is not at the merge commit of the pull request');
     if (!(await isWorkingTreeClean(checkout, merge))) throw unusable('the checkout is not clean');
   } catch (error) {
+    if (isGitFailure(error)) return stopped(error, checkout);
     if (error instanceof VerifyRefusal) throw unusable('the checkout cannot be read');
     throw error;
   }
@@ -421,8 +422,7 @@ async function decideOnPlatform(
   try {
     merged = await mergeCommit(delivery.repository, run.pull.base, run.pull.head);
   } catch (error) {
-    if (error instanceof LocalGitFailure)
-      throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+    if (error instanceof LocalGitFailure) throw mergeRefused(error, delivery.repository.git);
     throw error;
   }
   if ('conflict' in merged) return notLanding(out, 'merge_conflict');
@@ -616,8 +616,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     try {
       merged = await mergeCommit(repository, pull.base, pull.head);
     } catch (error) {
-      if (error instanceof LocalGitFailure)
-        throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+      if (error instanceof LocalGitFailure) throw mergeRefused(error, repository.git);
       throw error;
     }
     if ('conflict' in merged) return refusedWith('merge_conflict');

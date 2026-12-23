@@ -1,6 +1,6 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { mergeTree, readPersonalTarget } from '@temrax/vcs-github';
+import { LocalGitFailure, mergeTree, readPersonalTarget } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
   mergeGovernanceSettings,
@@ -24,7 +24,7 @@ import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
-import { gitCure, isGitFailure } from './git-version.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -179,6 +179,8 @@ export async function deliverProject(host: Host, target: Project) {
   let pullRequest: number | null = null;
   const exit = await decide(host, target, (config, number) => {
     if (collectsAfterDelivery(config)) pullRequest = number;
+  }).catch((error: unknown) => {
+    throw isGitFailure(error) ? new CliRefusal('git_failed', gitCure(target.repo.git)) : error;
   });
   const { repo, name, gh } = target;
   if (pullRequest !== null)
@@ -212,7 +214,7 @@ async function decide(
   const pull = await checkoutPull(host, target, 'deliver');
   let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw error;
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -243,18 +245,21 @@ async function decide(
       'Use a single-user base with required verification and gate.',
     );
   if (base !== pull.base) {
-    const previous = await checkedBase(repo, base).catch(() => null);
+    const previous = await checkedBase(repo, base).catch((error: unknown) => {
+      if (isGitFailure(error)) throw error;
+      return null;
+    });
     if (!previous || previous.digest !== configuration.digest)
       throw new CliRefusal(
         'base_changed',
         'Include the current main configuration before delivery.',
       );
-    const merged = await mergeTree(repo, pull.base, head).catch(() => null);
-    if (!merged)
-      throw new CliRefusal(
-        'git_failed',
-        `Cannot determine the proposed merge tree. ${gitCure(repo.git)}`,
-      );
+  }
+  // The gate needs this merge in any case. What keeps Git from it is said before the tests.
+  const merged = await mergeTree(repo, pull.base, head).catch((error: unknown) => {
+    throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
+  });
+  if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
         JSON.stringify({

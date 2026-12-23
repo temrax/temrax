@@ -1,6 +1,7 @@
 // A Git that is too old for a project is named with its version, and a call of Git that failed never
 // looks like a fault of the plan. The older Git is a small script before the real one: it has no
-// `--attr-source`, as every Git before 2.41, and says which version it is.
+// `--attr-source`, as every Git before 2.41, before 2.38 also no `merge-tree --write-tree`, and says
+// which version it is.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,9 @@ import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
 import { gitCure, tooOld } from '../src/git-version.ts';
+import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
+import { gitExecutable } from '../src/settings.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import {
@@ -21,16 +24,17 @@ import {
 } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
-const SENTENCE = 'Temrax needs Git 2.41 or newer; this is 2.39.5.';
+const sentence = (version: string, file: string) =>
+  `Temrax needs Git 2.41 or newer; this is ${version} (${file}).`;
 const NO_SCRIPT = process.platform === 'win32' && 'Windows starts no script in the place of Git';
 
-function olderGit(folder: string): string {
-  const file = join(folder, 'older-git');
+function olderGit(folder: string, version = '2.39.5'): string {
+  const file = join(folder, `git-${version}`);
   const text = `#!/bin/sh
 for word in "$@"; do
   case "$word" in
-    --version) echo 'git version 2.39.5'; exit 0;;
-    --attr-source=*) echo "unknown option: $word" >&2; exit 129;;
+    --version) echo 'git version ${version}'; exit 0;;
+${version === '2.34.1' ? '    --write-tree) exit 129;;\n' : ''}    --attr-source=*) echo "unknown option: $word" >&2; exit 129;;
   esac
 done
 exec '${gitPath()}' "$@"
@@ -68,11 +72,11 @@ test(
       const program = older ? olderGit(world.root) : gitPath();
       const place = ['--repository', world.repository, '--base', world.base, '--git', program];
       const exit = await run(['verify', 'run', ...place], world.host);
-      return { exit, line: JSON.parse(world.lines.at(-1)!) };
+      return { exit, line: JSON.parse(world.lines.at(-1)!), text: sentence('2.39.5', program) };
     };
-    const { exit, line } = await verify(WITH_CRLF, true);
+    const { exit, line, text } = await verify(WITH_CRLF, true);
     assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
-    assert.deepEqual([line.reason, line.hint, line.green], ['git_failed', SENTENCE, null]);
+    assert.deepEqual([line.reason, line.hint, line.green], ['git_failed', text, null]);
     // The format of the kept result has no such reason and names none that is wrong.
     assert.equal(JSON.parse(readFileSync(line.resultFile, 'utf8')).reason, 'interrupted');
     // The twins: a newer Git, and the older one in a project that does not need more.
@@ -87,25 +91,57 @@ test(
     const repo = { ...target.repo, git: olderGit(world.world.root) };
     assert.equal(await deliverProject(host, { ...target, repo }), EXIT.domainBlocked);
     const { reason, hint } = world.last();
-    assert.deepEqual([reason, hint], ['git_failed', SENTENCE]);
+    assert.deepEqual([reason, hint], ['git_failed', sentence('2.39.5', repo.git)]);
+    // Before 2.38 no delivery can land, so it is said before a test runs.
+    const oldest = { ...repo, git: olderGit(world.world.root, '2.34.1') };
+    const waiting = { ...host, execution: () => assert.fail('started a test') };
+    await assert.rejects(deliverProject(waiting, { ...target, repo: oldest }), {
+      code: 'git_failed',
+      message: `The merge of main and this branch could not be computed: Git could not merge base and head. ${sentence('2.34.1', oldest.git)}`,
+    });
+    // With a Git that is new enough the version is no cause. The setting is.
+    git(world.work, ['config', 'merge.renames', 'false']);
+    await assert.rejects(deliverProject(waiting, target), {
+      code: 'git_failed',
+      message: /computed: the repository has merge settings of its own\.$/u,
+    });
     assert.deepEqual(service.advances(), []);
   },
 );
 
-test('doctor names a Git that is too old', { skip: NO_SCRIPT }, async (t) => {
-  const { root, host, lines } = makeHost(t);
-  const checked = async (program: string) => {
-    const exit = await run(['doctor', '--git', program], host);
-    const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
-    const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
-    return { exit, status, reason, named: operatorSteps.includes(SENTENCE) };
-  };
-  assert.deepEqual(await checked(olderGit(root)), {
-    ...{ exit: EXIT.domainBlocked, status: 'blocked' },
-    ...{ reason: 'git_too_old', named: true },
-  });
-  assert.deepEqual(await checked(gitPath()), {
-    ...{ exit: EXIT.passed, status: 'passed' },
-    ...{ reason: null, named: false },
-  });
+test('doctor looks at the Git that the other commands take', async (t) => {
+  const { host, lines } = makeHost(t);
+  await run(['doctor'], host);
+  const { checks } = JSON.parse(lines.at(-1)!);
+  const { status, detail } = checks.find(({ id }: { id: string }) => id === 'git');
+  assert.deepEqual(
+    [status, detail.executable],
+    ['passed', gitExecutable(host, parseOptions([], {}))],
+  );
 });
+
+test(
+  'doctor names a Git that is too old and blocks one that cannot deliver',
+  { skip: NO_SCRIPT },
+  async (t) => {
+    const { root, host, lines } = makeHost(t);
+    const checked = async (program: string) => {
+      const exit = await run(['doctor', '--git', program], host);
+      const { checks, operatorSteps } = JSON.parse(lines.at(-1)!);
+      const { status, reason } = checks.find(({ id }: { id: string }) => id === 'git');
+      const [step = null] = operatorSteps.filter((text: string) => text.includes('needs Git'));
+      return [exit, status, reason, step];
+    };
+    const [older, oldest] = [olderGit(root), olderGit(root, '2.34.1')];
+    // Most projects work with it, so it is named and blocks nothing.
+    const only =
+      'Only a project with other line ends in its checkout than in its commits needs it.';
+    const named = `${sentence('2.39.5', older)} ${only}`;
+    assert.deepEqual(await checked(older), [EXIT.passed, 'passed', null, named]);
+    assert.deepEqual(await checked(oldest), [
+      ...[EXIT.domainBlocked, 'blocked', 'git_too_old'],
+      sentence('2.34.1', oldest),
+    ]);
+    assert.deepEqual(await checked(gitPath()), [EXIT.passed, 'passed', null, null]);
+  },
+);
