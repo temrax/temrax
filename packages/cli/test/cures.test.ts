@@ -60,7 +60,13 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     // Somebody stopped it, or it did not start: more time is no cure.
     ['interrupted', [], undefined, null],
     // A variable of the shell is named where the project can name it.
-    ['red_evidence', [], undefined, /only to a test command .* --test-environment\.$/u, [tests]],
+    [
+      'red_evidence',
+      [],
+      undefined,
+      /only to a test command .* --test-command and --test-environment\.$/u,
+      [tests],
+    ],
     ['red_evidence', [], [command(['adds'])], /"evidence\.stack\.environment" .* names\.$/u],
     [null, [], undefined, null],
   ];

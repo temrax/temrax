@@ -69,12 +69,12 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
-  // Each one names the settings, and Temrax reads none of the user's own configuration.
+  // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
-  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own that names it with --test-environment.`,
+  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own, set up with temrax init --test-command and --test-environment.`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names.`,

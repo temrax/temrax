@@ -779,8 +779,18 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /detached HEAD.*git switch main/u);
 
-    // 5. Branch other than default (names both git switch and git pull)
+    // A setting that can start a program is named with the way out.
     git(repo, ['checkout', '--quiet', '-b', 'feature/other']);
+    git(repo, ['config', 'core.sshCommand', 'example-ssh']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const { refusal, message } = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(
+      [refusal, message],
+      ['checkout_refused', cures.gitSettings(['core.sshcommand'])],
+    );
+    git(repo, ['config', '--unset', 'core.sshCommand']);
+
+    // 5. Branch other than default (names both git switch and git pull)
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'base_changed');
     assert.match(

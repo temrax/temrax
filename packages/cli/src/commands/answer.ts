@@ -152,8 +152,8 @@ export function watchCommands(
   processes: () => Promise<readonly ListedProcess[]> = listProcesses,
   waitMs: number = WAIT_MS,
 ): CommandWatch {
-  // Every other project: no timer and nothing in the answer.
   const firstFailed = new Map<string, readonly string[]>();
+  // Every other project: no timer and nothing in the answer.
   if (commands.length === 0)
     return {
       ...{ [Symbol.dispose]: () => undefined, answer: () => ({}) },

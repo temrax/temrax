@@ -535,8 +535,10 @@ export async function hasGitlink(target: GitRepository, commit: string): Promise
 }
 
 // Keys of the repository's own configuration that start no program, move no path and change nothing
-// that Temrax reads, checked against the calls it makes and Git's documentation; everything else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
-// signing, editors, pagers, credential helpers, submodule commands, ...) refuses.
+// that Temrax reads, looked up in Git's documentation and source and compared with the calls made
+// here; everything else (filters, diff and merge drivers, includes, `core.worktree`, attribute and
+// exclude files, signing programs, editors, pagers, credential helpers, submodule commands, ...)
+// refuses.
 const inertKeys: ReadonlySet<string> = new Set([
   'core.repositoryformatversion',
   'core.bare',
