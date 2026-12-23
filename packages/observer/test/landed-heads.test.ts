@@ -242,3 +242,29 @@ test('the search writes nothing into the project and survives missing commits', 
   run('config', 'remote.origin.url', join(root, 'nowhere.git'));
   assert.deepEqual(await heads({ [mine]: 'a' }), {});
 });
+
+test('the preset merge button of GitHub makes a delivery, and only its own merge commit does', async (t) => {
+  const { root, run, commit, branch, main } = project(t);
+  const subject = (number: number) => `Merge pull request #${number} from toy-org/work`;
+  const merge = (message: string, ...names: string[]) => {
+    main();
+    run('merge', '--quiet', '--no-ff', '--no-gpg-sign', '-m', message, ...names);
+  };
+  for (const name of ['one', 'two', 'three', 'four']) {
+    branch(name);
+    commit(`Work on ${name}`, { [`${name}.txt`]: `${name}\n` });
+  }
+  merge(`${subject(1)}\n\nWork on one`, 'one');
+  // Another program's words, a commit that merges nothing, and one that merges two branches at once.
+  merge("Merge branch 'two' (see pull request #2 from toy-org/two)", 'two');
+  commit(subject(3), { 'plain.txt': 'plain\n' });
+  merge(subject(4), 'three', 'four');
+  const read = async (idPattern: string | null) =>
+    (await readDeliveryMerges(root, { main: MAIN, idPattern })).merges;
+  assert.deepEqual(
+    (await read(null)).map(({ delivery, pullRequest, base }) => [delivery, pullRequest, base]),
+    [['1', 1, run('rev-parse', 'one^')]],
+  );
+  // A pattern names deliveries by the first word, which is no name here.
+  assert.deepEqual(await read('[A-Za-z]+'), []);
+});

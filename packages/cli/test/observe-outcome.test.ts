@@ -1230,7 +1230,7 @@ test('a fetch asks no other remote for a missing object', async (t) => {
   assert.ok(!existsSync(ran));
 });
 
-test('a change that somebody squashed on GitHub by hand has its author, unless its content was edited', async (t) => {
+test('a change that somebody merged on GitHub by hand has its author, unless its content was edited', async (t) => {
   const { world, repository } = project(t, 'tests', false);
   const main = 'refs/remotes/origin/main';
   const work = join(world.root, 'work');
@@ -1244,23 +1244,24 @@ test('a change that somebody squashed on GitHub by hand has its author, unless i
   // The main line moves before the button is clicked, so the two trees differ.
   git(repository, null, 'worktree', 'add', '--quiet', '--detach', line, main);
   commit(line, '2030-01-02T04:20:00Z', 'other.txt', 'Another change');
-  const land = async (edited: boolean) => {
+  const land = async (way: 'squash' | 'edited squash' | 'merge commit') => {
     const before = git(line, null, 'rev-parse', 'HEAD');
-    git(line, null, 'merge', '--quiet', '--squash', head);
-    if (edited) put(join(line, 'twice.txt'), 'Edited on GitHub\n');
-    git(line, null, 'add', '--all');
+    const merge = way === 'merge commit';
     git(
       line,
-      '2030-01-02T04:30:00Z',
-      'commit',
+      null,
+      'merge',
       '--quiet',
-      '--no-gpg-sign',
-      '-m',
-      'Count twice (#12)',
+      ...(merge ? ['--no-ff', '--no-commit'] : ['--squash']),
+      head,
     );
+    if (way === 'edited squash') put(join(line, 'twice.txt'), 'Edited on GitHub\n');
+    git(line, null, 'add', '--all');
+    const title = merge ? 'Merge pull request #12 from toy-org/twice' : 'Count twice (#12)';
+    git(line, '2030-01-02T04:30:00Z', 'commit', '--quiet', '--no-gpg-sign', '-m', title);
     git(repository, null, 'update-ref', main, git(line, null, 'rev-parse', 'HEAD'));
     git(line, null, 'reset', '--quiet', '--hard', before);
-    const root = join(world.root, `observations-${edited}`);
+    const root = join(world.root, `observations-${way.replace(' ', '-')}`);
     mkdirSync(root);
     const args = ['--repository', repository, '--root', root];
     assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
@@ -1273,8 +1274,9 @@ test('a change that somebody squashed on GitHub by hand has its author, unless i
   };
   git(repository, null, 'worktree', 'remove', '--force', work);
   git(repository, null, 'branch', '--quiet', '-D', 'twice');
-  assert.deepEqual(await land(false), [1, 0]);
-  assert.deepEqual(await land(true), [0, 1]);
+  assert.deepEqual(await land('squash'), [1, 0]);
+  assert.deepEqual(await land('merge commit'), [1, 0]);
+  assert.deepEqual(await land('edited squash'), [0, 1]);
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {

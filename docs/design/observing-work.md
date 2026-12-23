@@ -33,29 +33,35 @@ replace its provisional gap in the report. Branch names are never evidence.
 
 ## A landing without a decision
 
-`temrax deliver` stores a decision that names the head of the branch. "Squash and merge" on GitHub stores
-none, and when the main line moved before, the landed commit has another tree than the branch. Then the
-observer looks for the branch in Git alone. It asks nobody and writes nothing. Two things prove it:
+`temrax deliver` stores a decision that names the head of the branch. A merge by hand on GitHub stores none:
+
+- **"Create a merge commit":** the merge commit holds the branch, so its commits lead to the change. Its preset
+  title names the pull request.
+- **"Squash and merge":** the title ends with the number. When the main line did not move before, the landed tree
+  is the one of the branch. When it did, the observer looks for the branch as described below.
+- **"Rebase and merge":** nothing on the main line names the pull request, so the change is unknown.
+
+For a squash the observer takes the marked commits that lead nowhere yet, and the branches that hold them. It
+asks Git alone, writes nothing and fetches nothing. Two things prove a branch:
 
 1. The head of the pull request itself, fetched as `refs/pull/<number>/head`, or named by GitHub when the
    call asks GitHub for that pull request anyway.
-2. The same change. The landing took the same files from the same content to the same content as the branch
-   since it left the main line. Where the main line had changed one of these files too, Git merges that file,
-   and the result has to be the landed content.
+2. The same change. The branch, squashed onto the main line of then, gives the landed content of every file.
+   Where both sides changed a file, Git merges it and prints the result.
 
 The commits of that branch then belong to the change, also when the branch is deleted, as long as Git still
 holds them. These stay unknown:
 
-- two branches for one landing, unless one session marked both, as after a rebase;
+- two marked branches for one landing, unless one session marked both, as after a rebase;
 - one branch for two landings, for example after a revert;
-- a commit that stands in two pull requests, as in stacked branches;
-- a landing whose content somebody edited, and "Rebase and merge", which names no pull request.
+- a commit below two landed heads, as in stacked branches. The heads keep their own change;
+- a landing whose content somebody edited, and one that changed no content.
 
-A record of the queue or a stored decision that names the head counts alone. This command fetches the heads of
-all pull requests at once. It settles two branches for one landing and an edited landing:
+A record of the queue or a stored decision that names the head counts alone. Fetching the head of a pull request
+settles two branches for one landing and an edited landing. For the pull requests 12 and 15:
 
 ```sh
-git fetch origin "+refs/pull/*/head:refs/pull/*/head"
+git fetch origin refs/pull/12/head:refs/pull/12/head refs/pull/15/head:refs/pull/15/head
 ```
 
 ## What the journal retains
