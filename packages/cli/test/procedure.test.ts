@@ -14,6 +14,8 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const { root, host } = makeHost(t);
   assert.equal(await run(['init', '--repository', root], host), EXIT.passed);
   const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+  const skill = readFileSync(join(root, '.agents/skills/temrax-ship/SKILL.md'), 'utf8');
+  assert.ok(skill.includes('temrax image check --from-tests') && withinBudget(skill));
   const block = text.match(/<!-- temrax:start -->([\s\S]+)<!-- temrax:end -->/u)?.[1];
   assert.ok(block);
   assert.ok(withinBudget(block));

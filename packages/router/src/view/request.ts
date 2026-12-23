@@ -4,6 +4,7 @@ import type { Operation } from '../types.ts';
 import type { WithheldReason } from './release-rules.ts';
 import { baseOnlyView, deepFreeze, isIntactView, rulesOf, sha256, viewItems } from './view.ts';
 import type { ReviewView } from './view.ts';
+import { bindPictures, type Picture } from './pictures.ts';
 
 export interface Attachment {
   readonly name: string;
@@ -35,6 +36,7 @@ export interface BoundRequest {
   readonly text: string;
   readonly system?: string;
   readonly binding: ViewBinding;
+  readonly imageCheck?: { readonly pictures: readonly Picture[]; readonly count: number };
 }
 
 export interface RequestInput {
@@ -43,6 +45,7 @@ export interface RequestInput {
   /** Length of the trusted QA role at the start of the bound prompt. */
   readonly systemLength?: number;
   readonly attachments?: readonly Attachment[];
+  readonly imageCheck?: { readonly pictures: readonly Uint8Array[]; readonly count: number };
   // Items (`base:<path>`, `candidate:<path>`) the operation needs; an omitted one refuses the job.
   readonly required?: readonly string[];
 }
@@ -99,6 +102,19 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
   if (!OPERATIONS.includes(input.operation))
     throw new RouterRefusal('invalid_request', 'unknown operation');
   const attachments = input.attachments ?? [];
+  const check = input.imageCheck;
+  if (
+    check &&
+    (input.operation !== 'review' ||
+      attachments.length ||
+      !Number.isSafeInteger(check.count) ||
+      check.count < 1)
+  )
+    throw new RouterRefusal(
+      'invalid_request',
+      'Image checks require a separate review and at least one expectation.',
+    );
+  const pictures = check && bindPictures(check.pictures);
   if (typeof input.prompt !== 'string' || input.prompt.trim() === '')
     throw new RouterRefusal('invalid_request', 'the prompt must be text');
   if (
@@ -130,7 +146,9 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
     candidate: view.candidate,
     viewSha256: view.sha256,
     requestSha256: sha256(input.prompt),
-    attachments: attachments.map((attachment) => sha256(attachment.text)),
+    attachments: pictures
+      ? pictures.map((picture) => picture.digest)
+      : attachments.map((attachment) => sha256(attachment.text)),
     omissions: view.omissions.map((omission) => ({
       ...omission,
       requiredForOperation: required.has(omission.item),
@@ -155,7 +173,8 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
     ...(prefix ? { system: input.prompt.slice(0, prefix) } : {}),
     operation: input.operation,
     view,
-    text: composeText(view, input.prompt.slice(prefix), attachments),
+    ...(pictures && check ? { imageCheck: Object.freeze({ pictures, count: check.count }) } : {}),
+    text: pictures ? input.prompt : composeText(view, input.prompt.slice(prefix), attachments),
     binding: deepFreeze(binding),
   });
   bound.add(request);

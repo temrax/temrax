@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { defaultTestConcept, qaEngineerIntent, qaEngineerRole } from '../src/qa-engineer.ts';
+import { demands } from '../src/commands/image-delivery.ts';
+
+test('the QA demand example is readable', () => {
+  assert.deepEqual(demands(qaEngineerRole), [
+    { id: 'hero', picture: 'hero.png', expectation: 'The full heading is visible' },
+  ]);
+});
 
 const EXPECTED_INTENT_LABELS: readonly string[] = [
   'Objective',

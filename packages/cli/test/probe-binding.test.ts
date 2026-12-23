@@ -96,6 +96,34 @@ const profileOf = (id: string, provider: string, model = 'invented-model'): Mode
   effort: 'high',
 });
 
+test('the image probe uses a synthetic picture, and still requires the three reads', async (t) => {
+  const base = client('codex-cli', 'openai', 'subscription', []);
+  let probeBytes: Buffer | undefined;
+  const adapter: ProviderAdapter = {
+    ...base,
+    toolTrace: true,
+    async attempt(request) {
+      assert.equal(request.pictures?.length, 1);
+      probeBytes = readFileSync(join(request.release.checkout!, 'image-1.png'));
+      assert.equal(probeBytes.toString('base64'), request.pictures[0]!.base64);
+      return { ...(await base.attempt(request)), toolCalls: [] };
+    },
+  };
+  const { input, profiles } = scene(t, [adapter]);
+  const entries: ProbeEntry[] = [];
+  await profileProbe({ ...input, imageCheck: true }, (entry) => entries.push(entry))({
+    adapter: 'codex-cli',
+    provider: 'openai',
+    billing: 'subscription',
+    profile: profileOf('p', 'openai'),
+    credential: null,
+    profiles,
+  });
+  assert.equal(probeBytes?.readUInt32BE(16), 32);
+  assert.equal(entries[0]?.passed, false);
+  assert.deepEqual(entries[0]?.failed, ['trace']);
+});
+
 test('A1-6: two adapters with one client id under two providers: the probe runs the one dispatch selected', async (t) => {
   for (const chosen of ['alpha', 'beta']) {
     const seen: Seen[] = [];
