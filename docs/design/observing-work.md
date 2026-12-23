@@ -33,27 +33,38 @@ replace its provisional gap in the report. Branch names are never evidence.
 
 ## A landing without a decision
 
-`temrax deliver` stores a decision that names the head of the branch. A merge by hand on GitHub stores none.
-Then the observer takes only what names the branch exactly:
+`temrax deliver` stores a decision that names the head of the branch before it lands the change. When somebody
+merges on GitHub by hand, the landing itself may have no decision. Then the observer takes only what names the
+branch exactly:
 
-- **"Create a merge commit":** the merge commit holds the branch as its second parent. Its preset title names
-  the pull request. A project with a name pattern of its own reads the name from the title as always.
-- **"Squash and merge":** the title ends with the number of the pull request. Its head is known when somebody
-  fetched `refs/pull/<number>/head`, or when the call asks GitHub for this pull request anyway. Without it
-  the landed files have to be those of a marked commit. That is so when the main line did not move before.
-- **"Rebase and merge":** nothing on the main line names the pull request, so the change is unknown.
+- **"Squash and merge":** the title ends with the number of the pull request. Its head is known from a decision
+  that let this pull request through, or when somebody fetched `refs/pull/<number>/head`. Without either, the
+  landed files have to be those of a marked commit. That is so when the main line did not move before.
+- **"Create a merge commit":** the commit holds the branch as its second parent. Its preset title names the pull
+  request, and so does a decision about that very head. A project with a name pattern of its own reads the name
+  from the title as always.
+- **"Rebase and merge":** nothing on the main line names the pull request. Only when the gate had let it through
+  and the main line did not move since, the new commits have the files and the words of the decided ones, one by
+  one. Otherwise the change is unknown.
 
-Equal content is no proof once a head is known: somebody else can have made the same change. A commit belongs
-to the first landing whose head holds it. Everything else stays unknown until somebody fetches the heads. For
-the pull requests 12 and 15:
+Equal files prove a branch only while nothing names it or the head that landed: somebody else can have made the same
+change. A session whose commit has the files of a landing with another head gets nothing from it. The change then
+says that a part of its work may be missing, because the commit can also be an earlier form of the one that landed.
+
+A commit belongs to the first landing whose head holds it. A head that the gate refused, or on which a session had
+built on before the landing, belongs to the pull request, but a later one landed. The commits after it stay unknown
+until somebody fetches the heads. For the pull requests 12 and 15:
 
 ```sh
-git fetch origin refs/pull/12/head:refs/pull/12/head refs/pull/15/head:refs/pull/15/head
+git fetch origin "refs/pull/12/head*:refs/pull/12/head*" "refs/pull/15/head*:refs/pull/15/head*"
 ```
 
-The page of `temrax ui` shows this command with the missing numbers, at most twenty. The observer itself fetches
-none of them and writes nothing. When Git cannot read these references, the report counts it as refused by
-`git-merge`.
+The page of `temrax ui` shows this command with the missing numbers, at most twenty. With the pattern a number that
+is no pull request does no harm. The observer itself fetches none of them and writes nothing. When Git cannot read
+these references, the report counts it as refused by `git-merge`.
+
+The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of
+the decision.
 
 ## What the journal retains
 
