@@ -1057,6 +1057,42 @@ for (const recorded of [[], [42], [41, 42]])
     assert.deepEqual(await shown(), [both, 0]);
   });
 
+test('a number that an older landing had already takes no work from the changes since', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const { main, mark, change } = changes(world, repository);
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  // The history came from another repository, where the numbers went further.
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  commit(repository, at('04:00'), 'imported.txt', 'Imported (#25)');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+  const records: string[] = [];
+  let stored: string | undefined;
+  for (const [index, pullRequest] of [20, 21, 22, 25].entries()) {
+    const minute = (second: number) => `1${index}:0${second}`;
+    const base = main();
+    const worktree = change(`change-${pullRequest}`, at(minute(1)), base);
+    const session = `1f2e3d4c-0000-4000-8000-00000000040${index}`;
+    await mark(worktree, minute(2), session);
+    sessionElsewhere(world, { [minute(0)]: 2 ** index * OUTPUT }, session);
+    // `temrax deliver` moves the main line to the head itself.
+    const head = git(worktree, null, 'rev-parse', 'HEAD');
+    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
+    const subject = { repository: 'toy-org/toy-repo', pullRequest, base, head, tree };
+    records.push(decisionText('tests', subject));
+    stored = store(repository, 'decisions', records, at(minute(4)), stored);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  }
+  const { report } = await reported(t, world, repository);
+  assert.deepEqual(costsOf(report), {
+    20: [priceOf(1), 0],
+    21: [priceOf(2), 0],
+    22: [priceOf(4), 0],
+    25: [priceOf(8), 0],
+    none: 0,
+  });
+});
+
 test('a session counts however large its file is', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
   const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };

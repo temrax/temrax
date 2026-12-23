@@ -122,6 +122,22 @@ async function readAims(repository: string, input: MarkInput) {
       }
     }
   }
+  const placed = await commitTimes(
+    repository,
+    knownHeads.filter((head) => recorded.has(head)),
+  );
+  /**
+   * The landings that a record names a head for. Numbers start again when a project moves, so an
+   * older landing can have the same one. It cannot have brought a commit that was made later.
+   */
+  const recordedFor = (head: string) =>
+    (recorded.get(head) ?? []).flatMap(({ pullRequest }) => {
+      const since = placed.get(head)?.placed;
+      const first = mergesByPull
+        .get(pullRequest)
+        ?.find((merge) => since !== undefined && !before(merge.mergedAt, since));
+      return first ? [first] : [];
+    });
   const landings = new Map<string, Brought>();
   const landedHeads: Brought[] = [];
   for (const head of knownHeads) {
@@ -135,8 +151,7 @@ async function readAims(repository: string, input: MarkInput) {
       continue;
     }
     const matched = new Set<Merge>(mergesByTree.get(node.tree) ?? []);
-    for (const { pullRequest } of recorded.get(head) ?? [])
-      for (const merge of mergesByPull.get(pullRequest) ?? []) matched.add(merge);
+    for (const merge of recordedFor(head)) matched.add(merge);
     // A landing before the commit was made did not bring it.
     const brought = [...matched]
       .filter((merge) => !before(merge.mergedAt, node.committedAt))
@@ -165,14 +180,13 @@ async function readAims(repository: string, input: MarkInput) {
   }
   const graph = windowGraph;
   const headsOf = new Map<Merge, Set<string>>();
-  const knownAs = (head: string, merge: Merge | undefined) => {
-    if (merge) headsOf.set(merge, (headsOf.get(merge) ?? new Set()).add(head));
-  };
+  const knownAs = (head: string, merge: Merge) =>
+    headsOf.set(merge, (headsOf.get(merge) ?? new Set()).add(head));
   // Only a head whose commits can be read explains its landing.
-  for (const { head, pullRequest } of input.heads ?? [])
+  for (const head of recorded.keys())
     if (offGraph.has(head) || graph?.has(head))
-      for (const merge of mergesByPull.get(pullRequest) ?? []) knownAs(head, merge);
-  for (const { head, merges: landed } of landedHeads) knownAs(head, landed[0]);
+      for (const merge of recordedFor(head)) knownAs(head, merge);
+  for (const { head, merges: landed } of landedHeads) knownAs(head, landed[0]!);
   if (graph !== null) {
     // In the order of main: what it held before a landing belongs to none, then what the landing brought.
     // The commits of a squashed branch reach main when a branch above it lands as it is.
