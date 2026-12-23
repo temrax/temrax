@@ -1205,7 +1205,8 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      trailing separator, `.`), no link at its own name or among its parents.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
-   holds is not appended again.
+   holds is not appended again, and where the comparison before the inbox shows it, it does not go
+   through the inbox either.
 5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
    with the bundled price catalog, the configured predicate, `--expect` as the adapters every
    delivery is expected to have events of. The report is written as two new files,
@@ -1219,7 +1220,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
-collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
+collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or

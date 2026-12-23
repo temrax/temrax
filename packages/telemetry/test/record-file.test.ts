@@ -5,7 +5,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readRecordFile, TelemetryRecordRefusal } from '../src/index.ts';
+import { openRecordFile, readRecordFile, TelemetryRecordRefusal } from '../src/index.ts';
 
 function world(t: { after(fn: () => void): void }) {
   const base = mkdtempSync(join(tmpdir(), 'telemetry-location-'));
@@ -37,20 +37,18 @@ test('a path outside the root, a folder or a missing file is refused', (t) => {
     join(root, 'day'),
     join(root, 'day', 'missing.jsonl'),
     root,
-  ])
+  ]) {
     assert.throws(() => readRecordFile(root, file, 1024), TelemetryRecordRefusal, file);
+    assert.throws(() => openRecordFile(root, file), TelemetryRecordRefusal, file);
+  }
 });
 
 test('a link that leads outside the root is refused, a hard link too', (t) => {
   const { root, outside } = world(t);
   symlinkSync(outside, join(root, 'linked'), 'junction');
-  assert.throws(
-    () => readRecordFile(root, join(root, 'linked', 'private.jsonl'), 1024),
-    TelemetryRecordRefusal,
-  );
   linkSync(join(outside, 'private.jsonl'), join(root, 'day', 'hard.jsonl'));
-  assert.throws(
-    () => readRecordFile(root, join(root, 'day', 'hard.jsonl'), 1024),
-    TelemetryRecordRefusal,
-  );
+  for (const file of [join(root, 'linked', 'private.jsonl'), join(root, 'day', 'hard.jsonl')]) {
+    assert.throws(() => readRecordFile(root, file, 1024), TelemetryRecordRefusal);
+    assert.throws(() => openRecordFile(root, file), TelemetryRecordRefusal);
+  }
 });

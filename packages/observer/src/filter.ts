@@ -288,6 +288,23 @@ export function filterStored(event: ObserverEvent, settings: FilterSettings): Fi
   return filter(event, settings, false);
 }
 
+/**
+ * Whether the filter keeps a valid event with a session pseudonym as it is, whatever the settings:
+ * it has no note, and no string of it has the shape of a secret or of an identifier. `clean` takes
+ * the strings without such a shape, because the events of one run repeat most of them.
+ */
+export function staysAsItIs(event: ObserverEvent, clean: Set<string>): boolean {
+  if (Object.hasOwn(event.payload, 'note')) return false;
+  const values: string[] = [];
+  collectStrings(event, values);
+  return values.every((value) => {
+    if (clean.has(value)) return true;
+    if (value.search(uuid) >= 0 || secretShapes.some((shape) => shape.test(value))) return false;
+    clean.add(value);
+    return true;
+  });
+}
+
 function filter(candidate: unknown, settings: FilterSettings, rawSession: boolean): FilterOutcome {
   // Fail closed on the switches: free text only when exactly true, paths shortened only when asked.
   const freeText = settings?.freeText === true;
