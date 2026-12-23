@@ -3,7 +3,7 @@
 // `--attr-source`, as every Git before 2.41, before 2.38 also no `merge-tree --write-tree`, and says
 // which version it is.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -99,11 +99,12 @@ test(
       code: 'git_failed',
       message: `The merge of main and this branch could not be computed: Git could not merge base and head. ${sentence('2.34.1', oldest.git)}`,
     });
-    // With a Git that is new enough the version is no cause. The setting is.
-    git(world.work, ['config', 'merge.renames', 'false']);
+    // With a Git that is new enough the version is no cause.
+    mkdirSync(join(world.work, '.git', 'info'), { recursive: true });
+    writeFileSync(join(world.work, '.git', 'info', 'attributes'), '*.txt merge=union\n');
     await assert.rejects(deliverProject(waiting, target), {
       code: 'git_failed',
-      message: /computed: the repository has merge settings of its own\.$/u,
+      message: /computed: the repository has attributes of its own\.$/u,
     });
     assert.deepEqual(service.advances(), []);
   },
