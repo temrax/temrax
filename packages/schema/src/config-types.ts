@@ -258,6 +258,16 @@ export interface ReviewConfig {
   /** Whether a `non-strict` review may satisfy a required assignment; never by default. */
   readonly acceptNonStrict?: boolean;
 }
+/**
+ * The reviewers of `role` for work that a family or one model wrote, in the order to try them. It
+ * has either `family` or `model`; the entry of a model wins over the one of its family.
+ */
+export interface WrittenBy {
+  readonly role: string;
+  readonly family?: string;
+  readonly model?: string;
+  readonly profiles: readonly string[];
+}
 export interface ReviewSettings {
   readonly familyMode: FamilyMode;
   readonly familyPolicy: readonly FamilyPolicyEntry[];
@@ -340,11 +350,12 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
   readonly schemaVersion: 9;
 }
 /**
- * Version 10 equals version 9 plus the test commands and environment names of the stack, and the
- * agents that work in a client.
+ * Version 10 equals version 9 plus the test commands and environment names of the stack, the agents
+ * that work in a client and the reviewers for each author.
  */
-export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion'> {
+export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'review'> {
   readonly schemaVersion: 10;
+  readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
   readonly agents?: readonly ClientAgent[];
 }
 export type ConfigLayer =

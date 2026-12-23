@@ -63,7 +63,8 @@ export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligi
   if (use.authors.some((author) => unknownAuthor(config, author) !== null))
     return ineligible('author_unknown');
   const { used } = use;
-  const listed = role.entries.some(
+  const entries = role.entriesFor(use.authors);
+  const listed = entries.some(
     (entry) =>
       entry.id === used.id &&
       entry.provider === used.provider &&
@@ -74,7 +75,7 @@ export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligi
   let disclosure: Disclosure = null;
   for (const firstReview of firstReviews) {
     const { eligible, skipped } = judgeEntries({
-      entries: role.entries,
+      entries,
       policy: role.policy,
       familyMode: config.review.familyMode,
       authors: use.authors,

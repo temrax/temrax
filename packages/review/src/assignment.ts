@@ -1,7 +1,7 @@
 // Who may review what, decided before any review job runs (REQ-REVIEW-001 to -004, -014). The
 // checks run in a fixed order and the first that fails decides; each failure is a refusal with a
 // structured reason (REQ-CORE-012), never a throw. `docs/design/review-assignment.md` is the note.
-import { fromVersion5 } from '@temrax/core/config';
+import { fromVersion5, writtenByEntries } from '@temrax/core/config';
 import type { EffectiveConfig, EffectiveConfigFromV5, FamilyPolicy } from '@temrax/core/config';
 import { changedItems, isIntactView, viewItems } from '@temrax/router';
 import type { ModelProfile, ReviewView } from '@temrax/router';
@@ -20,7 +20,23 @@ const UNKNOWN_AUTHOR_REMEDY =
 export interface Role {
   readonly role: string;
   readonly policy: FamilyPolicy;
-  readonly entries: readonly ModelProfile[];
+  /** Who may review the work of these authors, in the order to try them, before the family rule. */
+  readonly entriesFor: (authors: readonly DeclaredAuthor[]) => readonly ModelProfile[];
+}
+
+/** The general list of a role, or `null`, and its lists for the work of single authors. */
+function listsOf(config: EffectiveConfigFromV5, role: unknown) {
+  const isOwn = (entry: { readonly role: string }) => entry.role === role;
+  return {
+    general: config.router.assignments.find(isOwn)?.profiles ?? null,
+    writtenBy: writtenByEntries(config).filter(isOwn),
+  };
+}
+
+/** Every profile that a list of the role names, whoever wrote the work. */
+export function listedProfiles(config: EffectiveConfigFromV5, role: string): readonly string[] {
+  const { general, writtenBy } = listsOf(config, role);
+  return [...(general ?? []), ...writtenBy.flatMap(({ profiles }) => profiles)];
 }
 
 // The role's policy before its list: a role without a policy is blocked whatever the list, an
@@ -28,10 +44,26 @@ export interface Role {
 export function resolveRole(config: EffectiveConfigFromV5, role: unknown): Role | Blocked {
   const policy = config.review.familyPolicy.find((entry) => entry.role === role);
   if (!policy) return blocked('role_without_policy', { role });
-  const assignment = config.router.assignments.find((entry) => entry.role === role);
-  if (!assignment) return blocked('role_unassigned', { role });
-  const entries = assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
-  return { role: policy.role, policy: policy.policy, entries };
+  const { general, writtenBy } = listsOf(config, role);
+  if (!general) return blocked('role_unassigned', { role });
+  // The entry of a model wins over the one of its family.
+  const listFor = ({ family, model }: DeclaredAuthor) =>
+    (
+      writtenBy.find((entry) => entry.model === model) ??
+      writtenBy.find((entry) => entry.family === family)
+    )?.profiles ?? general;
+  return {
+    role: policy.role,
+    policy: policy.policy,
+    // Only authors choose. Authors with different lists have no list in common but the general one.
+    entriesFor: (authors) => {
+      const lists = authors.filter(({ kind }) => kind === 'author').map(listFor);
+      const isShared = new Set(lists.map((list) => JSON.stringify(list))).size === 1;
+      return (isShared ? lists[0]! : general).map(
+        (id) => config.models.find((model) => model.id === id)!,
+      );
+    },
+  };
 }
 
 // The review may narrow the router's view and never widen it (REQ-REVIEW-001).
@@ -120,7 +152,7 @@ export function assignReview(input: AssignmentInput, config: EffectiveConfig): A
     return blocked('first_review_missing', { role: role.role });
   const { familyMode } = config.review;
   const { eligible, skipped } = judgeEntries({
-    entries: role.entries,
+    entries: role.entriesFor(checked.authors.entries),
     policy: role.policy,
     familyMode,
     authors: checked.authors.entries,

@@ -9,11 +9,13 @@ import {
   type ClientAgent,
   type ConfigLayer,
   type ConfigLayerName,
+  type ConfigLayerV10,
   type EffectiveConfig,
   type MergeGovernanceSettings,
   type OperationSettings,
   type ReviewSettings,
   type WorkSettings,
+  type WrittenBy,
   contractRefDefault,
   evidenceDefaults,
   executionDefaults,
@@ -78,6 +80,7 @@ export type {
   RequiredReview,
   ReviewSettings,
   WorkSettings,
+  WrittenBy,
 } from '@temrax/schema/config';
 export { readConfigSource, type ConfigSource } from './config-source.ts';
 
@@ -160,11 +163,34 @@ function checkReferences(config: ConfigLayer): void {
   }
   for (const { profiles: named = [] } of fromVersion10(config) ? (config.agents ?? []) : [])
     if (!named.every((id) => profiles.has(id))) throw new ConfigRefusal('invalid_reference');
+  if (fromVersion10(config)) checkWrittenBy(config);
   for (const model of profiles.values()) {
     if (
       model.credentialName !== undefined &&
       credentials.get(model.credentialName) !== model.provider
     )
+      throw new ConfigRefusal('invalid_reference');
+  }
+}
+
+/**
+ * An entry of `review.writtenBy` that no review could ever use is a mistake: its role reviews
+ * nothing, or nobody known is the author it names. The jobs of a role that writes or plans tests do
+ * not ask who wrote.
+ */
+function checkWrittenBy({ models = [], router, review, work, qa }: ConfigLayerV10): void {
+  const named = (list: readonly { readonly role: string }[] = []) => list.map(({ role }) => role);
+  const listed = named(router?.assignments);
+  const governed = named(review?.familyPolicy);
+  const reviewing = named(review?.required);
+  const others = [...(work?.roles ?? []), ...named(qa?.required)];
+  for (const { role, family, model, profiles } of review?.writtenBy ?? []) {
+    const reviews =
+      listed.includes(role) &&
+      governed.includes(role) &&
+      (reviewing.includes(role) || !others.includes(role));
+    const known = models.some((entry) => entry.family === family || entry.model === model);
+    if (!reviews || !known || !profiles.every((id) => models.some((entry) => entry.id === id)))
       throw new ConfigRefusal('invalid_reference');
   }
 }
@@ -207,6 +233,11 @@ export function workSettings(config: EffectiveConfig): WorkSettings {
 /** The agents that work in a client, as the project wrote them down from version 10 on. */
 export function clientAgents(config: EffectiveConfig): readonly ClientAgent[] {
   return fromVersion10(config) ? (config.agents ?? []) : [];
+}
+
+/** The reviewers for each author, as the project wrote them down from version 10 on. */
+export function writtenByEntries(config: EffectiveConfig): readonly WrittenBy[] {
+  return fromVersion10(config) ? (config.review.writtenBy ?? []) : [];
 }
 
 /** Pure layer seam. Project and override text must be supplied by a trusted launcher. */

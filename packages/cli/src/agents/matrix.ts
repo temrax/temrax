@@ -307,7 +307,7 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
   const first = found.policy === 'other-model' ? firstReviewer(config, author) : null;
   if (found.policy === 'other-model' && first === null) return refused('first_review_missing');
   const { eligible } = judgeEntries({
-    entries: found.entries,
+    entries: found.entriesFor([declared]),
     policy: found.policy,
     familyMode: config.review.familyMode,
     authors: [declared],

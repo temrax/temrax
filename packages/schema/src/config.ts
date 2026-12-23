@@ -24,6 +24,7 @@ import {
   type ReviewSettings,
   type TestCommandConfig,
   type WorkSettings,
+  type WrittenBy,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
@@ -262,6 +263,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
     checkTestCommands(layer.evidence?.stack?.commands ?? []);
     checkEnvironmentNames(layer.evidence?.stack?.environment ?? []);
     checkClientAgents(layer.agents ?? [], assigned);
+    checkWrittenBy(layer.review?.writtenBy ?? []);
   }
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
@@ -288,6 +290,16 @@ function checkClientAgents(agents: readonly ClientAgent[], routed: readonly stri
     if (routed.includes(agent)) throw new ConfigRefusal('agent_routed');
     if (!callerModel && !profiles) throw new ConfigRefusal('invalid_document');
     checkUnique(profiles ?? []);
+  }
+}
+
+/** Each entry names one author, a family or a model, and a role has one entry for each author. */
+function checkWrittenBy(entries: readonly WrittenBy[]): void {
+  checkUnique(entries.map(({ role, family, model }) => JSON.stringify([role, family, model])));
+  for (const { family, model, profiles } of entries) {
+    if ((family === undefined) === (model === undefined))
+      throw new ConfigRefusal('invalid_document');
+    checkUnique(profiles);
   }
 }
 

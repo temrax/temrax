@@ -6,7 +6,13 @@ export {
   reviewedFiles,
 } from './content.ts';
 export type { ContentView, ReviewContent } from './content.ts';
-export { assignReview, releasedPaths, resolveRole, unknownAuthor } from './assignment.ts';
+export {
+  assignReview,
+  listedProfiles,
+  releasedPaths,
+  resolveRole,
+  unknownAuthor,
+} from './assignment.ts';
 export { judgeEntries } from './eligibility.ts';
 export { checkUsedProfile } from './used-profile.ts';
 export { eligibleUse } from './use.ts';
