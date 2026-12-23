@@ -73,6 +73,38 @@ test('a session keeps its time before the branch only when nothing else is known
   assert.equal(await begins([], [{ ...mark, pullRequest: 2 }]), '09:00');
 });
 
+test('a number counts for a change only from when its first commit was written', async (t) => {
+  const repo = toy(t);
+  repo.write(at('08:00'), 'main.txt', 'main\n', 'TOY.1 Another change (#1)');
+  const old = git(repo.repository, null, 'rev-parse', 'main').trim();
+  const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
+  repo.commitIn(branch, at('10:20'), 'one.txt', 'one\n', 'TOY.2 Work');
+  // A rebase puts the commit elsewhere at 10:50. Its author wrote it at 10:20.
+  repo.write(at('10:40'), 'other.txt', 'other\n', 'TOY.3 Between (#3)');
+  git(branch, at('10:50'), 'rebase', '--quiet', 'main');
+  repo.commitIn(branch, at('10:55'), 'two.txt', 'two\n', 'TOY.2 More');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  git(repo.repository, null, 'merge', '--squash', '--quiet', 'toy/branch');
+  // Somebody edits the squash, so only a record can name the head of it.
+  repo.write(at('11:00'), 'one.txt', 'one, edited\n', 'TOY.2 The change (#2)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const aimAt = async (when: string, heads: readonly LandedHead[], pullRequest = 2) => {
+    const note = { session: SESSION, worktree: null, head: old, at: at(when), pullRequest };
+    const input = { marks: [note], merges, main: MAIN, heads, roots: new Map() };
+    const own = (await readMarkedSessions(repo.repository, input)).get(stored);
+    return own ? (own.marks[0]!.aim?.delivery ?? null) : 'past';
+  };
+  const known = [{ head, pullRequest: 2 }];
+  assert.equal(await aimAt('10:20', known), 'TOY.2');
+  assert.equal(await aimAt('10:30', known), 'TOY.2');
+  // Nobody could mean this change yet. The work before such a note stays without a change.
+  assert.equal(await aimAt('10:19', known), null);
+  // Where the commits of the landing are not known, nothing speaks against the number.
+  assert.equal(await aimAt('10:19', []), 'TOY.2');
+  assert.equal(await aimAt('10:30', known, 9), null);
+  assert.equal(await aimAt('11:01', known), 'past');
+});
+
 test('a commit belongs to the landing that brought it first, or to none when that is not sure', async (t) => {
   const repo = toy(t);
   const head = (folder: string) => git(folder, null, 'rev-parse', 'HEAD').trim();

@@ -69,6 +69,9 @@ The collector reads the marks of each session in time:
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
   reached main without a pull request.
+- A pull request that a session names counts from the moment its first commit was written, by the author's
+  time, which a rebase keeps. An earlier note named another number by mistake, so it only divides. Where the
+  commits of a landing are not known here, the number counts.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the

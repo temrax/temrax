@@ -139,8 +139,8 @@ export interface Outcome {
   /** Roles by their keys that the last gate decision asked for and no run names. */
   readonly demanded: readonly (MatrixRole & { readonly name: string })[];
   /**
-   * The setup with more than half of the known implementer cost. `unused`: the architect landed the
-   * change alone. `null`: no implementer is recorded.
+   * The setup with more than half of the known implementer cost. `unused`: the change holds only files
+   * of the plan, and an architect wrote them. `null`: no implementer is recorded.
    */
   readonly implementer: Setup | 'several' | 'unused' | null;
   readonly startToLandedSeconds: number | null;
@@ -411,21 +411,7 @@ function workOf(
 // The upper end, or the lower one where that is all there is.
 const sizeOf = ({ min, max, lower }: Amount) => BigInt(lower > 0 ? min : max);
 
-/**
- * Whether the session of the architect landed the change. The windows of a session end with its last
- * word on a change. Only the command that lands it carries one on to the merge.
- */
-function landedByArchitect(events: readonly ObserverEvent[], landedAt: string | null) {
-  return only(events, 'time_span').some(
-    ({ context, payload, occurredAt }) =>
-      context.role === 'architect' &&
-      payload.phase === 'delivery' &&
-      payload.edge === 'end' &&
-      Date.parse(occurredAt ?? '') === Date.parse(landedAt ?? ''),
-  );
-}
-
-function implementerOf(usages: readonly Usage[], alone: boolean): Outcome['implementer'] {
+function implementerOf(usages: readonly Usage[], nothingToBuild: boolean): Outcome['implementer'] {
   const implementers = usages.filter((usage) => usage.role === 'implementer');
   const groups = [...Map.groupBy(implementers, ({ setup }) => keyOf(setup)).values()];
   const sizes = groups.map((group) => sizeOf(amountOfAll(group)));
@@ -433,7 +419,7 @@ function implementerOf(usages: readonly Usage[], alone: boolean): Outcome['imple
   const main = groups.length === 1 ? groups[0] : groups.find((_, i) => sizes[i]! * 2n > whole);
   if (main) return main[0]!.setup;
   if (groups.length > 0) return 'several';
-  return alone ? 'unused' : null;
+  return nothingToBuild ? 'unused' : null;
 }
 
 /**
@@ -812,8 +798,15 @@ const UNKNOWN_REVIEW: Work = {
   },
 };
 
-/** `history` holds the configuration at the base of each landing, where it is known. */
-export function costModel(view: JournalView, history: ConfigHistory = new Map()): CostModel {
+/**
+ * `history` holds the configuration at the base of each landing, where it is known, and `plans` the
+ * deliveries that hold only files of the plan.
+ */
+export function costModel(
+  view: JournalView,
+  history: ConfigHistory = new Map(),
+  plans: ReadonlySet<string> = new Set(),
+): CostModel {
   const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
   const bound = new Map<string, Usage[]>();
   const unbound: Usage[] = [];
@@ -905,13 +898,14 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       level === 'tests + review' && !recorded.some((entry) => entry.role === 'review')
         ? [...recorded, UNKNOWN_REVIEW]
         : recorded;
-    const landedAt = latest(landed.map((merge) => merge.mergedAt));
-    const implementer = implementerOf(usages, landedByArchitect(own, landedAt));
     const pullRequest = landed.at(-1)?.pullRequest ?? null;
     const cost = amountOfAll(usages);
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
     const missing = missingOf(item, unpaid);
+    // Work that was left out may have been the implementer's, whatever the files say.
+    const leftOut = missing.has('attribution/missing_source');
+    const implementer = implementerOf(usages, plans.has(id) && !leftOut);
     const judged = decisionsOf(own, checked, decisionTimes);
     return {
       id,
@@ -922,7 +916,7 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       direct:
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
       reasons: [...reasons],
-      landedAt,
+      landedAt: latest(landed.map((merge) => merge.mergedAt)),
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,
       work,

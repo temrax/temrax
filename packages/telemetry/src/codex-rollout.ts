@@ -453,12 +453,15 @@ function outsideLink(meta: Record<string, unknown>): string[] {
 }
 
 // An answer of the client's own reviewer, which judges what a command may do. The thread under review
-// repeats it outside of its totals, and the reviewer's own rollout holds it with the same tokens.
+// repeats it outside of its totals, so its own chain goes on. Whether the reviewer's own rollout holds
+// the answer is known only after every file was read (`CodexSubagents`).
 const isGuardianAnswer = (payload: Record<string, unknown>) =>
   payload.type === 'raw_response_completed' &&
   hasOnlyKeys(payload, guardianAnswerKeys) &&
+  textOf(payload, 'response_id') !== null &&
   isPlainObject(payload.guardian) &&
   hasOnlyKeys(payload.guardian, guardianKeys);
+const responseOf = (id: string) => pseudonym('codex-response', id);
 
 // The two parent fields can corroborate one another. A malformed nested claim must not
 // silently fall back to the other field. This check affects only the subagent reading.
@@ -742,8 +745,12 @@ function decodeRollout(
     // Only the lines read here are judged by their members; messages and tool calls are not read.
     const closed = document !== undefined && hasOnlyKeys(document, lineKeys);
     if (document?.type === 'turn_context') readTurnContext(reading, line, payload, closed);
-    else if (document?.type === 'token_usage_record') uncoveredRecords++;
-    else if (document?.type === 'event_msg' && typeof payload?.type === 'string') {
+    else if (document?.type === 'token_usage_record') {
+      uncoveredRecords++;
+      const response = textOf(payload, 'response_id');
+      if (reading.helper && response !== null)
+        activity.subagents.responses.add(responseOf(response));
+    } else if (document?.type === 'event_msg' && typeof payload?.type === 'string') {
       if (payload.type === 'token_count') {
         if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
         readTokenCount(reading, line, payload, closed);
@@ -751,7 +758,10 @@ function decodeRollout(
         readTurnEdge(reading, line, payload, closed);
       else if (payload.type === 'item_completed') readActivity(reading, activity, line, payload);
       else if (isGuardianAnswer(payload)) {
-        reading.readable?.add(eventId(reading.frame, 'gap', `usage\n${line.index}`));
+        const response = responseOf(textOf(payload, 'response_id')!);
+        activity.subagents.repeated.push({
+          ...{ frame: reading.frame, place: `usage\n${line.index}`, response },
+        });
         reading.reviewed = true;
       } else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
     }

@@ -1114,8 +1114,9 @@ test('a session names its role, and the answer says when no client session calle
     const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
     const exit = await run(['observe', 'session', '--repository', repository, ...args], host);
     const { session, refusal, hint } = JSON.parse(world.lines.at(-1)!);
-    // Only a note that failed says what to do about it.
-    assert.equal(/sandbox.* home folder/u.test(hint ?? ''), session === 'not_marked');
+    // Only a note that failed says what to do about it: this very command, and nothing wider.
+    const again = /outside the sandbox: temrax observe session (.+)$/u.exec(hint ?? '')?.[1];
+    assert.equal(again, session === 'not_marked' ? args.join(' ') : undefined);
     return [exit, session ?? refusal];
   };
   const caller = { CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
@@ -1137,6 +1138,8 @@ test('a session names its role, and the answer says when no client session calle
   rmSync(sessionMarks, { recursive: true });
   put(sessionMarks, 'A file in place of the folder');
   assert.deepEqual(await name(caller, '--role', 'architect'), [EXIT.passed, 'not_marked']);
+  const numbered = ['--role', 'architect', '--pull-request', '21'];
+  assert.deepEqual(await name(caller, ...numbered), [EXIT.passed, 'not_marked']);
   markJob(world.host, randomUUID(), 'work-codex');
   assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
 });
@@ -1722,4 +1725,194 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
     report.run!.sources.find(({ adapter }) => adapter === 'antigravity-transcript')?.read,
     2,
   );
+});
+
+/** The changes as the finished page holds them, and its usage without one. */
+async function pageOf(world: World, repository: string) {
+  const exit = await run(['ui', '--no-open', '--repository', repository], world.host);
+  assert.equal(exit, EXIT.passed);
+  const { cost } = dataOf(readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8'));
+  return { outcomes: cost!.outcomes, unbound: cost!.unbound };
+}
+
+test('the page says that nobody implemented a change only when its files are those of a plan', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const { mark, squash } = changes(world, repository);
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`;
+  const name = async (minute: string, folder: string, architect: string, pull: number) => {
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: architect };
+    const now = () => new Date(`2030-01-02T${minute}:30Z`);
+    const words = ['--role', 'architect', '--pull-request', String(pull)];
+    const argv = ['observe', 'session', '--repository', folder, ...words];
+    assert.equal(await run(argv, { ...world.host, environment, now }), EXIT.passed);
+  };
+  const draft = (branch: string, minute: string, file: string) => {
+    const folder = join(world.root, branch);
+    const from = 'refs/remotes/origin/main';
+    git(repository, at(minute), 'worktree', 'add', '--quiet', '-b', branch, folder, from);
+    commit(folder, at(minute), file, `Begin ${branch}`);
+    return folder;
+  };
+  // Each architect names its change, runs a command on it and sees it land.
+  const plan = draft('plan', '10:00', 'docs/plan/PLAN.md');
+  await name('10:01', plan, session(1), 21);
+  await mark(plan, '10:03', session(1));
+  squash(plan, at('10:05'), 21);
+  // Somebody whom nothing ties to the change builds on the plan, after the architect's last command.
+  const built = draft('built', '10:10', 'docs/plan/M1.md');
+  await name('10:11', built, session(2), 22);
+  await mark(built, '10:12', session(2));
+  commit(built, at('10:13'), 'built.txt', 'Build it');
+  squash(built, at('10:15'), 22);
+  // The architect only delivers what such an implementer wrote.
+  const code = draft('code', '10:20', 'code.txt');
+  await name('10:23', code, session(3), 23);
+  await mark(code, '10:24', session(3));
+  squash(code, at('10:25'), 23);
+  sessionElsewhere(world, { '10:02': OUTPUT }, session(1));
+  sessionElsewhere(world, { '10:11': OUTPUT }, session(2));
+  sessionElsewhere(world, { '10:22': OUTPUT }, session(3));
+
+  const { outcomes } = await pageOf(world, repository);
+  const seen = outcomes
+    .filter(({ work }) => work.some(({ role }) => role === 'architect'))
+    .map(({ id, implementer, complete }) => [id, implementer, complete]);
+  assert.deepEqual(
+    new Map(seen.map(([id, ...rest]) => [id, rest])),
+    new Map([
+      ['21', ['unused', true]],
+      ['22', [null, false]],
+      ['23', [null, false]],
+    ]),
+  );
+});
+
+test('an answer of the reviewer of Codex that no file of it holds keeps the change incomplete', async (t) => {
+  for (const held of ['toy-response', 'toy-other']) {
+    const { world, repository, worktree } = project(t, 'tests', false);
+    const [caller, reviewer] = [1, 2].map((digit) => `01a2c3d4-0000-7000-8000-00000000001${digit}`);
+    const environment = { ...world.host.environment, CODEX_THREAD_ID: caller! };
+    const now = () => new Date('2030-01-02T02:00:20Z');
+    await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+    const [meta, ...lines] = readFileSync(
+      new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+      'utf8',
+    )
+      .replaceAll('example-model-b', 'gpt-6.1-sol')
+      .replaceAll('02T04:00', '02T02:00')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    const last = lines.findLastIndex(({ payload }) => payload?.type === 'token_count');
+    const { timestamp } = lines[last];
+    const keep = (thread: string, fields: object, extra: object) => {
+      const first = structuredClone(meta);
+      Object.assign(first.payload, { id: thread, session_id: thread, cwd: world.root }, fields);
+      const all = [first, ...lines.toSpliced(last, 0, { timestamp, ...extra })];
+      put(
+        join(world.home, '.codex', 'sessions', `rollout-2030-01-02T04-00-00-${thread}.jsonl`),
+        all.map((line) => JSON.stringify(line)).join('\n') + '\n',
+      );
+    };
+    keep(
+      caller!,
+      {},
+      {
+        type: 'event_msg',
+        payload: {
+          ...{ type: 'raw_response_completed', response_id: 'toy-response', usage_metadata: null },
+          guardian: { parent_turn_id: 'toy', model: MODEL, incomplete_error: false },
+          token_usage: null,
+        },
+      },
+    );
+    const source = { subagent: { other: 'guardian' } };
+    keep(
+      reviewer!,
+      { parent_thread_id: caller, source },
+      {
+        type: 'token_usage_record',
+        payload: { response_id: held },
+      },
+    );
+    const [outcome] = (await pageOf(world, repository)).outcomes;
+    const roles = outcome!.work.map(({ role }) => role);
+    assert.deepEqual(roles.sort(), ['helper', 'implementer']);
+    const lost = held === 'toy-response' ? undefined : 1;
+    assert.equal(outcome!.missing['usage/invalid_record'], lost);
+    assert.equal(outcome!.complete, lost === undefined);
+  }
+});
+
+test('the page counts no time in which a conversation of Antigravity stood still', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const conversation = '0a1b2c3d-0000-4000-8000-000000000011';
+  const environment = { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: conversation };
+  const now = () => new Date('2030-01-02T02:51:00Z');
+  await markCaller({ ...world.host, environment, now }, ['qa', '--repository', worktree]);
+  const answer = {
+    ...{ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon-high' },
+    ...{ input_tokens: 10, cache_read_tokens: 0, output_tokens: 1 },
+  };
+  const calls = { tool_calls: [{ name: 'run_command', args: {} }] };
+  const steps = [
+    ['02:00:00', { source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' }],
+    ['02:00:05', { ...answer, ...calls }],
+    // A step without a time takes nothing from the turn it stands in.
+    [null, { source: 'MODEL', type: 'GENERIC', status: 'DONE' }],
+    ['02:00:20', { ...answer, status: 'CANCELED' }],
+    // Somebody opens the conversation again.
+    ['02:50:00', { source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE' }],
+    ['02:50:30', answer],
+  ] as const;
+  put(
+    join(
+      ...[world.home, '.gemini', 'antigravity', 'brain', conversation],
+      ...['.system_generated', 'logs', 'transcript.jsonl'],
+    ),
+    steps
+      .map(([time, step], step_index) =>
+        JSON.stringify({ step_index, ...step, ...(time && { created_at: `2030-01-02T${time}Z` }) }),
+      )
+      .join('\n') + '\n',
+  );
+  const [outcome] = (await pageOf(world, repository)).outcomes;
+  assert.deepEqual(outcome!.sessionSeconds, { implementer: 20 + 30 });
+  assert.equal(outcome!.absence.helper, 'unused');
+});
+
+test('a number that is named before its change begins gives that change no work, and the usage stays', async (t) => {
+  // The first commit of the change was written at 03:00:05, and it landed at 03:00:15.
+  for (const [time, bound] of [
+    ['03:00:04', false],
+    ['03:00:06', true],
+  ] as const) {
+    const { world, repository } = project(t, 'tests', false);
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+    const now = () => new Date(`2030-01-02T${time}Z`);
+    const words = ['--role', 'architect', '--pull-request', String(PULL)];
+    const argv = ['observe', 'session', '--repository', repository, ...words];
+    assert.equal(await run(argv, { ...world.host, environment, now }), EXIT.passed);
+    sessionElsewhere(world, { '02:00': OUTPUT });
+    const { outcomes, unbound } = await pageOf(world, repository);
+    const planned = outcomes.some(({ work }) => work.some(({ role }) => role === 'architect'));
+    assert.equal(planned, bound);
+    const free = unbound.reduce((sum, { cost }) => sum + Number(cost.max), 0) / 1e9;
+    assert.equal(free, bound ? 0 : priceOf(1));
+  }
+});
+
+test('an answer at a speed without a price keeps the cost of its change incomplete', async (t) => {
+  for (const speed of ['standard', 'fast']) {
+    const { world, repository, worktree } = project(t, 'tests');
+    const folder = realpathSync.native(worktree).replace(/[^A-Za-z0-9]/gu, '-');
+    const file = join(world.home, '.claude', 'projects', folder, `${SESSION_CANARY}.jsonl`);
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.includes('"speed":"standard"'));
+    writeFileSync(file, text.replaceAll('"speed":"standard"', `"speed":"${speed}"`));
+    const [outcome] = (await pageOf(world, repository)).outcomes;
+    assert.equal(outcome!.complete, speed === 'standard');
+    assert.equal('cost/missing_cost' in outcome!.missing, speed === 'fast');
+  }
 });

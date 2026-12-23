@@ -266,7 +266,9 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   `tokens.cacheWrite`. A transcript gives its message input and tier split. A rollout gives
   the reported window and the last response's input. Neither uses a cumulative total as
   context size. An aggregate router call has no per-response context or tier split. The split
-  prices each write at the rate of its lifetime. Without it the amount is a range.
+  prices each write at the rate of its lifetime. Without it the amount is a range. An answer of Claude
+  Code at another speed than `standard` has no price of its own in the list, so it leaves a `cost` gap
+  (`missing_cost`) beside its usage.
   All four writers use `null` for an effort outside the key grammar or refused by the privacy
   rules. A missing or inexact context count, a nonpositive window and a split without a matching
   cache-write total leave just that field unknown. The rollout chain continues. Transcript
@@ -294,8 +296,9 @@ session metadata identifies its parent through `source.subagent.thread_spawn.par
 or `parent_thread_id`. Both must agree when present. A lone string field `other` under
 `source.subagent` names a task of the client itself, such as its reviewer of permissions. Only
 `parent_thread_id` then names the thread it works for. The thread under review repeats that
-reviewer's answers as `raw_response_completed` events with a `guardian` member. They are in the
-reviewer's own rollout, so they are neither counted nor missing here. Read only `SubAgentActivity` items in the parent's
+reviewer's answers as `raw_response_completed` events with a `guardian` member. An answer that a
+rollout of one of its own reviewers records, by the same `response_id`, counts there. Any other one is a
+`usage` gap of the thread under review, because its tokens stand only in the copy. Read only `SubAgentActivity` items in the parent's
 `item_completed` events. Check member names down to the item and the spawn record. Exclude
 inherited ordinals and markers from a fork's previous thread. Keep turn and usage readings
 independent of this projection.
@@ -344,11 +347,13 @@ simultaneous inputs. Disagreeing times for one step in a transcript give a gap. 
 requires an activity (`work`, with no wait reason). The start has no matching end, work unit
 or Git window, so it contributes no elapsed time, waiting time or author cost.
 
-The same steps give the turns, in phase `turn`. A turn starts with a prompt, or with a
-`SYSTEM_MESSAGE` when the client goes on by itself after a task in the background. It ends with the
-first `PLANNER_RESPONSE` that calls no tool. From there to the next prompt the owner was waited for.
-A step names only when it began, so the seconds of the last answer itself are missing. A turn that
-was broken off ends with its last step, and nothing says who waited after it. A call of
+The same steps give the turns, in phase `turn`. A turn starts with a prompt or with a `SYSTEM_MESSAGE`,
+which the client writes after a task in the background and when a conversation is opened again. It ends
+with the first `PLANNER_RESPONSE` that calls no tool or was cancelled. After an answer the owner was
+waited for until the next prompt. A step names only when it began, so the seconds of the last answer
+itself are missing. Any other turn ends with its last step before the next start, and nothing says who
+waited after it: a closed client leaves no other trace. A step without a readable time is a `time` gap
+(`missing_time`), and its turn lasts to the nearest step that has one. A call of
 `invoke_subagent` is a `usage` gap (`missing_usage`), because the helper's answers stand in its own
 conversation.
 

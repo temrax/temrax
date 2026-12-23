@@ -217,6 +217,7 @@ async function readAims(repository: string, input: MarkInput) {
       if (first && (await brought(repository, head, first)))
         landings.set(head, { merges: [first], head });
     }
+  const begun = await firstWritten(repository, input.marks, landings);
   const lines = new Map<string, string>();
   for (const mark of input.marks) {
     const root = mark.worktree && input.roots.get(mark.worktree);
@@ -293,7 +294,10 @@ async function readAims(repository: string, input: MarkInput) {
     if (mark.pullRequest != null) {
       const own = mergesByPull.get(mark.pullRequest) ?? [];
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
-      return open ?? (own.length > 0 ? 'past' : null);
+      if (!open) return own.length > 0 ? 'past' : null;
+      // Nobody can name a pull request before its first commit is written. Such a number was a slip.
+      const first = begun.get(open);
+      return first !== undefined && before(mark.at, first) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
     if (aim !== null || !replaced(mark.head)) return aim;
@@ -384,6 +388,33 @@ async function perhapsEarlier(
       })
       .map(({ commit }) => commit),
   );
+}
+
+/**
+ * When the first commit of each landing was written that a session names by its number. A rebase or an
+ * amended commit keeps that time. A landing whose own commits are not known here has none.
+ */
+async function firstWritten(
+  repository: string,
+  marks: readonly PlacedMark[],
+  landings: ReadonlyMap<string, Brought>,
+): Promise<ReadonlyMap<Merge, string>> {
+  const named = new Set(marks.map((mark) => mark.pullRequest ?? null));
+  const own: { readonly commit: string; readonly merge: Merge }[] = [];
+  for (const [commit, { merges }] of landings)
+    for (const merge of merges)
+      // The commit of a squash or a merge is written at the landing.
+      if (named.has(merge.pullRequest) && (commit !== merge.commit || merge.decision?.headOnMain))
+        own.push({ commit, merge });
+  const times = await commitTimes(repository, [...new Set(own.map(({ commit }) => commit))]);
+  const first = new Map<Merge, string>();
+  for (const { commit, merge } of own) {
+    const written = times.get(commit)?.written;
+    const known = first.get(merge);
+    if (written !== undefined && (known === undefined || before(written, known)))
+      first.set(merge, written);
+  }
+  return first;
 }
 
 /** The first merge whose commit holds `head`. Each later one holds it as well. */

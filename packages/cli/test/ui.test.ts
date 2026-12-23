@@ -813,21 +813,9 @@ test('an outcome without a usage of its implementer before the landing is partly
   assert.ok(reviewed.cost.valued > 0);
 });
 
-test('a change that the architect landed had no implementer, one that it only planned lacks its own', () => {
-  const windowUntil = (at: string) =>
-    (['start', 'end'] as const).map((edge) =>
-      event(
-        'time_span',
-        { span: 'plan', edge, phase: 'delivery', activity: 'work', waitReason: null },
-        {
-          adapter: 'git-work-window',
-          at: edge === 'start' ? '2026-01-02T08:00:00Z' : at,
-          context: { delivery: 'TOY.1', role: 'architect', session: 'd'.repeat(64) },
-        },
-      ),
-    );
-  const seen = (at: string) => {
-    const { measurements, analysis, ...rest } = view(windowUntil(at));
+test('a plan needed no implementer, unless work was left out of the change', () => {
+  const seen = (plans: readonly string[], ...more: ObserverEvent[]) => {
+    const { measurements, analysis, ...rest } = view(more);
     const planned = [...measurements].map(
       ([id, item]) =>
         [
@@ -839,13 +827,17 @@ test('a change that the architect landed had no implementer, one that it only pl
     );
     const complete = analysis.deliveries.map((item) => ({
       ...item,
-      coverage: { ...item.coverage, complete: true },
+      coverage: { ...item.coverage, complete: more.length === 0 },
     }));
-    const outcome = costModel({
-      ...rest,
-      analysis: { ...analysis, deliveries: complete },
-      measurements: new Map(planned),
-    }).outcomes[0]!;
+    const outcome = costModel(
+      {
+        ...rest,
+        analysis: { ...analysis, deliveries: complete },
+        measurements: new Map(planned),
+      },
+      new Map(),
+      new Set(plans),
+    ).outcomes[0]!;
     const matrix = [{ role: 'implementer', name: null }] as const;
     const line = page.linesOf(outcome, matrix).find(({ role }) => role === 'implementer')!;
     const [row] = page.setupsOf([outcome]);
@@ -854,9 +846,16 @@ test('a change that the architect landed had no implementer, one that it only pl
       row!.implementer,
     ];
   };
-  // It landed at 10:00:00. The architect who only plans has its last word before that.
-  assert.deepEqual(seen('2026-01-10T10:00:00Z'), [true, 'unused', null, false, 'unused']);
-  assert.deepEqual(seen('2026-01-10T09:59:59Z'), [false, 'unrecorded', 'implementer', true, null]);
+  const unrecorded = [false, 'unrecorded', 'implementer', true, null];
+  assert.deepEqual(seen(['TOY.1']), [true, 'unused', null, false, 'unused']);
+  // The same session and the same landing, but the change holds more than its plan.
+  assert.deepEqual(seen(['TOY.2']), unrecorded);
+  const leftOut = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: { delivery: 'TOY.1' } },
+  );
+  assert.deepEqual(seen(['TOY.1'], leftOut), unrecorded);
 });
 
 test('speed and reviews count only what is known, and a change has the same time on both sides', () => {
