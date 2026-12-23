@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { actingAccount } from '@temrax/core/vcs';
 import { approvalAccount, vcsChoice } from './pull-vcs.ts';
@@ -10,6 +11,7 @@ import {
 } from '@temrax/core/config';
 import {
   measurementLineEnabled,
+  observationDefaults,
   observationNamespace,
   observationSettings,
   observationVariablePrefix,
@@ -210,6 +212,7 @@ interface ObserveRequest {
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
+  readonly rootNamed: boolean;
   readonly stream: ObservationStream;
   readonly main: string;
   /** `null`: a delivery is named by its pull request number. */
@@ -429,6 +432,7 @@ async function observeRequest(
     platform: host.platform,
     repository,
     root,
+    rootNamed: named.given,
     stream: choice(options, '--stream', STREAMS, 'operational'),
     reportVersion: choice(options, '--report-version', ['2', '3', '4'] as const, '4'),
     main,
@@ -475,13 +479,17 @@ async function observeRequest(
     if (state === 'refused')
       throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
   }
-  requireExternalRoot(request.root);
-  if (!named.given) {
-    createPrivateFolder(root, host.platform, host.environment);
-    if (rootState(host.platform, root) !== 'folder')
-      throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
-  }
+  if (named.given) requireExternalRoot(request.root);
   return request;
+}
+
+/** The project's own place is created when it is missing. A named one has to exist. */
+function createOwnRoot(host: Host, { root, rootNamed }: ObserveRequest) {
+  if (rootNamed) return;
+  requireExternalRoot(root);
+  createPrivateFolder(root, host.platform, host.environment);
+  if (rootState(host.platform, root) !== 'folder')
+    throw new CliRefusal('source_refused', 'The folder of the observation data is a link.');
 }
 
 function requireExternalRoot(root: string) {
@@ -1347,6 +1355,7 @@ async function readProject(
     base,
     observationNamespace(settings).variablePrefix,
   );
+  createOwnRoot(host, request);
   const observedAt = new Date().toISOString();
   const { decisions } = await readDecisions(request.repository, readDecision);
   let merges;
@@ -1515,6 +1524,42 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   return exit;
 }
 
+/** What an option names has to be there, whatever state the project is in. */
+async function checkNamed(
+  host: Host,
+  options: ParsedOptions,
+  base: { repository: string; main: string },
+) {
+  const git = gitExecutable(host, options);
+  if (options.value('--git') !== undefined && !isGit(git))
+    throw new CliRefusal('source_missing', 'option --git names no Git');
+  const gh = options.value('--gh');
+  // Windows starts a program without the end of its name, too.
+  const places = gh === undefined ? [] : [gh, `${gh}.exe`];
+  if (
+    gh !== undefined &&
+    !places.some((path) => statSync(path, { throwIfNoEntry: false })?.isFile())
+  )
+    throw new CliRefusal('source_missing', 'the program of option --gh does not exist');
+  if (
+    options.value('--main') !== undefined &&
+    (await resolveCommit({ repository: base.repository, git }, base.main)) === null
+  )
+    throw new CliRefusal('source_missing', 'the ref of option --main does not exist');
+}
+
+function isGit(program: string): boolean {
+  try {
+    const answer = execFileSync(program, ['--version'], {
+      ...{ encoding: 'utf8', timeout: 5000, windowsHide: true },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return answer.startsWith('git version ');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The project of a `temrax ui` call. `collect` does what `temrax observe` does without a network,
  * `stored` reads the journal as it is and writes nothing.
@@ -1527,20 +1572,37 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     repository: base.repository,
     /** Refuses what `temrax observe` refuses. */
     async open() {
-      const read = await readProject(host, options, base);
+      await checkNamed(host, options, base);
+      const read = await readProject(host, options, base).catch(async (error: unknown) => {
+        if (!(error instanceof CliRefusal)) throw error;
+        // Without a configuration nothing else has looked at the rest of the command line yet. Of the
+        // host's own settings only the one that an option can need counts here.
+        const { variablePrefix } = observationNamespace(observationDefaults);
+        const records = 'RECORD_REPOSITORY';
+        const environment = { [records]: host.environment[variablePrefix + records] };
+        await observeRequest({ ...host, environment }, options, base, '');
+        if (error instanceof NotSetUp && options.value('--config-dir') !== undefined)
+          throw new CliRefusal(
+            'source_missing',
+            'the folder of option --config-dir holds no configuration',
+          );
+        throw error;
+      });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...read.request, github: null };
       const project = { ...read, request };
-      const { settings } = project;
+      const account = project.team
+        ? await observerAccount(host, options, request.repository)
+        : undefined;
+      const settings = { ...project.settings, privateAccount: account ?? undefined };
       return {
+        /** `null`: the journal belongs to one member of a team, and nothing says to whom. */
+        account,
         collect: () => collectProject(host, options, project),
         async stored(): Promise<JournalView | null> {
-          const account = project.team
-            ? await observerAccount(host, options, request.repository)
-            : undefined;
           if (account === null) return null;
           const layout = {
-            ...streamLayout(request.root, { ...settings, privateAccount: account }, request.stream),
+            ...streamLayout(request.root, settings, request.stream),
             repository: request.repository,
           };
           const destination = openDestination(layout, settings.destination);

@@ -1575,10 +1575,11 @@ experimental.
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Without a browser** (`--no-open`, a remote shell, no desktop) the command names the file and
-  exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
+- **Without a browser** (`--no-open`, a remote shell, a service or another session without a desktop) the
+  command names the file and exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
   `.temrax`. Copy the file to another folder then.
-- **The file is private.** It names pull requests, models and amounts of this project. Look at it before
+- **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
+  opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
 The options that name the project and its records are those of `observe`. The command asks no network

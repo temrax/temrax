@@ -57,8 +57,13 @@ function fresh(world: World, ...names: string[]): string {
   return folder;
 }
 
+const LISTED = 'list,search,read,file_inherit,directory_inherit';
 /** Who beside the user has any right to one of these places, by the operating system's own answer. */
 function othersWithRights(places: readonly string[]): string[] {
+  if (process.platform === 'darwin') {
+    const listed = execFileSync('/bin/ls', ['-lde', ...places], { encoding: 'utf8' });
+    if (/^\s*0: /mu.test(listed)) return ['a list of further rights'];
+  }
   if (process.platform !== 'win32')
     return places.filter((place) => (statSync(place).mode & 0o077) !== 0);
   const script = [
@@ -240,6 +245,41 @@ test('each start of a project gets its page, and a folder without a project is r
     return [journal.state, journal.code, cost?.outcomes.length ?? null];
   };
   const main = 'refs/remotes/origin/main';
+  // A wrong option is refused as in a project that is set up, and starts no browser.
+  const empty = join(world.root, 'empty');
+  mkdirSync(empty);
+  const missing = join(world.root, 'missing');
+  const wrong = async (...more: (readonly [refusal: string, ...args: string[]])[]) => {
+    const pages = join(placesOf(world.home).state, 'ui');
+    const before = readFileSync(join(pages, readdirSync(pages)[0]!), 'utf8');
+    const showPage = async () => assert.fail('a browser started');
+    for (const [refusal, ...args] of [
+      ['invalid_option', '--stream', 'bogus'],
+      ['invalid_option', '--delivery-pattern', '('],
+      ['invalid_option', '--expect', 'No Adapter'],
+      ['invalid_option', '--record-repository', 'no name'],
+      ['invalid_option', '--claude-projects', 'relative'],
+      ['invalid_option', '--git', 'relative'],
+      ['invalid_option', '--main', 'main'],
+      ['source_missing', '--git', missing],
+      ['source_missing', '--git', process.execPath],
+      ['source_missing', '--vcs', 'github', '--gh', missing],
+      ['invalid_option', '--queue-runs', empty],
+      ['source_missing', '--root', missing],
+      ['source_missing', '--router-results', missing],
+      ['source_missing', '--codex-home', missing],
+      ['source_missing', '--main', 'refs/heads/missing'],
+      ['source_missing', '--config-dir', empty],
+      ...more,
+    ] as const) {
+      const exit = await typed(t, { ...world.host, showPage }, folder, ...args);
+      assert.deepEqual([exit, lastLine(world).refusal], [EXIT.refused, refusal], args.join(' '));
+    }
+    assert.deepEqual(readdirSync(pages).length, 1);
+    assert.equal(readFileSync(join(pages, readdirSync(pages)[0]!), 'utf8'), before);
+    const right = ['--stream', 'evaluation', '--git', testGit.replace(/\.exe$/iu, '')];
+    assert.equal(await typed(t, world.host, folder, ...right), EXIT.passed);
+  };
   const land = (config: string | null, at: string) => {
     writeFileSync(join(folder, 'README.md'), at);
     if (config !== null) writeFileSync(join(folder, 'temrax.config.json'), config);
@@ -251,14 +291,30 @@ test('each start of a project gets its page, and a folder without a project is r
   assert.deepEqual((await show())[0], 'not_set_up');
   const { owned, shared } = inspect(placesOf(world.home).state);
   assert.deepEqual([owned, shared], [true, false]);
+  await wrong();
+  // The host names the repository whose records count, so this option has what it needs.
+  const environment = {
+    ...world.host.environment,
+    TEMRAX_OBS_OBSERVATION_RECORD_REPOSITORY: 'toy-org/toy-repo',
+  };
+  assert.equal(
+    await typed(t, { ...world.host, environment }, folder, '--queue-runs', empty),
+    EXIT.passed,
+  );
   land(null, '2030-01-01T00:00:00Z');
   assert.deepEqual((await show())[0], 'not_set_up');
+  await wrong();
   // A damaged configuration is not a missing one.
   land('{"schemaVersion":11}\n', '2030-01-01T01:00:00Z');
   assert.deepEqual(await show(), ['unreadable', 'config_refused', null]);
+  await wrong();
   // Set up in a project with a history: its earlier changes are no outcomes of Temrax.
   land('{"schemaVersion":2}\n', '2030-01-01T02:00:00Z');
   assert.deepEqual(await show(), ['collected', null, 0]);
+  await wrong(
+    ['invalid_option', '--config-dir', folder, '--git', 'relative'],
+    ['source_missing', '--config-dir', folder, '--main', 'refs/heads/missing'],
+  );
 });
 
 test('without a browser the command names the file', async (t) => {
@@ -333,6 +389,19 @@ test('the page is private, replaced in one step and never shared by two projects
   const umask = process.umask(0);
   const page = await show(first, 1).finally(() => process.umask(umask));
   assert.deepEqual(othersWithRights([dirname(page), page]), []);
+  // Somebody opened the folder to everybody since. The next page is private again, and so is the old one.
+  const open = (place: string) =>
+    process.platform === 'darwin'
+      ? execFileSync('/bin/chmod', ['+a', `everyone allow ${LISTED}`, place])
+      : process.platform === 'win32'
+        ? execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [
+            ...[place, '/inheritance:e', '/grant', '*S-1-1-0:(OI)(CI)F', '*S-1-5-11:(OI)(CI)R'],
+          ])
+        : chmodSync(place, 0o777);
+  open(dirname(page));
+  assert.notDeepEqual(othersWithRights([dirname(page), page]), []);
+  assert.equal(await show(first, 1), page);
+  assert.deepEqual(othersWithRights([dirname(page), page]), []);
   // A reader that opened the first page still holds all of it.
   const reader = join(world.root, 'reader.html');
   linkSync(page, reader);
@@ -374,7 +443,7 @@ test('a browser is started only where the user can see it, and no shell reads th
   const posix = `/toy/${awkward}/x.html`;
   const windows = `D:\\toy\\${awkward}\\x.html`;
   const share = `\\\\wsl.localhost\\Toy${posix.replaceAll('/', '\\')}`;
-  const system = { SystemRoot: 'C:\\Windows' };
+  const system = { SystemRoot: 'C:\\Windows', SESSIONNAME: 'Console' };
   const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy' };
   const rundll = ['url.dll,FileProtocolHandler'];
   const onWindows = 'C:\\Windows\\System32\\rundll32.exe';
@@ -386,8 +455,10 @@ test('a browser is started only where the user can see it, and no shell reads th
     ['linux', wsl, posix, 'rundll32.exe', rundll],
   ] as const) {
     const start = (more = {}) =>
-      browserFor(file, platform, { ...environment, ...more }, (path) => {
-        assert.equal(path, posix);
+      browserFor(file, platform, { ...environment, ...more }, (program, argument) => {
+        if (platform === 'darwin') return 'Aqua';
+        if (program === 'tasklist.exe') return '"tasklist.exe","4711","Console","1","9 K"';
+        assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', posix]]);
         return share;
       });
     const [name, argument] = start()!;
@@ -403,6 +474,31 @@ test('a browser is started only where the user can see it, and no shell reads th
     assert.equal(start({ SSH_CONNECTION: 'toy' }), null, platform);
   }
   assert.equal(browserFor(posix, 'linux', {}), null);
+  // A service on Windows, and a job of macOS that nobody at the screen started.
+  const services = '"tasklist.exe","4711","Services","0","9 K"';
+  const inWsl = (answer: string) =>
+    browserFor(posix, 'linux', wsl, (name) => (name === 'tasklist.exe' ? answer : share));
+  assert.equal(inWsl(services), null);
+  assert.ok(inWsl(services.replace('"Services","0"', '"Console","1"')));
+  for (const [platform, answer, starts] of [
+    ['win32', services, false],
+    ['win32', services.replace('"Services","0"', '"Console","1"'), true],
+    ['win32', services.replace('"Services","0"', '"RDP-Tcp#3","12"'), true],
+    ['win32', 'INFO: No tasks are running which match the specified criteria.', false],
+    ['darwin', 'Aqua', true],
+    ['darwin', 'Background', false],
+    ['darwin', 'System', false],
+  ] as const) {
+    const [file, environment] =
+      platform === 'win32' ? [windows, { SystemRoot: 'C:\\Windows' }] : [posix, {}];
+    const asked: string[] = [];
+    const program = browserFor(file, platform, environment, (name, argument) => {
+      asked.push(name, ...argument);
+      return answer;
+    });
+    assert.equal(program !== null, starts, answer);
+    assert.ok(asked.includes(platform === 'win32' ? 'IMAGENAME eq tasklist.exe' : 'managername'));
+  }
   // Without access to Windows, WSL names the file, also where Linux programs have a display.
   assert.equal(browserFor(posix, 'linux', { WSL_DISTRO_NAME: 'Toy', DISPLAY: ':0' }), null);
 });

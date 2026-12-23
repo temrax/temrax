@@ -132,8 +132,10 @@ test('observe binds the local account, shares only measurements and leaves singl
   // Nobody can say whose journal it is, so the page shows no figure and says why.
   const sources = ['--repository', repository, '--main', MAIN, '--root', store];
   assert.equal(await run(['ui', '--no-open', ...sources], world.host), EXIT.passed);
-  assert.equal(output().journal, 'unreadable');
-  assert.equal(dataOf(readFileSync(output().page, 'utf8')).cost, null);
+  assert.deepEqual([output().journal, output().code], ['unreadable', 'account_unknown']);
+  const { cost, journal: shown } = dataOf(readFileSync(output().page, 'utf8'));
+  assert.equal(cost, null);
+  assert.match(shown.message!, /git config temrax\.account/u);
   writeFileSync(
     join(repository, 'temrax.config.json'),
     JSON.stringify({ schemaVersion: 2, observation }),
