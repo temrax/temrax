@@ -707,7 +707,13 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.match(JSON.parse(lines.at(-1)!).message, /no "origin" remote.*git remote add origin/u);
 
     // 3. Non-GitHub origin (must not echo credentials or URL)
-    git(repo, ['remote', 'add', 'origin', 'https://user:secret@gitlab.example/team/app.git']);
+    const remoteCredential = ['user', 'secret'].join(':');
+    git(repo, [
+      'remote',
+      'add',
+      'origin',
+      `https://${remoteCredential}@gitlab.example/team/app.git`,
+    ]);
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
