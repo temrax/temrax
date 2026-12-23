@@ -31,8 +31,10 @@ export {
   type CollectStatus,
 } from './collector.ts';
 export {
+  entryReader,
   journalLines,
   readJournal,
+  type EntryReader,
   type JournalRead,
   type JournalTip,
   type ReadOptions,

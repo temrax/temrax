@@ -775,7 +775,7 @@ const UNKNOWN_REVIEW: Work = {
 
 /** `history` holds the configuration at the base of each landing, where it is known. */
 export function costModel(view: JournalView, history: ConfigHistory = new Map()): CostModel {
-  const { events } = analysisEvents(view.lines);
+  const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
   const bound = new Map<string, Usage[]>();
   const unbound: Usage[] = [];
   const stored = view.runs?.events ?? [];

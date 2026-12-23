@@ -5,6 +5,7 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
+  readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
@@ -25,6 +26,31 @@ export interface JournalRead {
   readonly invalid: number;
   /** Valid entries after a break in the chain. Greater than zero means the journal is broken. */
   readonly outOfChain: number;
+}
+
+/** Reads one journal line as `readJournalEntry` does, a refusal included. */
+export type EntryReader = (line: string) => JournalEntry;
+
+/**
+ * Reads the lines of one journal for every part of a report, each line once. `seen` holds what this
+ * run has read of the journal already and takes the rest. An entry is shared, so nobody may change
+ * it: it is frozen.
+ */
+export function entryReader(seen: Map<string, JournalEntry>): EntryReader {
+  return (line) => {
+    const known = seen.get(line);
+    // The collector admits a note. A report reads the line by its own rule.
+    if (known !== undefined && !Object.hasOwn(known.event.payload, 'note')) return known;
+    const entry = frozen(readJournalEntry(line));
+    seen.set(line, entry);
+    return entry;
+  };
+}
+
+function frozen<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value;
+  Object.values(value).forEach(frozen);
+  return Object.freeze(value);
 }
 
 export interface ReadOptions {
@@ -50,7 +76,7 @@ export async function readJournal(
   for await (const line of destination.lines()) {
     let entry: JournalEntry;
     try {
-      entry = seen?.get(line) ?? localEntry(line, freeText, account);
+      entry = seen?.get(line) ?? frozen(localEntry(line, freeText, account));
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       invalid++;
