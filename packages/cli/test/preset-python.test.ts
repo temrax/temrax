@@ -489,7 +489,7 @@ test('mixed repositories report non-collected Python suites under notRun and set
   assert.match(refused.answer.message, /Ruby/u);
   assert.doesNotMatch(refused.answer.message, /Python/u);
 
-  // Competing lockfiles in mixed repo still refuse cleanly naming api.
+  // Competing lockfiles in mixed repo still refuse cleanly naming api when api holds more test files.
   const competing = project(t, {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/sum.test.js': '',
@@ -497,6 +497,7 @@ test('mixed repositories report non-collected Python suites under notRun and set
     'api/uv.lock': 'version = 1\n',
     'api/poetry.lock': '',
     'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
+    'api/tests/test_more.py': 'def test_more():\n    assert True\n',
   });
   const compRes = await competing.init();
   assert.equal(compRes.exit, EXIT.refused);
@@ -545,21 +546,23 @@ test('mixed repositories report non-collected Python suites under notRun and set
       'api/billing/tests.py',
     ],
     [
-      'nested pytest.ini in subpackage',
+      'nested pytest.ini in subpackage with tests',
       {
         'api/pyproject.toml': '[project]\nname = "api"\n',
         'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
         'api/packages/billing/pytest.ini': '[pytest]\naddopts = -q\n',
+        'api/packages/billing/tests/test_billing.py': 'def test_ok():\n    assert True\n',
       },
       'api/packages/billing/pytest.ini',
     ],
     [
-      'nested pyproject.toml with [tool.pytest.ini_options]',
+      'nested pyproject.toml with [tool.pytest.ini_options] and tests',
       {
         'api/pyproject.toml': '[project]\nname = "api"\n',
         'api/tests/test_root.py': 'def test_ok():\n    assert True\n',
         'api/packages/billing/pyproject.toml':
           '[project]\nname = "billing"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+        'api/packages/billing/tests/test_billing.py': 'def test_ok():\n    assert True\n',
       },
       'api/packages/billing/pyproject.toml',
     ],
@@ -576,6 +579,62 @@ test('mixed repositories report non-collected Python suites under notRun and set
       `${label}: expected ${expectedFile} in notRun, got ${JSON.stringify(res.answer.notRun)}`,
     );
   }
+});
+
+test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfile suites get --ignore or their own cwd command', async (t) => {
+  // VoiceStudio / hermes-agent / langflow shape: nested lockfile or pytest table with 0 test files
+  // is ignored completely (Rule 4 — no refusal, no noisy notRun, no --ignore).
+  const emptyNested = project(t, {
+    'pyproject.toml': '[project]\nname = "root"\n',
+    'uv.lock': 'version = 1\n',
+    'tests/test_root.py': 'def test_root():\n    assert True\n',
+    '.dagger/uv.lock': 'version = 1\n',
+    '.dagger/main.py': 'def build():\n    return 1\n',
+    'src/backend/base/pyproject.toml':
+      '[project]\nname = "base"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'src/backend/base/core.py': 'def run():\n    return 2\n',
+  });
+  const emptyRes = await emptyNested.init();
+  assert.equal(emptyRes.exit, EXIT.passed, JSON.stringify(emptyRes.answer));
+  assert.equal(emptyRes.answer.notRun, undefined);
+  assert.deepEqual(emptyNested.stack().commands, [UV_COMMAND]);
+
+  // ragflow shape: root tests + nested sdk/python/uv.lock WITH tests -> root uv command excludes
+  // sdk/python via --ignore=sdk/python and names sdk/python/uv.lock under notRun.
+  const ragflow = project(t, {
+    'pyproject.toml': '[project]\nname = "ragflow"\n',
+    'uv.lock': 'version = 1\n',
+    'test/test_core.py': 'def test_core():\n    assert True\n',
+    'sdk/python/uv.lock': 'version = 1\n',
+    'sdk/python/test/test_sdk.py': 'def test_sdk():\n    assert True\n',
+  });
+  const ragRes = await ragflow.init();
+  assert.equal(ragRes.exit, EXIT.passed, JSON.stringify(ragRes.answer));
+  assert.ok(
+    ragflow.stack().commands![0]!.args?.includes('--ignore=sdk/python'),
+    JSON.stringify(ragflow.stack().commands),
+  );
+  assert.deepEqual(ragRes.answer.notRun, [
+    {
+      technology: 'Python',
+      folder: 'sdk/python',
+      file: 'sdk/python/uv.lock',
+      reason: 'has its own Python lockfile that the root command does not run',
+    },
+  ]);
+
+  // deepseek-harness shape: root has no Python tests, ONLY nested python/sdk/uv.lock has tests ->
+  // configures uv directly with cwd: "python/sdk".
+  const nestedOnly = project(t, {
+    'pyproject.toml': '[project]\nname = "root"\n',
+    'python/sdk/uv.lock': 'version = 1\n',
+    'python/sdk/tests/test_sdk.py': 'def test_sdk():\n    assert True\n',
+  });
+  const nestedRes = await nestedOnly.init();
+  assert.equal(nestedRes.exit, EXIT.passed, JSON.stringify(nestedRes.answer));
+  assert.equal(nestedRes.answer.notRun, undefined);
+  assert.deepEqual(nestedOnly.stack().commands, [{ ...UV_COMMAND, cwd: 'python/sdk' }]);
+  assert.deepEqual(nestedOnly.stack().environment, UV_ENV);
 });
 
 test('real uv, Poetry and unittest-via-pytest JUnit reports yield the expected verdicts', async (t) => {

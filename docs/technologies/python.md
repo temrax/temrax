@@ -24,12 +24,15 @@ package is required.
   set up even if `pdm.lock` or `Pipfile` is also tracked.
 - Tests that pytest would not collect — non-matching test-defining files (outside `test_*.py`,
   `*_test.py`, and configured `python_files`), Django `tests.py`, nested lockfiles or nested pytest
-  configurations, Behave `.feature` files, Robot Framework `.robot` files, test folders left out of
-  `testpaths`, tests deselected through `addopts` (`-m`, `-k`, `--ignore`, `--ignore-glob`,
-  `--deselect`), and Python parts whose only tests lie under `examples/` — are reported under
-  `notRun` while the rest is configured; `temrax init` stops only when nothing at all would run.
-  Helper modules that only import `pytest` or `unittest` without defining tests never trigger
-  false warnings or refusals.
+  configurations **with Python test files** (empty nested lockfile/pytest folders without tests are
+  ignored; when a nested lockfile folder has tests beside root tests, the root command passes
+  `--ignore=<folder>` and names it under `notRun`; when only nested lockfile folders have tests,
+  each runs directly in its own folder), Behave `.feature` files, Robot Framework `.robot` files,
+  test folders left out of `testpaths`, tests deselected through `addopts` (`-m`, `-k`, `--ignore`,
+  `--ignore-glob`, `--deselect`), and Python parts whose only tests lie under `examples/` — are
+  reported under `notRun` while the rest is configured; `temrax init` stops only when nothing at
+  all would run. Helper modules that only import `pytest` or `unittest` without defining tests
+  never trigger false warnings or refusals.
 - `uv` workspaces (`[tool.uv.workspace]`) are recognized once at the workspace root and run all
   member test suites in one root `pytest` invocation.
 

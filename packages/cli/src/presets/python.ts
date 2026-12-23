@@ -4,7 +4,7 @@
 // pytest with a setup note. Tests that pytest would not collect are named under `notRun`, and
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
-import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Python';
 export const markers = [
@@ -524,23 +524,34 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     notRun.push(entry);
   };
 
+  const folderHasPythonTests = (folder: string): boolean => {
+    const prefix = `${folder}/`;
+    for (const path of ownPaths) {
+      if (!path.startsWith(prefix) || !path.endsWith('.py')) continue;
+      const base = posix.basename(path);
+      if (base === 'conftest.py' || base === '__init__.py') continue;
+      if (matchesPythonFile(path)) return true;
+      const text = read(path);
+      if (text !== null && definesPythonTest(text)) return true;
+    }
+    return false;
+  };
+
+  // V1.114 C3 & Rule 4: a nested lockfile or pytest configuration in a folder without Python test
+  // files is not a test part and is ignored cleanly.
+  const nestedLockFolders = new Map<string, readonly string[]>();
+  const nestedPytestConfigs: { readonly folder: string; readonly file: string }[] = [];
   for (const path of ownPaths) {
     if (nestedLockFile.test(path)) {
-      addNotRun({
-        folder: posix.dirname(path),
-        file: path,
-        reason: 'has its own Python lockfile that the root command does not run',
-      });
+      const folder = posix.dirname(path);
+      const list = nestedLockFolders.get(folder) ?? [];
+      nestedLockFolders.set(folder, [...list, path]);
     }
     if (
       nestedPytestIni.test(path) ||
       (nestedPyproject.test(path) && pytestIniOptionsPattern.test(read(path) ?? ''))
     ) {
-      addNotRun({
-        folder: posix.dirname(path),
-        file: path,
-        reason: 'has its own pytest configuration that a root pytest run does not load',
-      });
+      nestedPytestConfigs.push({ folder: posix.dirname(path), file: path });
     }
     if (behaveFeatureFile.test(path)) {
       addNotRun({
@@ -558,6 +569,27 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     }
   }
 
+  // Keep only outermost nested lockfile folders that actually hold Python tests.
+  const nestedLockWithTests: { readonly folder: string; readonly files: readonly string[] }[] = [];
+  for (const [folder, files] of [...nestedLockFolders.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    if (!folderHasPythonTests(folder)) continue;
+    if (nestedLockWithTests.some((parent) => folder.startsWith(`${parent.folder}/`))) continue;
+    nestedLockWithTests.push({ folder, files });
+  }
+  const nestedLockDirs = nestedLockWithTests.map((entry) => entry.folder);
+
+  for (const { folder, file } of nestedPytestConfigs) {
+    if (isWithinAnyPrefix(folder, nestedLockDirs)) continue;
+    if (!folderHasPythonTests(folder)) continue;
+    addNotRun({
+      folder,
+      file,
+      reason: 'has its own pytest configuration that a root pytest run does not load',
+    });
+  }
+
   const collectedTests: string[] = [];
   const excludedByTestpaths = new Set<string>();
   const excludedByIgnore = new Set<string>();
@@ -573,8 +605,8 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             isWithinAnyPrefix(path, config.testpaths),
         )
       : [];
-  const candidatePyPaths = [...ownPaths, ...explicitExamplePaths].filter((path) =>
-    path.endsWith('.py'),
+  const candidatePyPaths = [...ownPaths, ...explicitExamplePaths].filter(
+    (path) => path.endsWith('.py') && !isWithinAnyPrefix(path, nestedLockDirs),
   );
 
   for (const path of candidatePyPaths) {
@@ -664,10 +696,102 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   const hasMainPythonMarker = mainPythonMarkers.some((marker) => tracked.has(marker));
   const unsupportedManager = unsupportedManagerFiles.find(([file]) => tracked.has(file));
   if (unsupportedManager !== undefined && !hasMainPythonMarker) {
-    if (!hasTests && notRun.length === 0)
+    if (!hasTests && nestedLockWithTests.length === 0 && notRun.length === 0)
       return { commands: [], environment: [], keepAdapter: false };
     const [file, label] = unsupportedManager;
     return `Temrax has no preset for ${label} (${file}) yet. Name its test command with --test-command and --test-reports.`;
+  }
+
+  // When the root has no tests of its own, configure each clean nested lockfile project directly
+  // in its own folder instead of refusing with "no test".
+  if (!hasTests && nestedLockWithTests.length > 0) {
+    const nestedCommands: PresetCommand[] = [];
+    const nestedEnv = new Set<string>();
+    for (const { folder, files } of nestedLockWithTests) {
+      const hasUv = files.some((file) => posix.basename(file) === 'uv.lock');
+      const hasPoetry = files.some((file) => posix.basename(file) === 'poetry.lock');
+      if (hasUv && hasPoetry) {
+        addNotRun({
+          folder,
+          file: files[0]!,
+          reason: 'has competing Python lockfiles (uv.lock and poetry.lock)',
+        });
+        continue;
+      }
+      const nestedManager: 'uv' | 'poetry' = hasUv ? 'uv' : 'poetry';
+      const baseName =
+        nestedCommands.length === 0 ? 'pytest' : `pytest-${nestedCommands.length + 1}`;
+      if (nestedManager === 'uv') {
+        nestedCommands.push({
+          name: baseName,
+          cwd: folder,
+          tool: 'uv',
+          args: [
+            'run',
+            '--offline',
+            '--no-sync',
+            'python',
+            '-B',
+            '-m',
+            'pytest',
+            '-o',
+            'cache_dir={reports}/pytest-cache',
+            '--junitxml={reports}/pytest.xml',
+          ],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/pytest.xml' }],
+        });
+        for (const name of ['UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_DIR', 'APPDATA'])
+          nestedEnv.add(name);
+      } else {
+        nestedCommands.push({
+          name: baseName,
+          cwd: folder,
+          tool: 'poetry',
+          args: [
+            'run',
+            'python',
+            '-B',
+            '-m',
+            'pytest',
+            '-o',
+            'cache_dir={reports}/pytest-cache',
+            '--junitxml={reports}/pytest.xml',
+          ],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/pytest.xml' }],
+        });
+        for (const name of [
+          'POETRY_VIRTUALENVS_PATH',
+          'POETRY_VIRTUALENVS_IN_PROJECT',
+          'VIRTUAL_ENV',
+          'APPDATA',
+        ])
+          nestedEnv.add(name);
+      }
+    }
+    const leftNested = notRun.length > 0 ? { notRun } : {};
+    return {
+      commands: nestedCommands,
+      environment: [...nestedEnv],
+      keepAdapter: false,
+      ...leftNested,
+    };
+  }
+
+  // When the root has tests, name every nested lockfile project with tests under `notRun` and
+  // prevent root pytest from walking into it inside the wrong environment.
+  const nestedIgnoreArgs: string[] = [];
+  for (const { folder, files } of nestedLockWithTests) {
+    addNotRun({
+      folder,
+      file: files[0]!,
+      reason: 'has its own Python lockfile that the root command does not run',
+    });
+    const walkedByRoot =
+      (config.testpaths.length === 0 || isWithinAnyPrefix(folder, config.testpaths)) &&
+      !isWithinAnyPrefix(folder, config.ignorePaths);
+    if (walkedByRoot) nestedIgnoreArgs.push(`--ignore=${folder}`);
   }
 
   const left = notRun.length > 0 ? { notRun } : {};
@@ -696,6 +820,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             'pytest',
             '-o',
             'cache_dir={reports}/pytest-cache',
+            ...nestedIgnoreArgs,
             '--junitxml={reports}/pytest.xml',
           ],
           format: 'junit-xml',
@@ -722,6 +847,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             'pytest',
             '-o',
             'cache_dir={reports}/pytest-cache',
+            ...nestedIgnoreArgs,
             '--junitxml={reports}/pytest.xml',
           ],
           format: 'junit-xml',
@@ -749,6 +875,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
           'pytest',
           '-o',
           'cache_dir={reports}/pytest-cache',
+          ...nestedIgnoreArgs,
           '--junitxml={reports}/pytest.xml',
         ],
         format: 'junit-xml',
@@ -756,7 +883,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       },
     ],
     environment: [],
-    keepAdapter: true,
+    keepAdapter: nestedIgnoreArgs.length === 0,
     ...(notes ? { notes } : {}),
     ...left,
   };
