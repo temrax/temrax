@@ -5,12 +5,12 @@ Temrax supports Python repositories managed with **uv**, **Poetry**, or **pip / 
 
 ## How `temrax init` configures Python projects
 
-| Project layout                                                                        | Adapter                         | Test command                                                                                         |
-| ------------------------------------------------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml` |
-| **Poetry** (`poetry.lock`, `[tool.poetry]`, or `poetry-core` backend)                 | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml`                 |
-| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -m pytest --rootdir=. --junitxml=<report>`)                 |
-| **Mixed-language repository** (e.g. Node + Python)                                    | `command` (`schemaVersion: 10`) | The matching `uv`, `poetry`, or `python -m pytest` command beside the other stack's command          |
+| Project layout                                                                        | Adapter                         | Test command                                                                                                         |
+| ------------------------------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
+| **Poetry** (`poetry.lock`, `[tool.poetry]`, or `poetry-core` backend)                 | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
+| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -m pytest --rootdir=. --junitxml=<report>`)                                 |
+| **Mixed-language repository** (e.g. Node + Python)                                    | `command` (`schemaVersion: 10`) | The matching `uv`, `poetry`, or `python -m pytest` command beside the other stack's command                          |
 
 Both `uv` and `Poetry` run through the project test command adapter (`docs/design/test-commands.md`)
 with pytest's native JUnit XML output (`--junitxml={reports}/pytest.xml`). No extra reporter
@@ -92,10 +92,11 @@ package is required.
 
 ## Caches and working-tree hygiene
 
-The `uv` and `Poetry` commands pass `python -B` (no `__pycache__/` bytecode files) and
-`-p no:cacheprovider` (no `.pytest_cache/` directory and no `--lf`/`--ff` cache reads), and write
-the JUnit XML report into `{reports}` outside the checkout. They leave no untracked files and no
-empty directories in the working tree.
+The `uv`, `Poetry`, and mixed `python` commands pass `-o cache_dir={reports}/pytest-cache` (and
+`uv`/`Poetry` also pass `python -B` to prevent `__pycache__/` bytecode files), redirecting
+`.pytest_cache/` and the JUnit XML report into the fresh per-run `{reports}` directory outside the
+checkout. That keeps pytest's `cache` fixture working while leaving no untracked files and no empty
+directories in the working tree.
 
 ## `unittest`
 
@@ -120,9 +121,10 @@ In `uv` and `Poetry` projects running through `adapter: "command"`, Temrax reads
 from the **base commit** only:
 
 - **Decided by the base:** the test tool (`uv` or `poetry`), `--offline --no-sync`, `python -B`,
-  `-p no:cacheprovider`, the JUnit report destination `{reports}/pytest.xml`, and the forwarded
-  environment variable names. Because `-p no:cacheprovider` is fixed by the base, cache-based
-  deselection flags such as `--lf` or `--ff` in `addopts` fail immediately with pytest exit code `4`.
+  `-o cache_dir={reports}/pytest-cache`, the JUnit report destination `{reports}/pytest.xml`, and
+  the forwarded environment variable names. Because `{reports}/pytest-cache` is created fresh and
+  empty outside the checkout on every run, cache-based deselection flags such as `--lf` or `--ff`
+  in `addopts` find no prior failure cache and still run the full suite without dirtying the tree.
 - **Configurable in the working tree (pull request):** pytest reads `pyproject.toml`, `pytest.ini`,
   `setup.cfg`, `tox.ini`, and `conftest.py` from the checked-out revision, including
   `[tool.pytest.ini_options] addopts`, `testpaths`, and `norecursedirs`.

@@ -72,7 +72,13 @@ const nodeCommand = {
 const pythonCommand = {
   name: 'python',
   tool: 'python',
-  args: ['-m', 'pytest', '-p', 'no:cacheprovider', '--junitxml={reports}/pytest.xml'],
+  args: [
+    '-m',
+    'pytest',
+    '-o',
+    'cache_dir={reports}/pytest-cache',
+    '--junitxml={reports}/pytest.xml',
+  ],
   format: 'junit-xml',
   reports: [{ files: '{reports}/pytest.xml' }],
 };
