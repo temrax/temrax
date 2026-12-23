@@ -871,7 +871,11 @@ test('a helper whose process creation is refused is named by its class; nothing 
   assert.equal(launcher?.reason, 'helper_start_failed');
   assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, code);
   assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
+  const told =
+    process.platform === 'darwin'
+      ? 'Supervised work cannot start on this host'
+      : 'no process was started';
+  assert.ok(result.operatorSteps.some((step) => step.includes(told)));
   assert.deepEqual(
     world.listing(world.temporary).filter((path) => basename(path).startsWith('temrax-doctor-')),
     [],
