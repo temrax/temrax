@@ -23,7 +23,7 @@ import type { VerifyPlaces } from '../../src/verify-plan.ts';
 export * from '@temrax/verify';
 export {
   PlanStopped,
-  stepEnvironment,
+  knownEnvironment,
   verifyPlaces,
   countInventory,
 } from '../../src/verify-plan.ts';
@@ -105,6 +105,9 @@ export function checkout(input: Checkout): Job {
 export const resolveCommit = () => job.group;
 export const journalFolder = (_candidate: GitRepository, _ref: string, places: VerifyPlaces) =>
   places.journal;
+export function knownFailingFolder(): never {
+  throw new Error('a server part names no known failures');
+}
 export const openSlots = () => ({});
 export const slotJobRoot = (root: string) => root;
 export function currentReceipts(): never {

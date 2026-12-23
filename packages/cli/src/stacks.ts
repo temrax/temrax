@@ -59,6 +59,27 @@ function runnerTools(root: string) {
   };
 }
 
+function nodeRunners(root: string) {
+  const tools = runnerTools(root);
+  return [
+    nodeRunner({ root }),
+    vitestRunner({ root, tool: tools.vitest }),
+    playwrightRunner({ root, tool: tools.playwright }),
+  ];
+}
+
+/** A runner as far as a look at the project needs it. */
+export interface LanguageRunner {
+  readonly runner: string;
+  tests():
+    | { readonly outcome: 'found'; readonly files: readonly string[] }
+    | { readonly outcome: 'unknown'; readonly reason?: string };
+}
+
+/** The runners the adapter `name` asks, for a look at the project that decides nothing. */
+export const languageRunners = (name: LanguageStack, root: string): readonly LanguageRunner[] =>
+  name === 'node' ? nodeRunners(root) : [pytestRunner({ root })];
+
 /**
  * The adapter `name` with its runners, answering for the checkout at `root`; `checks` are the
  * kinds the trusted configuration requires (only the `node` adapter has build and static parts).
@@ -82,19 +103,8 @@ export function composeStack(
   reportRoot?: string,
 ): NodeStack | PythonStack {
   switch (name) {
-    case 'node': {
-      const tools = runnerTools(root);
-      return nodeStack({
-        root,
-        reportRoot,
-        runners: [
-          nodeRunner({ root }),
-          vitestRunner({ root, tool: tools.vitest }),
-          playwrightRunner({ root, tool: tools.playwright }),
-        ],
-        checks,
-      });
-    }
+    case 'node':
+      return nodeStack({ root, reportRoot, runners: nodeRunners(root), checks });
     case 'python':
       return pythonStack({ root, reportRoot, runners: [pytestRunner({ root })] });
   }

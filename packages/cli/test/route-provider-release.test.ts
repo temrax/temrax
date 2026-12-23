@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { STATE_FORMAT } from '@temrax/router';
 import { parseResult } from '@temrax/schema';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -146,6 +147,10 @@ for (const [name, settings, base, operation, expected] of cases) {
     });
     if (expected === 'send') {
       assert.equal(responseRequests(requests).length, 1);
+      // A call that needs a state is asked for its form, a review is not.
+      const sent = JSON.stringify(responseRequests(requests)[0]!.body);
+      const asked = sent.includes(JSON.stringify(STATE_FORMAT.trim()).slice(1, -1));
+      assert.equal(asked, operation === 'role');
       assert.equal(exit, EXIT.passed, JSON.stringify(line));
       assert.equal(result.status, 'finished');
     } else {

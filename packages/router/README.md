@@ -489,8 +489,12 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
   range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
   location are not counted.
-- **Report state.** The first line of a QA or role answer, alone, with an optional `State:` or
-  `Status:` label. Otherwise `state_missing`.
+- **Report state.** The first line of a QA or role answer, with an optional `State:` or `Status:`
+  label. Below an opening heading the next line that is not blank counts as well, there only with the
+  label and at the end of a line or a sentence. A list of the possible states is none. Neither is an
+  answer with two different states: every line that begins with a labelled state counts as one, also in
+  a heading, a list or a quotation, but not in a code block. After `Status:` a word right behind makes it
+  a property, such as in `Status: blocked jobs`, and no state. Otherwise `state_missing`.
 
 ## The `qa` writing job
 
@@ -544,8 +548,8 @@ minutes (1800000 ms). Each exceedance is a cause in the result:
 `prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
 job's deadline passes, also for an answer that completed after it; `budget_exceeded` when the API
 attempts have spent the job budget (no further API attempt starts, and the job halts before any
-restore, so a writing job keeps its partial state; a zero budget allows none) or a finished
-attempt went above it;
+restore, so a writing job keeps its partial state; a zero budget, the default, allows none, and
+the job's `message` names the field to set) or a finished attempt went above it;
 `answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
 `limit_exceeded`.
 

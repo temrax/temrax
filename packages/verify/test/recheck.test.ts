@@ -2,12 +2,13 @@
 // execution; a move of the base holds only without test impact. Claim 8 at the green record, its
 // receipts and the green run's journal. Fixtures are invented.
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { EvidenceStore, StackAdapter, StackResult } from '@temrax/core/evidence';
 import type { GreenRecord } from '@temrax/schema/verify';
 import { canonicalText, readGreenRecord, recheck, type RecheckInput } from '../src/index.ts';
+import { journalLine } from '../src/journal.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
 
 /** The adapter the recheck asks: docs are documentation and affect nothing; beta is a test's. */
@@ -244,6 +245,29 @@ test('a run folder without a journal leaves the journal folder unread and every 
   assert.equal(unread.outcome === 'stale' && unread.detail.length, record.steps.length);
   rmSync(join(world.journalRoot, 'a'.repeat(32)), { recursive: true });
   assert.equal((await recheck(input())).outcome, 'holds');
+
+  // Another checkout begins at this moment: its journal is there right after the first look.
+  const run = 'f'.repeat(32);
+  mkdirSync(join(world.journalRoot, run));
+  // The runs are read in the order of their names, so this one follows the last record of the green.
+  let left = record.steps.length;
+  const evidence: EvidenceStore = {
+    ...world.store,
+    async get(digest) {
+      const bytes = await world.store.get(digest);
+      if (
+        bytes !== null &&
+        Buffer.from(bytes).includes('"kind":"verify-execution"') &&
+        --left === 0
+      ) {
+        const header = journalLine({ entry: 'run', schemaVersion: 1, run });
+        setTimeout(() => writeFileSync(join(world.journalRoot, run, 'journal'), header), 50);
+      }
+      return bytes;
+    },
+  };
+  assert.equal((await recheck(input({ evidence }))).outcome, 'holds');
+  assert.ok(left < 0, 'one look was enough');
 });
 
 test('an equivalent head and its merge onto a documentation-only advance both hold', async (t) => {

@@ -61,7 +61,6 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
-  ADAPTER_NO_ANSWER,
   configurationCheck,
   VERIFY_DOCTOR_OPTIONS,
   verifyChecks,
@@ -72,7 +71,9 @@ import { ciChoice } from './ci.ts';
 import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { verifyJobDirectories } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
 import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -87,7 +88,8 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
+import { newerGit, tooOld } from './git-version.ts';
+import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -607,7 +609,6 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
   const installed = await installationConfig(host, options);
@@ -662,14 +663,17 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     }
     const nativePassed = nativeCheck.status === 'passed';
 
-    if (git !== undefined) {
-      const path = hostPath(host, git, '--git');
+    const gitPath = gitToCheck(host, options);
+    if (gitPath !== null)
       checks.push(
         nativePassed
-          ? await versionCheck('git', native('git'), path, work.folder, env)
+          ? gitVersionCheck(
+              await versionCheck('git', native('git'), gitPath, work.folder, env),
+              gitPath,
+              steps,
+            )
           : check('git', 'not_run', 'launcher_unqualified'),
       );
-    }
 
     // Clients on their launchers.
     if (settings.claude !== undefined)
@@ -720,6 +724,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(
         jobsCheck(id, nativeJobReport(jobDirectory, host, work.snapshot(id)), steps, host.platform),
       );
+    checks.push(verifyJobsCheck(host, places.state, work, steps));
     if (settings.wsl !== undefined) {
       if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
       else {
@@ -741,14 +746,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
     if (verifyRequest !== null) {
-      const verified = await verifyChecks(
-        host,
-        verifyRequest,
-        nativePassed,
-        (name) => host.execution(work.slot(name)),
-        steps,
-        base,
-      );
+      const verified = await verifyChecks(host, verifyRequest, nativePassed, steps, base);
       checks.push(...verified.checks);
     }
 
@@ -906,10 +904,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
       (entry) =>
-        (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
-        entry.reason === INSPECTION_UNCONFIRMED ||
-        // An adapter answer whose end was not confirmed: its job directory may hold a live process.
-        entry.reason === ADAPTER_NO_ANSWER,
+        // The jobs of a verification and of the CLI do not lie in the disposable folders.
+        (!/^(?:jobs|verify)\./u.test(entry.id) && entry.reason === 'end_unconfirmed') ||
+        entry.reason === INSPECTION_UNCONFIRMED,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(
@@ -988,6 +985,24 @@ async function versionCheck(
     : check(id, 'passed', null, { executable, version });
 }
 
+/** The Git the other commands would take: the given one, or the one at its usual place if any. */
+function gitToCheck(host: Host, options: ParsedOptions): string | null {
+  try {
+    return gitExecutable(host, options);
+  } catch (error) {
+    if (options.value('--git') === undefined) return null;
+    throw error;
+  }
+}
+
+/** The same check, blocked when the version it observed is not enough for every project. */
+function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
+  const old = tooOld(String(observed.detail['version'] ?? ''));
+  if (old === null) return observed;
+  steps.push(newerGit(old, git));
+  return { ...observed, status: 'blocked', reason: 'git_too_old' };
+}
+
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {
   try {
     return inspectJobDirectory(jobDirectory, host.platform, snapshot);
@@ -1050,6 +1065,34 @@ function jobsCheck(
       `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
     );
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
+function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
+  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
+    .map(({ jobDirectory, records }, index) => ({
+      ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+      jobDirectory,
+    }))
+    // A verification that ended meanwhile removed its folder.
+    .filter(({ jobDirectory }) => existsSync(jobDirectory));
+  const left = reports.filter((report) => {
+    const { status, reason } = jobDirectoryVerdict(report);
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
+  });
+  const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
+  if (first !== undefined)
+    return {
+      ...first,
+      detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
+    };
+  const inspected = { jobDirectories: reports.length };
+  return host.platform === 'win32' && reports.length > 0
+    ? check('jobs.verify', 'not_run', 'windows_recovers_on_start', inspected)
+    : check('jobs.verify', 'passed', null, inspected);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.

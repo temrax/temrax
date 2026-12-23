@@ -32,6 +32,8 @@ Works with Codex, Claude Code and Antigravity.
 
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
+Started with a Node.js before 24.12, every command names the version it needs on standard error and
+exits 3. Only `temrax observe hook` stays silent and exits 0.
 
 Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
@@ -140,6 +142,11 @@ files; when an earlier setup keeps its root adapter alongside another covered te
 with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
+When a project that setup accepts cannot be verified as it stands, setup still writes its files and
+says so at once. `hint` then holds one sentence with the cure, for a test script Temrax cannot read,
+a project without a test, a test tool or compiler that is not installed or that no lockfile names, or
+a command that is not on PATH.
+
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
 An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
@@ -167,11 +174,29 @@ and passes on its first attempt. For other plans only the first step may change 
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
+When verification stops the delivery, the answer says where, why and what to do next:
+
+- `stage` and `reason`, with `detail` for a stop before the tests ran
+- `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
+  the file with their messages. A type check, a build, a format check and a lint have neither.
+- `commands`: the same for a project with its own test commands. `failed` names the tests and `reports`
+  the files with their messages. `output` names the file with what a red or blocked command printed,
+  such as the errors of the compiler.
+- `hint` or `detail.hint`: one sentence with the cure
+
+These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
+sends it anywhere and does not delete it. Look at it before you pass it on. See
+[the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
+
 For an unprotected GitHub branch without a queue, a base advance can land without a
 local merge when it is disjoint, has no test impact and GitHub confirms the exact
 merge tree and both parents. If the base affects tests, include it and verify again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
+
+Temrax moves main itself, so it cannot deliver to a protected main without a merge queue. `deliver`
+says so before the tests (`queue_required`) and gives the command that verifies the change. Merge the
+pull request on GitHub yourself then.
 
 ## CLI protection checks
 
@@ -196,9 +221,14 @@ allow `qa` and the base side in that provider's release. Install the native clie
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
-again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
+again after resolving the cause. `message` names the reason of a run
+that was refused, such as a missing client, or that stopped because the client did not pass its read
+check. Without `router.maxBudgetUsd` no paid API call starts,
+and the message names the field. The subscription needs none.
+With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
-blocked, so the cost and time of every run count at the change they were for.
+blocked or refused before its first call, so the cost and time of every run count at the change they
+were for.
 
 ## `temrax route`
 
@@ -573,7 +603,9 @@ authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 a
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
-line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
+line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
+answer (for an earlier review those of its report, the worst first, and null when the report is not in
+this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
 `reasons`, `wouldBlock`, `report`, `result`, `answer` and, after a job, `probeRecord` (the file, or
 null without the option).
 
@@ -701,7 +733,7 @@ recovery of the next start. The slot state of `temrax slot` is inspected on ever
 record is read through the slots package's own reader (which holds the state lock for the read, as
 every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
 Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
-reap` decides them. `doctor` never changes a host or distribution setting.
+reap` decides them. Only a step that `temrax verify` noted counts under `jobs.verify`. `doctor` never changes a host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
@@ -719,11 +751,12 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `native.helper`                       | The supervisor's helper builds in a disposable folder and answers its verbs (Windows: `birth`, `identity`, `cleanup`; Linux: the build), and on Windows every helper already built in the CLI's job directories and the slots' identity folders answers them too; otherwise `helper_start_failed` or `policy_blocked` with the cause, and the Smart App Control state and whether the Code Integrity log is readable as context                                                                                                                                            |
 | `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `git`                                 | `--git --version` answers through the native launcher                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `git`                                 | The Git given with `--git`, or the one at its usual place, answers `--version` through the native launcher and is 2.41 or newer (`git_too_old`)                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `wsl.environment`                     | The distribution runs WSL2 with Windows interop disabled (no enabled Windows binary format, no interop variable)                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `jobs.verify`                         | No job directory of a verification holds a job without a confirmed end; otherwise the detail names each folder that blocks its checkout (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                  |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                                                                                                                                      |
 | `host.personal`                       | Passes for a host marked personal (`marked`, with its providers and time), an unmarked host (`unmarked`) and a CI run (`ci`); a record at the mark's place that the router does not read as a mark blocks (`mark_refused`, the reader's reason in the detail, an operator step)                                                                                                                                                                                                                                                                                            |
 | `profile.<client>.<launcher>`         | With `--probe-profiles`: a probe on the subscription of a provider the personal-host mark does not cover, and every subscription probe in a CI run, is not run (`subscription_not_personal`, no launch); otherwise the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`) |
@@ -737,7 +770,10 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
 read: without a qualified native launcher no adapter starts, and an adapter answer whose end the
-supervisor did not confirm blocks (`adapter_no_answer`) and keeps the disposable folder. The **support matrix** lists only the launchers whose probe passed on this host
+supervisor did not confirm blocks (`adapter_no_answer`). The adapter works in the checkout, so doctor
+owns it for that time like a verification: beside a running one the verify checks are `not_run` with
+`checkout_busy`, and a job of an earlier one without a confirmed end blocks them (`end_unconfirmed`).
+The **support matrix** lists only the launchers whose probe passed on this host
 and only the clients whose read-profile probe passed. The profile probe calls the model once per
 client; without `--probe-profiles` no model is called.
 
@@ -974,16 +1010,23 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
    the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
-   obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
+   obligation, the failed tests by name with their stored report, a hint with the cure, the recorded
+   digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
+
+Several checkouts can verify at the same time. In one checkout a second verification is refused at once
+(`checkout_busy`): start it again when the first one has ended. `end_unconfirmed` means that an earlier
+verification of this checkout left a job whose end nobody can prove. The message names its folder. See
+[one verification per checkout](../../docs/design/verify-command.md#command).
 
 The step environment is a fixed list of variable names per platform (`stepEnvironment` in
 `src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
 CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
 reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
-store), `journal/<store key>` (one per approval store: the repository's common Git directory and the
-approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result, for
-`temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
+store), `journal/<store key>` (one per approval store: the repository's common Git directory, the
+approval ref and the store's first commit, so a project cloned anew at the same place starts afresh), `results/<run pseudonym>/verify-result.json` (the recorded result, for
+`temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
+not pass, and `jobs` (the job directories of the adapter and the listings, a folder for each verification).
 A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.

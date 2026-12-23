@@ -189,12 +189,71 @@ export function countFindings(text: string | null): FindingCounts {
   return counts;
 }
 
-const REPORT_STATE =
-  /^[ \t]*[*_`]*(?:(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*)?(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+/** What a call that needs a state asks for. `parseReportState` reads it. */
+export const STATE_FORMAT = `## Answer format
 
-// The report state of a QA or role answer is its first line, alone; a leading blank line is no
-// state, and a state further down is no state either.
+The first line of the answer is its state, before any heading and outside any code block. It is
+exactly one of these three lines:
+State: finished
+State: owner_needed
+State: blocked
+The answer itself follows after a blank line. An example:
+
+State: finished
+
+# Plan for the login page
+...
+`;
+
+const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
+const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
+/** Below the first line only a statement counts: the state ends its line or a sentence there. */
+const LABELLED = new RegExp(
+  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
+  'u',
+);
+/**
+ * Another state is stated by every line that begins with a labelled one, however it goes on, also in a
+ * heading, a list or a quotation. A question too many costs one call, a wrong `finished` more.
+ */
+const MARKS = /(?:(?:#{1,6}|[-*+>]|[0-9]{1,3}[.)])[ \t]+)*/u;
+const BEGINS = new RegExp(`^ {0,3}${MARKS.source}[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'iu');
+/** Only after `Status:` a word can follow that makes it a property, such as in "blocked jobs". */
+const PROPERTY = new RegExp(
+  `^ {0,3}${MARKS.source}[*_\`]*status[*_\`]*[ \\t]*:[*_\` \\t]*${STATE.source}[*_\`"']*\\s+[\\p{L}\\p{N}]`,
+  'iu',
+);
+/** The rest of a line that lists the possible states and names none: two more, or one at its end. */
+const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
+const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
+/** A further statement in the rest of a line. */
+const FURTHER = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'gu');
+const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
+
+/** Every state that a line states; none for one that lists the possible states. */
+function statesIn(form: RegExp, line: string | undefined): readonly ReportState[] {
+  const [, state, rest = ''] = form.exec(line ?? '') ?? [];
+  if (state === undefined || LISTED.test(rest)) return [];
+  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further!)].map(
+    (stated) => stated.toLowerCase() as ReportState,
+  );
+}
+
+// The report state of a QA or role answer is its first line. An answer that opens with a heading
+// may state it with its label on the next line that is not blank. A leading blank line, a state
+// further down, a list of the possible states and two different states are no state.
 export function parseReportState(text: string | null): ReportState | null {
-  const first = (text ?? '').split(/\r?\n/u)[0]!;
-  return (REPORT_STATE.exec(first)?.[1] as ReportState | undefined) ?? null;
+  const [first = '', ...rest] = (text ?? '').split(/\r?\n/u);
+  const opening = HEADING.test(first)
+    ? statesIn(
+        LABELLED,
+        rest.find((line) => line.trim() !== ''),
+      )
+    : statesIn(FIRST_LINE, first);
+  const [state = null] = opening;
+  const stated = proseLines(text ?? '').flatMap((line) =>
+    PROPERTY.test(line) ? [] : statesIn(BEGINS, line),
+  );
+  return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

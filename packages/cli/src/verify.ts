@@ -15,7 +15,7 @@ import {
   readSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
@@ -64,6 +64,7 @@ import {
   type ApprovalStore,
   type CaseCount,
   type ExecutionHost,
+  type GitRepository,
   type ToolCommand,
   type PredictedMerge,
   type Verification,
@@ -72,24 +73,29 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
+import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
-import { watchCommands } from './commands/answer.ts';
+import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
+import { baseCure, cures, runCure, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { placesOf } from './places.ts';
+import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { redSteps } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
   hostPseudonym,
   isMarkerOperation,
   journalFolder,
+  knownFailingFolder,
   MARKER_OPERATIONS,
   startWindow,
   verifyMarker,
@@ -106,10 +112,11 @@ import {
   planCandidate,
   PlanStopped,
   readBase,
+  knownEnvironment,
   stepEnvironment,
-  verifyPlaces,
   type PlannedChange,
   type Profile,
+  type OwnedPlaces,
   type VerifyPlaces,
 } from './verify-plan.ts';
 
@@ -213,6 +220,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  /** The places of a caller that owns the checkout already. */
+  readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
   readonly operation: Operation;
   readonly known: string | null;
@@ -536,7 +545,7 @@ function runView(verification: Verification, planned: PlannedChange) {
     ...(run?.outcome === 'executed' && run.observations ? { observations: run.observations } : {}),
     ...(run?.outcome === 'refused' ? { executionRefusal: run.reason } : {}),
     verdict: verification.result.verdict,
-    reason: verification.result.reason,
+    reason: verification.gitFailed ? 'git_failed' : verification.result.reason,
     mode: verification.result.mode,
     blocks: verification.blocks,
     stopped: verification.stopped,
@@ -568,6 +577,48 @@ function runView(verification: Verification, planned: PlannedChange) {
         : [],
     recorded: verification.recorded,
     green: verification.green,
+  };
+}
+
+/** What a run without a green result adds to its answer: where the cause stands and what to do. */
+async function causeView(
+  verification: Verification,
+  planned: PlannedChange,
+  places: VerifyPlaces,
+  launchers: BoundLaunchers['report'],
+  commands: CommandWatch,
+) {
+  const { basePlan } = planned;
+  const run = verification.execution;
+  const passed = new Set(
+    run?.outcome === 'executed'
+      ? run.obligations.filter(({ outcome }) => outcome === 'passed').map(({ step }) => step)
+      : [],
+  );
+  const answer = commands.answer({
+    folder: join(places.results, verification.result.run),
+    passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
+  });
+  const red = await redSteps(verification, basePlan.steps, places.evidence);
+  const { reason, candidate } = verification.result;
+  const cure = verification.gitFailed
+    ? gitCure(planned.candidate.git)
+    : // A command that leaves files behind makes its own plan stale.
+      reason === 'dirty_tree' || reason === 'stale_plan'
+      ? await untrackedCure(planned.candidate, candidate)
+      : runCure(
+          reason,
+          launchers
+            .filter(({ outcome }) => outcome !== 'bound')
+            .map((entry) => entry.package ?? entry.tool),
+          answer.commands,
+          red.failures,
+          run?.outcome === 'executed' ? run.unread : [],
+        );
+  return {
+    ...(cure === null ? {} : { hint: cure }),
+    ...red,
+    ...answer,
   };
 }
 
@@ -636,6 +687,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             refresh: null,
             enforcing,
             queueRepository: request.queueRepository,
+            places: request.places,
             repository: request.repository,
             git: request.git,
             base: request.base,
@@ -659,15 +711,14 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       },
       async (request, queue) => {
         const { planned, profile, inventory, plan, index, run } = queue;
-        const stateRoot = placesOf(host.home).state;
-        createPrivateFolder(stateRoot, host.platform, host.environment);
-        const places = verifyPlaces(stateRoot);
+        const { places } = request;
         const journal = await journalFolder(planned.candidate, approvalStore(planned).ref, places);
         mkdirSync(journal, { recursive: true });
         const bound = boundLaunchers(request.repository, planned.basePlan, request.tools);
         const input = {
           inventory,
           ...verificationWork(
+            places,
             host,
             { ...request, enforcing },
             planned,
@@ -718,9 +769,12 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         throw new CliRefusal('invalid_option', 'confirmation and exclusions require team mode');
     } catch (error) {
       if (error instanceof PlanStopped)
-        throw new CliRefusal(error.stop, 'the verification base was refused');
+        throw new CliRefusal(
+          error.stop,
+          baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+        );
       if (error instanceof VerifyRefusal)
-        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+        throw refusedBy(error, request.git, 'verification refused');
       throw error;
     }
   }
@@ -740,6 +794,19 @@ async function aggregateCi(
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
   };
+  knownEnvironment(host);
+  return ownCheckout(host, candidate.repository, (places) =>
+    aggregateIn(places, candidate, host, options, enforcing),
+  );
+}
+
+async function aggregateIn(
+  places: OwnedPlaces,
+  candidate: GitRepository,
+  host: Host,
+  options: ParsedOptions,
+  enforcing: readonly string[],
+): Promise<ExitCode> {
   const program = '/usr/bin/gh';
   const runner = host.github?.(program) ?? ghCommand({ program });
   const vcs = githubAggregate(runner, host.environment);
@@ -762,10 +829,7 @@ async function aggregateCi(
       const approval = request.approval!;
       const environment = stepEnvironment(host.platform, host.environment);
       if (!environment || !(await isWorkingTreeClean(candidate, tip))) return null;
-      const state = placesOf(host.home).state;
-      const places = verifyPlaces(state);
-      createPrivateFolder(state, host.platform, host.environment);
-      for (const folder of [places.evidence, places.jobs, places.results])
+      for (const folder of [places.evidence, places.results])
         mkdirSync(folder, { recursive: true });
       const contract = request.contract;
       const { configuration, profile, profileDigest } = await profileOf(
@@ -779,7 +843,7 @@ async function aggregateCi(
       );
       const planned = await planCandidate({
         configuration,
-        reportRoot: reports.open(places.root),
+        reportRoot: reports.open(places.reports),
         host,
         candidate,
         base: start,
@@ -829,6 +893,7 @@ async function aggregateCi(
           const input = {
             inventory,
             ...verificationWork(
+              places,
               host,
               request,
               planned,
@@ -925,7 +990,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw new CliRefusal('verify_refused', `the confirmation was not read: ${error.code}`);
+      throw refusedBy(error, git, 'the confirmation was not read');
     throw error;
   }
 }
@@ -1009,16 +1074,50 @@ async function verifyOperation(
   onVerification?: (answer: Verification) => void,
   onOriginal?: (digest: string) => void,
 ): Promise<ExitCode> {
+  // Refuse before preparing any local run state. A base that cannot be read is refused below.
+  if (request.operation === 'aggregate') {
+    const base = await readBase(request, request.base).catch(() => null);
+    const refusal = base && localAggregateRefusal(base.config);
+    if (refusal) return blockedAggregate(host, request, refusal.reason);
+  }
+  const environment = knownEnvironment(host);
+  const operate = (places: OwnedPlaces) =>
+    operateIn(places, environment, host, request, merge, onVerification, onOriginal);
+  return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
+}
+
+function blockedAggregate(
+  host: Host,
+  request: VerifyRequest,
+  reason: string,
+  plan?: PlannedChange,
+): ExitCode {
+  host.write(
+    JSON.stringify({
+      command: 'verify',
+      operation: request.operation,
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'aggregate',
+      reason,
+      plan: plan && planView(plan, request.contract),
+    }),
+  );
+  return EXIT.domainBlocked;
+}
+
+/** The operation in a checkout this process owns, from its first job to its last. */
+async function operateIn(
+  places: OwnedPlaces,
+  environment: Profile['environment'],
+  host: Host,
+  request: VerifyRequest,
+  merge: PredictedMerge | null,
+  onVerification?: (answer: Verification) => void,
+  onOriginal?: (digest: string) => void,
+): Promise<ExitCode> {
   const operation = request.operation;
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
   let profile: Profile = { environment, tools: request.tools };
-  const stateRoot = placesOf(host.home).state;
-  const places = verifyPlaces(stateRoot);
   using reports = verificationReports();
   const head = { command: 'verify', operation };
   const candidate = { repository: request.repository, git: request.git };
@@ -1035,32 +1134,19 @@ async function verifyOperation(
   let journal: string | null = null;
   let bound: BoundLaunchers = { launchers: new Map(), report: [] };
   try {
-    // Planning itself starts the stack adapter. Refuse before preparing any local run state.
-    if (operation === 'aggregate') {
-      const base = await readBase(candidate, request.base);
-      const refusal = localAggregateRefusal(base.config);
-      if (refusal) return blockedAggregate(refusal.reason);
-    }
     try {
       profileDigest = environmentProfileDigest(environment, request.tools);
     } catch {
       throw new CliRefusal('invalid_option', 'a tool cannot be read');
     }
-    createPrivateFolder(stateRoot, host.platform, host.environment);
-    for (const folder of [
-      places.root,
-      places.evidence,
-      places.journal,
-      places.results,
-      places.jobs,
-    ])
+    for (const folder of [places.evidence, places.journal, places.results])
       mkdirSync(folder, { recursive: true });
     const own = await profileOf(host, request, { profile, profileDigest }, places);
     ({ profile, profileDigest } = own);
     planned = await planCandidate({
       configuration: own.configuration,
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
-      reportRoot: reports.open(places.root),
+      reportRoot: reports.open(places.reports),
       host,
       candidate,
       base: request.base,
@@ -1100,7 +1186,8 @@ async function verifyOperation(
         assignment: { candidate: request.assigned!, since: request.base },
         run: runId,
       });
-      if (started.outcome !== 'started') return blockedAggregate(started.reason, planned);
+      if (started.outcome !== 'started')
+        return blockedAggregate(host, request, started.reason, planned);
       window = started.token;
     }
   } catch (error) {
@@ -1112,13 +1199,13 @@ async function verifyOperation(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
-          detail: error.detail,
+          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );
       return EXIT.domainBlocked;
     }
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+      throw refusedBy(error, candidate.git, 'verification refused');
     throw error;
   }
   // Keep the report directory alive through the last adapter read.
@@ -1130,20 +1217,6 @@ async function verifyOperation(
     throw error;
   }
 
-  function blockedAggregate(reason: string, plan?: PlannedChange): ExitCode {
-    host.write(
-      JSON.stringify({
-        ...head,
-        exit: EXIT.domainBlocked,
-        outcome: 'blocked',
-        stage: 'aggregate',
-        reason,
-        plan: plan && planView(plan, request.contract),
-      }),
-    );
-    return EXIT.domainBlocked;
-  }
-
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
@@ -1151,6 +1224,7 @@ async function verifyOperation(
       layout = await layoutOf(planned);
       const digest = await deliveryGreen(
         verificationWork(
+          places,
           host,
           request,
           planned,
@@ -1174,7 +1248,7 @@ async function verifyOperation(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+        throw refusedBy(error, candidate.git, 'verification refused');
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1188,6 +1262,7 @@ async function verifyOperation(
             outcome: 'blocked',
             stage: 'inventory',
             reason: 'inventory_missing',
+            hint: cures.notListed,
             plan: view,
             steps: count.steps,
           }),
@@ -1249,7 +1324,6 @@ async function verifyOperation(
     // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
     // there.
     layout ??= await layoutOf(planned);
-    mkdirSync(journal!, { recursive: true });
     // The project tools the plan names by identity, bound to the launchers installed in the
     // checkout (row M7.6n); one that does not bind leaves its obligation unresolved.
     bound = boundLaunchers(candidate.repository, planned.basePlan, profile.tools);
@@ -1260,7 +1334,9 @@ async function verifyOperation(
             aggregate: window !== null,
             digest: request.known,
             inventory,
-            store: localEvidenceStore(join(places.root, 'known-failing', basename(journal!))),
+            store: localEvidenceStore(
+              await knownFailingFolder(candidate, approvalStore(planned).ref, places),
+            ),
           };
     let approval = request.approval;
     // Queue runs already carry the planner's digest. Replacing it would accept a changed profile.
@@ -1271,15 +1347,19 @@ async function verifyOperation(
           basePlan: planned.basePlan,
           scaffold: scaffoldOf(planned, request, profileDigest, count),
         });
+        // The first plan of a clone starts its store, and with it the journal of this clone.
+        journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw new CliRefusal('verify_refused', `the plan was not stored: ${error.code}`);
+          throw refusedBy(error, candidate.git, 'the plan was not stored');
         throw error;
       }
     }
+    mkdirSync(journal!, { recursive: true });
     const input = {
       inventory,
       ...verificationWork(
+        places,
         host,
         { ...request, approval },
         planned,
@@ -1295,6 +1375,7 @@ async function verifyOperation(
       planned.reportRoot!,
       commandsOf(planned.configuration.settings.stack),
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
+      () => runningStep(places),
     );
     const verification = await verifyWithSlots(
       check ? { ...input, execution: { ...input.execution, knownFailing: check } } : input,
@@ -1324,7 +1405,7 @@ async function verifyOperation(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
-        ...commands.answer(),
+        ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
@@ -1351,6 +1432,7 @@ async function verifyOperation(
 }
 
 function verificationWork(
+  places: OwnedPlaces,
   host: Host,
   request: Pick<VerifyRequest, 'approval' | 'contract' | 'enforcing' | 'fullSelection'>,
   planned: PlannedChange,
@@ -1363,7 +1445,6 @@ function verificationWork(
 ): Omit<VerificationInput, 'inventory'> {
   const candidate = planned.candidate;
   const stateRoot = placesOf(host.home).state;
-  const places = verifyPlaces(stateRoot);
   // The slot state folder of verify runs, from the base configuration only.
   const settings = verifyExecutionSettings(planned.configuration.config);
   const approvals = approvalStore(planned);
@@ -1387,7 +1468,7 @@ function verificationWork(
       checkout: candidate,
       adapter: planned.adapter,
       reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
-      slots: openSlots({ stateRoot, settings }),
+      slots: notedSlots(openSlots({ stateRoot, settings }), places, settings.slots.stateDir),
       tools: profile.tools,
       launchers: bound.launchers,
       environment: profile.environment,
