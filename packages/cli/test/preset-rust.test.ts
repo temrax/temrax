@@ -86,17 +86,67 @@ test('multiline strings can neither invent tables nor hide the next declaration'
   }
 });
 
-test('an independent fuzz workspace is named unless it contains tests, which need a command', () => {
-  const fuzz = {
+test('manifests outside the root crate or workspace are named in notCovered without refusal', async (t) => {
+  // Real-world serde-rs/json v1.0.157 shape: single root crate with standalone fuzz/Cargo.toml.
+  const serdeJson: Files = {
+    'Cargo.toml': pkg('serde_json'),
+    'src/lib.rs': '/// ```rust\n/// let x = 1;\n/// ```\npub fn parse() {}\n',
+    'tests/test.rs': '#[test] fn parses() {}',
+    'fuzz/Cargo.toml': pkg('serde_json-fuzz') + '[package.metadata]\ncargo-fuzz = true\n',
+    'fuzz/fuzz_targets/from_slice.rs': 'fn main() {}',
+  };
+  const serdeAnswer = setup(serdeJson);
+  if (typeof serdeAnswer === 'string') assert.fail(serdeAnswer);
+  assert.deepEqual(
+    serdeAnswer.commands.map((c) => c.args?.at(-1)),
+    ['serde_json'],
+  );
+  assert.deepEqual(serdeAnswer.withoutTests, ['fuzz']);
+  assert.equal(serdeAnswer.notRun?.length, 1);
+
+  const serdeInit = await init(t, serdeJson);
+  assert.deepEqual(serdeInit.answer.notCovered, [{ technology: 'Rust', folder: 'fuzz' }]);
+
+  // Any manifest beside a single root crate or outside [workspace].members gets notCovered.
+  const besideRoot = setup({
+    ...files,
+    'tools/Cargo.toml': pkg('other'),
+    'tools/src/lib.rs': '#[test] fn helper() {}',
+    'tools/sub/Cargo.toml': pkg('nested-helper'),
+  });
+  if (typeof besideRoot === 'string') assert.fail(besideRoot);
+  assert.deepEqual(
+    besideRoot.commands.map((c) => c.args?.at(-1)),
+    ['shop'],
+  );
+  assert.deepEqual(besideRoot.withoutTests, ['tools']);
+
+  const outsideWorkspace = setup({
     ...workspace,
     'tax/fuzz/Cargo.toml': pkg('fuzz') + '[package.metadata]\ncargo-fuzz = true\n[workspace]\n',
-  };
-  const answer = setup(fuzz);
-  if (typeof answer === 'string') assert.fail(answer);
-  assert.deepEqual(answer.withoutTests, ['tax/fuzz']);
+    'tax/fuzz/src/lib.rs': '#[test] fn check() {}',
+    'xtask/Cargo.toml': pkg('xtask'),
+  });
+  if (typeof outsideWorkspace === 'string') assert.fail(outsideWorkspace);
+  assert.deepEqual(
+    outsideWorkspace.commands.map((c) => c.args?.at(-1)),
+    ['orders', 'tax-rate'],
+  );
+  assert.deepEqual(outsideWorkspace.withoutTests, ['tax/fuzz', 'xtask']);
+
+  // A refusal only when the root itself has no package (and no workspace members).
   assert.match(
-    String(setup({ ...fuzz, 'tax/fuzz/src/lib.rs': '#[test] fn check() {}' })),
-    /tax\/fuzz\/Cargo.toml/u,
+    String(setup({ 'Cargo.toml': '# no package here\n', 'tools/Cargo.toml': pkg('other') })),
+    /Cargo\.toml/u,
+  );
+  assert.match(
+    String(
+      setup({
+        'Cargo.toml': '[workspace]\nmembers = ["missing"]\n',
+        'tools/Cargo.toml': pkg('other'),
+      }),
+    ),
+    /Cargo\.toml/u,
   );
 });
 
@@ -123,7 +173,6 @@ test('setup names ambiguous workspaces and refuses to guess a package name', () 
       String(setup({ ...workspace, 'Cargo.toml': '[workspace]\n' + members })),
       /workspace/u,
     );
-  assert.match(String(setup({ ...files, 'tools/Cargo.toml': pkg('other') })), /tools\/Cargo.toml/u);
 });
 
 async function init(t: TestContext, files: Files) {

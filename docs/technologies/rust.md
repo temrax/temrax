@@ -56,8 +56,9 @@ See the [nextest test selection options](https://nexte.st/docs/running/).
 Use ordinary `[package]` tables with literal names, one workspace root, standard
 target and report directories, and packages in the checkout. Setup looks for
 test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
-It lists packages without detected tests in `notCovered`, including separate
-`cargo-fuzz` workspaces without unit or integration tests. A configured package
+It lists packages without detected tests in `notCovered`, as well as standalone
+manifests beside the root crate that are not members of its workspace (such as
+`fuzz/Cargo.toml`). A configured package
 that later loses all its tests blocks verification. Review the commands after
 adding or moving members. For generated tests or other settings, select the
 packages yourself. Repeat both options for each
