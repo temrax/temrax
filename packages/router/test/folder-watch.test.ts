@@ -107,16 +107,18 @@ function system(played: {
       watch,
       now: () => clock,
       pause: async (ms) => {
-        // The report of the sign gets its turn first.
-        await delay(2);
-        if (held) return;
-        clock += ms;
+        if (!held) clock += ms;
         // A test of the limit goes straight to its last moments.
         const waitsLong = played.sign === 'silent' || played.reportedFrom !== undefined;
         if (waitsLong) clock = Math.max(clock, 9_800);
+        // Reports come while the pause runs.
+        await delay(5);
       },
     } satisfies WatchSystem,
     clock: () => clock,
+    advance: (ms: number) => {
+      clock += ms;
+    },
     inside: (name: string, event = 'rename') => listeners[0]!.listener(event, name),
     beside: (root: string, event: string, name: string | null) =>
       listeners.find(({ folder }) => folder === dirname(root))!.listener(event, name),
@@ -141,6 +143,18 @@ function ownFolder(t: TestContext): string {
   return folder;
 }
 
+/** After the end nothing may be written any more, also when time goes on. */
+async function expectOnly(
+  names: readonly string[],
+  parent: string,
+  played: ReturnType<typeof system>,
+): Promise<void> {
+  assert.deepEqual(readdirSync(parent), names);
+  played.advance(60_000);
+  await delay(30);
+  assert.deepEqual(readdirSync(parent), names);
+}
+
 async function smallView() {
   const objects = memoryObjects();
   const base = objects.commit({ 'a.txt': 'one\n' });
@@ -149,58 +163,55 @@ async function smallView() {
 }
 
 test('late reports of our own writing do not count, and the sign leaves nothing behind', async (t) => {
-  const parent = checkoutRoot();
+  const parent = ownFolder(t);
+  let sign = '';
   const late = system({
     beforeSign(root, inside, ancestor) {
+      sign = readdirSync(parent).find((name) => name.startsWith('sign-'))!;
       inside('rename', 'candidate/a.txt');
       ancestor('rename', basename(root));
     },
   });
   const checkout = await openCheckout(await smallView(), parent, late.watch);
-  t.after(() => checkout.remove());
   assert.equal(await checkout.intact(), true);
-  assert.equal(
-    readdirSync(parent).some((name) => name.startsWith('sign-')),
-    false,
-  );
+  await expectOnly([basename(checkout.path)], parent, late);
+  // The system reports late that the sign is gone.
+  late.beside(checkout.path, 'rename', sign);
+  assert.equal(await checkout.intact(), true);
+  await checkout.remove();
 });
 
-test('a change while the watch waits for its sign refuses the checkout and removes it', async () => {
-  const parent = checkoutRoot();
-  let opened = '';
-  const during = system({
-    beforeSign(root) {
-      opened = root;
+for (const [what, change] of [
+  [
+    'a change',
+    (root: string) => {
       const file = join(root, 'candidate', 'a.txt');
       chmodSync(file, 0o644);
       writeFileSync(file, 'other\n');
       chmodSync(file, 0o444);
     },
-  });
-  await assert.rejects(
-    openCheckout(await smallView(), parent, during.watch),
-    (error) => error instanceof CheckoutRefusal && /changed before its use/u.test(error.message),
-  );
-  assert.equal(existsSync(opened), false);
-  assert.equal(during.open(), 0, 'every watcher is closed');
-});
-
-test('a folder moved away and back while the watch waits refuses the checkout', async () => {
-  const during = system({
-    // Some file systems count time in steps. The second sign comes a step later.
-    missed: 1,
-    beforeSign(root) {
+  ],
+  [
+    'a folder moved away and back',
+    (root: string) => {
       chmodSync(root, 0o755);
       renameSync(join(root, 'base'), join(root, 'gone'));
       renameSync(join(root, 'gone'), join(root, 'base'));
       chmodSync(root, 0o555);
     },
+  ],
+] as const)
+  test(`${what} while the watch waits for its sign refuses the checkout and leaves nothing`, async (t) => {
+    const parent = ownFolder(t);
+    // Some file systems count time in steps. The second sign comes a step later.
+    const during = system({ missed: 1, beforeSign: change });
+    await assert.rejects(
+      openCheckout(await smallView(), parent, during.watch),
+      (error) => error instanceof CheckoutRefusal && /changed before its use/u.test(error.message),
+    );
+    assert.equal(during.open(), 0, 'every watcher is closed');
+    await expectOnly([], parent, during);
   });
-  await assert.rejects(
-    openCheckout(await smallView(), checkoutRoot(), during.watch),
-    /changed before its use/u,
-  );
-});
 
 test('a parent folder replaced while the watch waits refuses the checkout', async (t) => {
   const outer = ownFolder(t);
@@ -239,17 +250,16 @@ test('a watch that failed before the sign is not forgotten', async (t) => {
   assert.equal(await checkout.intact(), false);
 });
 
-test('without a report of the sign the checkout is refused and nothing stays open', async () => {
+test('without a report of the sign the checkout is refused and nothing stays open', async (t) => {
   for (const sign of ['silent', 'fails'] as const) {
-    const parent = checkoutRoot();
-    const before = readdirSync(parent);
+    const parent = ownFolder(t);
     const mute = system({ sign });
     await assert.rejects(
       openCheckout(await smallView(), parent, mute.watch),
       /did not report a change made for this check/u,
     );
-    assert.deepEqual(readdirSync(parent), before);
     assert.equal(mute.open(), 0);
+    await expectOnly([], parent, mute);
   }
 });
 
@@ -263,32 +273,41 @@ test('a sign that the system missed is written again', async (t) => {
   assert.equal(await checkout.intact(), true);
 });
 
-test('the checkout opens only with its own sign, also beside another one', async (t) => {
-  const parent = checkoutRoot();
+test('of two checkouts opened below one parent the sign of the first opens only the first', async (t) => {
+  const parent = ownFolder(t);
   const view = await smallView();
-  let report = () => undefined as void;
+  const signs = () => readdirSync(parent).filter((name) => name.startsWith('sign-'));
+  let report: () => void = () => undefined;
   const waiting = system({ hold: new Promise((resolve) => (report = resolve)) });
   let opened = false;
   const second = openCheckout(view, parent, waiting.watch).finally(() => (opened = true));
-  const first = await openCheckout(view, parent, system({}).watch);
-  t.after(() => first.remove());
-  while (!waiting.waits()) await delay(1);
-  waiting.whileWaiting('sign-of-the-neighbour');
-  waiting.whileWaiting(basename(first.path));
+  while (signs().length === 0) await delay(1);
+  const [signOfSecond] = signs();
+  let signOfFirst: string | undefined;
+  const alone = system({
+    // The system reports the sign of the first one to both watches.
+    beforeSign: () => {
+      signOfFirst = signs().find((name) => name !== signOfSecond);
+      waiting.whileWaiting(signOfFirst ?? signOfSecond!);
+    },
+  });
+  const first = await openCheckout(view, parent, alone.watch);
   await delay(20);
+  assert.ok(signOfFirst, 'each checkout has a sign of its own');
   assert.equal(opened, false, 'only its own sign opens a checkout');
   report();
   const checkout = await second;
-  t.after(() => checkout.remove());
   // What happens to the neighbour and its sign is none of this checkout.
   waiting.beside(checkout.path, 'rename', basename(first.path));
-  waiting.beside(checkout.path, 'rename', 'sign-of-the-neighbour');
+  waiting.beside(checkout.path, 'rename', signOfFirst);
   waiting.beside(checkout.path, 'change', basename(checkout.path));
   waiting.inside('candidate/a.txt', 'change');
   assert.equal(await checkout.intact(), true);
   assert.equal(await first.intact(), true);
   waiting.beside(checkout.path, 'rename', null);
   assert.equal(await checkout.intact(), false, 'an event without a name counts');
+  await first.remove();
+  await checkout.remove();
 });
 
 test('a sign that cannot be written refuses the checkout at once', async (t) => {
@@ -320,7 +339,8 @@ test('the sign may take almost ten seconds, and not longer', async (t) => {
   assert.equal(await checkout.intact(), true);
   assert.ok(slow.clock() >= 9_900, `opened at ${slow.clock()}`);
 
-  const late = system({ reportedFrom: 10_100 });
+  // This report comes during the last pause, when the ten seconds are over.
+  const late = system({ reportedFrom: 10_000 });
   await assert.rejects(
     openCheckout(await smallView(), checkoutRoot(), late.watch),
     /did not report/u,

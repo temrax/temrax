@@ -56,18 +56,19 @@ async function signArrived(
 ): Promise<boolean> {
   const name = `sign-${randomUUID()}`;
   const file = join(folder, name);
+  const end = system.now() + SIGN_LIMIT_MS;
+  const late = () => system.now() >= end;
   let answer: boolean | undefined;
   const watcher = system.watch(folder, { recursive: false }, (_event, changed) => {
-    if (changed !== name || answer !== undefined) return;
+    if (changed !== name || answer !== undefined || late()) return;
     answer = true;
     arrived();
   });
   watcher.on('error', () => {
     answer = false;
   });
-  const end = system.now() + SIGN_LIMIT_MS;
   try {
-    while (answer === undefined && system.now() < end) {
+    while (answer === undefined && !late()) {
       await appendFile(file, '.');
       await system.pause(SIGN_AGAIN_MS);
     }
