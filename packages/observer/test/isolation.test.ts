@@ -55,12 +55,17 @@ test('the sources import only local Node modules, the shared kernel and each oth
 test('the delivery and process readers run only read-only Git forms, with checked arguments', async (t) => {
   assert.deepEqual([...gitReadForms].sort(), [
     'blobs-at',
+    'branch-graph',
+    'branch-tips',
+    'changes-between',
     'checked-out',
     'commits-off-main',
     'common-folder',
     'first-parent-log',
     'is-ancestor',
     'known-commits',
+    'merge-base',
+    'merged-file',
     'origin',
     'process-history',
     'record-additions',

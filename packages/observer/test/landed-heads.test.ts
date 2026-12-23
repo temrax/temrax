@@ -1,0 +1,183 @@
+// Which branch a landing came from when somebody squashed it on GitHub by hand and the main line had
+// moved before: the landed commit has another tree than the branch, and no decision is stored.
+import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { readDeliveryMerges, readLandedHeads } from '../src/index.ts';
+import { git, world } from './support/world.ts';
+
+const MAIN = 'refs/heads/toy-main';
+const lines = (...changed: readonly [number, string][]) => {
+  const text = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`);
+  for (const [at, value] of changed) text[at - 1] = value;
+  return `${text.join('\n')}\n`;
+};
+
+function project(t: TestContext) {
+  const root = world(t);
+  const run = (...args: string[]) => git(root, ...args).trim();
+  const commit = (message: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    run('add', '--all');
+    run('commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', message);
+    return run('rev-parse', 'HEAD');
+  };
+  const branch = (name: string, from = 'toy-main') => run('checkout', '--quiet', '-b', name, from);
+  const main = () => run('checkout', '--quiet', 'toy-main');
+  /** What the button does: the change of the branch as one new commit on the main line of now. */
+  const squash = (name: string, title: string) => {
+    main();
+    run('merge', '--quiet', '--squash', name);
+    run('commit', '--quiet', '--no-gpg-sign', '-m', title);
+    return run('rev-parse', 'HEAD');
+  };
+  const heads = async (
+    marked: Record<string, string>,
+    named: { pullRequest: number; head: string }[] = [],
+  ) => {
+    const { merges } = await readDeliveryMerges(root, { main: MAIN, idPattern: null });
+    const sessions = new Map(Object.entries(marked).map(([id, who]) => [id, new Set([who])]));
+    const found = await readLandedHeads(root, { merges, main: MAIN, marked: sessions, named });
+    return Object.fromEntries(found);
+  };
+  commit('Start', { 'shared.txt': lines(), 'other.txt': 'one\n' });
+  return { root, run, commit, branch, main, squash, heads };
+}
+
+test('a squash after the main line moved leads back to its branch, also a deleted one', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('work');
+  const first = commit('First step', { 'new.txt': 'draft\n' });
+  const last = commit('Second step', { 'new.txt': 'done\n', 'more.txt': 'more\n' });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  const landed = squash('work', 'Say what is new (#7)');
+  assert.notEqual(run('rev-parse', `${landed}^{tree}`), run('rev-parse', `${last}^{tree}`));
+  const stands = { [first]: '7', [last]: '7' };
+  assert.deepEqual(await heads({}), stands);
+  // Nobody marked the last commit, and the branch goes on after the landing.
+  run('checkout', '--quiet', 'work');
+  const next = commit('Next idea', { 'more.txt': 'even more\n' });
+  assert.deepEqual(await heads({ [first]: 'a' }), stands);
+  main();
+  run('branch', '--quiet', '-D', 'work');
+  assert.deepEqual(await heads({ [next]: 'a' }), stands);
+  assert.deepEqual(await heads({ [first]: 'a' }), {});
+  // The work is over when the branch is gone and no mark names a commit of it.
+  assert.deepEqual(await heads({}), {});
+});
+
+test('a file that both sides changed counts when Git makes the landed content of them', async (t) => {
+  const { commit, branch, main, squash, heads, run } = project(t);
+  branch('work');
+  const mine = commit('Change the end', { 'shared.txt': lines([28, 'mine']) });
+  main();
+  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']) });
+  squash('work', 'Change the end (#8)');
+  assert.deepEqual(await heads({ [mine]: 'a' }), { [mine]: '8' });
+
+  // Somebody edited the result before the landing. Nothing shows the way back then.
+  branch('edited');
+  const edited = commit('Change the middle', {
+    'shared.txt': lines([2, 'theirs'], [28, 'mine'], [15, 'x']),
+  });
+  main();
+  commit('Change the third line', { 'shared.txt': lines([2, 'theirs'], [28, 'mine'], [3, 'y']) });
+  run('merge', '--quiet', '--squash', 'edited');
+  commit('Change the middle (#9)', {
+    'shared.txt': lines([2, 'theirs'], [28, 'mine'], [3, 'y'], [15, 'by hand']),
+  });
+  assert.deepEqual(await heads({ [mine]: 'a', [edited]: 'a' }), { [mine]: '8' });
+  // The head of the pull request itself does, fetched once or named by GitHub.
+  assert.equal((await heads({}, [{ pullRequest: 9, head: edited }]))[edited], '9');
+  run('update-ref', 'refs/pull/9/head', edited);
+  assert.equal((await heads({}))[edited], '9');
+});
+
+test('two candidates stay unknown', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('one');
+  const one = commit('Raise the version', { 'version.txt': '2\n' });
+  branch('two', 'one');
+  run('commit', '--quiet', '--amend', '--no-gpg-sign', '-m', 'Raise the version, too');
+  const two = run('rev-parse', 'HEAD');
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('one', 'Raise the version (#4)');
+  // Two sessions made the very same change, and one of them landed.
+  assert.deepEqual(await heads({ [one]: 'a', [two]: 'b' }), {});
+  assert.deepEqual(await heads({ [one]: 'a' }), {});
+  // One session made both copies, for example with a rebase.
+  assert.deepEqual(await heads({ [one]: 'a', [two]: 'a' }), { [one]: '4', [two]: '4' });
+
+  // A change that landed, went away and landed again belongs to neither of the two.
+  run('branch', '--quiet', '-D', 'two');
+  assert.deepEqual(await heads({ [one]: 'a' }), { [one]: '4' });
+  run('revert', '--no-edit', '--no-gpg-sign', 'HEAD');
+  squash('one', 'Raise the version again (#5)');
+  assert.deepEqual(await heads({ [one]: 'a' }), {});
+});
+
+test('a commit in two pull requests stays unknown, the others keep theirs', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('base');
+  const shared = commit('Lay the ground', { 'ground.txt': 'ground\n' });
+  branch('top', 'base');
+  const top = commit('Build on it', { 'house.txt': 'house\n' });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('base', 'Lay the ground (#10)');
+  assert.deepEqual(await heads({ [shared]: 'a', [top]: 'a' }), { [shared]: '10' });
+  squash('top', 'Build on it (#11)');
+  run('update-ref', 'refs/pull/10/head', shared);
+  run('update-ref', 'refs/pull/11/head', top);
+  assert.deepEqual(await heads({ [shared]: 'a', [top]: 'a' }), { [top]: '11' });
+});
+
+test('a branch that took the main line in is compared from its last merge on', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('work');
+  const mine = commit('Change the end', { 'shared.txt': lines([28, 'mine']) });
+  main();
+  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']) });
+  run('checkout', '--quiet', 'work');
+  run('merge', '--quiet', '--no-gpg-sign', '--no-edit', 'toy-main');
+  const merged = run('rev-parse', 'HEAD');
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('work', 'Change the end (#12)');
+  const found = await heads({ [mine]: 'a' });
+  assert.deepEqual([found[mine], found[merged]], ['12', '12']);
+});
+
+test('a rebase merge names no pull request, so nothing is said about it', async (t) => {
+  const { run, commit, branch, main, heads } = project(t);
+  branch('work');
+  const mine = commit('Say what is new', { 'new.txt': 'new\n' });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  run('cherry-pick', '--no-gpg-sign', mine);
+  assert.deepEqual(await heads({ [mine]: 'a' }), {});
+});
+
+test('the search writes nothing into the project and survives missing commits', async (t) => {
+  const { root, run, commit, branch, main, squash, heads } = project(t);
+  branch('work');
+  const mine = commit('Change the end', { 'shared.txt': lines([28, 'mine']) });
+  main();
+  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']) });
+  squash('work', 'Change the end (#8)');
+  const state = () => [
+    run('count-objects', '-v'),
+    run('for-each-ref'),
+    run('status', '--porcelain'),
+  ];
+  const before = state();
+  assert.deepEqual(await heads({ [mine]: 'a', ['0'.repeat(40)]: 'b' }), { [mine]: '8' });
+  assert.deepEqual(state(), before);
+  // The content the branch started from is gone: no answer instead of a wrong one.
+  const blob = run('rev-parse', `${mine}^:shared.txt`);
+  rmSync(join(root, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  assert.deepEqual(await heads({ [mine]: 'a' }), {});
+});

@@ -4,6 +4,7 @@
 // talks to a remote.
 import { isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
@@ -37,6 +38,11 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'origin',
   'checked-out',
   'common-folder',
+  'branch-tips',
+  'branch-graph',
+  'merge-base',
+  'changes-between',
+  'merged-file',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -61,7 +67,11 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(
+async function run(...call: Parameters<typeof runBytes>): Promise<string> {
+  return (await runBytes(...call)).toString('utf8');
+}
+
+function runBytes(
   folder: string,
   form: string,
   args: readonly string[],
@@ -69,7 +79,7 @@ function run(
   git = 'git',
   input?: string,
 ) {
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(
       git,
       [
@@ -83,7 +93,7 @@ function run(
         cwd: folder,
         env: environment(),
         windowsHide: true,
-        encoding: 'utf8',
+        encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
         timeout,
         killSignal: 'SIGKILL',
@@ -386,4 +396,109 @@ async function additions(repository: string, tip: string, git?: string) {
     } else if (at && /^[a-f0-9]{64}$/u.test(line) && !times.has(line)) times.set(line, at);
   }
   return times;
+}
+
+export interface BranchTip {
+  readonly commit: string;
+  /** The number of the pull request whose head was fetched as `refs/pull/<n>/head`. */
+  readonly pullRequest: number | null;
+}
+
+/** The branches and fetched pull request heads that the main line does not hold, newest first. */
+export async function branchTips(repository: string, main: string): Promise<readonly BranchTip[]> {
+  checked(refName.test(main));
+  const listing = await run(repository, 'branch-tips', [
+    'for-each-ref',
+    `--no-merged=${main}`,
+    '--sort=-committerdate',
+    '--count=1000',
+    '--format=%(objectname)%00%(refname)',
+    ...['refs/heads', 'refs/remotes', 'refs/pull'],
+  ]);
+  return listing.split('\n').flatMap((line) => {
+    const [commit, ref] = line.split('\0');
+    if (commit === undefined || ref === undefined || !fullId.test(commit)) return [];
+    const number = /^refs\/pull\/([1-9][0-9]{0,8})\/head$/u.exec(ref)?.[1];
+    return [{ commit, pullRequest: number === undefined ? null : Number(number) }];
+  });
+}
+
+/** How many commits off the main line one collection looks at, the newest first. */
+export const GRAPH_COMMITS = 5000;
+
+/** The commits that the tips hold and the main line does not: id, parents and committer time. */
+export function branchGraph(repository: string, tips: readonly string[], main: string) {
+  checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
+  const args = ['log', '--stdin', '--date-order', `--max-count=${GRAPH_COMMITS}`];
+  const input = [...tips, `^${main}`, ''].join('\n');
+  const format = ['--no-show-signature', '--format=%H%x00%P%x00%cI'];
+  return run(repository, 'branch-graph', [...args, ...format], 0, 'git', input);
+}
+
+/** The one commit where a branch left the main line last, `null` for none or several. */
+export async function mergeBase(repository: string, commit: string, main: string) {
+  checked(fullId.test(commit) && refName.test(main));
+  try {
+    const bases = await run(repository, 'merge-base', ['merge-base', '--all', commit, main]);
+    const [base, ...others] = bases.split('\n').filter(Boolean);
+    return base !== undefined && others.length === 0 && fullId.test(base) ? base : null;
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return null;
+  }
+}
+
+/** One changed file: its modes and its content before and after, as Git names them. */
+export interface FileChange {
+  readonly path: string;
+  /** Both modes, `100644 100644`. */
+  readonly modes: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** What changed from the second commit of each pair to its first, for all pairs in one call. */
+export async function changesBetween(
+  repository: string,
+  pairs: readonly (readonly [commit: string, base: string])[],
+): Promise<readonly (readonly FileChange[])[]> {
+  checked(pairs.flat().every((id) => fullId.test(id)));
+  if (pairs.length === 0) return [];
+  // A commit followed by another one is compared with that one instead of its parent.
+  const input = pairs.map((pair) => `${pair.join(' ')}\n`).join('');
+  const args = ['diff-tree', '--stdin', '--always', '-r', '--raw', '-z', '--no-renames'];
+  const rest = ['--no-abbrev', '--no-ext-diff', '--no-textconv'];
+  const answer = await run(repository, 'changes-between', [...args, ...rest], 0, 'git', input);
+  const parts = answer.split('\0');
+  const all: FileChange[][] = [];
+  for (let at = 0; at < parts.length - 1; at += 1) {
+    const entry = /^:([0-7]{6} [0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z][0-9]*$/u.exec(parts[at]!);
+    if (entry) {
+      at += 1;
+      all.at(-1)?.push({ path: parts[at]!, modes: entry[1]!, from: entry[2]!, to: entry[3]! });
+    } else if (parts[at] === pairs[all.length]?.[0]) all.push([]);
+    else throw new GitReadFailure('changes-between', null);
+  }
+  if (all.length !== pairs.length) throw new GitReadFailure('changes-between', null);
+  return all;
+}
+
+/**
+ * The name of the content that Git makes of one file changed on both sides, `null` when the two
+ * changes conflict. Git prints the content and keeps nothing.
+ */
+export async function mergedFile(
+  repository: string,
+  { ours, base, theirs }: { readonly ours: string; readonly base: string; readonly theirs: string },
+): Promise<string | null> {
+  checked([ours, base, theirs].every((id) => fullId.test(id)));
+  const args = ['merge-file', '-p', '--quiet', '--object-id', ours, base, theirs];
+  try {
+    const content = await runBytes(repository, 'merged-file', args, 10_000);
+    const hash = createHash(ours.length === 40 ? 'sha1' : 'sha256');
+    return hash.update(`blob ${content.byteLength}\0`).update(content).digest('hex');
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return null;
+  }
 }

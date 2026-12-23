@@ -44,6 +44,7 @@ import {
   outcomeLevels,
   outcomeLine,
   readDecisionCommits,
+  readLandedHeads,
   readDecisions,
   readLandedLines,
   processChanges,
@@ -1606,8 +1607,10 @@ async function collectProject(
       : here.has(head) || (worktree !== null && roots.has(worktree));
     return { ...mark, elsewhere: !own };
   });
-  const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
-  readClients(host, request, worktrees, marked, collected, telemetry);
+  const sessionsHere = new Set(
+    marks.filter((mark) => !mark.elsewhere).map(({ session }) => session),
+  );
+  readClients(host, request, worktrees, sessionsHere, collected, telemetry);
   const github =
     request.github === null
       ? null
@@ -1620,6 +1623,16 @@ async function collectProject(
           request.repository,
           options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
         );
+  // Where no decision names it, Git shows which branch somebody squashed on GitHub by hand.
+  const marked = new Map<string, Set<string>>();
+  for (const { head, session, elsewhere } of marks)
+    if (!elsewhere) marked.set(head, (marked.get(head) ?? new Set()).add(session));
+  const shown = await readLandedHeads(request.repository, {
+    merges: merges.merges,
+    main: request.main,
+    marked,
+    named: github?.pull ? [github.pull] : [],
+  });
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
     {
@@ -1687,7 +1700,7 @@ async function collectProject(
       collected,
       telemetry,
       resultPlaces,
-      { decided, landed: landedCommits(landed) },
+      { decided: new Map([...shown, ...decided]), landed: landedCommits(landed) },
       witnesses,
       jobs,
     );
@@ -1770,7 +1783,7 @@ async function collectProject(
       main: request.main,
       merges: merges.merges,
       // Where the queue decided, its record of the landing names the head that a session worked on.
-      decided: new Map([...witnesses.heads, ...decided]),
+      decided: new Map([...shown, ...witnesses.heads, ...decided]),
       landed,
       sessions: collected.sessions,
       marks: [

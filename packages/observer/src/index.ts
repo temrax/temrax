@@ -61,6 +61,7 @@ export {
   type StoredDecision,
   type StoredDecisions,
 } from './decision-commits.ts';
+export { readLandedHeads } from './landed-heads.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
   checkedOutCommit,
