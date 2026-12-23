@@ -147,7 +147,10 @@ const bridgeComposer = JSON.stringify({
   name: 'example/bridge',
   'require-dev': { 'symfony/phpunit-bridge': '^7.4|^8.0' },
 });
-const bridgeFiles = { ...basePhpunitFiles, 'composer.json': bridgeComposer };
+const bridgeFiles: Readonly<Record<string, string>> = {
+  ...basePhpunitFiles,
+  'composer.json': bridgeComposer,
+};
 const bridgeLauncher =
   "#!/usr/bin/env php\n<?php\nrequire __DIR__.'/vendor/symfony/phpunit-bridge/bin/simple-phpunit';\n";
 
