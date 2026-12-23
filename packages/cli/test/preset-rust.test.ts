@@ -235,8 +235,10 @@ test('a crate without a test is named while other packages keep their commands',
   });
   assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
   assert.equal(config.evidence.stack.commands.length, 1);
-  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-3), [
+  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-5), [
     '--workspace',
+    '--exclude',
+    'orders',
     '-E',
     'package(=tax-rate)',
   ]);
@@ -245,6 +247,49 @@ test('a crate without a test is named while other packages keep their commands',
     environment: [],
     withoutTests: ['.'],
   });
+});
+
+test('untested workspace members are excluded while non-members stay out of --exclude, and >26 untested members fall back to --package', () => {
+  const mixed = setup({
+    ...workspace,
+    'orders/src/lib.rs': 'pub struct NoTests;',
+    'fuzz/Cargo.toml': pkg('fuzz-target'),
+    'fuzz/src/lib.rs': 'pub fn fuzz() {}',
+  });
+  if (typeof mixed === 'string') assert.fail(mixed);
+  assert.deepEqual(mixed.withoutTests, ['fuzz', 'orders']);
+  assert.deepEqual(mixed.commands[0]!.args?.slice(-5), [
+    '--workspace',
+    '--exclude',
+    'orders',
+    '-E',
+    'package(=tax-rate)',
+  ]);
+
+  // 27 untested workspace members would exceed schema args.maxItems (64) with --exclude; fall back to --package.
+  const many: Record<string, string> = {
+    'Cargo.toml': '[workspace]\nmembers = ["tested-a", "tested-b", "untested-*"]\n',
+    'tested-a/Cargo.toml': pkg('tested-a'),
+    'tested-a/src/lib.rs': '#[test] fn a() {}',
+    'tested-b/Cargo.toml': pkg('tested-b'),
+    'tested-b/src/lib.rs': '#[test] fn b() {}',
+  };
+  for (let i = 0; i < 27; i++) {
+    many[`untested-${i}/Cargo.toml`] = pkg(`untested-${i}`);
+    many[`untested-${i}/src/lib.rs`] = 'pub fn x() {}';
+  }
+  const fallback = setup(many);
+  if (typeof fallback === 'string') assert.fail(fallback);
+  assert.equal(fallback.commands.length, 2);
+  assert.ok((fallback.commands[0]!.args?.length ?? 0) <= 64);
+  assert.deepEqual(fallback.commands[0]!.args?.slice(-6), [
+    '--package',
+    'tested-a',
+    '--package',
+    'tested-b',
+    '-E',
+    'package(=tested-a)',
+  ]);
 });
 
 test('init keeps the report path relative to a workspace nested in the checkout', async (t) => {

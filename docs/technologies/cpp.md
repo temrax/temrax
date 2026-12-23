@@ -76,10 +76,10 @@ If you change the test preset later, change the filter in `temrax.config.json` t
 
 Every run builds from the start.
 
-- `.cmake/temrax-ctest.cmake` builds with `cmake --build --parallel` across Makefiles, Ninja,
-  Visual Studio and Xcode. Set `CMAKE_BUILD_PARALLEL_LEVEL` to cap build concurrency, or set
-  `jobs` in `CMakePresets.json` (`buildPresets` / `testPresets.execution`) when a project must build
-  or test with a fixed job count.
+- `.cmake/temrax-ctest.cmake` passes an explicit job count to `cmake --build --parallel <N>`
+  (the host's logical core count unless overridden by `CMAKE_BUILD_PARALLEL_LEVEL` or `jobs` in
+  `CMakePresets.json` `buildPresets` / `testPresets.execution`), avoiding unbounded `make -j`
+  builds across Makefiles, Ninja, Visual Studio and Xcode.
 - To keep compiler output between runs, install ccache and set `CMAKE_C_COMPILER_LAUNCHER=ccache` and
   `CMAKE_CXX_COMPILER_LAUNCHER=ccache`. For builds with debug information also set
   `hash_dir = false` in the ccache configuration.

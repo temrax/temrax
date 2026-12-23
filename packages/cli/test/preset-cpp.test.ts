@@ -588,6 +588,14 @@ test('init writes the CMake helper script once, keeps existing commands untouche
   assert.equal(first.commands[0].tool, 'cmake');
   assert.equal(first.commands[0].args[1], CTEST_SCRIPT);
   assert.ok(existsSync(join(repository, CTEST_SCRIPT)));
+  const script = readFileSync(join(repository, CTEST_SCRIPT), 'utf8');
+  assert.match(
+    script,
+    /cmake_host_system_information\(RESULT _jobs QUERY NUMBER_OF_LOGICAL_CORES\)/u,
+  );
+  assert.match(script, /list\(APPEND _build_cmd --parallel "\$\{_jobs\}"\)/u);
+  assert.doesNotMatch(script, /--parallel\)/u);
+  assert.match(script, /string\(REPLACE ";" "\\\\;" _escaped/u);
 
   // Second run leaves both temrax.config.json and the helper script untouched.
   assert.equal(await run(args, host), EXIT.passed, lines.at(-1));

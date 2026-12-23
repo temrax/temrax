@@ -41,14 +41,15 @@ For example, the command for `orders` is
 cargo nextest run --frozen --profile ci --no-fail-fast --no-tests fail --ignore-default-filter --workspace -E package(=orders)
 ```
 
-Using `--workspace` with `-E package(=<name>)` compiles shared workspace
-dependencies once with unified features while still testing and checking each
-package on its own (`--no-tests fail`). A single-crate repository omits
-`--workspace` and `--package`. Existing projects keep their configured commands;
-to switch an existing Rust workspace to the faster command, replace
-`--package <name>` with `--workspace -E package(=<name>)` in
-`temrax.config.json` (or remove `temrax.config.json` and run `temrax init`
-again).
+Using `--workspace` (with `--exclude <member>` for any workspace member without
+tests so untested crates are never compiled) and `-E package(=<name>)` compiles
+shared workspace dependencies once with unified features while still testing and
+checking each package on its own (`--no-tests fail`). A single-crate repository
+omits `--workspace` and `--package`. Existing projects keep their configured
+commands; to switch an existing Rust workspace to the faster command, replace
+`--package <name>` with `--workspace -E package(=<name>)` (adding `--exclude`
+for untested members) in `temrax.config.json` (or remove `temrax.config.json`
+and run `temrax init` again).
 
 Each command needs a fresh `target/nextest/ci/junit.xml`. Temrax removes an old
 report before the command and copies the new one before the next package runs.
