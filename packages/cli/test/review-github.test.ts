@@ -781,6 +781,45 @@ test('selection oracle: the list of the author decides, by itself, on request an
   assert.deepEqual(calls, []);
 });
 
+test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {
+  const { p, config, calls, check } = selection(t);
+  assert.equal(await check('run', 'high', [author]), EXIT.passed, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const before = p.verdicts();
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const setLists = (...lists: (readonly [family: string, profile: string])[]) => {
+    const writtenBy = lists.map(([family, id]) => ({
+      role: 'code-review',
+      family,
+      profiles: [id],
+    }));
+    const review = { ...config.review, required, writtenBy };
+    const base = { ...config, schemaVersion: 10, review };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  // Then one for its own author that names the same reviewer.
+  for (const lists of [
+    [['gpt', 'low']],
+    [
+      ['gpt', 'low'],
+      ['claude', 'high'],
+    ],
+  ] as const) {
+    setLists(...lists);
+    for (const sub of ['status', 'run'] as const) {
+      assert.equal(await check(sub), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    }
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [digest]);
+  }
+  assert.deepEqual([calls, p.verdicts()], [[], before]);
+  setLists(['claude', 'low']);
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, []);
+});
+
 test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {
   const { p, calls, check } = selection(t);
   assert.equal(await check('run', 'high', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
