@@ -4,7 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { untrustedConfigurationKeys } from '@temrax/verify';
+import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import { WINDOWS } from './collection.ts';
 
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
@@ -25,6 +25,8 @@ const ALONE = {
 // Git's helper for the network gives up by itself when nobody is left to end it.
 const SETTINGS = [
   ...['http.lowSpeedLimit=1', 'http.lowSpeedTime=30'],
+  // The sign-in is the GitHub CLI's alone.
+  'http.extraHeader=',
   // Some versions would set `origin/HEAD`, and a bundle brings refs of its own.
   ...['remote.origin.followRemoteHEAD=never', 'fetch.bundleURI='],
   ...[`core.hooksPath=${noHooksPath}`, 'core.fsmonitor=false'],
@@ -95,7 +97,8 @@ interface Programs {
  * its origin has an SSH address.
  *
  * `deliver` refused a checkout whose own configuration can name a program. The tests of the project ran
- * since, and they can write that file, so it is read once more. With such a setting nothing is fetched.
+ * since, and they can write that file, so it is read once more, as before each fetch of the published
+ * records. With such a setting nothing is fetched, and neither when `main` stands for another ref.
  */
 export async function fetchMain(
   repository: string,
@@ -103,9 +106,15 @@ export async function fetchMain(
   programs: Programs,
   github: string | null,
 ): Promise<void> {
-  const { git } = programs;
-  const keys = await untrustedConfigurationKeys({ repository, git }).catch(() => null);
-  if (keys?.length === 0) await fetchBranch(repository, main, programs, github);
+  const project = { repository, git: programs.git };
+  try {
+    if ((await untrustedConfigurationKeys(project)).length > 0) return;
+    // Git would move the branch that a symbolic ref names.
+    if ((await refTips(project, [main])).some((tip) => tip.split('\0')[2] !== '')) return;
+  } catch {
+    return;
+  }
+  await fetchBranch(repository, main, programs, github);
 }
 
 /** The fetch itself. Its settings hold against a configuration that names programs, too. */
@@ -131,7 +140,8 @@ export function fetchBranch(
         [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
         {
           cwd: repository,
-          env: { ...environment, ...ALONE },
+          // Git would ask another remote for an object that is missing, with the program it names.
+          env: { ...environment, ...ALONE, ...(github === null ? { GIT_NO_LAZY_FETCH: '1' } : {}) },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.

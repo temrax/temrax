@@ -911,7 +911,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   };
   const requests: (string | undefined)[] = [];
   const server = createServer(({ headers }, response) => {
-    requests.push(headers.authorization);
+    requests.push(headers.authorization ?? headers['x-toy']?.toString());
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
   });
   // As a proxy it notes the host that is asked over HTTPS, and lets nobody through.
@@ -928,6 +928,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'config', `credential.${address}.helper`, `!'${ask}'`);
   git(repository, null, 'config', 'core.askPass', ask);
   git(repository, null, 'config', 'core.sshCommand', ask);
+  git(repository, null, 'config', 'http.extraHeader', 'X-Toy: of another configuration');
   git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
   await fetched();
   assert.deepEqual(requests, [undefined]);
@@ -949,7 +950,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'set-url', 'origin', `${address}/toy.git`);
   assert.equal(await collected(), 0);
   assert.equal(requests.length, length);
-  for (const section of ['credential', `credential.${address}`, `url.${address}/`])
+  for (const section of ['http', 'credential', `credential.${address}`, `url.${address}/`])
     git(repository, null, 'config', '--remove-section', section);
   for (const key of ['core.askPass', 'core.sshCommand'])
     git(repository, null, 'config', '--unset', key);
@@ -969,6 +970,15 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   delete process.env.HTTPS_PROXY;
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
   assert.equal(git(repository, null, 'rev-parse', main), known);
+  // A remote-tracking branch that stands for another branch would move that one.
+  git(repository, null, 'remote', 'set-url', 'origin', origin);
+  git(repository, null, 'branch', 'side', known);
+  git(repository, null, 'symbolic-ref', main, 'refs/heads/side');
+  assert.equal(await collected(), 0);
+  assert.equal(git(repository, null, 'rev-parse', 'side'), known);
+  git(repository, null, 'symbolic-ref', '--delete', main);
+  git(repository, null, 'update-ref', main, known);
+  git(repository, null, 'branch', '-D', 'side');
   // Its hooks stay out as well, and so does the program that a remote names for a folder.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
@@ -1001,6 +1011,32 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     asked.filter((call) => !/number=3\b|pulls\/3\b/u.test(call)),
     [],
   );
+});
+
+test('a fetch asks no other remote for a missing object', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const origin = join(world.root, 'origin');
+  git(repository, null, 'clone', '--quiet', repository, origin);
+  const local = join(world.root, 'local');
+  git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
+  commit(origin, '2030-01-02T04:00:00Z', 'next.txt', 'Next');
+  // A partial clone whose other remote names a program of its own.
+  const ran = join(world.root, 'ran');
+  const program = put(join(world.root, 'program'), `#!/bin/sh\necho ran > "${ran}"\n`);
+  chmodSync(program, 0o755);
+  for (const [key, value] of [
+    ['core.repositoryFormatVersion', '1'],
+    ['extensions.partialClone', 'other'],
+    ['remote.other.promisor', 'true'],
+    ['remote.other.url', origin],
+    ['remote.other.uploadpack', program.replaceAll('\\', '/')],
+  ])
+    git(local, null, 'config', key!, value!);
+  const blob = git(local, null, 'rev-parse', 'HEAD:temrax.config.json');
+  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
