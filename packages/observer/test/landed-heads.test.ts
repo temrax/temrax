@@ -1,10 +1,12 @@
 // Which branch a landing came from when somebody squashed it on GitHub by hand and the main line had
 // moved before: the landed commit has another tree than the branch, and no decision is stored.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { readDeliveryMerges, readLandedHeads } from '../src/index.ts';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { git, world } from './support/world.ts';
 
 const MAIN = 'refs/heads/toy-main';
@@ -506,4 +508,45 @@ test('two tries of one session above a common commit stay unknown, a remote bran
   run('branch', '--quiet', '-D', 'one');
   assert.deepEqual(await heads(marks), { [common]: '6', [one]: '6' });
   assert.notEqual(one, two);
+});
+
+test('one branch that landed twice stays unknown, whichever way each landing shows it', async (t) => {
+  const { run, commit, branch, main, squash, heads } = project(t);
+  branch('work');
+  const mine = commit('Change the end', { 'shared.txt': lines([28, 'mine']) });
+  main();
+  commit('Another change', { 'other.txt': 'two\n' });
+  squash('work', 'Change the end (#4)');
+  assert.deepEqual(await heads({ [mine]: 'a' }), { [mine]: '4' });
+  run('revert', '--no-edit', '--no-gpg-sign', 'HEAD');
+  // The second time Git has to merge the file.
+  commit('Change the beginning', { 'shared.txt': lines([2, 'theirs']) });
+  squash('work', 'Change the end again (#6)');
+  assert.deepEqual(await heads({ [mine]: 'a' }), {});
+});
+
+test('two names that are no text are two names', async (t) => {
+  const { root, run, commit, branch, main, heads } = project(t);
+  const blob = run('hash-object', '-w', 'other.txt');
+  const add = (byte: number, message: string) => {
+    const input = Buffer.concat([
+      Buffer.from(`100644 ${blob} 0\t`),
+      Buffer.from([byte]),
+      Buffer.from('.txt\0'),
+    ]);
+    execFileSync(testGit, ['update-index', '--add', '-z', '--index-info'], { cwd: root, input });
+    run('commit', '--quiet', '--no-gpg-sign', '-m', message);
+    const id = run('rev-parse', 'HEAD');
+    run('reset', '--quiet', '--hard', 'HEAD~1');
+    return id;
+  };
+  branch('work');
+  const mine = add(0xe4, 'Add a file');
+  main();
+  commit('Another change', { 'new.txt': 'new\n' });
+  run('update-ref', MAIN, add(0xf6, 'Add a file (#4)'));
+  assert.deepEqual(await heads({ [mine]: 'a' }), {});
+  run('update-ref', MAIN, `${MAIN}~1`);
+  run('update-ref', MAIN, add(0xe4, 'Add a file (#5)'));
+  assert.deepEqual(await heads({ [mine]: 'a' }), { [mine]: '5' });
 });
