@@ -355,6 +355,28 @@ function isCheckCommand(words: readonly string[]): boolean {
   );
 }
 
+export function nodePositionalArgs(args: readonly string[]): string[] {
+  const positional: string[] = [];
+  let afterDoubleDash = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (afterDoubleDash) {
+      positional.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      if (NODE_VALUE_FLAG.test(arg) && !arg.includes('=')) index += 1;
+      continue;
+    }
+    positional.push(arg);
+  }
+  return positional;
+}
+
 export function inspectScriptLink(link: string) {
   const words = commandWords(link);
   if (words === null) return { kind: 'shell' as const };
@@ -400,10 +422,7 @@ export function inspectScriptLink(link: string) {
         ? { kind: 'check' as const, label: rest.join(' ') }
         : { kind: 'unknown' as const };
     }
-    const nodePositional = args.some(
-      (arg, index) =>
-        !arg.startsWith('-') && !(index > 0 && NODE_VALUE_FLAG.test(args[index - 1]!)),
-    );
+    const nodePositional = nodePositionalArgs(args).length > 0;
     return matchedRunner('node', args, { nodePositional });
   }
   if (rest[0] === 'bun' && rest[1] === 'test') return matchedRunner('bun', rest.slice(2));
