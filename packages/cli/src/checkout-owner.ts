@@ -58,6 +58,9 @@ interface Owner extends Checkout {
 const short = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 const ownFolder = /^([0-9a-f]{16})-([0-9a-f]{16})-([0-9a-f]{16})$/u;
 const REMOVED = 'removed-';
+/** The private report folder of a verification, by the start of its run: Windows limits paths. */
+const REPORTS = 'reports-';
+const ownReports = /^reports-([0-9a-f]{8})$/u;
 const nameOf = ({ path, folder, run }: Checkout & { readonly run: string }) =>
   `${path}-${folder}-${run}`;
 
@@ -232,7 +235,6 @@ export async function ownCheckout<T>(
   createPrivateFolder(state, host.platform, host.environment);
   const places = verifyPlaces(state);
   const { jobRoot } = places;
-  mkdirSync(jobRoot, { recursive: true });
   const identity = identityProbe();
   const record = fileSlotBackend(join(jobRoot, 'owners'), identity);
   /** Changes the record in one step, from the owners whose process is not proven ended. */
@@ -248,6 +250,7 @@ export async function ownCheckout<T>(
 
   let own: Owner;
   try {
+    mkdirSync(jobRoot, { recursive: true });
     const me = { ...checkoutOf(repository), run: randomBytes(8).toString('hex') };
     await change((living) => {
       if (living.some((owner) => same(owner, me)))
@@ -259,17 +262,22 @@ export async function ownCheckout<T>(
       return [...living, own];
     });
   } catch (error) {
-    if (error instanceof SlotRefusal)
-      throw new CliRefusal(
-        error.code,
-        `Temrax cannot read which verifications are running (${error.code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
-      );
-    throw error;
+    if (error instanceof CliRefusal) throw error;
+    // A refusal of the record, or what the system says when its folder is none or is not ours.
+    const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
+    throw new CliRefusal(
+      code,
+      `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
+    );
   }
 
   try {
     await checkEarlierJobs(jobRoot, own!);
-    return await run({ ...places, jobs: join(jobRoot, nameOf(own!)) });
+    return await run({
+      ...places,
+      jobs: join(jobRoot, nameOf(own!)),
+      reports: join(places.root, REPORTS + own!.run.slice(0, 8)),
+    });
   } finally {
     await leave();
   }
@@ -282,6 +290,7 @@ export async function ownCheckout<T>(
       // An owner enters the record before its folder exists. So a folder seen before the record is
       // read belongs to an owner in it, or to one that is gone.
       const names = readdirSync(jobRoot);
+      const reports = readdirSync(places.root).filter((name) => ownReports.test(name));
       const living = await change((owners) => owners.filter(({ run }) => run !== own.run));
       const owned = new Set(living.map(({ run }) => run));
       for (const name of names) {
@@ -290,6 +299,14 @@ export async function ownCheckout<T>(
         else if (run !== undefined && !owned.has(run) && isDone(join(jobRoot, name)))
           discard(jobRoot, name);
       }
+      // A test that outlives its Temrax still writes its report. Its folder of jobs is there then.
+      const kept = [
+        ...owned,
+        ...readdirSync(jobRoot).map((name) => ownFolder.exec(name)?.[3] ?? ''),
+      ];
+      for (const name of reports)
+        if (!kept.some((run) => run.startsWith(ownReports.exec(name)![1]!)))
+          rmSync(join(places.root, name), { recursive: true, force: true });
     } catch {
       // The next verification takes this one out of the record and tidies up in its place.
     }

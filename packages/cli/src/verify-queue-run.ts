@@ -57,7 +57,7 @@ import {
   PlanStopped,
   planCandidate,
   readBase,
-  stepEnvironment,
+  knownEnvironment,
   type OwnedPlaces,
   type Profile,
   type PlannedChange,
@@ -190,6 +190,7 @@ export function verifyQueueRun(
   runVerify: RunVerify,
   runPart?: RunPart,
 ): Promise<ExitCode> {
+  knownEnvironment(host);
   return ownCheckout(host, input.repository, (places) =>
     queueRunIn(places, host, input, runVerify, runPart),
   );
@@ -283,12 +284,7 @@ async function queueRunIn(
     plan.schemaVersion === 2 && plan.parts.length > 1
       ? { ...plan.binding, basePlan: plan.executionPlan }
       : plan.binding;
-  let environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  let environment = knownEnvironment(host);
   if (plan.schemaVersion === 2) {
     environment = suiteEnvironment(host.home, environment, plan.parts);
     checkPartTools(part!, environment);
@@ -361,7 +357,7 @@ async function queueRunIn(
     using reports = verificationReports();
     let planned = await planCandidate({
       queueRepository: plan.repository,
-      reportRoot: reports.open(places.root),
+      reportRoot: reports.open(places.reports),
       host,
       candidate: target,
       base: plan.subject.base,

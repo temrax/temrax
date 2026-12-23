@@ -716,7 +716,9 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
    them); a reused one whose original's dispatch the run's reuse list does not name, or that is not
    an indexed end of the original's run with exactly the original record, passed and a complete
    receipt (`completeReceipt`, rule 3 of reuse, as reuse required it). When rechecking a full
-   selection a later overlapping dispatch without an intact pass also invalidates its original.
+   selection a later overlapping dispatch on the same tree without an intact pass also invalidates
+   its original. Another checkout of the clone can verify another tree at any time; that counts only
+   for taking a run over.
 3. `unbound_candidate` covers a missing commit or a different object format. A candidate
    with the verified tree can have a new commit ID, including after an empty commit or replay.
    For a different tree, `head_not_merged` applies unless the candidate has exactly two parents,

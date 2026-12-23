@@ -142,7 +142,11 @@ export function refusedStarts(
   return countInventory(host, change, profile, places);
 }
 
-const ownPlaces = (state: string) => ({ ...verifyPlaces(state), jobs: join(state, 'own') });
+const ownPlaces = (state: string) => ({
+  ...verifyPlaces(state),
+  jobs: join(state, 'own'),
+  reports: join(state, 'reports'),
+});
 
 const ended = (code: number | null, confirmedEnd = true): ExecutionResult => ({
   started: true,

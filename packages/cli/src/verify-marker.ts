@@ -45,7 +45,7 @@ import {
   installedAdapter,
   PlanStopped,
   readBase,
-  stepEnvironment,
+  knownEnvironment,
   verifyPlaces,
   type PlannedChange,
   type VerifyPlaces,
@@ -222,12 +222,7 @@ export async function verifyMarker(
       ? matching(options, '--run', RUN, 'a run of 32 hexadecimal digits')
       : null;
   const git = gitExecutable(host, options);
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   const candidate = { repository, git };
   const head = { command: 'verify', operation };
   const answer = (exit: ExitCode, fields: Record<string, unknown>) => {

@@ -210,11 +210,13 @@ const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
 const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
 /** Below the first line only a statement counts: the state ends its line or a sentence there. */
 const LABELLED = new RegExp(
-  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!?(\u2013\u2014-]|$))(.*)$`,
+  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
   'u',
 );
+/** Behind the opening a heading can state another one as well. */
+const HEADED = /^ {0,3}#{1,6}[ \t]+/u;
 /** The rest of a line that lists the possible states and names none: two more, or one at its end. */
-const NEXT = `(?:[^\\p{L}\\p{N}]*(?:or[^\\p{L}\\p{N}]+)?${STATE.source})`;
+const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
 const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
 /** A further statement in the rest of a line. */
 const FURTHER = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'gu');
@@ -239,6 +241,8 @@ export function parseReportState(text: string | null): ReportState | null {
       )
     : statesIn(FIRST_LINE, first);
   const [state = null] = opening;
-  const stated = proseLines(text ?? '').flatMap((line) => statesIn(LABELLED, line));
+  const stated = proseLines(text ?? '').flatMap((line) =>
+    statesIn(LABELLED, line.replace(HEADED, '')),
+  );
   return [...opening, ...stated].some((other) => other !== state) ? null : state;
 }

@@ -18,7 +18,7 @@ function someOf(paths: readonly string[]): string {
 
 export const cures = {
   noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there, or give an earlier commit to --base.',
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" without options, "vitest run" or "playwright test", ' +
     OWN_COMMAND,
@@ -62,6 +62,8 @@ export const cures = {
 export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
   switch (stop) {
     case 'configuration_refused':
+      if (detail['code'] === 'git_failed')
+        return 'Git could not read the base commit. Run "git fsck" in this repository to see why.';
       return detail['code'] === 'source_unavailable'
         ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
         : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
@@ -71,6 +73,8 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
       return `The Git configuration of this repository can start other programs. Remove these settings: ${String(detail['keys'])}.`;
     case 'adapter_unknown':
     case 'checks_unsupported':
+    case 'commands_unsupported':
+    case 'format_unknown':
     case 'store_unsupported':
       return `The temrax.config.json of the base commit asks for something this version of Temrax does not know (${stop}). Correct it on the default branch first, or install the version it was written for.`;
     default:
@@ -100,7 +104,7 @@ export function runCure(
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
-      return commands.some(({ output }) => output !== undefined)
+      return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;
     default:

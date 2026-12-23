@@ -111,6 +111,7 @@ import {
   planCandidate,
   PlanStopped,
   readBase,
+  knownEnvironment,
   stepEnvironment,
   type PlannedChange,
   type Profile,
@@ -791,6 +792,7 @@ async function aggregateCi(
     repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
     git: gitExecutable(host, options),
   };
+  knownEnvironment(host);
   return ownCheckout(host, candidate.repository, (places) =>
     aggregateIn(places, candidate, host, options, enforcing),
   );
@@ -839,7 +841,7 @@ async function aggregateIn(
       );
       const planned = await planCandidate({
         configuration,
-        reportRoot: reports.open(places.root),
+        reportRoot: reports.open(places.reports),
         host,
         candidate,
         base: start,
@@ -1076,12 +1078,7 @@ async function verifyOperation(
     const refusal = base && localAggregateRefusal(base.config);
     if (refusal) return blockedAggregate(host, request, refusal.reason);
   }
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   const operate = (places: OwnedPlaces) =>
     operateIn(places, environment, host, request, merge, onVerification, onOriginal);
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
@@ -1147,7 +1144,7 @@ async function operateIn(
     planned = await planCandidate({
       configuration: own.configuration,
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
-      reportRoot: reports.open(places.root),
+      reportRoot: reports.open(places.reports),
       host,
       candidate,
       base: request.base,
@@ -1200,7 +1197,7 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
-          detail: error.detail,
+          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );
       return EXIT.domainBlocked;

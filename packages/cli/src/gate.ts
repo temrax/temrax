@@ -84,7 +84,7 @@ import {
   type OwnedPlaces,
   PlanStopped,
   readBase,
-  stepEnvironment,
+  knownEnvironment,
 } from './verify-plan.ts';
 
 const PULL_OPTIONS = {
@@ -257,12 +257,7 @@ async function gateInput(
   const places = placesOf(host.home);
   for (const folder of [verifying.evidence, verifying.journal])
     mkdirSync(folder, { recursive: true });
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   let journal: string;
   let tree: string;
   try {

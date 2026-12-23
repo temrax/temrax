@@ -1058,7 +1058,9 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
     .filter(({ jobDirectory }) => existsSync(jobDirectory));
   const left = reports.filter((report) => {
     const { status, reason } = jobDirectoryVerdict(report);
-    return status === 'blocked' && reason !== 'job_active';
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
   });
   const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
   if (first !== undefined)
