@@ -739,3 +739,297 @@ test('large .NET repositories index paths and parse shared props once', () => {
     `expected indexed scan under 2000 ms, got ${elapsedMs.toFixed(1)} ms`,
   );
 });
+
+test('MTP refusal without TrxReport gives the exact dotnet add command only for plain paths', () => {
+  // Real-world khellang/Scrutor v7.0.0 shape: MTP v2 runner without TrxReport extension.
+  const scrutor =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup><PackageReference Include="xunit.v3.mtp-v2" /></ItemGroup></Project>';
+  const refusal = setup({
+    'global.json': native,
+    'test/Scrutor.Tests/Scrutor.Tests.csproj': scrutor,
+  });
+  assert.equal(typeof refusal, 'string');
+  assert.match(
+    refusal as string,
+    /`dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport`/u,
+  );
+
+  // A path with spaces or shell characters names the project instead of printing a shell line.
+  for (const tricky of ['test/Order Tests/Order Tests.csproj', 'test/$(id)/Bad.csproj']) {
+    const special = setup({ 'global.json': native, [tricky]: scrutor });
+    assert.equal(typeof special, 'string');
+    assert.ok((special as string).includes(tricky), String(special));
+    assert.doesNotMatch(special as string, /dotnet add/u);
+  }
+});
+
+test('self-closing MSBuild tags with spaces or attributes do not corrupt target resolution', () => {
+  const withSelfClosing =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ApplicationIcon /><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>';
+  assert.deepEqual(
+    configured({ 'Demo.csproj': withSelfClosing }).commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+
+  // Props net8.0;net9.0 + project <NoWarn /><TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks>.
+  const appendWithBlank = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks></PropertyGroup></Project>',
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><NoWarn /><TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.deepEqual(
+    appendWithBlank.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0', 'net10.0'],
+  );
+
+  // Props net8.0 + project <RootNamespace /><TargetFramework>net10.0</TargetFramework> overrides to net10.0.
+  const overrideWithBlank = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>',
+    'Demo.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><RootNamespace /><TargetFramework>net10.0</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>',
+  });
+  assert.deepEqual(
+    overrideWithBlank.commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+});
+
+test('unread imports invalidate earlier referenced properties and end-of-file parent imports evaluate in order', () => {
+  // Props sets Tfms then imports an unread file -> referenced $(Tfms) stays unclear and refuses.
+  const unreadRefusal = setup({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net8.0</Tfms></PropertyGroup><Import Project="eng/Versions.props" /></Project>',
+    'Demo.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.ok(
+    typeof unreadRefusal === 'string' && unreadRefusal.includes('TargetFramework'),
+    String(unreadRefusal),
+  );
+
+  // Valid counterpart: property set unconditionally after the unread import resolves cleanly,
+  // and literal TargetFramework values keep working alongside extra imports.
+  const afterImport = configured({
+    'Directory.Build.props':
+      '<Project><Import Project="eng/Versions.props" /><PropertyGroup><Tfms>net8.0</Tfms></PropertyGroup></Project>',
+    'Demo.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.deepEqual(
+    afterImport.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net10.0'],
+  );
+  const literalWithImport = configured({
+    'Demo.csproj': project('xunit').replace(
+      '</Project>',
+      '<Import Project="eng/Style.targets" /></Project>',
+    ),
+  });
+  assert.deepEqual(
+    literalWithImport.commands.map((c) => c.args?.[3]),
+    ['net10.0'],
+  );
+
+  // Parent Directory.Build.props import at the end of a nested props file evaluates after earlier properties.
+  const parentAtEnd = configured({
+    'Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net8.0;net9.0</Tfms></PropertyGroup></Project>',
+    'tests/Directory.Build.props':
+      '<Project><PropertyGroup><Tfms>net10.0</Tfms></PropertyGroup>' +
+      "<Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))\" /></Project>",
+    'tests/Core/Core.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>$(Tfms);net10.0</TargetFrameworks>',
+    ),
+  });
+  assert.deepEqual(
+    parentAtEnd.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0', 'net10.0'],
+  );
+});
+
+test('TargetFrameworks concatenating project-declared MSBuild properties resolves every target and refuses unknown or conditional parts', () => {
+  // Real-world AngleSharp / Serilog / Polly / MediatR shape: $(TargetFrameworks);net10.0.
+  const baseProps =
+    '<Project><PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks><ExtraTargets>net9.0</ExtraTargets></PropertyGroup></Project>';
+  const testProj = project('xunit').replace(
+    '<TargetFramework>net10.0</TargetFramework>',
+    '<TargetFrameworks>$(TargetFrameworks);$(ExtraTargets);net10.0</TargetFrameworks>',
+  );
+  const answer = configured({
+    'Directory.Build.props': baseProps,
+    'tests/Core.Tests/Core.Tests.csproj': testProj,
+  });
+  assert.deepEqual(
+    answer.commands.map((entry) => entry.args?.[3]),
+    ['net8.0', 'net9.0', 'net10.0'],
+  );
+
+  // Unknown, conditional, or MSBuild function parts still refuse by name.
+  for (const [label, files] of [
+    [
+      'unknown property',
+      {
+        'Directory.Build.props': baseProps,
+        'tests/Core.Tests/Core.Tests.csproj': project('xunit').replace(
+          '<TargetFramework>net10.0</TargetFramework>',
+          '<TargetFrameworks>$(MissingTfms);net10.0</TargetFrameworks>',
+        ),
+      },
+    ],
+    [
+      'conditional property',
+      {
+        'Directory.Build.props':
+          '<Project><PropertyGroup Condition="$(OS) == Windows_NT"><TargetFrameworks>net8.0</TargetFrameworks></PropertyGroup></Project>',
+        'tests/Core.Tests/Core.Tests.csproj': project('xunit').replace(
+          '<TargetFramework>net10.0</TargetFramework>',
+          '<TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks>',
+        ),
+      },
+    ],
+    [
+      'MSBuild function call',
+      {
+        'tests/Core.Tests/Core.Tests.csproj': project('xunit').replace(
+          '<TargetFramework>net10.0</TargetFramework>',
+          '<TargetFrameworks>$([MSBuild]::GetTargetFrameworkIdentifier(net8.0))</TargetFrameworks>',
+        ),
+      },
+    ],
+  ] as const) {
+    const refusal = setup(files);
+    assert.ok(
+      typeof refusal === 'string' && refusal.includes('TargetFramework'),
+      `${label}: ${String(refusal)}`,
+    );
+  }
+});
+
+test('a test project outside the one solution file is named with notRun instead of run', async (t) => {
+  // Real-world ardalis/CleanArchitecture v11.1.1 shape: AspireTests.csproj outside Clean.Architecture.slnx.
+  const files: Files = {
+    'Clean.Architecture.slnx':
+      '<Solution><Folder Name="/src/"><Project Path="src/App/App.csproj" /></Folder>' +
+      '<Folder Name="/tests/"><Project Path="tests/UnitTests/UnitTests.csproj" /></Folder></Solution>',
+    'src/App/App.csproj': library,
+    'src/OrphanLib/OrphanLib.csproj': library,
+    'tests/UnitTests/UnitTests.csproj': project('xunit'),
+    'tests/AspireTests/AspireTests.csproj': project('xunit').replace('net10.0', '$(Unknown)'),
+  };
+  const answer = configured(files);
+  assert.deepEqual(
+    answer.commands.map((entry) => entry.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj'],
+  );
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: 'tests/AspireTests',
+      file: 'Clean.Architecture.slnx',
+      reason: 'does not include "tests/AspireTests/AspireTests.csproj"',
+    },
+  ]);
+
+  // Same behavior for a single classic .sln file.
+  const slnFiles: Files = {
+    'Shop.sln': [
+      'Microsoft Visual Studio Solution File, Format Version 12.00',
+      'Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{11111111-1111-1111-1111-111111111111}"',
+      'EndProject',
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UnitTests", "tests\\UnitTests\\UnitTests.csproj", "{22222222-2222-2222-2222-222222222222}"',
+      'EndProject',
+    ].join('\n'),
+    'tests/UnitTests/UnitTests.csproj': project('xunit'),
+    'tests/ExtraTests/ExtraTests.csproj': project('nunit'),
+  };
+  const slnAnswer = configured(slnFiles);
+  assert.deepEqual(
+    slnAnswer.commands.map((entry) => entry.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj'],
+  );
+  assert.deepEqual(slnAnswer.notRun, [
+    {
+      folder: 'tests/ExtraTests',
+      file: 'Shop.sln',
+      reason: 'does not include "tests/ExtraTests/ExtraTests.csproj"',
+    },
+  ]);
+
+  // With two solution files, neither is "the one solution file", so all test projects still run.
+  const twoSolutions = configured({
+    ...slnFiles,
+    'Shop.All.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ExtraTests", "tests\\ExtraTests\\ExtraTests.csproj", "{33333333-3333-3333-3333-333333333333}"\nEndProject\n',
+  });
+  assert.equal(twoSolutions.commands.length, 2);
+  assert.equal(twoSolutions.notRun, undefined);
+
+  // Full `temrax init` surfaces notRun cleanly in JSON output.
+  const { root, host, lines } = makeHost(t);
+  const repo = makeRepository(root, files);
+  assert.equal(await run(['init', '--repository', repo], host), EXIT.passed, lines.at(-1));
+  const initAnswer = JSON.parse(lines.at(-1)!);
+  assert.deepEqual(initAnswer.notRun, [
+    {
+      technology: '.NET',
+      folder: 'tests/AspireTests',
+      file: 'Clean.Architecture.slnx',
+      reason: 'does not include "tests/AspireTests/AspireTests.csproj"',
+    },
+  ]);
+
+  // Unclear test projects outside the root solution (own conditional IsTestProject, unreadable XML)
+  // are named under notRun instead of vanishing silently, while unrelated plain libraries stay silent.
+  const unclearOutside = configured({
+    ...files,
+    'tests/ConditionalTests/ConditionalTests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup Condition="$(CI) == true"><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    'tests/BrokenTests/BrokenTests.csproj': '<Project><broken',
+    'Directory.Build.props':
+      '<Project><PropertyGroup Condition="$(CI) == true"><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    'tests/UnitTests/UnitTests.csproj': project('xunit').replace(
+      '<PropertyGroup>',
+      '<PropertyGroup><IsTestProject>true</IsTestProject>',
+    ),
+  });
+  assert.deepEqual(
+    unclearOutside.notRun?.map((entry) => entry.folder),
+    ['tests/AspireTests', 'tests/BrokenTests', 'tests/ConditionalTests'],
+  );
+
+  // A root solution with no test projects does not drop tests outside it, and a nested solution
+  // (tools/Gen/Gen.sln) never decides for the whole repository.
+  const appOnlySln = configured({
+    'Shop.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "src\\App\\App.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
+    'src/App/App.csproj': library,
+    'tests/UnitTests/UnitTests.csproj': project('xunit'),
+  });
+  assert.deepEqual(
+    appOnlySln.commands.map((c) => c.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj'],
+  );
+  assert.equal(appOnlySln.notRun, undefined);
+
+  const nestedSln = configured({
+    'tools/Gen/Gen.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GenTests", "Gen.Tests\\Gen.Tests.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
+    'tools/Gen/Gen.Tests/Gen.Tests.csproj': project('xunit'),
+    'tests/UnitTests/UnitTests.csproj': project('nunit'),
+  });
+  assert.deepEqual(
+    nestedSln.commands.map((c) => c.args?.[1]),
+    ['./tests/UnitTests/UnitTests.csproj', './tools/Gen/Gen.Tests/Gen.Tests.csproj'],
+  );
+  assert.equal(nestedSln.notRun, undefined);
+});

@@ -1581,3 +1581,163 @@ test('init accepts up to 32 expanded JavaScript commands and refuses 33 with the
   assert.match(String(overLimitRes.answer.message), /Found 33.*at most 32/u);
   assert.ok(overLimit.untouched());
 });
+
+test('filterMembers matches scoped package names and globs before folders, and refusal advice matches the repository runner', async (t) => {
+  // Real-world reduxjs/redux-toolkit shape: pnpm --recursive with multiple scoped package globs.
+  const rtk = project(t, {
+    'package.json': JSON.stringify({
+      name: 'rtk-monorepo',
+      private: true,
+      packageManager: 'pnpm@11.23.0',
+      scripts: {
+        test: 'pnpm test:packages',
+        'test:packages': 'pnpm --recursive --filter "@reduxjs/*" --filter "@rtk-query/*" run test',
+      },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'docs'\n",
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'docs/package.json': JSON.stringify({ name: 'rtk-docs', private: true }),
+    'packages/toolkit/package.json': JSON.stringify({
+      name: '@reduxjs/toolkit',
+      scripts: { test: 'vitest --typecheck --run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/rtk-codemods/package.json': JSON.stringify({
+      name: '@reduxjs/rtk-codemods',
+      scripts: { test: 'vitest --run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/rtk-query-codegen-openapi/package.json': JSON.stringify({
+      name: '@rtk-query/codegen-openapi',
+      scripts: { test: 'vitest --run --typecheck' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/rtk-query-graphql-request-base-query/package.json': JSON.stringify({
+      name: '@rtk-query/graphql-request-base-query',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  });
+  const rtkRes = await rtk.init();
+  assert.equal(rtkRes.exit, EXIT.passed, JSON.stringify(rtkRes.answer));
+  assert.equal(rtk.stack().commands!.length, 4);
+  assert.deepEqual(
+    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 5)),
+    [
+      ['--silent', '--filter', './packages/rtk-codemods', 'run', 'test'],
+      ['--silent', '--filter', './packages/rtk-query-codegen-openapi', 'run', 'test'],
+      ['--silent', '--filter', './packages/rtk-query-graphql-request-base-query', 'run', 'test'],
+      ['--silent', '--filter', './packages/toolkit', 'run', 'test'],
+    ],
+  );
+
+  // Exact scoped package name (@changesets/e2e) matches member.name, and a filter without `./`
+  // checks member names before folders while `./apps/web` selects the folder.
+  const precedence = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: {
+        test: 'pnpm --filter @changesets/e2e run unit && pnpm --filter web run unit',
+      },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/e2e/package.json': JSON.stringify({
+      name: '@changesets/e2e',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/frontend/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'apps/web/package.json': JSON.stringify({
+      name: '@acme/marketing-site',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  });
+  const precRes = await precedence.init();
+  assert.equal(precRes.exit, EXIT.passed, JSON.stringify(precRes.answer));
+  assert.deepEqual(
+    precRes.answer.commands.map((cmd: { args: string[] }) => cmd.args[2]),
+    ['./packages/e2e', './packages/frontend'],
+  );
+
+  const byDotSlash = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'pnpm --filter ./apps/web run unit' },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/frontend/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'apps/web/package.json': JSON.stringify({
+      name: '@acme/marketing-site',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  });
+  const dotSlashRes = await byDotSlash.init();
+  assert.equal(dotSlashRes.exit, EXIT.passed, JSON.stringify(dotSlashRes.answer));
+  assert.deepEqual(
+    dotSlashRes.answer.commands.map((cmd: { args: string[] }) => cmd.args[2]),
+    ['./apps/web'],
+  );
+
+  // pnpm wildcard package name filters like `*-utils` also match scoped names such as `@x/b-utils`.
+  const suffixGlob = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'pnpm --filter *-utils run unit' },
+    }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/b-utils/package.json': JSON.stringify({
+      name: '@x/b-utils',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@x/core',
+      scripts: { unit: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  });
+  const suffixRes = await suffixGlob.init();
+  assert.equal(suffixRes.exit, EXIT.passed, JSON.stringify(suffixRes.answer));
+  assert.deepEqual(
+    suffixRes.answer.commands.map((cmd: { args: string[] }) => cmd.args[2]),
+    ['./packages/b-utils'],
+  );
+
+  // Refusal advice matches the repository's runner: a Vitest repo never gets a Jest example.
+  const vitestNx = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'nx run-many --targets=test:lib' },
+      devDependencies: { nx: '19.3.2', vitest: '1.6.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const vitestRes = await vitestNx.init();
+  assert.equal(vitestRes.exit, EXIT.refused);
+  assert.match(String(vitestRes.answer.message), /vitest run --reporter=junit/u);
+  assert.doesNotMatch(String(vitestRes.answer.message), /jest\.json/u);
+
+  const bunRefusal = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'bun test --watch' },
+    }),
+    'bun.lock': '{ "lockfileVersion": 2 }\n',
+  });
+  const bunRes = await bunRefusal.init();
+  assert.equal(bunRes.exit, EXIT.refused);
+  assert.match(String(bunRes.answer.message), /bun test --reporter=junit/u);
+  assert.doesNotMatch(String(bunRes.answer.message), /jest\.json/u);
+});

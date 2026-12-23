@@ -43,8 +43,11 @@ the old programs are still there, and CTest runs them and reports success.
   `temrax.config.json`.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
   test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
-  With several switches, or an option that only adds tests or cannot be read with certainty,
-  `temrax init` stops, names them and prints the lines to choose from.
+  When tests already run (for example `FMT_TEST` is on) and another option is off (such as
+  `FMT_CUDA_TEST`), setup configures the project and names the off option under `notRun`. Options for
+  GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
+  never as the main test switch. With several main switches, or when no test runs without an unclear
+  off option, `temrax init` stops, names them and prints the lines to choose from.
 - **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
   `conan install` before Temrax.
 

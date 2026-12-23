@@ -9,6 +9,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { commands } from '../src/presets/cpp.ts';
+import { testOptions } from '../src/presets/cmake-options.ts';
 
 type Files = Readonly<Record<string, string>>;
 
@@ -246,7 +247,36 @@ endfunction()
     );
 });
 
-test('an option that only adds tests, or whose part cannot be read, is for a person', () => {
+test('an option that only adds tests beside an active suite is named with notRun, and addition options never block the main switch', () => {
+  // Real-world fmtlib/fmt 12.2.1 shape: FMT_TEST is on while FMT_CUDA_TEST is off and sets a local
+  // CUDA_FOUND variable inside its own if(FMT_CUDA_TEST) block in test/CMakeLists.txt.
+  const fmtFiles: Files = {
+    'CMakeLists.txt': `${TOP}option(FMT_TEST "Generate the test target." \${FMT_MASTER_PROJECT})
+option(FMT_CUDA_TEST "Generate the cuda-test target." OFF)
+if (FMT_TEST)
+  enable_testing()
+  add_subdirectory(test)
+endif()
+`,
+    'test/CMakeLists.txt': `add_test(NAME base-test COMMAND base-test)
+if (FMT_CUDA_TEST)
+  set(CUDA_FOUND TRUE)
+  if (CUDA_FOUND)
+    add_subdirectory(cuda-test)
+    add_test(NAME cuda-test COMMAND fmt-in-cuda-test)
+  endif()
+endif()
+`,
+    'test/cuda-test/CMakeLists.txt': 'add_test(NAME cuda-inner COMMAND cuda-inner)\n',
+  };
+  const fmtAnswer = commands(project(fmtFiles));
+  assert.ok(typeof fmtAnswer !== 'string', String(fmtAnswer));
+  assert.deepEqual(fmtAnswer.commands[0]!.args, common);
+  assert.deepEqual(fmtAnswer.notRun, [
+    { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option FMT_CUDA_TEST off' },
+  ]);
+
+  // When tests already run, other off options (additions or unclear) do not block setup.
   const top = shop['CMakeLists.txt'] + off('GPU_TESTS');
   for (const use of [
     'if(GPU_TESTS)\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
@@ -254,13 +284,142 @@ test('an option that only adds tests, or whose part cannot be read, is for a per
     'if(GPU_TESTS STREQUAL "all")\nadd_test(NAME gpu COMMAND gpu)\nendif()\n',
     'if(GPU_TESTS)\nset(FILTER "fast")\nendif()\n',
   ]) {
-    const refusal = refusalOf({ ...shop, 'CMakeLists.txt': top + use });
-    assert.match(refusal, /options are off, and tests may depend on them: GPU_TESTS\./u, use);
-    assert.deepEqual(linesOf(refusal), [
-      ['ctest', ...buildWith('Ninja'), ...END],
-      ['ctest', ...buildWith('Ninja', '-DGPU_TESTS=ON'), ...END],
-    ]);
+    const answer = commands(project({ ...shop, 'CMakeLists.txt': top + use }));
+    assert.ok(typeof answer !== 'string', use);
+    assert.deepEqual(answer.commands[0]!.args, common, use);
+    assert.deepEqual(
+      answer.notRun,
+      [{ folder: '.', file: 'CMakeLists.txt', reason: 'leaves option GPU_TESTS off' }],
+      use,
+    );
   }
+
+  // Addition options (CUDA, HIP, SYCL, GPU, FUZZ, BENCH) never compete with the main test switch.
+  for (const addition of [
+    'FMT_CUDA_TEST',
+    'BUILD_HIP_TESTS',
+    'ENABLE_SYCL_TESTS',
+    'GPU_TESTS',
+    'BUILD_FUZZ_TESTS',
+    'BENCH_TESTS',
+  ]) {
+    const withSwitch = commands(
+      project({
+        ...shop,
+        'CMakeLists.txt':
+          TOP +
+          off('SHOP_BUILD_TESTS') +
+          off(addition) +
+          'if(SHOP_BUILD_TESTS)\nenable_testing()\nadd_subdirectory(billing)\nendif()\n' +
+          `if(${addition})\nadd_test(NAME extra COMMAND extra)\nendif()\n`,
+      }),
+    );
+    assert.ok(typeof withSwitch !== 'string', addition);
+    assert.deepEqual(
+      withSwitch.commands[0]!.args,
+      [...buildWith('Unix Makefiles', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      addition,
+    );
+    assert.deepEqual(
+      withSwitch.notRun,
+      [{ folder: '.', file: 'CMakeLists.txt', reason: `leaves option ${addition} off` }],
+      addition,
+    );
+  }
+
+  // Addition word matching respects real word borders (SPACESHIP, CHIP8, OWNERSHIP, SUPERFAST are
+  // never additions), and an addition-named option that is the only switch stays the switch.
+  for (const name of [
+    'SPACESHIP_BUILD_TESTS',
+    'CHIP8_BUILD_TESTS',
+    'OWNERSHIP_TESTS',
+    'SUPERFAST_BUILD_TESTS',
+    'VULKAN_BUILD_TESTS',
+  ]) {
+    const sole = commands(
+      project({
+        ...shop,
+        'CMakeLists.txt': `${TOP}${off(name)}if(${name})\nenable_testing()\nadd_subdirectory(billing)\nendif()\n`,
+      }),
+    );
+    assert.ok(typeof sole !== 'string', `${name}: ${String(sole)}`);
+    assert.deepEqual(
+      sole.commands[0]!.args,
+      [...buildWith('Unix Makefiles', `-D${name}=ON`), ...END],
+      name,
+    );
+    assert.equal(sole.notRun, undefined, name);
+  }
+
+  // An off option that reaches add_test or add_subdirectory of tests through a variable still
+  // refuses, both alone and beside an unconditional smoke test.
+  const viaVarBase =
+    `${TOP}${off('SHOP_BUILD_TESTS')}set(BUILD_TESTING \${SHOP_BUILD_TESTS})\n` +
+    'enable_testing()\nif(BUILD_TESTING)\nadd_subdirectory(billing)\nendif()\n';
+  for (const [label, cmake] of [
+    ['whole suite behind variable', viaVarBase],
+    [
+      'smoke test beside suite behind variable',
+      `${viaVarBase}add_test(NAME smoke COMMAND smoke)\n`,
+    ],
+  ] as const) {
+    const refused = refusalOf({ ...shop, 'CMakeLists.txt': cmake });
+    assert.match(refused, /SHOP_BUILD_TESTS/u, label);
+    assert.deepEqual(
+      linesOf(refused),
+      [
+        ['ctest', ...buildWith('Ninja'), ...END],
+        ['ctest', ...buildWith('Ninja', '-DSHOP_BUILD_TESTS=ON'), ...END],
+      ],
+      label,
+    );
+  }
+
+  // Multi-hop indirect variable (OPT -> MID_FLAG -> RUN_SUITE -> add_subdirectory) still refuses,
+  // while intermediate variables not named in test conditions need no reading.
+  const multiHop = refusalOf({
+    ...shop,
+    'CMakeLists.txt':
+      `${TOP}${off('SHOP_BUILD_TESTS')}set(MID_FLAG \${SHOP_BUILD_TESTS})\n` +
+      'set(RUN_SUITE ${MID_FLAG})\nenable_testing()\nif(RUN_SUITE)\nadd_subdirectory(billing)\nendif()\n',
+  });
+  assert.match(multiHop, /SHOP_BUILD_TESTS/u);
+
+  // Large projects with many folders setting variables inside an option block stay linear in
+  // file readings: variables never referenced by a test or test condition are never read again.
+  const folderCount = 2000;
+  const subdirs = Array.from({ length: folderCount }, (_, i) => `add_subdirectory(pkg${i})`).join(
+    '\n',
+  );
+  const bigFiles = [
+    {
+      path: 'CMakeLists.txt',
+      text: `${TOP}${off('BIG_BUILD_TESTS')}if(BIG_BUILD_TESTS)\nenable_testing()\n${subdirs}\nendif()\n`,
+    },
+    ...Array.from({ length: folderCount }, (_, i) => ({
+      path: `pkg${i}/CMakeLists.txt`,
+      text:
+        `add_test(NAME unit_${i} COMMAND unit_${i})\n` +
+        `if(BIG_BUILD_TESTS)\n  set(LOCAL_FLAG_${i} ON)\nendif()\n`,
+    })),
+  ];
+  let readings = 0;
+  const bigResult = testOptions(bigFiles, bigFiles.slice(1), () => {
+    readings += 1;
+  });
+  assert.deepEqual(bigResult, { deciding: ['BIG_BUILD_TESTS'], other: [], notRun: [] });
+  assert.equal(readings, folderCount + 1);
+
+  // Without any tests running when all off options stay off, an unclear option still refuses.
+  const blocked = refusalOf({
+    'CMakeLists.txt': `${TOP}${off('SHOP_TESTS')}if(SHOP_TESTS STREQUAL "all")\nadd_test(NAME a COMMAND a)\nendif()\n`,
+  });
+  assert.match(blocked, /options are off, and tests may depend on them: SHOP_TESTS\./u);
+  assert.deepEqual(linesOf(blocked), [
+    ['ctest', ...buildWith('Ninja'), ...END],
+    ['ctest', ...buildWith('Ninja', '-DSHOP_TESTS=ON'), ...END],
+  ]);
+
   // Nothing uses it, or it is about the place of a test framework.
   assert.deepEqual(commandOf({ ...shop, 'CMakeLists.txt': top }).args, common);
   const copy = {

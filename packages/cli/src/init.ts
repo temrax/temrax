@@ -58,7 +58,7 @@ import {
 import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
-import { nextestProfiles } from './presets/rust.ts';
+import { nextestNote, nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -503,6 +503,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       ...withCommands(setup, presetNotes),
       profiles: nextestProfiles(setup.commands, paths),
       externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      rustNote: nextestNote(setup.commands),
       notRun,
       passedOver,
     };
@@ -520,6 +521,7 @@ export async function init(argv: readonly string[], host: Host) {
   const { stack, settings, commands, notCovered, presetNotes, paths } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
+  const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const passedOver = selected.passedOver.slice(0, 5);
   const morePassedOver = selected.passedOver.length - passedOver.length;
@@ -713,6 +715,7 @@ export async function init(argv: readonly string[], host: Host) {
       ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
       : []),
     ...(externalNote ? [externalNote] : []),
+    ...(rustNote ? [rustNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
