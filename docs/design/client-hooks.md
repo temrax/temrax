@@ -83,7 +83,9 @@ that blocks, and none after a refusal. The configuration of the base decides whe
 It runs no program that the project names. Temrax reads the project's `temrax.config.json` from the main line.
 `temrax deliver` refuses a checkout whose `.git/config` can name a program, and a refusal starts no collection.
 The tests of the project run after that check and could write the file. So the run reads it again before it
-fetches, and with such a setting it fetches nothing.
+fetches. With such a setting it fetches nothing, and neither when the remote-tracking branch is a symbolic ref
+that stands for another one. The tests have the user's rights, so this is no wall against what a test does
+itself.
 
 The environment of the run is made and not inherited, so a setting meant for another program does not reach
 it. That is no wall against the user's own shell, since `temrax deliver` itself takes its environment from
