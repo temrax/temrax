@@ -268,6 +268,42 @@ test('a sign that cannot be written refuses the checkout at once', async (t) => 
   assert.equal(blocked.open(), 0);
 });
 
+test('a report that arrives while the folder is compared again counts', async (t) => {
+  let reports: NodeJS.Timeout | undefined;
+  t.after(() => clearInterval(reports));
+  const during: ReturnType<typeof system> = system({
+    beforeSign() {
+      reports ??= setInterval(() => during.inside('candidate/a.txt'), 0);
+    },
+  });
+  const checkout = await openCheckout(await smallView(), checkoutRoot(), during.watch);
+  clearInterval(reports);
+  t.after(() => checkout.remove());
+  assert.equal(await checkout.intact(), false);
+});
+
+test('a checkout replaced by an equal one after the wait is noticed on this system', async (t) => {
+  const outer = mkdtempSync(join(checkoutRoot(), 'outer-'));
+  const checkout = await openCheckout(await smallView(), outer);
+  const gone = join(outer, 'gone');
+  t.after(async () => {
+    await checkout.remove();
+    for (const name of readdirSync(gone, { recursive: true, encoding: 'utf8' }))
+      chmodSync(join(gone, name), 0o755);
+  });
+  assert.equal(await checkout.intact(), true);
+  try {
+    renameSync(checkout.path, gone);
+  } catch (error) {
+    // Windows moves no folder that is watched: then nothing can take its place.
+    assert.equal(process.platform, 'win32', String(error));
+    mkdirSync(gone);
+    return;
+  }
+  cpSync(gone, checkout.path, { recursive: true, preserveTimestamps: true });
+  assert.equal(await checkout.intact(), false);
+});
+
 test('Linux and Windows ask for no sign, and every event since the start counts', async (t) => {
   for (const platform of ['linux', 'win32'] as const) {
     const direct = system({ platform });
