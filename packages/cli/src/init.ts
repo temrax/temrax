@@ -34,7 +34,6 @@ import { passedOverProjects } from './passed-over.ts';
 import { sha256 } from './qa-order.ts';
 import { unignoredReports } from './report-advice.ts';
 import {
-  baseBranchMessage,
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
@@ -539,13 +538,7 @@ export async function init(argv: readonly string[], host: Host) {
         );
       throw error;
     }
-    try {
-      await checkDefaultBranch(host, checkout);
-    } catch (error) {
-      if (error instanceof CliRefusal && error.code === 'base_changed')
-        throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
-      throw error;
-    }
+    await checkDefaultBranch(host, checkout);
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
   }

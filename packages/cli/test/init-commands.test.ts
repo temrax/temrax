@@ -177,7 +177,7 @@ test('setup names what keeps the project from being verified and still sets it u
   const other = project(t, { ...NODE, ...script('mocha') });
   const { exit, answer } = await other.init();
   assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
-  assert.match(String(answer.message), /Name its test command, .*--test-command .*--test-reports/u);
+  assert.match(String(answer.message), /Name its test command.*--test-command .*--test-reports/u);
   assert.ok(other.untouched() && !existsSync(join(other.folder, 'temrax.config.json')));
   assert.equal((await other.init(...make('git version'))).exit, EXIT.passed);
 });

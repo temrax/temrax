@@ -756,12 +756,11 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
       return Reflect.apply(fn, self, args);
     },
   });
-  const client: Host = {
-    ...host,
-    github: () => ({
-      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
-    }),
-  };
+  const service = platform({
+    read: () => assert.fail('setup reads no pull request'),
+    defaultBranch: () => ({ exit: 0, stdout: defaultBranchAnswer('main', '0'.repeat(40)) }),
+  });
+  const client: Host = { ...host, github: () => service.runner };
   try {
     syncBuiltinESMExports();
 

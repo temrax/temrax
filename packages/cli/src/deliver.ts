@@ -24,6 +24,7 @@ import { imageStop } from './commands/image-delivery.ts';
 import { cures, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
+import { baseBranchMessage } from './init-advice.ts';
 import { parseOptions } from './options.ts';
 import { baseCure } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -131,10 +132,7 @@ async function defaultBranch(host: Host, target: Project) {
 export async function checkDefaultBranch(host: Host, target: Project) {
   const { name, tip } = await defaultBranch(host, target);
   if (target.branch !== name || tip !== target.head)
-    throw new CliRefusal(
-      'base_changed',
-      `Start on the current ${name} branch of the GitHub project.`,
-    );
+    throw new CliRefusal('base_changed', baseBranchMessage(target.branch, name));
 }
 
 export async function checkoutPull(
