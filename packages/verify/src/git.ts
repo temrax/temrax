@@ -753,7 +753,9 @@ const inertKeys: ReadonlySet<string> = new Set([
   'lfs.repositoryformatversion',
 ]);
 const inertSections: ReadonlySet<string> = new Set(['user', 'extensions', 'init', 'gc', 'temrax']);
-// Ordinary clone keys on `remote.<name>.*` that start no program, proxy or lazy promisor fetch.
+// Ordinary clone keys on `remote.<name>.*` (including partial-clone settings) that start no
+// program or proxy; dangerous keys (`uploadpack`, `vcs`, `proxy`, ...) and URL/path remote names
+// remain untrusted.
 const inertRemoteTwoPartKeys: ReadonlySet<string> = new Set(['pushdefault']);
 const inertRemoteKeys: ReadonlySet<string> = new Set([
   'url',
@@ -768,6 +770,8 @@ const inertRemoteKeys: ReadonlySet<string> = new Set([
   'skipdefaultupdate',
   'followremotehead',
   'gh-resolved',
+  'promisor',
+  'partialclonefilter',
 ]);
 // `branch.<name>.mergeOptions` is excluded because `-s <strategy>` can start `git-merge-<strategy>`.
 const inertBranchTwoPartKeys: ReadonlySet<string> = new Set([

@@ -322,7 +322,8 @@ decides:
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
    call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc` and `temrax`,
    ordinary `remote.<name>.*` clone keys (`url`, `pushurl`, `fetch`, `push`, `tagOpt`, `prune`,
-   `pruneTags`, `mirror`, `skipFetchAll`, `skipDefaultUpdate`, `followRemoteHEAD`, `gh-resolved`)
+   `pruneTags`, `mirror`, `skipFetchAll`, `skipDefaultUpdate`, `followRemoteHEAD`, `gh-resolved`,
+   `promisor`, `partialclonefilter`)
    and `remote.pushDefault` only when `<name>` is neither empty, `.`, `..` nor an address or path
    (contains none of `/`, `\` or `:`), inert `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
    `sort` and `branch.<name>.*` keys `remote`, `pushRemote`, `merge`, `rebase`, `description`,
@@ -333,7 +334,7 @@ decides:
    `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
    overridden on every call), and the single key `lfs.repositoryformatversion` (written by Git for
    Windows on clone; every other `lfs.*` key and every filter still refuses). Anything else (filters, diff and merge drivers, includes,
-   `core.worktree`, remote `uploadpack`/`vcs`/`proxy`/`promisor`, URL- or path-named remotes,
+   `core.worktree`, remote `uploadpack`/`vcs`/`proxy`, URL- or path-named remotes,
    `branch.<name>.mergeOptions`, attribute and exclude files, signing, editors, credential helpers, sparse
    checkout, ...) refuses with the keys as Git names them.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a

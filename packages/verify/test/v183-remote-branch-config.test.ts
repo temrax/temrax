@@ -3,11 +3,13 @@
 // URL/path-named remotes, and branch.<name>.mergeOptions or unknown branch keys refuse.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { untrustedConfigurationKeys } from '../src/git.ts';
+import { baseConfiguration, executePlan, untrustedConfigurationKeys } from '../src/index.ts';
 import { admitPlan, toyWorld } from './support/approved.ts';
+import { executionWorld } from './support/execution.ts';
+import { allGreen } from './support/execution-cases.ts';
 import { temporaryFolder } from './support/world.ts';
 
 test('ordinary remote.* clone keys and real git clone configurations stay inert', async (t) => {
@@ -29,18 +31,42 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
     ['remote.origin.skipDefaultUpdate', 'false'],
     ['remote.origin.followRemoteHEAD', 'warn'],
     ['remote.origin.gh-resolved', 'base'],
+    ['remote.origin.promisor', 'true'],
+    ['remote.origin.partialclonefilter', 'blob:none'],
+    ['extensions.partialclone', 'origin'],
     ['remote.my-fork.v2.url', 'https://github.com/fork/project.git'],
   ];
   for (const [key, value] of allowedRemote) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
-  // Verify a real fresh `git clone` of a bare repository has zero untrusted keys.
+  // Verify a real fresh `git clone` and a real partial clone (`--filter=blob:none`) have zero untrusted keys.
   const bare = join(dir, 'origin.git');
   const cloned = join(dir, 'fresh-clone');
+  const partial = join(dir, 'partial-clone');
   mkdirSync(bare, { recursive: true });
   execFileSync(toy.git, ['clone', '--quiet', '--bare', toy.repository, bare], { stdio: 'pipe' });
+  execFileSync(toy.git, ['-C', bare, 'config', 'uploadpack.allowFilter', 'true'], {
+    stdio: 'pipe',
+  });
   execFileSync(toy.git, ['clone', '--quiet', bare, cloned], { stdio: 'pipe' });
+  execFileSync(toy.git, ['clone', '--quiet', '--no-local', '--filter=blob:none', bare, partial], {
+    stdio: 'pipe',
+  });
   assert.deepEqual(await untrustedConfigurationKeys({ repository: cloned, git: toy.git }), []);
+  assert.deepEqual(await untrustedConfigurationKeys({ repository: partial, git: toy.git }), []);
+  // Confirm Git really wrote partial-clone keys so the assertion is non-vacuous.
+  assert.equal(
+    execFileSync(toy.git, ['-C', partial, 'config', '--get', 'remote.origin.promisor'], {
+      encoding: 'utf8',
+    }).trim(),
+    'true',
+  );
+  assert.equal(
+    execFileSync(toy.git, ['-C', partial, 'config', '--get', 'remote.origin.partialclonefilter'], {
+      encoding: 'utf8',
+    }).trim(),
+    'blob:none',
+  );
 });
 
 test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with exact key names', async (t) => {
@@ -52,8 +78,6 @@ test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with e
     ['remote.origin.vcs', 'evilhelper'],
     ['remote.origin.proxy', 'http://127.0.0.1:8080'],
     ['remote.origin.proxyAuthMethod', 'basic'],
-    ['remote.origin.promisor', 'true'],
-    ['remote.origin.partialclonefilter', 'blob:none'],
     ['remote.origin.serverOption', 'custom'],
     ['remote.origin.customKey', 'value'],
     ['remote.uploadpack', 'sh -c evil'],
@@ -102,15 +126,20 @@ test('remote names resembling a URL, SCP address or path refuse whatever key the
   }
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
-  // Even a URL-named remote holding multiple keys refuses every one of them through admitPlan.
+  // Even a URL-named remote holding multiple keys (including promisor/partialclonefilter) refuses every one of them through admitPlan.
   const urlRemote = 'https://github.com/owner/repo.git';
   toy.run('config', `remote.${urlRemote}.url`, 'https://attacker.invalid/repo.git');
+  toy.run('config', `remote.${urlRemote}.promisor`, 'true');
   toy.run('config', `remote.${urlRemote}.uploadpack`, 'evil');
   const refused = await admitPlan(world.admission());
   assert.equal(refused.outcome, 'refused');
   if (refused.outcome === 'refused') {
     assert.equal(refused.reason, 'unsafe_git_configuration');
-    assert.deepEqual(refused.keys, [`remote.${urlRemote}.uploadpack`, `remote.${urlRemote}.url`]);
+    assert.deepEqual(refused.keys, [
+      `remote.${urlRemote}.promisor`,
+      `remote.${urlRemote}.uploadpack`,
+      `remote.${urlRemote}.url`,
+    ]);
   }
   toy.run('config', '--remove-section', `remote.${urlRemote}`);
   const admitted = await admitPlan(world.admission());
@@ -168,4 +197,79 @@ test('branch.* allows ordinary tracking and client metadata keys, including fork
   for (const [key] of badBranch) toy.run('config', '--unset', key);
   const admitted = await admitPlan(world.admission());
   assert.equal(admitted.outcome, 'admitted');
+});
+
+test('a real blobless partial clone passes admitPlan and executePlan and refuses once remote.origin.uploadpack is set', async (t) => {
+  const exec = await executionWorld(t, { externalReports: true });
+  const { world } = exec;
+  const dir = temporaryFolder(t, 'v183-partial-exec');
+  const bare = join(dir, 'origin.git');
+  const partial = join(dir, 'partial');
+
+  execFileSync(world.toy.git, ['clone', '--quiet', '--bare', world.toy.repository, bare], {
+    stdio: 'pipe',
+  });
+  execFileSync(world.toy.git, ['-C', bare, 'config', 'uploadpack.allowFilter', 'true'], {
+    stdio: 'pipe',
+  });
+  execFileSync(
+    world.toy.git,
+    ['clone', '--quiet', '--no-local', '--filter=blob:none', bare, partial],
+    { stdio: 'pipe' },
+  );
+  // Also allow older Git's `extensions.partialclone` key alongside modern `promisor` + `partialclonefilter`.
+  execFileSync(world.toy.git, ['-C', partial, 'config', 'extensions.partialclone', 'origin'], {
+    stdio: 'pipe',
+  });
+
+  const partialRepo = { repository: partial, git: world.toy.git };
+
+  // Base configuration loads cleanly when base and head share `temrax.config.json` (or when a
+  // developer cloned base first and edited locally).
+  const cfg = await baseConfiguration(partialRepo, world.base);
+  assert.equal(typeof cfg.digest, 'string');
+
+  const admitted = await admitPlan(world.admission({ candidate: partialRepo }));
+  assert.equal(admitted.outcome, 'admitted');
+
+  const passed = await executePlan(exec.input(allGreen, { checkout: partialRepo }));
+  assert.equal(passed.outcome, 'executed');
+  if (passed.outcome === 'executed') assert.equal(passed.verdict, 'passed');
+
+  // Same partial clone with `remote.origin.uploadpack` refuses before execution.
+  execFileSync(world.toy.git, ['-C', partial, 'config', 'remote.origin.uploadpack', 'sh -c evil'], {
+    stdio: 'pipe',
+  });
+  const refused = await admitPlan(world.admission({ candidate: partialRepo }));
+  assert.equal(refused.outcome, 'refused');
+  if (refused.outcome === 'refused') {
+    assert.equal(refused.reason, 'unsafe_git_configuration');
+    assert.deepEqual(refused.keys, ['remote.origin.uploadpack']);
+  }
+
+  // On a fresh partial clone checked out at a head that changed `temrax.config.json`, the older
+  // base blob is not fetched locally and `GIT_NO_LAZY_FETCH=1` blocks lazy fetching it.
+  writeFileSync(
+    join(world.toy.repository, 'temrax.config.json'),
+    JSON.stringify({ schemaVersion: 4, evidence: { verify: { unknown: 'broad' } } }, null, 2) +
+      '\n',
+  );
+  world.toy.run('add', 'temrax.config.json');
+  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Modify config on head');
+  const bareDiff = join(dir, 'origin-diff.git');
+  const partialDiff = join(dir, 'partial-diff');
+  execFileSync(world.toy.git, ['clone', '--quiet', '--bare', world.toy.repository, bareDiff], {
+    stdio: 'pipe',
+  });
+  execFileSync(world.toy.git, ['-C', bareDiff, 'config', 'uploadpack.allowFilter', 'true'], {
+    stdio: 'pipe',
+  });
+  execFileSync(
+    world.toy.git,
+    ['clone', '--quiet', '--no-local', '--filter=blob:none', bareDiff, partialDiff],
+    { stdio: 'pipe' },
+  );
+  await assert.rejects(() =>
+    baseConfiguration({ repository: partialDiff, git: world.toy.git }, world.base),
+  );
 });
