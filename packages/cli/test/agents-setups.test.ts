@@ -110,6 +110,21 @@ test('a dropped writer leaves the file, unless only its profile makes the author
   assert.deepEqual(ids(project), ['claude-author', 'google-review', 'openai-review']);
 });
 
+test('a list for one model makes no writer of its family', async (t) => {
+  for (const writer of ['claude-author', 'who-writes']) {
+    const project = projectWith(t, (file) => {
+      file.models[1].id = writer;
+    });
+    await reviewed(project, '--written-by', 'gemini-4-carbon', '--by', 'openai');
+    assert.match(await apply(project, 'review', '--reviewers', 'gpt-6.1-sol:high'), /Written/u);
+    const before = textOf(project);
+    // With Google as a writer this call would have nobody, or bring somebody.
+    await apply(project, 'review', '--reviewers', 'gemini-4-neon:high');
+    await apply(project, 'review', '--reviewers', 'gpt-6.1-sol:high');
+    assert.equal(textOf(project), before, writer);
+  }
+});
+
 test('the profile of a writer never becomes that of a reviewer, and stays without a review', async (t) => {
   const project = projectWith(t, (file) => {
     file.models = [file.models[0], opus];

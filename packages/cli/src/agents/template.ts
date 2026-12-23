@@ -157,10 +157,11 @@ function withRole<T extends { readonly role: string }>(
 const isAuthorOf = ({ family, model }: WrittenBy, profile: ModelProfile) =>
   profile.family === family || profile.model === model;
 
-function newId(models: readonly ModelProfile[], base: string): string {
-  let id = base;
-  for (let next = 2; models.some((profile) => profile.id === id); next += 1) id = `${base}-${next}`;
-  return id;
+function newId(models: readonly ModelProfile[], base: string, first = 1): string {
+  for (let next = first; ; next += 1) {
+    const id = next === 1 ? base : `${base}-${next}`;
+    if (!models.some((profile) => profile.id === id)) return id;
+  }
 }
 
 /**
@@ -623,7 +624,8 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
       models.push({
         ...author,
         ...(model === null ? {} : { model }),
-        id: newId(models, authorId(family)),
+        // A list for one model does not say that its family writes. That is what the plain name says.
+        id: newId(models, authorId(family), model === null ? 1 : 2),
       });
   }
   const familyPolicy = file.review?.familyPolicy ?? [];
@@ -646,9 +648,14 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   const needed = models.filter(({ id }) => !before.has(id) || after.has(id));
   keepAuthors(needed, entries, file);
   const kept: ConfigFile = { ...changed, models: needed };
-  // The first profile made for a writer says nothing about those whom the project named itself.
+  // The first profile made for a writer says nothing about those whom the project named itself, and one
+  // that only makes a model known makes no writer.
   const read = writersIn(kept);
-  const isSaid = writers.every((family) => read.includes(family));
+  const isNamed = (family: string) =>
+    rows.some((row) => row.family === family && row.model === null);
+  const isSaid =
+    writers.every((family) => read.includes(family)) &&
+    read.every((family) => writers.includes(family) || isNamed(family));
   const next = inOrderOf(file, isSaid ? kept : withWriters(kept, writers));
   const reviewing = [review, ...secondRolesOf(next)];
   const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
