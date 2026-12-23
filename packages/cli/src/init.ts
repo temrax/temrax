@@ -33,6 +33,7 @@ import {
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MAXIMUM_COMMANDS,
   namedCommands,
   noProject,
   ownCommands,
@@ -130,7 +131,6 @@ const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
 const MAXIMUM_REFUSALS = 3;
-const MAXIMUM_COMMANDS = 32;
 
 type SkillsLinkResolution =
   | { readonly kind: 'default' }
