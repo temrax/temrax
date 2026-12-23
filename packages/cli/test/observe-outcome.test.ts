@@ -262,10 +262,11 @@ test('typed in the project folder, observe needs no option and ends with the cos
   mkdirSync(foreign);
   const first = await typed(t, world, repository, { TEMRAX_OBS_OBSERVATION_ROOT: foreign });
   assert.equal(first.exit, EXIT.passed);
-  // One response of 400,000 output tokens at 0.50 USD per million, and less than a cent beside it.
+  // 400,000 output tokens at 0.50 USD per million are 0.20 USD. The rest of both responses, with 200
+  // tokens written for one hour at 0.20 USD per million, adds 0.0001336 USD.
   assert.equal(
     first.sentence,
-    'Cost per verified outcome: 0.20 to 0.21 USD over 1 change verified by tests (estimate at API list prices)',
+    'Cost per verified outcome: 0.20 USD over 1 change verified by tests (estimate at API list prices)',
   );
   assert.deepEqual([first.line.deliveries, first.line.verifyResultsAwaitingBinding], [1, 0]);
   assert.deepEqual([world.listing(repository), readdirSync(foreign)], [before, []]);

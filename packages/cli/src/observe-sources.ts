@@ -98,7 +98,7 @@ const routerResults = (input: ResultSourceInput): ResultKind => ({
           ? { candidate: null, qa: result.job }
           : { candidate: result.binding?.candidate ?? null }),
         review:
-          result.operation === 'review' && result.status === 'finished' && result.binding
+          result.operation === 'review' && result.binding
             ? {
                 job: result.job,
                 base: result.binding.base,

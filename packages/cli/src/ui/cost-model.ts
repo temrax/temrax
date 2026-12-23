@@ -681,6 +681,7 @@ function demandedOf(
 const TELLS_CALLED: Readonly<Record<string, number>> = {
   'claude-transcript': 3,
   'codex-rollout': 3,
+  'antigravity-transcript': 3,
 };
 const sessionKey = ({ source, context }: ObserverEvent) =>
   context.session === undefined ? null : `${source.adapter}\n${context.session}`;

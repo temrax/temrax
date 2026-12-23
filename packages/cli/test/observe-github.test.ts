@@ -679,7 +679,7 @@ test('a review without a verdict on the landed head keeps its time, a contradict
   answers.ci.workflow_runs[0].head_sha = merged;
   const folder = join(world.root, 'rounds');
   const source = [...options, '--record-repository', repository, '--router-results', folder];
-  const [first, second] = rounds(folder, base, merged, false);
+  const [first] = rounds(folder, base, merged, false);
   const journal = join(store, '.temrax', 'observation', 'operational', 'journal');
   // The end of the work and the result of every timed review, read without the observer.
   const timed = () =>
@@ -690,9 +690,19 @@ test('a review without a verdict on the landed head keeps its time, a contradict
       .filter(({ kind, payload }) => kind === 'time_span' && payload.phase === 'review')
       .map(({ occurredAt, payload, context }) => [context.run, payload.edge, occurredAt])
       .sort();
-  const [one, two] = [first!, second!].map((text) => JSON.parse(text).job.result);
-  // Two rounds that claim one result contradict each other. The other result has no verdict at all,
-  // as after a review that was blocked or that read an earlier commit.
+  const one = JSON.parse(first!).job.result;
+  // The second review was blocked, so it has no verdict. It took its time all the same.
+  const { verdictLine, findings, ...result } = JSON.parse(
+    readFileSync(join(folder, '2', 'result.json'), 'utf8'),
+  );
+  Object.assign(result, { status: 'blocked', cause: 'probe_failed', attempts: [] });
+  const blocked = JSON.stringify(result);
+  const two = createHash('sha256').update(blocked).digest('hex');
+  writeFileSync(join(folder, '2', 'result.json'), blocked);
+  const job = JSON.parse(readFileSync(join(folder, '2', 'job-record.json'), 'utf8'));
+  Object.assign(job.record, { result: two, attempts: [] });
+  writeFileSync(join(folder, '2', 'job-record.json'), JSON.stringify(job));
+  // Two rounds that claim one result contradict each other.
   const other = JSON.parse(first!);
   other.binding.assignment.round = 3;
   storeRounds(root, 'verdicts', [first!, JSON.stringify(other)]);
@@ -701,7 +711,7 @@ test('a review without a verdict on the landed head keeps its time, a contradict
     [two, 'end', at(85)],
     [two, 'start', at(60)],
   ]);
-  // Without the contradiction the first review has its time as well.
+  // Without the contradiction the first review has its time as well, as one of an earlier commit.
   storeRounds(root, 'verdicts', []);
   await observe([...source, '--router-job-records', folder]);
   assert.deepEqual(

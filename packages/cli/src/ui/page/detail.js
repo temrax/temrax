@@ -295,18 +295,21 @@ const addReview = () => [
   ' to add it.',
 ];
 
+const UNFINISHED =
+  'A review that did not finish leaves no verdict, and only a verdict names the role, the round and the findings.';
 function evidenceOf({ verification, reviews, gate, merges }) {
+  const unknown = ({ status }) => missingWord('unknown', status === 'finished' ? null : UNFINISHED);
   const tables = [
     [
       'Reviews',
       ['Role', 'Reviewer', 'Round', 'Verdict', 'Findings', 'Result', 'Time'],
       reviews.map((item) => [
-        item.role ?? 'unknown',
+        item.role ?? unknown(item),
         item.reviewer === null ? 'unknown' : setup(item.reviewer),
-        item.round === null ? 'unknown' : String(item.round),
+        item.round === null ? unknown(item) : String(item.round),
         code(item.verdict ?? item.status),
         item.findings === null
-          ? 'unknown'
+          ? unknown(item)
           : Object.entries(item.findings)
               .map(([level, count]) => `${count} ${level}`)
               .join(', '),

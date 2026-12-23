@@ -328,7 +328,7 @@ references to children.
 The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
 with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
 content and attachment metadata. A malformed input or an unexpected member gives a gap.
-The report masks unknown names. Model responses and tool calls supply no input or end.
+The report masks unknown names.
 
 Each `PLANNER_RESPONSE` gives one `usage` at its `created_at`, once per `step_index`. Its
 `input_tokens` leave cached input out, so `cache_read_tokens` are added. The effort stands behind the
@@ -342,8 +342,15 @@ instant. The client is `antigravity` and `clientVersion` is `null`. The conversa
 the session pseudonym. Session and step determine the span and event identity, even for
 simultaneous inputs. Disagreeing times for one step in a transcript give a gap. The schema
 requires an activity (`work`, with no wait reason). The start has no matching end, work unit
-or Git window, so it contributes no elapsed time, waiting time or author cost. Session and
-turn durations remain unknown.
+or Git window, so it contributes no elapsed time, waiting time or author cost.
+
+The same steps give the turns, in phase `turn`. A turn starts with a prompt, or with a
+`SYSTEM_MESSAGE` when the client goes on by itself after a task in the background. It ends with the
+first `PLANNER_RESPONSE` that calls no tool. From there to the next prompt the owner was waited for.
+A step names only when it began, so the seconds of the last answer itself are missing. A turn that
+was broken off ends with its last step, and nothing says who waited after it. A call of
+`invoke_subagent` is a `usage` gap (`missing_usage`), because the helper's answers stand in its own
+conversation.
 
 ### What M2.O5 needs from event schema version 2
 
