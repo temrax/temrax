@@ -16,7 +16,8 @@ Works with Codex, Claude Code and Antigravity.
 - `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
 - `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
-  `agents apply` turns review on or off in `temrax.config.json`.
+  `agents apply` turns review on or off in `temrax.config.json`, and `agents review` sets who reviews whose
+  work.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -34,7 +35,7 @@ Works with Codex, Claude Code and Antigravity.
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
 
-Help prints plain text, and so do `agents` without `--json` and `agents apply`. Every other command writes one JSON
+Help prints plain text, and so do `agents` without `--json`, `agents apply` and `agents review`. Every other command writes one JSON
 line to standard output. Options are an allow-list: `--name value`
 or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
@@ -212,10 +213,10 @@ In effect on origin/main (6691591c68ae, as last fetched):
   Review before merge.
 
   Cross-model review
-  Written by            Reviewed by                   If unavailable
-  Claude Code (claude)  gpt-6.1-sol:xhigh             -
-  Codex (gpt)           nobody (no_eligible_profile)  -
-  Antigravity (gemini)  nobody (author_unknown)       -
+  Work written by  Reviewed by                   If unavailable
+  Anthropic        gpt-6.1-sol:xhigh             -
+  OpenAI           nobody (no_eligible_profile)  -
+  Google           nobody (author_unknown)       -
 
   Agent   Model:effort       What it does          Provider  Paid by       On this computer
   review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  ready
@@ -228,8 +229,10 @@ In effect on origin/main (6691591c68ae, as last fetched):
 - **Two states.** A review reads the configuration of the main branch, so that part is in effect. The
   working folder is shown beside it and changes nothing until it lands. The main branch is the one
   Git recorded for `origin`, whatever its name, as of the last `git fetch`.
-- **Cross-model review** shows who reviews whose work. **Reviewed by** is the profile `review run` chooses for a change by one author. A change written by
-  models of two families needs a reviewer of a third.
+- **Cross-model review** shows who reviews whose work, by vendor. **Reviewed by** is the profile
+  `review run` chooses for a change by one author, and **If unavailable** the next one of the same
+  vendor. A change written by models of two families needs a reviewer of a third. A model with
+  [reviewers of its own](#temrax-agents-review) stands below its vendor.
 - **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
   gives each its own line.
 - **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
@@ -319,7 +322,50 @@ The output marks each new release and each protection that ends with `Check`.
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`). Other sections stay as they are. A file that asks for several review
 or QA agents is refused (`agents_unsupported`). The command changes nothing in Git, and nothing is in
-effect until the file is on the main branch.
+effect until the file is on the main branch. Reviewers written with `temrax agents review` stay, and
+leave when the review turns off.
+
+## `temrax agents review`
+
+```text
+temrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]
+                     [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]
+                     [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Says who reviews whose work, for each vendor or for one model. Without it every change goes to the
+one list of the review agent. The command is experimental. This ring is one call:
+
+```sh
+temrax agents review --written-by anthropic --by openai --written-by openai --by google --written-by google --by anthropic
+```
+
+- `--written-by` takes `anthropic`, `openai`, `google` or the name of a model. What stands behind it, up
+  to the next `--written-by`, is for this work. The reviewers of a model win over those of its vendor.
+- `--by` lists who reviews it. A vendor stands for the agent it reviews with: the first of its models
+  that the review agent has, else the one `temrax agents apply` suggests, and `gemini-4-neon:high` for
+  Google. Temrax takes the first one that may review. When its model is unavailable, the next one of
+  the same vendor follows. The others review when you name their profile (`--profile`).
+- `--second` lists who gives the second review. It takes another model than the first review. Nothing
+  asks for a second review until `review.second.tags` names the risks that need one.
+- `--expect` works as in `temrax agents apply`.
+
+The command writes `review.writtenBy`, which needs configuration version 10:
+
+```json
+"writtenBy": [
+  { "role": "review", "family": "claude", "profiles": ["openai-review"] },
+  { "role": "review", "model": "gpt-6.1-sol", "profiles": ["anthropic-review"] }
+]
+```
+
+**An entry only chooses the list.** The family rule still decides who of the list may review, so an
+entry can leave a work without a reviewer (`no_eligible_profile`) and never give it to a model of its
+own family. When models with different lists wrote one change, the general list of the role in
+`router.assignments` counts. Co-authors choose no list, but the family rule sees them.
+
+It makes the same checks as `temrax agents apply`. A project without a review turns it on first
+(`role_unassigned`).
 
 ## `temrax route`
 

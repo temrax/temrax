@@ -63,7 +63,7 @@ export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligi
   if (use.authors.some((author) => unknownAuthor(config, author) !== null))
     return ineligible('author_unknown');
   const { used } = use;
-  const entries = role.entriesFor(use.authors);
+  const { entries } = role.listFor(use.authors);
   const listed = entries.some(
     (entry) =>
       entry.id === used.id &&

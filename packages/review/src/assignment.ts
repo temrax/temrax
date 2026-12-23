@@ -20,12 +20,19 @@ const UNKNOWN_AUTHOR_REMEDY =
 export interface Role {
   readonly role: string;
   readonly policy: FamilyPolicy;
-  /** Who may review the work of these authors, in the order to try them, before the family rule. */
-  readonly entriesFor: (authors: readonly DeclaredAuthor[]) => readonly ModelProfile[];
+  /** Who may review the work of these authors, before the family rule. */
+  readonly listFor: (authors: readonly DeclaredAuthor[]) => ReviewerList;
+}
+
+export interface ReviewerList {
+  /** In the order to try them. */
+  readonly entries: readonly ModelProfile[];
+  /** The entry of `review.writtenBy` that chose: one for a model or a family, or none. */
+  readonly chosenBy: 'model' | 'family' | null;
 }
 
 /** The general list of a role, or `null`, and its lists for the work of single authors. */
-function listsOf(config: EffectiveConfigFromV5, role: unknown) {
+function listsOf(config: EffectiveConfig, role: unknown) {
   const isOwn = (entry: { readonly role: string }) => entry.role === role;
   return {
     general: config.router.assignments.find(isOwn)?.profiles ?? null,
@@ -34,7 +41,7 @@ function listsOf(config: EffectiveConfigFromV5, role: unknown) {
 }
 
 /** Every profile that a list of the role names, whoever wrote the work. */
-export function listedProfiles(config: EffectiveConfigFromV5, role: string): readonly string[] {
+export function listedProfiles(config: EffectiveConfig, role: string): readonly string[] {
   const { general, writtenBy } = listsOf(config, role);
   return [...(general ?? []), ...writtenBy.flatMap(({ profiles }) => profiles)];
 }
@@ -46,24 +53,25 @@ export function resolveRole(config: EffectiveConfigFromV5, role: unknown): Role 
   if (!policy) return blocked('role_without_policy', { role });
   const { general, writtenBy } = listsOf(config, role);
   if (!general) return blocked('role_unassigned', { role });
+  const isGeneral = { profiles: general, chosenBy: null } as const;
   // The entry of a model wins over the one of its family.
-  const listFor = ({ family, model }: DeclaredAuthor) =>
-    (
-      writtenBy.find((entry) => entry.model === model) ??
-      writtenBy.find((entry) => entry.family === family)
-    )?.profiles ?? general;
-  return {
-    role: policy.role,
-    policy: policy.policy,
-    // Only authors choose. Authors with different lists have no list in common but the general one.
-    entriesFor: (authors) => {
-      const lists = authors.filter(({ kind }) => kind === 'author').map(listFor);
-      const isShared = new Set(lists.map((list) => JSON.stringify(list))).size === 1;
-      return (isShared ? lists[0]! : general).map(
-        (id) => config.models.find((model) => model.id === id)!,
-      );
-    },
+  const choiceFor = ({ family, model }: DeclaredAuthor) => {
+    const forModel = writtenBy.find((entry) => entry.model === model);
+    if (forModel) return { profiles: forModel.profiles, chosenBy: 'model' } as const;
+    const forFamily = writtenBy.find((entry) => entry.family === family);
+    return forFamily ? ({ profiles: forFamily.profiles, chosenBy: 'family' } as const) : isGeneral;
   };
+  const listFor = (authors: readonly DeclaredAuthor[]): ReviewerList => {
+    // Only authors choose. Authors with different lists have no list in common but the general one.
+    const choices = authors.filter(({ kind }) => kind === 'author').map(choiceFor);
+    const isShared = new Set(choices.map(({ profiles }) => JSON.stringify(profiles))).size === 1;
+    const { profiles, chosenBy } = isShared ? choices[0]! : isGeneral;
+    return {
+      entries: profiles.map((id) => config.models.find((model) => model.id === id)!),
+      chosenBy,
+    };
+  };
+  return { role: policy.role, policy: policy.policy, listFor };
 }
 
 // The review may narrow the router's view and never widen it (REQ-REVIEW-001).
@@ -152,7 +160,7 @@ export function assignReview(input: AssignmentInput, config: EffectiveConfig): A
     return blocked('first_review_missing', { role: role.role });
   const { familyMode } = config.review;
   const { eligible, skipped } = judgeEntries({
-    entries: role.entriesFor(checked.authors.entries),
+    entries: role.listFor(checked.authors.entries).entries,
     policy: role.policy,
     familyMode,
     authors: checked.authors.entries,

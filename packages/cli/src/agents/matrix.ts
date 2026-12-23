@@ -6,6 +6,7 @@ import {
   fromVersion5,
   fromVersion8,
   reviewSettings,
+  writtenByEntries,
   workSettings,
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, RequiredReview } from '@temrax/core/config';
@@ -58,7 +59,9 @@ export interface AgentEntry extends Profile {
   /** Its name: the `role` of `router.assignments`. */
   readonly agent: string;
   readonly duty: Duty;
-  /** The place in the agent's list, from 1. The first one that may do the job does it. */
+  /** Whose work this list is for: a vendor or one model. `null` for the general list. */
+  readonly writtenBy: Pick<Author, 'provider' | 'family' | 'model'> | null;
+  /** The place in its list, from 1. The first one that may do the job does it. */
   readonly place: number;
   /** What needs this agent before it merges, or `null` when nothing does. */
   readonly required: RequiredReview['paths'] | null;
@@ -71,9 +74,9 @@ export interface AgentEntry extends Profile {
 
 export interface Author {
   readonly family: string;
-  /** The client that usually writes with models of this family. */
-  readonly client: string | null;
-  /** Named only where the reviewer depends on it, in the single-family mode. */
+  /** The vendor whose models have this family. */
+  readonly provider: string | null;
+  /** Named only where the reviewer depends on it: with a list of its own or in the single-family mode. */
   readonly model: string | null;
   /** Whether the file has a profile of this family that writes, or that no agent uses. */
   readonly named: boolean;
@@ -86,6 +89,8 @@ export interface Pairing {
   readonly reviewer: Profile | null;
   /** Tried when the reviewer's model is unavailable. */
   readonly fallback: Profile | null;
+  /** The entry of `review.writtenBy` that chose the list, or `null` for the general one. */
+  readonly chosenBy: 'model' | 'family' | null;
   /** Why the review would be refused, or `null` when it would start. */
   readonly code: string | null;
 }
@@ -150,6 +155,10 @@ const profileOf = ({ id, provider, family, model, effort }: ModelProfile): Profi
   effort,
 });
 
+/** The vendor whose models have this family. */
+const vendorOf = (family: string) =>
+  Object.entries(PROVIDERS).find(([, vendor]) => vendor.family === family)?.[0] ?? null;
+
 const qaRequired = (config: EffectiveConfig) =>
   fromVersion8(config) ? (config.qa?.required ?? []) : [];
 
@@ -197,7 +206,15 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
   const workers = new Set(workSettings(config).roles);
   const plans = qaRequired(config);
   const reviews = reviewSettings(config).required;
-  return config.router.assignments.flatMap(({ role, profiles }) => {
+  const lists = [
+    ...config.router.assignments.map((assignment) => ({ ...assignment, writtenBy: null })),
+    ...writtenByEntries(config).map(({ role, family, model = null, profiles }) => {
+      const written = family ?? config.models.find((profile) => profile.model === model)!.family;
+      const writtenBy = { provider: vendorOf(written), family: written, model };
+      return { role, profiles, writtenBy };
+    }),
+  ];
+  return lists.flatMap(({ role, profiles, writtenBy }) => {
     const plan = plans.find((entry) => entry.role === role);
     const duty: Duty = workers.has(role) ? 'work' : plan ? 'qa' : 'review';
     const required = plan ?? reviews.find((entry) => entry.role === role);
@@ -210,6 +227,7 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         ...profileOf(profile),
         agent: role,
         duty,
+        writtenBy,
         place: index + 1,
         required: required?.paths ?? null,
         access,
@@ -264,27 +282,29 @@ function rowsOf(config: EffectiveConfig, routed: readonly AgentEntry[]): MatrixR
 // from a family without a profile is refused, and the reader should see that before it happens.
 export function authorsOf(config: EffectiveConfig): Author[] {
   const workers = new Set(workSettings(config).roles);
+  const lists = [...config.router.assignments, ...writtenByEntries(config)];
   const reading = new Set(
-    config.router.assignments
-      .filter(({ role }) => !workers.has(role))
-      .flatMap(({ profiles }) => profiles),
+    lists.filter(({ role }) => !workers.has(role)).flatMap(({ profiles }) => profiles),
   );
-  const clients = Object.values(PROVIDERS);
+  const singled = new Set(writtenByEntries(config).flatMap(({ model }) => model ?? []));
   const families = new Set([
-    ...clients.map((provider) => provider.family),
+    ...Object.values(PROVIDERS).map((vendor) => vendor.family),
     ...config.models.map((model) => model.family),
   ]);
   const authors = [...families].flatMap((family): Author[] => {
     const profiles = config.models.filter((model) => model.family === family);
     const author = {
       family,
-      client: clients.find((provider) => provider.family === family)?.client ?? null,
+      provider: vendorOf(family),
       model: null,
       named: profiles.some(({ id }) => !reading.has(id)),
     };
-    if (reviewSettings(config).familyMode !== 'single-family' || profiles.length === 0)
-      return [author];
-    return [...new Set(profiles.map(({ model }) => model))].map((model) => ({ ...author, model }));
+    const models = [...new Set(profiles.map(({ model }) => model))].map((model) => ({
+      ...author,
+      model,
+    }));
+    if (reviewSettings(config).familyMode === 'single-family' && models.length > 0) return models;
+    return [author, ...models.filter(({ model }) => singled.has(model))];
   });
   return [...authors.filter(({ named }) => named), ...authors.filter(({ named }) => !named)];
 }
@@ -295,32 +315,34 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
     author,
     reviewer: null,
     fallback: null,
+    chosenBy: null,
     code,
   });
   if (!fromVersion5(config)) return refused('review_unconfigured');
   const found = resolveRole(config, role);
   if ('status' in found) return refused(found.reason.code);
-  const model =
-    author.model ?? config.models.find(({ family }) => family === author.family)?.model ?? '';
-  const declared = { kind: 'author', family: author.family, model } as const;
+  // Without a name it is any model of the family that has no list of its own.
+  const declared = { kind: 'author', family: author.family, model: author.model ?? '' } as const;
   if (unknownAuthor(config, declared)) return refused('author_unknown');
   const first = found.policy === 'other-model' ? firstReviewer(config, author) : null;
   if (found.policy === 'other-model' && first === null) return refused('first_review_missing');
+  const { entries, chosenBy } = found.listFor([declared]);
   const { eligible } = judgeEntries({
-    entries: found.entriesFor([declared]),
+    entries,
     policy: found.policy,
     familyMode: config.review.familyMode,
     authors: [declared],
     firstReview: first,
   });
   const [reviewer, fallback] = jobProfiles(eligible, null);
-  if (!reviewer) return refused('no_eligible_profile');
+  if (!reviewer) return { ...refused('no_eligible_profile'), chosenBy };
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
   return {
     agent: role,
     author,
     reviewer: profileOf(reviewer),
     fallback: fallback ? profileOf(fallback) : null,
+    chosenBy,
     code: release.released ? null : release.refusal,
   };
 }
@@ -339,7 +361,9 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
   const plans = new Set(qaRequired(config).map(({ role }) => role));
   const needed = [
     ...required.map(({ role }) => role),
-    ...(second.tags.length > 0 ? [second.role] : []),
+    ...(second.tags.length > 0 || writtenByEntries(config).some(({ role }) => role === second.role)
+      ? [second.role]
+      : []),
   ];
   // A file that requires no review can still name reviewers for a review by hand.
   const roles =

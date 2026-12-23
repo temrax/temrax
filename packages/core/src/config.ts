@@ -178,17 +178,16 @@ function checkReferences(config: ConfigLayer): void {
  * nothing, or nobody known is the author it names. The jobs of a role that writes or plans tests do
  * not ask who wrote.
  */
-function checkWrittenBy({ models = [], router, review, work, qa }: ConfigLayerV10): void {
+function checkWrittenBy({ models = [], review, work, qa }: ConfigLayerV10): void {
   const named = (list: readonly { readonly role: string }[] = []) => list.map(({ role }) => role);
-  const listed = named(router?.assignments);
   const governed = named(review?.familyPolicy);
-  const reviewing = named(review?.required);
-  const others = [...(work?.roles ?? []), ...named(qa?.required)];
+  const reviewing = [...named(review?.required), review?.second?.role];
+  const planning = named(qa?.required);
   for (const { role, family, model, profiles } of review?.writtenBy ?? []) {
     const reviews =
-      listed.includes(role) &&
       governed.includes(role) &&
-      (reviewing.includes(role) || !others.includes(role));
+      !work?.roles?.includes(role) &&
+      (reviewing.includes(role) || !planning.includes(role));
     const known = models.some((entry) => entry.family === family || entry.model === model);
     if (!reviews || !known || !profiles.every((id) => models.some((entry) => entry.id === id)))
       throw new ConfigRefusal('invalid_reference');

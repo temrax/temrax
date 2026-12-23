@@ -267,7 +267,10 @@ test('the table shows each client beside Temrax, and a file without such agents 
   const project = makeProject(t, file);
   const { text } = await project.show();
   assert.match(text, /\n {2}Agent +Claude Code +Codex +Antigravity +Smart API Router\n/u);
-  assert.match(text, /\n {2}Cross-model review\n {2}Written by +Reviewed by +If unavailable\n/u);
+  assert.match(
+    text,
+    /\n {2}Cross-model review\n {2}Work written by +Reviewed by +If unavailable\n/u,
+  );
   assert.match(text, /\n {2}architect +claude-fable-5-2:high \(\+1\) +- +gemini-4-neon:high +-\n/u);
   assert.match(text, /\n {2}helper +model of the caller \(\+1\) +- +- +-\n/u);
   assert.match(text, /\n {2}review +- +- +- +gpt-6\.1-sol:xhigh \(\+1\)\n/u);
