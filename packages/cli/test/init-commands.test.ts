@@ -941,6 +941,38 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(sidePyRes.answer.notRun[0].technology, 'Python');
   assert.equal(sidePyRes.answer.notRun[0].folder, 'scripts');
   assert.equal(sidePyRes.answer.notRun[0].file, 'scripts/test_release.py');
+
+  // V1.114a: deps/ is passed over like vendor/, and Bazel has its own entry rather than "C or C++".
+  const depsPassedOver = project(t, {
+    'go.mod': 'module example.com/node-like\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'deps/v8/CMakeLists.txt': 'project(v8)\n',
+    'deps/v8/test_v8.cc': 'int main() { return 0; }\n',
+  });
+  const depsRes = await depsPassedOver.init();
+  assert.equal(depsRes.exit, EXIT.passed, JSON.stringify(depsRes.answer));
+  assert.equal(depsRes.answer.notRun, undefined);
+
+  const bazelOnly = project(t, {
+    'MODULE.bazel': 'module(name = "demo")\n',
+    'java/BUILD': 'java_test(name = "smoke")\n',
+  });
+  const bazelRes = await bazelOnly.init();
+  assert.equal(bazelRes.exit, EXIT.refused);
+  assert.equal(bazelRes.answer.refusal, 'stack_unsupported');
+  assert.match(bazelRes.answer.message, /^Found Bazel in the repository root\./u);
+  assert.doesNotMatch(bazelRes.answer.message, /C or C\+\+/u);
+  assert.match(bazelRes.answer.message, /bazel-testlogs/u);
+
+  const bazelEmpty = project(t, {
+    'MODULE.bazel': 'module(name = "empty")\n',
+    'BUILD.bazel': 'cc_library(name = "lib")\n',
+  });
+  const bazelEmptyRes = await bazelEmpty.init();
+  assert.equal(bazelEmptyRes.exit, EXIT.refused);
+  assert.equal(bazelEmptyRes.answer.refusal, 'stack_unknown');
+  assert.match(bazelEmptyRes.answer.message, /Found Bazel in the repository root, but no test/u);
+  assert.doesNotMatch(bazelEmptyRes.answer.message, /C or C\+\+/u);
 });
 
 test('init tailors the 64-command hint to the technology', async (t) => {

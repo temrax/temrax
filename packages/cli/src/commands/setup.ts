@@ -210,10 +210,10 @@ const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
 
 const IGNORED_COUNT_DIRS =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
 
 const UNTRACKED_PYTHON_TEST_IGNORED =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
 const MARKERLESS_PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 const RUST_TEST_MARKER = /#\[(?:cfg\(\s*test\s*\)|(?:\w+::)*test\b)\]/u;
@@ -288,6 +288,11 @@ function isTestFileForTechnology(
       );
     case 'Dart':
       return /_test\.dart$/u.test(relPath);
+    case 'Bazel':
+      return (
+        /(?:^|\/)BUILD(?:\.bazel)?$/u.test(relPath) &&
+        /^[ \t]*\w*test\s*\(/mu.test(read(relPath) ?? '')
+      );
     default:
       return (
         /(?:^|\/)(?:tests?|specs?|__tests__)\//iu.test(relPath) ||
