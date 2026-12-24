@@ -206,6 +206,16 @@ test('a change without a demanded review needs none, and only the base says what
   const { exit, line } = await none.review(null);
   assert.deepEqual([exit, line.refusal], [EXIT.refused, 'review_unconfigured']);
   assert.match(line.message, /temrax agents apply --setup review/u);
+  // A file that Temrax cannot read, and a word that it does not know.
+  const newer = await reviewCheckout(t, { schemaVersion: 11 }).review(null);
+  assert.deepEqual([newer.exit, newer.line.refusal], [EXIT.refused, 'config_refused']);
+  assert.match(
+    newer.line.message,
+    /cannot use the temrax\.config\.json of the base commit \(unsupported_version\)\. Correct it/u,
+  );
+  const unknown = await none.review(null, 'start');
+  assert.deepEqual([unknown.exit, unknown.line.refusal], [EXIT.refused, 'invalid_option']);
+  assert.match(unknown.line.message, /run starts the review, .* it is temrax review run\.$/u);
   assert.equal(c.api.calls + none.api.calls, 0);
 
   // A role that plans is no reviewer.

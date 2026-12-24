@@ -120,6 +120,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import { changeAuthors, namedAuthors } from './change-authors.ts';
 import { findClient, missingClient } from './clients.ts';
+import { baseCure } from './cures.ts';
 import { checkoutPull, project } from './deliver.ts';
 import { failedCheck } from './probe-message.ts';
 import type { ClientSettings } from './providers.ts';
@@ -414,12 +415,15 @@ async function baseConfig(
     if (error instanceof ConfigRefusal)
       throw new CliRefusal(
         'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+        baseCure('configuration_refused', { code: error.code }) ?? error.code,
       );
     throw error;
   }
   if (!fromVersion5(config))
-    throw new CliRefusal('review_unconfigured', 'the base configuration has no review section');
+    throw new CliRefusal(
+      'review_unconfigured',
+      `The temrax.config.json on the default branch has version ${config.schemaVersion}, which knows no review. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review and bring the file to the default branch.`,
+    );
   return config;
 }
 
@@ -1809,5 +1813,8 @@ export async function reviewCommand(argv: readonly string[], host: Host): Promis
   if (subcommand === 'authorize') return authorize(rest, host);
   if (subcommand === 'status') return status(rest, host);
   if (subcommand === 'run') return run(rest, host);
-  throw new CliRefusal('invalid_option', 'review takes status, run or authorize');
+  throw new CliRefusal(
+    'invalid_option',
+    'temrax review needs one of three words: run starts the review, status shows where it stands, authorize allows one more. Most often it is temrax review run.',
+  );
 }
