@@ -82,12 +82,13 @@ function renameThroughRealHolds(from: string, to: string): void {
 
 /**
  * A host whose rename is refused with `refusals[attempt - 1]` and is the real one where the list
- * names none (`always` refuses every rename with that code). Its clock moves only while it pauses.
+ * names none (`always` refuses every rename with that code). Its clock moves only while it pauses:
+ * by the pause, and by what `whilePausing` returns for a pause that comes back late.
  */
 function plantedHost(
   platform: NodeJS.Platform,
   refusals: readonly string[] | { readonly always: string },
-  whilePausing: (pause: number) => void = () => {},
+  whilePausing: (pause: number) => number | void = () => {},
 ) {
   const seen = { renames: 0, pauses: [] as number[] };
   let clock = 0;
@@ -105,8 +106,7 @@ function plantedHost(
       // A wait without an end fails here instead of running on.
       assert.ok(seen.pauses.length < 60, 'the wait has no end');
       seen.pauses.push(milliseconds);
-      clock += milliseconds;
-      whilePausing(seen.pauses.length);
+      clock += milliseconds + (whilePausing(seen.pauses.length) ?? 0);
     },
     now: () => clock,
   };
@@ -224,7 +224,7 @@ test(
     // Fifty pauses of 100 ms are the five seconds: the planted clock moves nowhere else.
     assert.equal(PUBLISH_WAIT_MS, 5000);
     assert.deepEqual(seen.pauses, pausesOf(50));
-    assert.equal(seen.renames, 51);
+    assert.equal(seen.renames, 50);
     // Nothing was published, no build is recorded as failed, and the build folder is gone.
     assert.deepEqual(readdirSync(variant), []);
     // Starting again, as the refusal says, builds and publishes.
@@ -250,6 +250,31 @@ test(
     assertPublished(artifact, builder);
     assert.deepEqual({ renames: seen.renames, pauses: seen.pauses }, { renames: 1, pauses: [100] });
     assert.deepEqual([counts.build, other.counts.build], [1, 1]);
+  },
+);
+
+test(
+  'on Windows no rename follows a pause that comes back after the five seconds',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    // The second rename would go through, but the first pause comes back ten seconds late.
+    const { builder } = invented();
+    const variant = variantFolder(builder);
+    const late = plantedHost('win32', ['EPERM'], () => 10_000);
+    const record = refusalRecord(() => provisionHelper(builder, late.host));
+    assert.match(record.cause.detail ?? '', /^helper-publish-failed: another program/u);
+    assert.deepEqual(late.seen, { renames: 1, pauses: [100] });
+    assert.deepEqual(readdirSync(variant), []);
+    // A version another run published during that pause is still the answer.
+    const other = invented();
+    let published: HelperArtifact | undefined;
+    const taken = plantedHost('win32', ['EPERM'], () => {
+      published = provisionHelper(other.builder);
+      return 10_000;
+    });
+    assert.deepEqual(provisionHelper(builder, taken.host), published);
+    assert.deepEqual(taken.seen, { renames: 1, pauses: [100] });
   },
 );
 

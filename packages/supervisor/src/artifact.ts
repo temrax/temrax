@@ -319,9 +319,10 @@ function publishVersion(temporary: string, version: string, host: PublishHost): 
       if (!refusals.includes(refusal)) throw error;
     }
     if (!waiting || exists(version)) return 'taken';
-    if (host.now() >= giveUpAt) return 'held';
     host.pause(PUBLISH_PAUSE_MS);
     if (exists(version)) return 'taken';
+    // Looked at after every pause, however long it really took: no rename follows the limit.
+    if (host.now() >= giveUpAt) return 'held';
   }
 }
 
