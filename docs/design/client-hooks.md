@@ -68,10 +68,14 @@ The collector reads the marks of each session in time:
   because planning comes before the branch.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
-- A mark on the landing of a change says nothing and is ignored, when a record names the head of that change:
-  many a session begins on main and says its role there. Any other commit of main divides, because the
-  session can have put it there itself. The number in the words of such a commit is no proof, since it can
-  be that of an issue. The work before the mark belongs to no change.
+- Many a session says its role before its first commit. A mark divides only at work of the session itself.
+  A commit of main is such work when the folder of the mark made it while the session was at work. The work before that mark
+  belongs to no change. The number in the words of the commit is no proof, since it can be that of an issue. On any other commit of
+  main the session only began, and what it read before goes on to its next change. So does what it read on the
+  branch below its own, when it then commits on top of that one in the same folder.
+- When main moved while the session was reading, the rule for the first mark holds, and the change says that a part of its work may be
+  missing. The change says so, too, when the commit that the session began on carries the name of the same person and was
+  made since the session began: it can be its own work from another folder.
 - A session that names a pull request after its landing did not work for the next one. That work belongs to
   no change either.
 - A session can name a pull request by mistake. Its number says nothing when three things hold: the first
@@ -86,7 +90,9 @@ counts as the author's (`author`), so `implementer` is always the session's own 
 
 **The project.** A repository and its fork can hold the same commit on one computer. So the mark of a
 command has `schemaVersion` 2 with three more members: `project`, the digests that `project.json` keeps
-beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. Each of them can be
+beside a result ([observing work](observing-work.md)), `role` and `pullRequest`. `schemaVersion` 3 adds `made`: whether
+the reflog of the folder shows that the commit was made there. An agent removes its worktree after the landing, so the
+mark notes it at once. For an older mark the collector asks the folder, while it is there. Each of these members can be
 null. A mark of another project counts nothing here and only ends what the session did before it, also for a
 session that began here and left no other mark. A mark without a project, such as the one of a commit, counts where its commit or its worktree is known.
 

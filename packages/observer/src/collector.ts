@@ -41,6 +41,7 @@ import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import {
   markWindows,
   readMarkedSessions,
+  sessionStarts,
   untilFirstMark,
   type MarkInput,
   type PlacedMark,
@@ -371,6 +372,7 @@ async function readInbox(
     const marked = await readMarkedSessions(placement.repository, {
       ...placement,
       marks: placement.marks ?? [],
+      starts: sessionStarts([...stored, ...read.events]),
       squashes,
     });
     const found = sessionVisits(

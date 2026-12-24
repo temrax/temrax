@@ -3,7 +3,7 @@
 // of read-only forms; nothing writes a ref, an object of the repository, the index or a working tree,
 // and nothing talks to a remote.
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, parse } from 'node:path';
 import { observerProgram } from './git-program.ts';
@@ -352,15 +352,10 @@ export function processLog(
  * The reflog of a worktree's `HEAD`, newest first: selector with Unix time, subject, and the commit
  * and tree `HEAD` moved to.
  */
-export function reflog(worktree: string): Promise<string> {
-  return run(worktree, 'reflog', [
-    'log',
-    '--walk-reflogs',
-    '--date=unix',
-    '--format=%gd%x00%gs%x00%H%x00%T',
-    'HEAD',
-    '--',
-  ]);
+export function reflog(worktree: string, timeout?: number, git?: string): Promise<string> {
+  const format = '--format=%gd%x00%gs%x00%H%x00%T';
+  const args = ['log', '--walk-reflogs', '--date=unix', format, 'HEAD', '--'];
+  return run(worktree, 'reflog', args, timeout, git);
 }
 
 /** Local and remote-tracking branches whose history contains the commit, with their tips. */
@@ -463,6 +458,8 @@ export interface CommitTimes {
   readonly placed: string;
   /** Who wrote it when: the same for all forms that one commit had. */
   readonly form: string;
+  /** The address of whoever put it there: for a button of GitHub not the person who pressed it. */
+  readonly by: string;
 }
 
 /** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
@@ -474,13 +471,20 @@ export async function commitTimes(
   const times = new Map<string, CommitTimes>();
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
-    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct%x00%ae', ...part, '--'];
+    const args = [
+      'rev-list',
+      '--no-walk',
+      '--format=%H%x00%at%x00%ct%x00%ae%x00%ce',
+      ...part,
+      '--',
+    ];
     for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
-      const [commit, written, placed, author] = line.split('\0');
+      const [commit, written, placed, author, by] = line.split('\0');
       if (commit && placed !== undefined)
         times.set(commit, {
           ...{ written: commitTime(written), placed: commitTime(placed) },
           form: `${written} ${author}`,
+          by: by ?? '',
         });
     }
   }
@@ -512,6 +516,11 @@ export async function changedFiles(
     else if (line) own?.add(line);
   }
   return files;
+}
+
+/** Whether a part of the history was cut off. Then Git can find another merge base than in a whole clone. */
+export async function isShallow(repository: string): Promise<boolean> {
+  return existsSync(join(await commonGitFolder(repository), 'shallow'));
 }
 
 /**

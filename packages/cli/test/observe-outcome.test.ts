@@ -2,6 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -26,6 +27,7 @@ import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
 import { ROUTED_WORKER } from '@temrax/telemetry';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -851,7 +853,7 @@ for (const inside of [false, true])
     // Two files that hold no mark: a write cut short, and a version of a later Temrax.
     const marks = placesOf(world.home).sessionMarks;
     put(join(marks, `${digest('a')}.json`), '{"schemaVersion":2,"kind":"session-ma');
-    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":3,"kind":"session-mark"}');
+    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":4,"kind":"session-mark"}');
 
     talk();
     // A session without a mark that began at the same place outside is none of this project's.
@@ -1477,9 +1479,90 @@ for (const how of [
     squash(writes('others', '10:08', 'others.txt', 'Others'), at('10:08'), 40);
     landed('Bring it (#37)', '10:09', 'next');
     fetched(37, next);
-    // Both answers came after the commit on which the next branch stands.
-    says(session(1), { '10:03': 1, '10:06': 2 });
-    assert.deepEqual(costsOf(await report()), { 37: [priceOf(2), 0], none: priceOf(1) });
+    // The answer before the push and the one after it came after the commit on which the next branch stands.
+    says(session(1), { '10:01': 4, '10:03': 1, '10:06': 2 });
+    assert.deepEqual(costsOf(await report()), { 37: [priceOf(2), 0], none: priceOf(4 + 1) });
+  });
+
+// Where main moves only after the session began to read, nobody can say what it read before.
+for (const [where, moved] of [
+  ['the landing of a colleague whose head nobody fetched', false],
+  ['the landing of a colleague whose head was fetched', false],
+  ['the landing of a colleague at that moment', true],
+  ['its own fresh worktree', false],
+  ['its own fresh worktree, which is gone by now', false],
+  ['a commit that stood in the folder before', false],
+  ['a commit that the same person made in another folder by then', true],
+] as const)
+  test(`a session that begins on ${where} ${moved ? 'says that a part may be missing' : 'keeps what it read for its change'}`, async (t) => {
+    const { repository, at, main, session, says, change, writes, mark, squash, ...hand } =
+      byHand(t);
+    const { fetched, remove, landed, report } = hand;
+    const push = (head: string) =>
+      git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+    let folder = repository;
+    let next: string | undefined;
+    if (where.endsWith('that moment')) {
+      // GitHub puts the commit there for whoever presses the button.
+      const theirs = writes('theirs', '09:50', 'theirs.txt', 'Theirs');
+      squash(theirs, at('10:01'), 40);
+      const words = `${git(repository, null, 'cat-file', 'commit', main())}\n`;
+      const by = words.replace(/^committer .*>/mu, 'committer GitHub <noreply@github.com>');
+      const input = ['hash-object', '-t', 'commit', '-w', '--stdin'];
+      push(execFileSync(testGit, input, { cwd: repository, input: by, encoding: 'utf8' }).trim());
+      git(repository, at('10:01'), 'reset', '--quiet', '--hard', main());
+    } else if (where.startsWith('the landing')) {
+      const theirs = writes('theirs', '09:50', 'theirs.txt', 'Theirs');
+      squash(theirs, at('09:51'), 40);
+      if (where.endsWith('was fetched')) fetched(40, theirs);
+      git(repository, at('09:59'), 'reset', '--quiet', '--hard', main());
+    } else if (where.startsWith('its own')) {
+      next = join(dirname(repository), 'next');
+      const add = ['worktree', 'add', '--quiet', '-b', 'next', next, main()];
+      git(repository, at('10:01'), ...add);
+      folder = next;
+    } else {
+      git(repository, at('09:50'), 'reset', '--quiet', '--hard', main());
+      if (where.endsWith('before')) push(commit(repository, at('09:52'), 'b.txt', 'B'));
+      else {
+        push(git(writes('mine', '10:01', 'b.txt', 'B'), null, 'rev-parse', 'HEAD'));
+        git(repository, at('10:01'), 'reset', '--quiet', '--hard', main());
+      }
+    }
+    await mark(folder, '10:02', session(1));
+    next ??= change('next', at('10:03'), main());
+    commit(next, at('10:04'), 'more.txt', 'More');
+    await mark(next, '10:05', session(1));
+    squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 41);
+    landed('Bring it (#37)', '10:07', 'next');
+    fetched(37, next);
+    if (where.endsWith('by now')) remove(next);
+    says(session(1), { '10:00': 1, '10:03': 2 });
+    const shown = await report();
+    const [own, none] = moved ? [2, 1] : [1 + 2, 0];
+    assert.deepEqual(costsOf(shown), { 37: [priceOf(own), 0], none: priceOf(none) });
+    assert.deepEqual(doubted(shown), moved ? ['37'] : []);
+  });
+
+for (const gone of [false, true])
+  test(`a session that begins on the branch below its own gives that change nothing${gone ? ', also when the folder is gone' : ''}`, async (t) => {
+    const { repository, at, main, session, says, change, mark, squash, fetched, remove, report } =
+      byHand(t);
+    const lower = change('lower', at('09:50'), main());
+    const upper = join(dirname(repository), 'upper');
+    git(repository, at('10:01'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+    await mark(upper, '10:02', session(1));
+    commit(upper, at('10:04'), 'upper.txt', 'Change upper');
+    await mark(upper, '10:05', session(1));
+    fetched(20, lower);
+    squash(lower, at('10:06'), 20);
+    fetched(21, upper);
+    squash(upper, at('10:07'), 21);
+    if (gone) remove(upper);
+    says(session(1), { '10:00': 1, '10:03': 2 });
+    const shown = await report();
+    assert.deepEqual(costsOf(shown), { 21: [priceOf(1 + 2), 0], none: 0 });
+    assert.deepEqual(doubted(shown), []);
   });
 
 test('a number that a commit on main names itself, or a session after the landing, gives nothing away', async (t) => {
@@ -1515,7 +1598,7 @@ test('a number that a commit on main names itself, or a session after the landin
     '10:12',
     git(change('other', at('10:09'), main()), null, 'rev-parse', 'HEAD'),
   );
-  says(session(1), { '10:02': 1, '10:03': 2 });
+  says(session(1), { '10:00': 1, '10:03': 2 });
   says(session(2), { '10:07': 4, '10:10': 8 });
   const shown = await report();
   assert.deepEqual(costsOf(shown).none, priceOf(1 + 4));
@@ -1648,8 +1731,15 @@ test('a change says so when only a head of it is known that did not land', async
   // A colleague wrote the change anew, in a clone of their own.
   squash(writes('anew', '10:04', 'anew.txt', 'Written anew'), at('10:05'), 40);
   says(session(1), { '10:00': 1 });
+  const observation = join(world.home, '.temrax');
+  const memory = () => world.listing(observation).filter((name) => name.endsWith('squashes.json'));
   const state = () => [world.listing(repository), git(repository, null, 'for-each-ref')];
   const before = state();
+  // In a clone whose history was cut off Git can answer otherwise, so nothing is remembered there.
+  const shallow = join(repository, '.git', 'shallow');
+  writeFileSync(shallow, `${git(repository, null, 'rev-list', '--max-parents=0', 'HEAD')}\n`);
+  assert.deepEqual([doubted(await report()), memory()], [['40'], []]);
+  rmSync(shallow);
   const shown = await report();
   assert.deepEqual(costsOf(shown), { 40: [priceOf(1), 0], none: 0 });
   assert.deepEqual(doubted(shown), ['40']);
@@ -1658,8 +1748,7 @@ test('a change says so when only a head of it is known that did not land', async
   // Git worked out a squash for that. The repository has nothing of it.
   assert.deepEqual(state(), before);
   // The answer is remembered, so the next collection takes it from there, whatever it says.
-  const observation = join(world.home, '.temrax');
-  const file = world.listing(observation).find((name) => name.endsWith('squashes.json'))!;
+  const [file] = memory() as [string];
   const remembered = JSON.parse(readFileSync(join(observation, file), 'utf8'));
   const landed = git(repository, null, 'rev-parse', `${main()}^{tree}`);
   for (const squash of Object.keys(remembered.trees)) remembered.trees[squash] = landed;
