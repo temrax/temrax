@@ -12,7 +12,12 @@ const goTest = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n
 const setup = (...paths: string[]) =>
   commands({
     paths: paths.sort(),
-    read: (file) => (file.endsWith('_test.go') ? goTest : assert.fail(`unexpected read: ${file}`)),
+    read: (file) =>
+      file.endsWith('_test.go')
+        ? goTest
+        : file === 'go.work'
+          ? ''
+          : assert.fail(`unexpected read: ${file}`),
   });
 const setupFiles = (files: Readonly<Record<string, string | null>>) =>
   commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
@@ -226,4 +231,233 @@ test('Go lists benchmark-only and helper-only modules under notCovered and count
     assert.equal(res.commands.length, 1, label);
     assert.equal(res.withoutTests, undefined, label);
   }
+});
+
+test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and build-tagged tests are named under notRun', () => {
+  // Real fatedier/frp shape: //go:build !noweb + untracked //go:embed dist + //go:build noweb stub,
+  // plus test/e2e suite beside unit tests in client/, pkg/, test/bench/.
+  const frp = setupFiles({
+    'go.mod': 'module github.com/fatedier/frp\n',
+    'web/frps/embed.go':
+      '//go:build !noweb\n\npackage frps\n//go:embed dist\nvar EmbedFS embed.FS\n',
+    'web/frps/embed_stub.go': '//go:build noweb\n\npackage frps\n',
+    'client/service_test.go':
+      '//go:build !frps\n\npackage client\nfunc TestService(t *testing.T) {}\n',
+    'pkg/msg/msg_test.go': 'package msg\nfunc TestMsg(t *testing.T) {}\n',
+    'server/service_test.go': 'package server\nfunc TestServer(t *testing.T) {}\n',
+    'test/bench/main_test.go': 'package main\nfunc TestBench(t *testing.T) {}\n',
+    'test/e2e/e2e_test.go': 'package e2e\nfunc TestE2E(t *testing.T) {}\n',
+    'test/e2e/compatibility/compat_test.go': 'package compat\nfunc TestCompat(t *testing.T) {}\n',
+    'pkg/integration_test.go':
+      '//go:build integration\n\npackage pkg\nfunc TestLiveCluster(t *testing.T) {}\n',
+    'pkg/sub/more_integration_test.go':
+      '//go:build integration\n\npackage sub\nfunc TestMoreCluster(t *testing.T) {}\n',
+    'web/frps/embed_test.go':
+      '//go:build !noweb\n\npackage frps\nfunc TestEmbedded(t *testing.T) {}\n',
+  });
+  if (typeof frp === 'string') assert.fail(frp);
+  assert.deepEqual(frp.commands, [
+    {
+      name: 'go-1',
+      tool: 'go',
+      args: [
+        'test',
+        '-json',
+        '-count=1',
+        '-run=.',
+        '-skip=',
+        '-short=false',
+        '-tags',
+        'noweb',
+        './client/...',
+        './pkg/...',
+        './server/...',
+      ],
+      format: 'go-json',
+      reports: 'stdout',
+    },
+  ]);
+  assert.deepEqual(frp.notRun, [
+    {
+      folder: 'web/frps',
+      file: 'web/frps/embed_test.go',
+      reason: 'is switched off by the tag "noweb", which setup adds because "dist" is not tracked',
+    },
+    {
+      folder: 'pkg',
+      file: 'pkg/integration_test.go',
+      reason: 'requires build tag "integration" (2 folders), which default go test does not set',
+    },
+    {
+      folder: 'test/bench',
+      file: 'test/bench/main_test.go',
+      reason:
+        'is left out because the folder is named bench; to run it too, add `--test-command "go test -json ./test/bench/..." --test-format go-json --test-reports stdout`',
+    },
+    {
+      folder: 'test/e2e',
+      file: 'test/e2e/compatibility/compat_test.go',
+      reason:
+        'is left out because the folder is named e2e; to run it too, add `--test-command "go test -json ./test/e2e/..." --test-format go-json --test-reports stdout`',
+    },
+  ]);
+
+  // Valid counterpart: when the embedded path IS tracked, no -tags flag is added; standard OS/arch
+  // build tags still count as default unit tests; and `cmd/bench` (READING-597 P1, ollama shape)
+  // stays inside `./...` because only `test/bench` / `tests/bench` are excluded.
+  const trackedEmbed = setupFiles({
+    'go.mod': 'module example.com/app\n',
+    'web/embed.go': '//go:build !noweb\n\npackage web\n//go:embed dist\nvar EmbedFS embed.FS\n',
+    'web/embed_stub.go': '//go:build noweb\n\npackage web\n',
+    'web/dist/index.html': '<html/>',
+    'pkg/unix_test.go':
+      '//go:build linux || darwin\n\npackage pkg\nfunc TestUnix(t *testing.T) {}\n',
+    'cmd/bench/bench_test.go': 'package bench\nfunc TestBenchCmd(t *testing.T) {}\n',
+  });
+  if (typeof trackedEmbed === 'string') assert.fail(trackedEmbed);
+  assert.deepEqual(trackedEmbed.commands[0]!.args, testArgs);
+  assert.equal(trackedEmbed.notRun, undefined);
+
+  // Module whose ONLY tests require a custom build tag emits no command (no false no_results)
+  // and names the build-tagged test under notRun.
+  const tagOnly = setupFiles({
+    'go.mod': 'module example.com/it\n',
+    'it_test.go': '//go:build e2e\n\npackage it\nfunc TestCluster(t *testing.T) {}\n',
+  });
+  if (typeof tagOnly === 'string') assert.fail(tagOnly);
+  assert.deepEqual(tagOnly.commands, []);
+  assert.deepEqual(tagOnly.withoutTests, ['.']);
+  assert.deepEqual(tagOnly.notRun, [
+    {
+      folder: '.',
+      file: 'it_test.go',
+      reason: 'requires build tag "e2e", which default go test does not set',
+    },
+  ]);
+});
+
+test('V1.114 N9: Bats (*.bats) and OPA Rego (*_test.rego) suites are named under notRun beside Go', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repo = makeRepository(root, {
+    'go.mod': 'module example.com/provider\ngo 1.24\n',
+    'pkg/provider_test.go': goTest,
+    '.github/scripts/tests/release.bats': '@test "ok" { true; }\n',
+    'tests/aws.bats': '@test "aws" { true; }\n',
+    'internal/opa/policy/policy_test.rego': 'package policy\ntest_allow { true }\n',
+    'test/powershell/Modules.Tests.ps1': 'Describe "m" { It "ok" { $true | Should -Be $true } }\n',
+  });
+  const exit = await run(['init', '--repository', repo], host);
+  const answer = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.notRun.map((e: { technology: string; folder: string; file: string }) => [
+      e.technology,
+      e.folder,
+      e.file,
+    ]),
+    [
+      ['Bats', '.github/scripts/tests', '.github/scripts/tests/release.bats'],
+      ['Bats', 'tests', 'tests/aws.bats'],
+      ['OPA Rego', 'internal/opa/policy', 'internal/opa/policy/policy_test.rego'],
+      ['Pester', 'test/powershell', 'test/powershell/Modules.Tests.ps1'],
+    ],
+  );
+});
+
+test('V1.115 F2: go.work runs only modules listed in use directives and names other tested modules under notRun', () => {
+  // knadh/koanf shape: go.work lists root + providers/env (block use with comments/quotes)
+  // and omits providers/nats (has tests -> notRun) and examples/demo (no tests -> silent).
+  const koanf = setupFiles({
+    'go.work': [
+      'go 1.24',
+      '',
+      'use (',
+      '  . // root module',
+      '  "./providers/env"',
+      ')',
+      'use ./parsers/json // single-line use',
+    ].join('\n'),
+    'go.mod': 'module example.com/koanf\n',
+    'koanf_test.go': goTest,
+    'providers/env/go.mod': 'module example.com/koanf/providers/env\n',
+    'providers/env/env_test.go': goTest,
+    'parsers/json/go.mod': 'module example.com/koanf/parsers/json\n',
+    'parsers/json/json_test.go': goTest,
+    'providers/nats/go.mod': 'module example.com/koanf/providers/nats\n',
+    'providers/nats/nats_test.go': goTest,
+    'examples/demo/go.mod': 'module example.com/koanf/examples/demo\n',
+    'examples/demo/main.go': 'package main\nfunc main() {}\n',
+  });
+  if (typeof koanf === 'string') assert.fail(koanf);
+  assert.deepEqual(
+    koanf.commands.map((cmd) => cmd.args),
+    [testArgs, ['-C', 'parsers/json', ...testArgs], ['-C', 'providers/env', ...testArgs]],
+  );
+  assert.deepEqual(koanf.notRun, [
+    {
+      folder: 'providers/nats',
+      file: 'go.work',
+      reason: 'is not listed in go.work',
+    },
+  ]);
+  assert.equal(koanf.withoutTests, undefined);
+
+  // Refusal / empty-command counterpart: go.work lists only an untested module while tested
+  // modules sit outside go.work -> zero commands emitted and omitted tested module in notRun.
+  const excludedOnly = setupFiles({
+    'go.work': 'go 1.24\nuse ./core\n',
+    'core/go.mod': 'module example.com/core\n',
+    'core/lib.go': 'package core\n',
+    'extra/go.mod': 'module example.com/extra\n',
+    'extra/extra_test.go': goTest,
+  });
+  if (typeof excludedOnly === 'string') assert.fail(excludedOnly);
+  assert.deepEqual(excludedOnly.commands, []);
+  assert.deepEqual(excludedOnly.withoutTests, ['core']);
+  assert.deepEqual(excludedOnly.notRun, [
+    {
+      folder: 'extra',
+      file: 'go.work',
+      reason: 'is not listed in go.work',
+    },
+  ]);
+
+  // Nested go.work governs only modules beneath its folder; external-only use still excludes local tested modules.
+  const nestedAndExternal = setupFiles({
+    'sub/go.work': 'go 1.24\nuse ../outside\n',
+    'sub/mod/go.mod': 'module example.com/sub/mod\n',
+    'sub/mod/mod_test.go': goTest,
+    'other/go.mod': 'module example.com/other\n',
+    'other/other_test.go': goTest,
+  });
+  if (typeof nestedAndExternal === 'string') assert.fail(nestedAndExternal);
+  assert.deepEqual(
+    nestedAndExternal.commands.map((cmd) => cmd.args),
+    [['-C', 'other', ...testArgs]],
+  );
+  assert.deepEqual(nestedAndExternal.notRun, [
+    {
+      folder: 'sub/mod',
+      file: 'sub/go.work',
+      reason: 'is not listed in sub/go.work',
+    },
+  ]);
+
+  // READING-597 S1: single-line parenthesized block `use ( ./a ./b )` sets up both modules.
+  const singleLineBlock = setupFiles({
+    'go.work': 'go 1.24\nuse ( ./a "./b" )\n',
+    'a/go.mod': 'module example.com/a\n',
+    'a/a_test.go': goTest,
+    'b/go.mod': 'module example.com/b\n',
+    'b/b_test.go': goTest,
+  });
+  if (typeof singleLineBlock === 'string') assert.fail(singleLineBlock);
+  assert.deepEqual(
+    singleLineBlock.commands.map((cmd) => cmd.args),
+    [
+      ['-C', 'a', ...testArgs],
+      ['-C', 'b', ...testArgs],
+    ],
+  );
+  assert.equal(singleLineBlock.notRun, undefined);
 });
