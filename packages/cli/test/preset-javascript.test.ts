@@ -3301,4 +3301,58 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     assert.equal(dynPw.stack().commands![0]!.reports, 'stdout', label);
     assert.ok(dynPw.stack().environment!.includes('PLAYWRIGHT_BROWSERS_PATH'), label);
   }
+
+  // READING-602 second look: extra test:* scripts with unknown programs or :ui/:watch/:debug/:headed names
+  // without an explicit dev flag in their own command text are named under notRun, never skipped silently.
+  const extraUnknown = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:integration': 'node scripts/int-tests.js',
+        'test:ui': 'node scripts/ui-tests.js',
+        'test:watch': 'vitest --watch',
+        'test:headed': 'playwright test --headed',
+        'test:debug': 'playwright test --debug',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const euRes = await extraUnknown.init();
+  assert.equal(euRes.exit, EXIT.passed, JSON.stringify(euRes.answer));
+  const euNotRun = (euRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
+  assert.ok(
+    euNotRun.some(
+      (r) =>
+        r === 'has a separate "test:integration" script that Temrax does not run automatically',
+    ),
+    JSON.stringify(euNotRun),
+  );
+  assert.ok(
+    euNotRun.some(
+      (r) => r === 'has a separate "test:ui" script that Temrax does not run automatically',
+    ),
+    JSON.stringify(euNotRun),
+  );
+  assert.ok(!euNotRun.some((r) => r.includes('"test:watch"')), JSON.stringify(euNotRun));
+  assert.ok(!euNotRun.some((r) => r.includes('"test:headed"')), JSON.stringify(euNotRun));
+  assert.ok(!euNotRun.some((r) => r.includes('"test:debug"')), JSON.stringify(euNotRun));
+
+  const extraUiShell = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:ui': 'jest -c int.config.js | tee out.txt',
+      },
+      devDependencies: { vitest: '4.0.0', jest: '30.5.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const usRes = await extraUiShell.init();
+  assert.equal(usRes.exit, EXIT.passed, JSON.stringify(usRes.answer));
+  const usNotRun = (usRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
+  assert.ok(
+    usNotRun.some((r) => r.includes('"test:ui"') && r.includes('shell syntax')),
+    JSON.stringify(usNotRun),
+  );
 });

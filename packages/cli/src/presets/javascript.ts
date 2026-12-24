@@ -3,6 +3,7 @@
 // flags. Config-only setups and plain npm/pnpm projects keep direct commands and the version 7
 // Node adapter byte for byte. Unhandled runners, scripts, or filters are refused by name.
 import { posix } from 'node:path';
+import { commandWords } from '../commands/command-line.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import {
   IGNORED_DIR,
@@ -511,7 +512,6 @@ function scanExtraScripts(
       const noteExtra = (reason: string) => {
         notRun.push({ folder: scope, file: manifestPath(scope), reason });
       };
-      if (/:(?:ui|watch|debug|headed)$/u.test(key)) continue;
       if (!links) {
         if (RUNNER_MENTION.test(value)) {
           if (hasMain) {
@@ -519,6 +519,9 @@ function scanExtraScripts(
             continue;
           }
           return refuse(`Found test script "${key}" in ${manifestPath(scope)} using shell syntax.`);
+        }
+        if (hasMain) {
+          noteExtra(`has a separate "${key}" script that Temrax does not run automatically`);
         }
         continue;
       }
@@ -529,8 +532,11 @@ function scanExtraScripts(
       });
       if (
         resolvedLinkKinds.some(
-          ({ parsed }) =>
-            parsed.kind === 'runner' && Boolean(parsed.conflict && DEV_FLAG.test(parsed.conflict)),
+          ({ rawLink, hop, parsed }) =>
+            (parsed.kind === 'runner' &&
+              Boolean(parsed.conflict && DEV_FLAG.test(parsed.conflict))) ||
+            Boolean(hop?.extra.some((arg) => DEV_FLAG.test(arg))) ||
+            Boolean(commandWords(rawLink)?.some((arg) => arg !== 'watch' && DEV_FLAG.test(arg))),
         )
       ) {
         continue;
@@ -555,20 +561,10 @@ function scanExtraScripts(
       }
       for (const { hop, effective, parsed } of resolvedLinkKinds) {
         const hopLinks = hop && !RUNNER_MENTION.test(effective) ? splitAndChain(effective) : null;
-        if (
-          hopLinks?.every((part) => {
-            const kind = inspectScriptLink(part).kind;
-            return kind === 'check' || kind === 'unknown';
-          })
-        ) {
+        if (hopLinks?.every((part) => isPureCheckLink(part, hop!.key, scripts, 0))) {
           continue;
         }
-        if (
-          parsed.kind === 'check' ||
-          (parsed.kind === 'unknown' &&
-            !RUNNER_MENTION.test(effective) &&
-            !RUNNER_MENTION.test(key))
-        ) {
+        if (parsed.kind === 'check' && parsed.pure) {
           continue;
         }
         if (parsed.kind === 'unsupported') {
