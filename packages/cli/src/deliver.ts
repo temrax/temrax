@@ -286,12 +286,12 @@ function isSameRepo(row: { readonly source?: unknown; readonly target?: unknown 
   );
 }
 
-function genericPullRefusal(purpose: 'deliver' | 'qa', main: string) {
+function genericPullRefusal(purpose: 'deliver' | 'qa' | 'review', main: string) {
   return new CliRefusal(
     'pull_refused',
-    purpose === 'qa'
-      ? `Push this branch and open one pull request to ${main} in the same repository.`
-      : `Push this branch and make exactly one same-repository pull request to ${main} ready.`,
+    purpose === 'deliver'
+      ? `Push this branch and make exactly one same-repository pull request to ${main} ready.`
+      : `Push this branch and open one pull request to ${main} in the same repository.`,
   );
 }
 
