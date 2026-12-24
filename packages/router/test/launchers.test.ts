@@ -17,7 +17,6 @@ import {
   existsSync,
   rmSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -46,6 +45,7 @@ import {
   launcher,
   ran,
 } from './support/fixtures.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const environment = (): Record<string, string> =>
   process.platform === 'win32'
@@ -54,7 +54,7 @@ const environment = (): Record<string, string> =>
 // The system tools by absolute path: a bare name finds Git's own `whoami` first on a Git Bash PATH.
 const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
 function scratch() {
-  const folder = mkdtempSync(join(tmpdir(), 'temrax-launcher-'));
+  const folder = mkdtempSync(join(temporary(), 'temrax-launcher-'));
   if (process.platform === 'win32') {
     const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
       execFileSync(system('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
@@ -366,6 +366,11 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
 for (const scenario of ['grandchild', 'orphan'])
   test(
     'router native claim 9: ' + scenario + ' remains live until cancellation confirms the tree end',
+    {
+      skip:
+        process.platform === 'darwin' &&
+        'The witness reads /proc. scripts/macos-product measures this on macOS.',
+    },
     async () => {
       const env = scratch(),
         abort = new AbortController(),

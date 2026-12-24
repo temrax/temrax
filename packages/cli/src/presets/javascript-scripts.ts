@@ -105,6 +105,13 @@ function stripExecutor(words: readonly string[]): readonly string[] {
   ) {
     index += 1;
   }
+  if (
+    (words[0] === 'pnpm' || words[0] === 'yarn') &&
+    words[index] === 'run' &&
+    /^(?:jest|vitest|playwright)$/u.test(words[index + 1] ?? '')
+  ) {
+    index += 1;
+  }
   return words.slice(index);
 }
 
@@ -155,7 +162,7 @@ export function followScriptHop(
     !key ||
     key.startsWith('-') ||
     key === selfKey ||
-    (key !== 'test' && BUILTIN_COMMANDS.has(key)) ||
+    (!isRun && key !== 'test' && BUILTIN_COMMANDS.has(key)) ||
     !Object.hasOwn(scripts, key)
   ) {
     return null;
@@ -451,6 +458,9 @@ export function inspectScriptLink(link: string) {
       addRun: !singleRun,
       coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
     });
+  }
+  if (tool === 'vitest-preview' || (tool === 'playwright' && args[0] === 'install')) {
+    return { kind: 'check' as const, label: rest.join(' ') };
   }
   if (tool === 'playwright' && args[0] === 'test') {
     return matchedRunner('playwright', args.slice(1));

@@ -5,7 +5,6 @@
 // process, no network.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -42,6 +41,7 @@ import { binding } from '../../router/test/support/jobs.ts';
 import { personalHost } from '../../router/test/support/personal-host.ts';
 import { bound, checkoutRoot } from '../../router/test/support/view.ts';
 import { eventsOf, recordOf, telemetry } from '../../telemetry/test/support.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const MODEL = anthropicPrimary.model;
 
@@ -140,7 +140,7 @@ async function job(
   subscriptionProbe: ProbeScript = 'pass',
   profiles = [anthropicPrimary],
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-switch-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-switch-'));
   t.after(() => removeAll(root));
   mkdirSync(join(root, 'checkouts'));
   const api = client('api', apiProbe);
