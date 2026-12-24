@@ -180,6 +180,14 @@ test('only named archive omissions are allowed and none enters the package', asy
   const result = await install({ target, pin: selected, fetcher: serving(bytes) });
   assert.equal(result.files, files.length);
   assert.deepEqual(readdirSync(target).sort(), files.map((f) => f.name).sort());
+  const fetcher = serving(bytes);
+  for (const f of files) assert.deepEqual(readFileSync(join(target, f.name)), f.content);
+  await install({ target, pin: selected, fetcher });
+  const unexpectedFile = join(target, extra[0]!.name);
+  writeFileSync(unexpectedFile, extra[0]!.content);
+  await assert.rejects(install({ target, pin: selected, fetcher }), /unexpected _ssl\.pyd/u);
+  assert.deepEqual(readFileSync(unexpectedFile), extra[0]!.content);
+  assert.deepEqual(fetcher.calls, []);
   for (const bad of [
     [...files, extra[0]!],
     [...files, ...extra, { name: 'other.dll', content: Buffer.from('extra') }],
@@ -263,6 +271,11 @@ test('an archive whose entries differ from the file pins installs nothing', asyn
   cases.push(['a missing entry', short, { ...pinFor(files, short) }]);
   const changed = zip([{ ...files[0]!, content: Buffer.from('MZ another') }, ...files.slice(1)]);
   cases.push(['a changed entry', changed, { ...pinFor(files, changed) }]);
+  cases.push([
+    'a wrong size',
+    archive,
+    { ...pin, files: pin.files.map((f) => ({ ...f, size: f.size + 1 })) },
+  ]);
   for (const [what, bytes, wrongPin] of cases) {
     const folder = scratch(t);
     const target = join(folder, 'runtime');
@@ -316,7 +329,11 @@ test('the repository pins name the embeddable runtime and the committed keeper s
   const { version, archive: published } = KEEPER_RUNTIME;
   assert.equal(published.name, `python-${version}-embed-amd64.zip`);
   assert.equal(published.url, `https://www.python.org/ftp/python/${version}/${published.name}`);
-  assert.match(published.sha256, /^[0-9a-f]{64}$/u);
+  assert.equal(version, '3.15.2');
+  assert.equal(
+    published.sha256,
+    'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
+  );
   const script = readFileSync(join(root, 'packages/keeper-win32-x64', KEEPER_SCRIPT.name));
   assert.equal(sha256(script), KEEPER_SCRIPT.sha256, 'the keeper pin follows keeper.py');
   assert.equal(script.length, KEEPER_SCRIPT.size);

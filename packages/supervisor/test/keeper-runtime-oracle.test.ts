@@ -11,6 +11,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
+  mkdirSync,
+  statSync,
+  utimesSync,
   existsSync,
   readdirSync,
   readFileSync,
@@ -29,6 +32,7 @@ import {
   jobArtifact,
   provisionCurrentHelper,
 } from '../src/host.ts';
+import { windowsBuilder, checkedWindowsHelper } from '../src/windows/provision.ts';
 import { KEEPER_RUNTIME, KEEPER_SCRIPT } from '../src/windows/runtime-pin.ts';
 
 const onWindows = { skip: process.platform !== 'win32' };
@@ -60,6 +64,50 @@ async function refusedBeforeReservation(slot: string, what: string): Promise<voi
   );
   assert.deepEqual(generations(slot), [], what + ': nothing reserved');
 }
+
+test(
+  'Windows: updating keeps a referenced old version and starts only the new one',
+  onWindows,
+  async (t) => {
+    // Frozen from the original 39 runtime files and keeper.py. The stand-ins must never run.
+    const previousFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
+    const digest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
+    const variant = join(freshHelperStore(t), 'win32-x64-python');
+    const old = join(variant, previousFolder);
+    const refs = join(variant, 'refs');
+    const job = join(slotFolder(t, 'temrax-old-job-'), 'generation-1');
+    for (const dir of [variant, old, refs, job]) mkdirSync(dir);
+    const reference = join(refs, '89a08900-22ad-4664-8719-9461f899926a');
+    writeFileSync(reference, JSON.stringify({ key: previousFolder, job }));
+    for (const name of [...pinned.map((f) => f.name), ...KEEPER_RUNTIME.omitted!])
+      writeFileSync(join(old, name), name);
+    writeFileSync(join(old, 'sha256'), digest);
+    utimesSync(old, 1, 1);
+    const snapshot = () =>
+      readdirSync(old)
+        .sort()
+        .map((name) => {
+          const path = join(old, name);
+          return [name, statSync(path).mtimeMs, sha256(readFileSync(path))];
+        });
+    const before = snapshot();
+    const slot = slotFolder(t, 'temrax-update-');
+    const result = await nativeExecution(slot)(quick(slot));
+    assert.equal(result.confirmedEnd, true);
+    assert.equal(result.stdout, 'ran');
+    const current = provisionCurrentHelper();
+    assert.notEqual(dirname(current.path), old);
+    assert.notEqual(current.sha256, digest);
+    assert.ok(!windowsBuilder.authorised!.includes(digest));
+    assert.deepEqual(snapshot(), before);
+    assert.ok(existsSync(reference));
+    assert.ok(!readdirSync(variant).some((name) => name.startsWith('retired-' + previousFolder)));
+    assert.throws(
+      () => checkedWindowsHelper({ path: join(old, 'python.exe'), sha256: digest }),
+      /artifact-unavailable/,
+    );
+  },
+);
 
 test(
   'Windows: every pinned file changed by one byte, an added file and a missing file refuse the start before reservation',
@@ -203,6 +251,10 @@ test(
     ).href;
     const variants: [string, (folder: string) => void][] = [
       ['no runtime', () => {}],
+      [
+        'an excluded file',
+        (folder) => writeFileSync(join(folder, 'runtime', '_ssl.pyd'), 'unused'),
+      ],
       ['a missing runtime file', (folder) => rmSync(join(folder, 'runtime', 'python315.zip'))],
       [
         'a changed runtime file',
