@@ -337,6 +337,7 @@ test('the report state stands first or with its label directly below an opening 
       assert.equal(parseReportState(first + same), 'finished', what);
     }
   assert.equal(parseReportState('State: finished\n\nState: owner needed'), null);
+  assert.equal(parseReportState('State: finished\n\nState: blo\u00adcked'), null);
   assert.equal(parseReportState('finished. Report_state：Blocked'), null);
   // What is no further statement: code, a table, running text and a property.
   for (const line of [
