@@ -578,3 +578,37 @@ test('a squash is worked out beside the repository, which stays as it is', async
   const landed = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
   assert.deepEqual(await mergedTrees(repo.repository, [{ onto: landed, head: other! }]), [null]);
 });
+
+test('the head of a landing is never what main was before it', async (t) => {
+  const repo = toy(t);
+  const time = (minute: string) => `2026-01-02T${minute}:00Z`;
+  const branch = repo.worktree('branch', 'toy/branch', time('10:00'));
+  repo.commitIn(branch, time('10:00'), 'one.txt', 'one\n', 'Work');
+  repo.write(time('10:01'), 'two.txt', 'two\n', 'A push to main');
+  const main = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  git(branch, time('10:02'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main);
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  const tree = git(branch, null, 'rev-parse', 'HEAD^{tree}').trim();
+  git(repo.repository, null, 'reset', '--quiet', '--hard', head);
+  const decision: StoredDecision = {
+    ...{ pullRequest: 7, head, digest: sha('decision'), decidedAt: time('10:03') },
+    merge: { base: main, tree, verify: sha('verify'), reviewed: false },
+  };
+  const read = async (decisions: readonly StoredDecision[]) => {
+    const { merges, heads } = await readMainLine(
+      repo.repository,
+      { main: MAIN, idPattern: null },
+      decisions,
+    );
+    return [merges.map(({ pullRequest, commit }) => [pullRequest, commit]), heads];
+  };
+  assert.deepEqual(await read([decision]), [[[7, head]], []]);
+  // The same commit as a merge that the preset button of GitHub wrote for the branch of another one.
+  const button = git(
+    ...[repo.repository, time('10:04'), 'commit-tree', tree, '-p', main, '-p', head],
+    ...['-m', 'Merge pull request #8 from toy/branch'],
+  ).trim();
+  git(repo.repository, null, 'reset', '--quiet', '--hard', button);
+  const [, heads] = await read([]);
+  assert.deepEqual(heads, [{ head, pullRequest: 8, landing: button }]);
+});

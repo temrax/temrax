@@ -71,7 +71,7 @@ test('a session keeps its time before the branch only when nothing else is known
   assert.equal(await begins([until, hook(elsewhere, '09:30', '09:50')]), '10:00');
   assert.equal(await begins([until]), '10:00');
 
-  // It had left a mark for a change that main held by then.
+  // It had looked at a change that main held by then.
   const earlier = [{ ...mark, head: old, at: at('10:15') }, mark];
   const other = git(elsewhere, null, 'rev-parse', 'HEAD').trim();
   const landed = { head: other, pullRequest: 1, landing: old };

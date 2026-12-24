@@ -1606,6 +1606,25 @@ test('a head that landed later than another change brought it divides like any o
   assert.deepEqual(costsOf(await report()), { 13: [priceOf(2), 0], none: priceOf(1) });
 });
 
+test('a session that begins on a landing keeps what it read there for its change', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, decided, report } = byHand(t);
+  const first = change('first', at('10:00'), main());
+  await mark(first, '10:01', session(1));
+  decided(21, first, '10:02');
+  const head = git(first, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  git(repository, null, 'reset', '--quiet', '--hard', head);
+  await mark(repository, '10:04', session(2));
+  const second = change('second', at('10:05'), main());
+  await mark(second, '10:06', session(2));
+  squash(second, at('10:07'), 22);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2, '10:05': 4 });
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 21: [priceOf(1), 0], 22: [priceOf(2 + 4), 0], none: 0 },
+  });
+});
+
 test('a change says so when only a head of it is known that did not land', async (t) => {
   const {
     world,

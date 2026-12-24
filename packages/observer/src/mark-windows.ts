@@ -62,7 +62,7 @@ type Merge = Pick<
   DeliveryMerge,
   'delivery' | 'mergedAt' | 'commit' | 'base' | 'tree' | 'pullRequest' | 'decision'
 >;
-/** The merge a mark worked for, `null` for none known, 'past' when its commit had landed before. */
+/** The merge a mark worked for, `null` for none known, 'past' when the session only looked at a landing. */
 type Aim = Merge | null | 'past';
 /** The landing that brought a commit first, and the landed head that holds the commit. */
 interface Brought {
@@ -307,9 +307,9 @@ async function readAims(repository: string, input: MarkInput) {
     const open = all.filter((merge) => !before(merge.mergedAt, at));
     if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
     if (open.length > 0) return open[0]!;
-    // The session looked at a landing on main, which is no work on another change. Every other commit divides:
-    // the work before the mark was for it, whether its change had landed, came to main without a name or
-    // did not land at all.
+    // Many a session begins on main and says its role there. It looked at a landing, which is no work on another
+    // change. Every other commit divides: the work before the mark was for it, whether its change had landed,
+    // came to main without a name or did not land at all.
     if (line.size === 0) return onMain.has(commit) || all.length > 0 ? 'past' : null;
     return line.has(commit) && all.length > 0 ? 'past' : null;
   };
@@ -391,24 +391,6 @@ async function readAims(repository: string, input: MarkInput) {
       .find((found) => found !== null && found !== 'past');
     return next ?? null;
   };
-  const older = Map.groupBy(
-    perhaps.filter(({ merge, head }) => !explained.has(merge) && formOf(head) !== undefined),
-    ({ head }) => formOf(head),
-  );
-  /** The landings whose pull request had an older head, in any form, at or below a commit. */
-  const builtOn = (commit: string) => {
-    const found: Merge[] = [];
-    const seen = new Set<string>();
-    const open = [commit];
-    for (let own = open.pop(); own !== undefined; own = open.pop()) {
-      if (seen.has(own)) continue;
-      seen.add(own);
-      const heads = older.get(formOf(own)) ?? [];
-      found.push(...heads.map(({ merge }) => merge));
-      if (heads.length === 0) open.push(...(offGraph.get(own)?.parents ?? []));
-    }
-    return found;
-  };
   const both = (commit: string) => {
     const [aim] = landings.get(commit)?.merges ?? [];
     const earlier = aim && rewritten(commit, aim);
@@ -416,8 +398,8 @@ async function readAims(repository: string, input: MarkInput) {
   };
   /**
    * The changes that the work before a mark may belong to, though it is not certain: an earlier landing
-   * may have brought the commit, another form of it landed, another head has the same files, or the commit
-   * stands on an older head. A change that has the work says so, too, when only an older head is known.
+   * may have brought the commit, another form of it landed, or another head has the same files. A change that
+   * has the work says so, too, when only an older head is known.
    */
   const doubtsOf = (mark: PlacedMark, aim: Aim): readonly string[] => {
     if (mark.elsewhere || mark.pullRequest != null || aim === 'past') return [];
@@ -432,7 +414,6 @@ async function readAims(repository: string, input: MarkInput) {
       ...both(commit),
       replaced(commit) ? otherForms(commit) : [],
       alike.get(commit) ?? [],
-      !landings.has(commit) || doubtful.has(commit) ? builtOn(commit) : [],
     ]);
     const open = groups.flat().filter(({ mergedAt }) => !before(mergedAt, mark.at));
     return [...new Set(open.map(({ delivery }) => delivery))];
@@ -640,7 +621,7 @@ function withRoles(
 // Not `implementer`: that one is always the session's own word.
 const UNNAMED = 'author';
 
-/** The marked sessions by the name the journal stores. A mark after a landing tells nothing new. */
+/** The marked sessions by the name the journal stores. */
 export async function readMarkedSessions(
   repository: string,
   input: MarkInput,
@@ -802,7 +783,7 @@ export function markWindows(
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
       const worked =
-        (aim !== null || !placed.has(`${name} ${at}`)) &&
+        !placed.has(`${name} ${at}`) &&
         usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
       const raised = new Set(worked ? open : []);
       for (const delivery of raised)

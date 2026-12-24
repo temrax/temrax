@@ -68,10 +68,10 @@ The collector reads the marks of each session in time:
   because planning comes before the branch.
 - After the last mark before a landing, the change keeps the session until it has landed.
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
-- A mark on a commit of a change that has landed before says nothing and is ignored, when the head of that
-  change is known. Any other commit of main divides, because the session can have put it there itself. The
-  number in the words of such a commit is no proof, since it can be that of an issue. The work before the
-  mark belongs to no change.
+- A mark on the landing of a change says nothing and is ignored, when a record names the head of that change:
+  many a session begins on main and says its role there. Any other commit of main divides, because the
+  session can have put it there itself. The number in the words of such a commit is no proof, since it can
+  be that of an issue. The work before the mark belongs to no change.
 - A session that names a pull request after its landing did not work for the next one. That work belongs to
   no change either.
 - A session can name a pull request by mistake. Its number says nothing when three things hold: the first
