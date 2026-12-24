@@ -918,8 +918,9 @@ export function prepare(
   }
   const { role, provider } = selectReviewer(config, input.author, decision.path, input.profile);
   if (decision.path === 'review')
+    // The author's family was checked at the base. The tip only has to select among its profiles.
     checkReviewerAtTip(git, repository, base, provider, (tip) =>
-      selectReviewer(tip, input.author, 'review', input.profile),
+      neutralReviewer(tip, AUTHORS[input.author].family, input.profile),
     );
   checkClient(input, provider, { platform, repository, tool });
 

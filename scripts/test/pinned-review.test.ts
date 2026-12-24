@@ -1829,9 +1829,10 @@ test('a folder that cannot be removed is named and stops nothing', (t) => {
 
 test('review path: a tip of main that selects a reviewer of another provider refuses, any other tip does not', (t) => {
   // At the base a Claude author gets `first`, of OpenAI. Main then moves, and the candidate takes it in.
-  const advanced = (profiles: string[] | null) => {
+  const advanced = (profiles: string[] | null, configuration?: string) => {
     const f = reviewFixture(t, JSON.stringify(threeProviders()));
-    if (profiles === null) write(f.source, 'later.txt', 'another change on main\n');
+    if (configuration !== undefined) write(f.source, CONFIG_PATH, configuration);
+    else if (profiles === null) write(f.source, 'later.txt', 'another change on main\n');
     else write(f.source, CONFIG_PATH, JSON.stringify(threeProviders(profiles)));
     git(f.source, 'add', '.');
     git(f.source, 'commit', '-q', '-m', 'main moves');
@@ -1869,6 +1870,26 @@ test('review path: a tip of main that selects a reviewer of another provider ref
     const prepared = prepare(same.f.input({ ...reviewInput, candidate: same.head }), STARTER);
     assert.equal(routeOf(prepared.argv), 'api-first', String(profiles));
     assert.equal(prepared.ownTemporaryFolder, false);
+  }
+
+  // A tip that only adds a profile nobody selects, of the author's provider and another family:
+  // the reviewer of a Codex author stays one of Google, by default and by name.
+  const added = threeProviders();
+  added.models.push({
+    id: 'unused',
+    provider: 'openai',
+    family: 'another-family',
+    model: 'example-unused',
+    effort: 'high',
+  });
+  const grown = advanced(null, JSON.stringify(added));
+  for (const profile of [null, 'green']) {
+    const prepared = prepare(
+      grown.f.input({ ...reviewInput, candidate: grown.head, author: 'codex', profile }),
+      STARTER,
+    );
+    assert.equal(routeOf(prepared.argv), 'subscription-only', String(profile));
+    assert.equal(prepared.ownTemporaryFolder, true);
   }
 
   // A tip whose configuration selects no reviewer at all for this author refuses as well.
