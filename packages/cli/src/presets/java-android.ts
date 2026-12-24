@@ -374,9 +374,15 @@ function analyzeVariants(
 
     if (!hasFlavors && customTypes.length === 0 && nonDebugVariantSets.length === 0) continue;
 
-    // A flavored Android app/lib with unit tests ONLY in shared `src/test` runs `test` cleanly.
+    // A flavored Android app/lib without custom build types and with unit tests ONLY in shared
+    // `src/test` runs `test` cleanly. Custom build types stay refused so setup does not run
+    // release/benchmark/signing variants unasked.
     const onlySharedTest =
-      mod.androidAppOrLib && !mod.kmp && mod.testSets.has('test') && variantSets.length === 0;
+      mod.androidAppOrLib &&
+      !mod.kmp &&
+      customTypes.length === 0 &&
+      mod.testSets.has('test') &&
+      variantSets.length === 0;
     if (onlySharedTest) {
       flavoredAllVariantsModules.add(mod.folder);
       continue;
@@ -516,17 +522,25 @@ export function androidOrMultiplatformCommands(
     }
 
     if (mod.kmp) {
-      const hasKmpHostUnitTests = [...KMP_HOST_TEST_SETS].some((set) => mod.testSets.has(set));
-      const hasNonJvmTests = [...mod.testSets].some((set) => NON_JVM_KMP_TEST_SET.test(set));
       const combined = `${mod.text}\n${rootText}`;
       const jvmName = kmpJvmTargetName(combined);
+      const jvmTestSet = jvmName !== null ? `${jvmName}Test` : null;
+      const hasKmpHostUnitTests =
+        [...KMP_HOST_TEST_SETS].some((set) => mod.testSets.has(set)) ||
+        (jvmTestSet !== null && mod.testSets.has(jvmTestSet));
+      const hasNonJvmTests = [...mod.testSets].some((set) => NON_JVM_KMP_TEST_SET.test(set));
       const hasModernAndroidHost = mod.androidKmpLib && hasKmpAndroidHostTest(combined);
       const hasLegacyAndroid = hasLegacyKmpAndroid(combined, mod.plugins);
 
       if (hasKmpHostUnitTests) {
         let matched = false;
-        if (jvmName !== null && (mod.testSets.has('commonTest') || mod.testSets.has('jvmTest'))) {
-          const task = `${jvmName}Test`;
+        if (
+          jvmName !== null &&
+          (mod.testSets.has('commonTest') ||
+            mod.testSets.has('jvmTest') ||
+            mod.testSets.has(jvmTestSet!))
+        ) {
+          const task = jvmTestSet!;
           const list = jvmTaskModules.get(task) ?? [];
           list.push(mod.folder);
           jvmTaskModules.set(task, list);

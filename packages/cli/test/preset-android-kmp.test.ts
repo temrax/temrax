@@ -236,6 +236,34 @@ test('V1.114 C6: flavored Android projects without variant test folders run test
   };
   const rnAnswer = answerOf(reactNative);
   assert.equal(rnAnswer.commands[0]!.args!.at(-1), 'testDebugUnitTest');
+
+  // komikku-app/anikku shape: custom buildTypes on a tested Android app refuse with testReleaseUnitTest
+  // even when tests sit only in src/test (so setup never runs 6 build types unasked).
+  const anikku: Files = {
+    'settings.gradle.kts': 'include(":app")',
+    gradlew: '',
+    'app/build.gradle.kts': [
+      'plugins { id("com.android.application") }',
+      'android { buildTypes { release {} create("preview") {} create("benchmark") {} } }',
+    ].join('\n'),
+    'app/src/test/java/AppTest.kt': '@Test fun ok() {}',
+  };
+  const anikkuRefusal = refusalOf(anikku);
+  assert.match(anikkuRefusal, /custom build types \(benchmark, preview\)/u);
+  assert.match(anikkuRefusal, /testDebugUnitTest, testReleaseUnitTest, testBenchmarkUnitTest/u);
+
+  // Kashif-E/Kamera shape: custom buildType on untested Android sample + KMP jvm("desktop") with src/desktopTest.
+  const kamera: Files = {
+    'settings.gradle.kts': 'include(":Sample", ":cameraK")',
+    gradlew: '',
+    'Sample/build.gradle.kts':
+      'plugins { id("com.android.application") }\nandroid { buildTypes { create("benchmark") {} } }',
+    'cameraK/build.gradle.kts':
+      'plugins { id("org.jetbrains.kotlin.multiplatform") }\nkotlin { jvm("desktop") }',
+    'cameraK/src/desktopTest/kotlin/DesktopCameraTest.kt': '@Test fun ok() {}',
+  };
+  const kameraAnswer = answerOf(kamera);
+  assert.equal(kameraAnswer.commands[0]!.args!.at(-1), 'desktopTest');
 });
 
 test('Android project with only device tests or com.android.test returns no command and names notRun', () => {

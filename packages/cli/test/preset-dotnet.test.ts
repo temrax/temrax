@@ -239,6 +239,7 @@ test('only explicit native platform selection with a TRX extension gets platform
     'net10.0',
     '--no-restore',
     '-p:UseSharedCompilation=false',
+    '-nr:false',
     '--results-directory',
     '{reports}',
     '--report-trx',
