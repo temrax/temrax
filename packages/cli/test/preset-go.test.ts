@@ -400,4 +400,25 @@ test('V1.115 F2: go.work runs only modules listed in use directives and names ot
       reason: 'is not listed in go.work',
     },
   ]);
+
+  // Nested go.work governs only modules beneath its folder; external-only use still excludes local tested modules.
+  const nestedAndExternal = setupFiles({
+    'sub/go.work': 'go 1.24\nuse ../outside\n',
+    'sub/mod/go.mod': 'module example.com/sub/mod\n',
+    'sub/mod/mod_test.go': goTest,
+    'other/go.mod': 'module example.com/other\n',
+    'other/other_test.go': goTest,
+  });
+  if (typeof nestedAndExternal === 'string') assert.fail(nestedAndExternal);
+  assert.deepEqual(
+    nestedAndExternal.commands.map((cmd) => cmd.args),
+    [['-C', 'other', ...testArgs]],
+  );
+  assert.deepEqual(nestedAndExternal.notRun, [
+    {
+      folder: 'sub/mod',
+      file: 'sub/go.work',
+      reason: 'is not listed in sub/go.work',
+    },
+  ]);
 });
