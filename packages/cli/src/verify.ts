@@ -962,7 +962,18 @@ async function profileOf(
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
-  if (commandsOf(configuration.settings.stack).length === 0) return { configuration, ...given };
+  if (commandsOf(configuration.settings.stack).length === 0) {
+    if (configuration.settings.stack.adapter === 'python') {
+      const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
+      const profile = { ...given.profile, environment };
+      return {
+        configuration,
+        profile,
+        profileDigest: environmentProfileDigest(profile.environment, profile.tools),
+      };
+    }
+    return { configuration, ...given };
+  }
   const profile = await commandProfile({
     host,
     candidate,
