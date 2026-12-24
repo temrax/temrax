@@ -1826,3 +1826,55 @@ test('a folder that cannot be removed is named and stops nothing', (t) => {
   const held = join(root, 'held\0');
   assert.deepEqual(removedFolder(held), { left: held });
 });
+
+test('review path: a tip of main that selects a reviewer of another provider refuses, any other tip does not', (t) => {
+  // At the base a Claude author gets `first`, of OpenAI. Main then moves, and the candidate takes it in.
+  const advanced = (profiles: string[] | null) => {
+    const f = reviewFixture(t, JSON.stringify(threeProviders()));
+    if (profiles === null) write(f.source, 'later.txt', 'another change on main\n');
+    else write(f.source, CONFIG_PATH, JSON.stringify(threeProviders(profiles)));
+    git(f.source, 'add', '.');
+    git(f.source, 'commit', '-q', '-m', 'main moves');
+    git(f.source, 'push', '-q', 'origin', 'main');
+    // The name `origin` of this fixture is an address nothing may fetch from: take main from the folder.
+    git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+    git(f.candidate, 'merge', '-q', '--no-edit', '-X', 'ours', 'origin/main');
+    const head = git(f.candidate, 'rev-parse', 'HEAD');
+    return { f, head, tip: git(f.source, 'rev-parse', 'HEAD') };
+  };
+  const routeOf = (argv: readonly string[]) => argv[argv.indexOf('--route') + 1];
+
+  // The tip lists a reviewer of Google first: the tool would select it, the starter decided for OpenAI.
+  const moved = advanced(['blue', 'first', 'green', 'second']);
+  const old = moved.f.input({ ...reviewInput, candidate: moved.head });
+  assert.equal(
+    refusal(() => prepare(old, STARTER)),
+    'reviewer_moved',
+  );
+  // The same candidate with the current base: Google, over the subscription, in a folder of its own.
+  const current = prepare({ ...old, base: moved.tip }, STARTER);
+  assert.equal(routeOf(current.argv), 'subscription-only');
+  assert.equal(current.ownTemporaryFolder, true);
+  // A profile named by the caller is of the same provider at both commits and stays allowed.
+  const named = prepare(
+    { ...old, author: 'codex', profile: 'second', claude: join(moved.f.root, 'gh-stand-in') },
+    STARTER,
+  );
+  assert.equal(routeOf(named.argv), 'api-first');
+
+  // A tip that lists the same reviewer first, in another order behind it, and one that changes
+  // another file: the older base is taken as before.
+  for (const profiles of [['first', 'second', 'blue', 'green'], null]) {
+    const same = advanced(profiles);
+    const prepared = prepare(same.f.input({ ...reviewInput, candidate: same.head }), STARTER);
+    assert.equal(routeOf(prepared.argv), 'api-first', String(profiles));
+    assert.equal(prepared.ownTemporaryFolder, false);
+  }
+
+  // A tip whose configuration selects no reviewer at all for this author refuses as well.
+  const none = advanced(['second']);
+  assert.equal(
+    refusal(() => prepare(none.f.input({ ...reviewInput, candidate: none.head }), STARTER)),
+    'reviewer_moved',
+  );
+});

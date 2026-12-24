@@ -740,6 +740,34 @@ export function checkPinnedTool(
 }
 
 /**
+ * The review command reads its configuration at the tip of main, the starter at `--base`. The way of
+ * billing follows the reviewer's provider, so a tip that selects a reviewer of another provider, or
+ * none, refuses: the caller fetches and names the current base. The tip is the one the records
+ * repository knows.
+ */
+function checkReviewerAtTip(
+  git: string,
+  repository: string,
+  base: string,
+  provider: Provider,
+  select: (config: unknown) => { readonly provider: Provider },
+): void {
+  const tip = resolveCommit(git, repository, MAIN_REF);
+  if (tip === null || tip === base) return;
+  let atTip: Provider | null = null;
+  try {
+    atTip = select(jsonAtBase(git, repository, tip, CONFIG_PATH)).provider;
+  } catch (error) {
+    if (!(error instanceof StarterRefusal)) throw error;
+  }
+  if (atTip !== provider)
+    throw new StarterRefusal(
+      'reviewer_moved',
+      'the tip of main selects another reviewer than the base; fetch and give the current base',
+    );
+}
+
+/**
  * How the review is billed. The owner's rule for Temrax's own reviews: a Google reviewer runs over
  * the subscription and never starts on the API, where it would be billed whenever credit is there.
  * Every other reviewer starts on the API as before. The caller of the starter cannot choose.
@@ -889,6 +917,10 @@ export function prepare(
     };
   }
   const { role, provider } = selectReviewer(config, input.author, decision.path, input.profile);
+  if (decision.path === 'review')
+    checkReviewerAtTip(git, repository, base, provider, (tip) =>
+      selectReviewer(tip, input.author, 'review', input.profile),
+    );
   checkClient(input, provider, { platform, repository, tool });
 
   checkPinHistory(git, repository, base, pin);
