@@ -20,6 +20,7 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 
 test('the read query selects exactly the fields the exact reader reads', () => {
   const answer = answerFor(READ_QUERY, {
+    'defaultBranchRef.name': 'trunk',
     id: 'PR_kwDOExample0007',
     number: 7,
     state: 'OPEN',
@@ -30,6 +31,7 @@ test('the read query selects exactly the fields the exact reader reads', () => {
     oid: TIP,
   });
   assert.deepEqual(readPullAnswer(decodeAnswer(bytes(answer))!, 7), {
+    target: 'trunk',
     node: 'PR_kwDOExample0007',
     state: 'OPEN',
     draft: false,
@@ -63,6 +65,7 @@ test('the enqueue mutation selects the entry the reader reads; earlier selection
 test('the queue query selects exactly the fields the exact reader reads', () => {
   const GROUP = 'a'.repeat(40);
   const answer = answerFor(QUEUE_QUERY, {
+    'defaultBranchRef.name': 'trunk',
     'target.oid': TIP,
     hasNextPage: false,
     id: 'MQE_lQDOExample0001',
@@ -77,6 +80,7 @@ test('the queue query selects exactly the fields the exact reader reads', () => 
   });
   assert.equal(selectionMismatch(QUEUE_QUERY, answer), null);
   assert.deepEqual(readQueueAnswer(decodeAnswer(bytes(answer))!), {
+    target: 'trunk',
     tip: TIP,
     entries: [
       {
@@ -97,6 +101,7 @@ test('the queue query selects exactly the fields the exact reader reads', () => 
     const other = QUEUE_QUERY.replace(from, to);
     assert.notEqual(other, QUEUE_QUERY);
     const text = answerFor(other, {
+      'defaultBranchRef.name': 'trunk',
       'target.oid': TIP,
       hasNextPage: false,
       id: 'MQE_lQDOExample0001',

@@ -8,6 +8,9 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import type { Host } from './host.ts';
+import { rememberDefaultBranch } from './observe-root.ts';
+
+export { rememberDefaultBranch };
 
 /** Where Windows itself stands. No variable is asked for it. */
 const WINDOWS = 'C:\\Windows';
@@ -17,6 +20,8 @@ export interface Delivered {
   /** `owner/name`, the pull request and the programs that served this delivery. */
   readonly name: string;
   readonly pullRequest: number;
+  /** Bound remote-tracking ref of the default branch (e.g. `refs/remotes/origin/develop`). */
+  readonly main?: string;
   readonly git: string;
   readonly gh: string;
 }
@@ -81,12 +86,24 @@ export function backgroundEnvironment(
  */
 export function startCollection(host: Host, delivered: Delivered): void {
   try {
-    const { checkout, name, pullRequest, git, gh } = delivered;
+    const { checkout, name, pullRequest, main, git, gh } = delivered;
+    if (main !== undefined) rememberDefaultBranch(host, checkout, main);
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
     const environment = backgroundEnvironment(host, git);
     if (environment === null) return;
     host.background?.(
-      ['observe', '--repository', checkout, '--fetch', ...github, '--git', git, '--gh', gh],
+      [
+        'observe',
+        '--repository',
+        checkout,
+        '--fetch',
+        ...(main === undefined ? [] : ['--main', main]),
+        ...github,
+        '--git',
+        git,
+        '--gh',
+        gh,
+      ],
       environment,
     );
   } catch {

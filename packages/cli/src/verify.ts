@@ -44,6 +44,8 @@ import {
   countCases,
   environmentProfileDigest,
   deliveryGreen,
+  gitEnvironment,
+  gitSettings,
   isWorkingTreeClean,
   localAggregateRefusal,
   localEvidenceStore,
@@ -322,7 +324,10 @@ function verifyRequest(
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const base = windowStart ?? requiredValue(options, '--base');
   if (!OBJECT_ID.test(base))
-    throw new CliRefusal('invalid_option', 'option --base takes a full object ID');
+    throw new CliRefusal(
+      'invalid_option',
+      'Option --base needs a 40-character commit SHA, not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
+    );
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
   tools.set('node', { executable: toolPath(host, options, '--node') ?? host.node, args: [] });
@@ -551,7 +556,43 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
   };
 }
 
-function runView(verification: Verification, planned: PlannedChange) {
+function dirtyTreeHint(git: string, repository: string): string {
+  const result = spawnSync(
+    git,
+    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
+    {
+      env: gitEnvironment(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+  const paths: string[] = [];
+  if (result.status === 0 && typeof result.stdout === 'string') {
+    const parts = result.stdout.split('\0');
+    for (let index = 0; index < parts.length; index += 1) {
+      const entry = parts[index]!;
+      if (entry.length < 4) continue;
+      const status = entry.slice(0, 2);
+      const path = entry.slice(3);
+      if (path) paths.push(path);
+      if (status[0] === 'R' || status[0] === 'C') index += 1;
+    }
+  }
+  if (paths.length === 0)
+    return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run temrax verify run again.';
+  const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run temrax verify run again.`;
+}
+
+function runView(
+  verification: Verification,
+  planned: PlannedChange,
+  git: string,
+  repository: string,
+) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
   return {
@@ -576,7 +617,7 @@ function runView(verification: Verification, planned: PlannedChange) {
         }
       : verification.result.reason === 'dirty_tree'
         ? {
-            hint: 'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+            hint: dirtyTreeHint(git, repository),
           }
         : {}),
     counts: verification.result.counts,
@@ -1449,7 +1490,7 @@ async function operateIn(
         exit,
         outcome: verification.result.verdict,
         plan: view,
-        ...runView(verification, planned),
+        ...runView(verification, planned, request.git, request.repository),
         ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(retried.length === 0 ? {} : { retried }),
         ...omissions,

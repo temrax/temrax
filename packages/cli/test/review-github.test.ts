@@ -1018,3 +1018,32 @@ test('after an empty commit a third family is eligible and the reviewer family i
   assert.deepEqual(p.verdicts(), before);
   assert.deepEqual(calls, ['count HIGH', 'review HIGH']);
 });
+
+test('T13: review run stores a verdict for merge base and head on non-main default branch develop and non-default target branches', async (t) => {
+  for (const baseRefName of ['develop', 'main', 'feature/parent']) {
+    const p = onPlatform(t, CONFIG);
+    const host: Host = {
+      ...p.host,
+      github: () => ({
+        run: async () => ({
+          exit: 0,
+          stdout: Buffer.from(
+            pullAnswer(
+              {
+                headRefOid: p.head,
+                baseRefName,
+                baseRef: { target: { oid: p.tip } },
+              },
+              { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+            ),
+          ),
+        }),
+      }),
+    };
+    assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.last().status, 'written', baseRefName);
+    assert.equal(p.verdicts().length, 1, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.head, p.head, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.base, p.tip, baseRefName);
+  }
+});
