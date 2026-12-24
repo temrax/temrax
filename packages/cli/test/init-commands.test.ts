@@ -121,6 +121,9 @@ test('setup names what keeps the project from being verified and still sets it u
   };
   const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
   const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  // Version 1.0.0 set up a project with Vitest like one with Node's own runner. It stays as it is.
+  const before = project(t, NODE);
+  await before.init();
   const rows: [string, Files, string[], string | undefined][] = [
     ['a readable script with a test', NODE, [], undefined],
     [
@@ -133,6 +136,7 @@ test('setup names what keeps the project from being verified and still sets it u
     [
       'a test tool that is not installed',
       {
+        'temrax.config.json': before.read(),
         'package.json': JSON.stringify(manifest),
         'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
         'src/sum.test.js': '',
@@ -142,7 +146,11 @@ test('setup names what keeps the project from being verified and still sets it u
     ],
     [
       'a test tool without a lockfile that nobody installed',
-      { 'package.json': JSON.stringify(manifest), 'src/sum.test.js': '' },
+      {
+        'temrax.config.json': before.read(),
+        'package.json': JSON.stringify(manifest),
+        'src/sum.test.js': '',
+      },
       [],
       cures.notFound(['vitest']),
     ],
@@ -177,7 +185,9 @@ test('setup names what keeps the project from being verified and still sets it u
     const { exit, answer } = await world.init(...options);
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.hint, hint, label);
-    assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
+    const kept = files['temrax.config.json'] !== undefined;
+    assert.equal(answer.changed.includes('temrax.config.json'), !kept, label);
+    assert.ok(!world.untouched(), label);
     // Run again it finds its own files and says the same.
     assert.equal((await world.init()).answer.hint, hint, label);
     if (hint === undefined || options.length > 0) continue;
