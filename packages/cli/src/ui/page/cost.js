@@ -5,7 +5,7 @@ function keyFigures(figures, all) {
   const { verified, priced, landed, open, allIn, direct, lost, unbound, recorded } = figures;
   const { partial, unknown: none, measured } = figures;
   const count = all.outcomes.length;
-  const outside = (text) => h('span', { class: 'ui-outside' }, text);
+  const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
   const hero =
     verified === 0
       ? keyFigure(
@@ -33,6 +33,7 @@ function keyFigures(figures, all) {
           unbound.valued === 0
             ? null
             : outside(`Not included: ${money(unbound)} USD of ${UNBOUND}.`),
+          unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
             : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,

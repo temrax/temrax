@@ -1151,6 +1151,11 @@ function byHand(t: TestContext) {
       git(repository, null, 'branch', '--quiet', '-D', branch);
     },
     report: async () => (await reported(t, world, repository)).report,
+    /** Whether the page says that a change may be missing. */
+    missing: async () => {
+      assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), 0);
+      return dataOf(readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8')).cost!.unnamed;
+    },
     costs: async () => costsOf((await reported(t, world, repository)).report),
   };
 }
@@ -1404,7 +1409,7 @@ test('a number that the history of a fork had already does not take the own chan
 });
 
 test('work that landed without the name of a pull request does not go to the next change of its session', async (t) => {
-  const { at, main, session, says, change, mark, squash, landed, report } = byHand(t);
+  const { at, main, session, says, change, mark, squash, landed, report, missing } = byHand(t);
   // Somebody merged it with a title of their own, so only main holds the marked commit.
   const unnamed = change('unnamed', at('10:00'), main());
   await mark(unnamed, '10:01', session(1));
@@ -1425,6 +1430,7 @@ test('work that landed without the name of a pull request does not go to the nex
   assert.deepEqual(costsOf(await report()), {
     ...{ 12: [priceOf(2), 0], 13: [priceOf(8), 0], none: priceOf(1 + 4) },
   });
+  assert.equal(await missing(), true);
 });
 
 test('a landing that names no pull request leaves the commits of a branch above it open', async (t) => {
@@ -1546,6 +1552,7 @@ test('a change says that work may be missing when the branch went on after the h
   const known = { 12: [priceOf(1), 0], 13: [priceOf(4), 0] };
   assert.deepEqual(costsOf(open), { ...known, none: priceOf(2 + 8) });
   assert.deepEqual(doubted(open), ['12']);
+  assert.equal(await hand.missing(), false);
   hand.fetched(12, branch);
   const shown = await report();
   assert.deepEqual(costsOf(shown), { ...known, 12: [priceOf(3), 0], none: priceOf(8) });

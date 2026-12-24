@@ -77,6 +77,16 @@ function earlierChanges() {
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
+/** Work of no outcome can be that of a change whose landing says nothing about it. `null`: no sign of one. */
+function missingChange() {
+  if (!COST?.unnamed || DATA.project.github === null) return null;
+  return [
+    'A change that was merged on GitHub is missing here when its commit names no pull request. ',
+    code('gh pr list --state merged'),
+    ' shows the merged ones.',
+  ];
+}
+
 /** After a delivery the change lies on GitHub. Only a fetch brings it into the records read here. */
 function fetchFirst() {
   const count = COST?.unfetched ?? 0;
@@ -123,6 +133,7 @@ function firstSteps() {
           command('temrax deliver'),
         ],
     earlierChanges() && muted(earlierChanges()),
+    missingChange() && muted(missingChange()),
   );
 }
 

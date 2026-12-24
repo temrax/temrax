@@ -1480,6 +1480,8 @@ export interface JournalView {
   readonly unfetched: number;
   /** The landed pull requests whose head nothing on this computer names. */
   readonly headless: ReadonlySet<number>;
+  /** When the main line got a commit that names no pull request. */
+  readonly unnamed: readonly string[];
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
@@ -1564,6 +1566,7 @@ function viewOf(
     config,
     unfetched,
     headless: headlessOf(project),
+    unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
   };
 }
 

@@ -48,7 +48,8 @@ branch exactly:
   one. Otherwise the change is unknown, also when the branch had got another commit after the decision.
 
 Work on a commit that reached the main line without the name of a pull request belongs to no change. It is not counted
-for the next one of the same session.
+for the next one of the same session. The page of `temrax ui` then says that a change merged on GitHub can be missing,
+and names the command of the GitHub CLI that lists the merged ones.
 
 Equal files prove a branch only while nothing names it or the head that landed: somebody else can have made the same
 change. A session whose commit has the files of a landing with another head gets nothing from it. The change then

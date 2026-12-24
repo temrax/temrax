@@ -232,7 +232,7 @@ function view(more: readonly ObserverEvent[] = []) {
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
   const stored = { decisions: [], runs: null };
-  const none = { unfetched: 0, headless: new Set<number>() };
+  const none = { unfetched: 0, headless: new Set<number>(), unnamed: [] };
   return { report, analysis, measurements, lines, deliveries, ...stored, config, ...none };
 }
 
@@ -312,6 +312,22 @@ test('the page asks for the heads of changes that somebody merged by hand, the l
     page.fetchHeads(change, [change, third, ...others]),
     `git fetch origin ${heads.join(' ')}`,
   );
+});
+
+test('the page says that a change may be missing only when main got a commit without a name since', () => {
+  const whole = view();
+  const days = costModel(whole).unbound.flatMap(({ day }) => day ?? []);
+  assert.ok(days.length > 0);
+  const day = Date.parse(days.toSorted()[0]!);
+  const at = (hours: number) => new Date(day + hours * 3_600_000).toISOString();
+  const shows = (...unnamed: string[]) => costModel({ ...whole, unnamed }).unnamed;
+  assert.deepEqual([shows(), shows(at(-1)), shows(at(-1), at(24))], [false, false, true]);
+  // Without such usage nothing is missing that somebody could look for.
+  const bound = new Map(
+    [...whole.measurements].filter(([, { delivery }]) => delivery !== undefined),
+  );
+  const nothing = costModel({ ...whole, measurements: bound, unnamed: [at(24)] });
+  assert.deepEqual([nothing.unbound.length, nothing.unnamed], [0, false]);
 });
 
 test('a sum is an upper bound only when nothing in it is unknown', () => {
