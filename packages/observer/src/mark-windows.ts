@@ -413,7 +413,7 @@ async function readAims(repository: string, input: MarkInput) {
     const groups = commits.flatMap((commit) => [
       doubtful.has(commit) ? landings.get(commit)!.merges : [],
       ...both(commit),
-      replaced(commit) ? otherForms(commit) : [],
+      landings.has(commit) ? [] : otherForms(commit),
       alike.get(commit) ?? [],
     ]);
     const open = groups.flat().filter(({ mergedAt }) => !before(mergedAt, mark.at));

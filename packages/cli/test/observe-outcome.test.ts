@@ -1884,6 +1884,37 @@ for (const [form, words] of [
     assert.deepEqual(doubted(known), []);
   });
 
+test('a change says that work may be missing when main holds only another form of it, without a name', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, landed, fetched, report } =
+    byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  // Another branch took the first form of the commit, then the branch was written anew.
+  const other = change('other', at('10:02'), 'branch');
+  const old = git(other, null, 'rev-parse', 'HEAD');
+  git(
+    branch,
+    at('10:03'),
+    'commit',
+    '--amend',
+    '--quiet',
+    '--no-gpg-sign',
+    '-m',
+    'In better words',
+  );
+  commit(branch, at('10:04'), 'more.txt', 'More');
+  await mark(branch, '10:05', session(2));
+  squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 40);
+  landed('Bring it (#12)', '10:07', 'branch');
+  landed('Bring the other', '10:08', old, old);
+  fetched(12, branch);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:04': 2 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 12: [priceOf(2), 0], none: priceOf(1) });
+  assert.deepEqual(doubted(shown), ['12']);
+});
+
 for (const named of [true, false])
   test(`a commit that two landings brought in two forms counts for neither, the first ${named ? 'with' : 'without'} a name`, async (t) => {
     const { at, main, session, says, change, mark, landed, fetched, remove, report } = byHand(t);
