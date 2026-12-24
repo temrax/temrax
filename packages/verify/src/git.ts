@@ -171,7 +171,9 @@ function executeGit(
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new VerifyRefusal('git_failed'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new VerifyRefusal('git_failed'));
     });
     child.stdin?.end(input ?? new Uint8Array());
   });

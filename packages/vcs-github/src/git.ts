@@ -120,7 +120,9 @@ function runGit(
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new LocalGitFailure('Git could not run'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new LocalGitFailure('Git could not run'));
     });
     child.stdin?.end(input);
   });
