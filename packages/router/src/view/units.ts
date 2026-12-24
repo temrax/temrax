@@ -27,7 +27,7 @@ interface RetainedSide {
 }
 const retained = new WeakMap<ReviewView, Record<Side, RetainedSide>>();
 
-const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|cs|csproj|rs)$/u;
+const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|csproj|rs)$/u;
 
 export function retainEntries(
   view: ReviewView,

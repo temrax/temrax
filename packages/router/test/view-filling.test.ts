@@ -58,6 +58,14 @@ function makeStreamed(
         bytes: mode === '120000' || mode === '160000' ? null : bytes.length,
       });
     }
+    // The streamed reader supplies tree entries even when the whole folder is withheld.
+    const folders = new Set<string>();
+    for (const path of Object.keys(files)) {
+      for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1))
+        folders.add(path.slice(0, end));
+    }
+    for (const path of folders)
+      entries.push({ rawPath: Buffer.from(path), mode: '040000', id: 'a'.repeat(40), bytes: null });
     return entries;
   };
   const base = encodeSide(baseFiles);
@@ -175,6 +183,48 @@ test('lightweight lexical imports resolve Go, Java, Kotlin, Python, C#, and Rust
   // Python relative import.
   const pyDeps = directImportTargets('py/app/main.py', 'from . import helper\n', index);
   assert.deepEqual([...pyDeps], ['py/app/helper.py']);
+});
+
+test('a withheld directory needs its original tree identity even when its children arrive first', async () => {
+  const { streamed, readCalls } = makeStreamed(
+    { 'vendor/file.ts': 'old' },
+    { 'vendor/file.ts': 'new' },
+  );
+  const build = (candidate: readonly TreeMetadataEntry[]) =>
+    buildView({
+      streamed: { ...streamed, candidate },
+      base: baseId,
+      candidate: candId,
+      security: { exclude: ['vendor'], secretPatterns: [] },
+    });
+  await assert.rejects(
+    build(streamed.candidate.filter((entry) => entry.mode !== '040000')),
+    /missing directory metadata/u,
+  );
+  const view = await build(
+    streamed.candidate.map((entry) => (entry.mode === '040000' ? { ...entry, id: oid(3) } : entry)),
+  );
+  assert.deepEqual(
+    view.changes.map((change) => change.path),
+    ['vendor/'],
+  );
+  assert.equal(readCalls.flat().length, 0);
+});
+
+test('a C# namespace suffix does not bind an unrelated directory to the verdict', async () => {
+  const path = 'src/Api/OrderController.cs';
+  const files = { 'src/Infrastructure/Json/JsonOptions.cs': 'class JsonOptions {}' };
+  const { streamed } = makeStreamed(files, {
+    ...files,
+    [path]: 'using System.Text.Json;\nclass OrderController {}',
+  });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.deepEqual(viewUnits(view, [path], [path]).imports, []);
 });
 
 test('filling priority orders changed, direct imports, configs/docs, same module, then nearness', () => {
@@ -313,6 +363,7 @@ test('repository exceeding MAX_RELEASED_BYTES fills to 64 MiB in priority order,
   assert.equal(await checkout.intact(), true);
   const bound = bindRequest(view, { operation: 'review', prompt: 'Review the change.' });
   assert.ok(bound.text.includes('listing.txt'));
+  assert.ok(bound.text.includes(`${view.listing.candidate.length} candidate`));
   assert.ok(bound.text.includes(view.listingDigest));
 
   // contentKey (viewUnits): changing an unloaded unimported far file changes listingDigest/view.sha256

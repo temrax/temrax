@@ -126,7 +126,7 @@ interface MetaFile {
 interface MetaWithheld {
   readonly path: string;
   readonly mode: string;
-  id: string;
+  readonly id: string;
   readonly reason: WithheldReason;
 }
 
@@ -252,21 +252,8 @@ function metadataFromStreamed(
 ): SideMetadata {
   const releasable = new Map<string, MetaFile>();
   const withheld = new Map<string, MetaWithheld>();
-  const dirLeaves = new Map<string, string[]>();
-  const recordDirWithheld = (
-    dirPath: string,
-    reason: WithheldReason,
-    leafRawPath: Uint8Array,
-    leafMode: string,
-    leafId: string,
-  ) => {
-    if (!withheld.has(dirPath))
-      withheld.set(dirPath, { path: dirPath, mode: MODES.tree, id: '', reason });
-    let leaves = dirLeaves.get(dirPath);
-    if (leaves === undefined) dirLeaves.set(dirPath, (leaves = []));
-    leaves.push(`${Buffer.from(leafRawPath).toString('base64')}:${leafMode}:${leafId}`);
-  };
-
+  // Descendants can precede their directory after a file-to-directory change.
+  const blocked = new Set<string>();
   for (const entry of entries) {
     const segments = splitRawSegments(entry.rawPath);
     if (segments === null) {
@@ -276,48 +263,33 @@ function metadataFromStreamed(
       continue;
     }
     let prefix = '';
+    const tree = entry.mode === '040000';
+    const directories = tree ? segments.length : segments.length - 1;
     let blockedDirectory = false;
-    for (let index = 0; index < segments.length - 1; index += 1) {
+    for (let index = 0; index < directories; index += 1) {
       if (index >= MAX_DEPTH) throw new ViewRefusal('tree too deep');
       const segment = segments[index]!;
       const name = entryName(segment);
-      if (name === null) {
-        recordDirWithheld(
-          `${prefix}${hiddenPathLabel('name not UTF-8', segment)}/`,
-          'unreadable',
-          entry.rawPath,
-          entry.mode,
-          entry.id,
-        );
-        blockedDirectory = true;
-        break;
+      const directory = prefix + (name ?? hiddenPathLabel('name not UTF-8', segment));
+      let path = directory + '/';
+      let reason: WithheldReason;
+      if (name === null) reason = 'unreadable';
+      else if (rules.secret(directory)) {
+        path = prefix + hiddenPathLabel('secret-like name', directory) + '/';
+        reason = 'redacted';
+      } else if (rules.excluded(directory)) reason = 'excluded';
+      else if (!isSafeName(name)) reason = 'unreadable';
+      else {
+        prefix = path;
+        continue;
       }
-      const directory = `${prefix}${name}`;
-      if (rules.secret(directory)) {
-        recordDirWithheld(
-          `${prefix}${hiddenPathLabel('secret-like name', directory)}/`,
-          'redacted',
-          entry.rawPath,
-          entry.mode,
-          entry.id,
-        );
-        blockedDirectory = true;
-        break;
-      }
-      if (rules.excluded(directory)) {
-        recordDirWithheld(`${directory}/`, 'excluded', entry.rawPath, entry.mode, entry.id);
-        blockedDirectory = true;
-        break;
-      }
-      if (!isSafeName(name)) {
-        recordDirWithheld(`${directory}/`, 'unreadable', entry.rawPath, entry.mode, entry.id);
-        blockedDirectory = true;
-        break;
-      }
-      prefix = `${directory}/`;
+      blocked.add(path);
+      if (tree && index === directories - 1)
+        withheld.set(path, { path, mode: MODES.tree, id: entry.id, reason });
+      blockedDirectory = true;
+      break;
     }
-    if (blockedDirectory) continue;
-    if (segments.length - 1 > MAX_DEPTH) throw new ViewRefusal('tree too deep');
+    if (tree || blockedDirectory) continue;
 
     const leaf = segments[segments.length - 1]!;
     const name = entryName(leaf);
@@ -347,10 +319,8 @@ function metadataFromStreamed(
     releasable.set(path, { path, mode: entry.mode, id: entry.id, bytes: entry.bytes });
   }
 
-  for (const [dirPath, leaves] of dirLeaves) {
-    const item = withheld.get(dirPath);
-    if (item) item.id = sha256(leaves.sort().join('\n'));
-  }
+  for (const path of blocked)
+    if (!withheld.has(path)) throw new ViewRefusal('missing directory metadata');
   return { releasable, withheld };
 }
 

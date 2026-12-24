@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import {
   bindRequest,
   buildView,
@@ -18,14 +18,13 @@ import {
   type SecurityRules,
 } from '@temrax/router';
 import type { Execution } from '@temrax/supervisor/execution';
-import { readGitBlobs, readGitMetadata, readGitObjects } from '../src/git-objects.ts';
+import { readGitBlobs, readGitMetadata } from '../src/git-objects.ts';
 import type { Host } from '../src/host.ts';
 import { readView } from '../src/job-run.ts';
 import type { Places } from '../src/places.ts';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { gitPath } from './support/world.ts';
 
-const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const winEnv = (): Readonly<Record<string, string>> =>
   process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot ?? '' } : {};
 
@@ -67,69 +66,54 @@ function cleanGitEnv() {
   };
 }
 
-function historicalVerdictPairs(
-  limit: number,
-): { readonly base: string; readonly candidate: string }[] {
-  const env = cleanGitEnv();
-  const list = spawnSync(
-    gitPath(),
-    ['-C', repoRoot, 'ls-tree', '--full-tree', 'refs/temrax/verdicts'],
-    {
-      env,
+function smallHistory(repo: string) {
+  const run = (args: string[], input?: string) => {
+    const result = spawnSync(gitPath(), ['-C', repo, ...args], {
+      input,
+      env: cleanGitEnv(),
       encoding: 'utf8',
       windowsHide: true,
-    },
-  );
-  if (list.status !== 0 || !list.stdout.trim()) return [];
-  const blobIds = list.stdout
-    .trim()
-    .split('\n')
-    .map((line) => line.split(/\s+/u)[2])
-    .filter((id): id is string => Boolean(id))
-    .slice(0, limit * 4);
-  if (blobIds.length === 0) return [];
-  const batch = spawnSync(gitPath(), ['-C', repoRoot, 'cat-file', '--batch'], {
-    env,
-    input: `${blobIds.join('\n')}\n`,
-    maxBuffer: 1 << 26,
-    windowsHide: true,
-  });
-  if (batch.status !== 0) return [];
-  const pairs: { readonly base: string; readonly candidate: string }[] = [];
-  const seen = new Set<string>();
-  let at = 0;
-  for (const id of blobIds) {
-    const nl = batch.stdout.indexOf(10, at);
-    if (nl === -1) break;
-    const header = batch.stdout.subarray(at, nl).toString('utf8').split(' ');
-    at = nl + 1;
-    const size = Number(header[2]);
-    if (header[0] !== id || !Number.isSafeInteger(size)) break;
-    const text = batch.stdout.subarray(at, at + size).toString('utf8');
-    at += size + 1;
-    try {
-      const rec = JSON.parse(text) as { binding?: { base?: string; head?: string } };
-      const base = rec.binding?.base;
-      const candidate = rec.binding?.head;
-      if (!base || !candidate || seen.has(`${base}:${candidate}`)) continue;
-      const check = spawnSync(
-        gitPath(),
-        ['-C', repoRoot, 'rev-list', '--no-walk', base, candidate],
-        {
-          env,
-          encoding: 'utf8',
-          windowsHide: true,
-        },
-      );
-      if (check.status !== 0) continue;
-      seen.add(`${base}:${candidate}`);
-      pairs.push({ base, candidate });
-      if (pairs.length >= limit) break;
-    } catch {
-      continue;
-    }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  run(['init', '-q', '--initial-branch=main', '--object-format=sha1']);
+  const stream: string[] = [];
+  for (let i = 0; i <= 10; i++) {
+    stream.push(
+      'commit refs/heads/main',
+      `committer Author <author@example.invalid> ${1700000000 + i} +0000`,
+      'data 4',
+      'step',
+    );
+    for (const [file, text] of [
+      ['src/main.ts', `import './lib.ts'; // ${i}`],
+      ['src/lib.ts', 'export const value = 1;'],
+      ['hidden/nested/data.txt', `revision ${i}`],
+    ] as const)
+      stream.push('M 100644 inline ' + file, 'data ' + Buffer.byteLength(text), text);
+    stream.push('');
   }
-  return pairs;
+  run(['fast-import', '--quiet'], stream.join('\n') + '\n');
+  return run(['rev-list', '--reverse', 'HEAD']).split(/\r?\n/u);
+}
+
+function fingerprint(view: Parameters<typeof viewUnits>[0]) {
+  const paths = ['src/main.ts', 'hidden/'];
+  const request = bindRequest(view, { operation: 'review', prompt: 'Review this change.' });
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        view.manifest,
+        view.sha256,
+        view.rules,
+        changesText(view),
+        viewUnits(view, paths, paths),
+        request.text,
+        request.binding,
+      ]),
+    )
+    .digest('hex');
 }
 
 async function buildStreamedGitView(
@@ -181,59 +165,41 @@ async function buildStreamedGitView(
   return { view, diffSha256: metadata.diffSha256 };
 }
 
-test('ten of our own reviews produce byte-for-byte identical views, manifests, hashes, and content keys old vs new', async (t) => {
-  const work = mkdtempSync(join(tmpdir(), 'v176b-verdicts-'));
+test('small views retain the pre-streaming fingerprints including withheld directory identities', async (t) => {
+  // Captured with the object reader and router at 19ee3f81, including the content units.
+  const expected = [
+    '91a77b06f630aaaa0182712e56e178d6f3facf18d65fc9ea848bddf010226c2b',
+    'ec354e89a9090aa5a888513b82ec28a12673a00a67c7d1ee21230d28bf54a643',
+    '5d6efa24b9a2d2139c40bca4f3f386004dc3ba00779fba6c817102513d957942',
+    '230f6aa1e2223ddb96cc97746d9c1e6afad4c4907fb760b41ac1ffe219d2ca95',
+    '08888acc3ee80f8e9aac868346bceaabc0cf50af3ec1b58e940674481a68ef65',
+    '69e9b82d13ab573d95d380380888caef4e7ec1f399d8ef6daef0b073e45d4cf9',
+    'b9f381f6fcd34f250f83df62a6a16dc0b58dc45bcde619842aa20886417d32c7',
+    '1037cf6dc07bb6b4289dceb164db37f6f59dbea3159aec00e7287d4ed4bc4ab6',
+    '34ddf6977c3977858f6cab6ed3d407b9b90ef2fac6bbfe3456bff50330e3cf5c',
+    '1ccfeba630c87d7dacf09f43e3a4b98f201c93cd9eb078dd6b4cc1fbfe0c80ef',
+  ];
+  const work = mkdtempSync(join(tmpdir(), 'small-view-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
-  const pairs = historicalVerdictPairs(10);
-  // In shallow CI clones without refs/temrax/verdicts, fall back to recent history pairs.
-  const targets =
-    pairs.length > 0
-      ? pairs
-      : (() => {
-          const log = spawnSync(gitPath(), ['-C', repoRoot, 'rev-list', '-n', '6', 'HEAD'], {
-            env: cleanGitEnv(),
-            encoding: 'utf8',
-            windowsHide: true,
-          });
-          const commits = (log.stdout ?? '').trim().split('\n').filter(Boolean);
-          return commits.slice(1).map((base, idx) => ({ base, candidate: commits[idx]! }));
-        })();
-  assert.ok(targets.length > 0);
-  const security: SecurityRules = { exclude: [], secretPatterns: [] };
-  for (const { base, candidate } of targets) {
-    const oldRead = await readGitObjects({
-      execution: directExecution(),
-      node: process.execPath,
-      git: gitPath(),
-      repository: repoRoot,
-      workingFolder: work,
-      base,
-      candidate,
-      environment: winEnv(),
-      deadline: Date.now() + 60_000,
-    });
-    const oldView = await buildView({ objects: oldRead.objects, base, candidate, security });
-    const newResult = await buildStreamedGitView(repoRoot, base, candidate, security, work);
-    const newView = newResult.view;
-
-    assert.equal(newResult.diffSha256, oldRead.diffSha256, `${base}..${candidate} diffSha256`);
-    assert.equal(newView.manifest, oldView.manifest, `${base}..${candidate} manifest`);
-    assert.equal(newView.sha256, oldView.sha256, `${base}..${candidate} sha256`);
-    assert.equal(newView.rules, oldView.rules, `${base}..${candidate} rules`);
-    assert.equal(newView.listing, undefined);
-    assert.equal(newView.listingDigest, undefined);
-    assert.equal(changesText(newView), changesText(oldView));
-
-    const changedPaths = oldView.changes.map((c) => c.path);
-    assert.deepEqual(
-      viewUnits(newView, changedPaths, changedPaths),
-      viewUnits(oldView, changedPaths, changedPaths),
-      `${base}..${candidate} viewUnits`,
+  const repo = join(work, 'repo');
+  mkdirSync(repo);
+  const ids = smallHistory(repo);
+  assert.equal(ids.length, expected.length + 1);
+  for (const [i, hash] of expected.entries()) {
+    const { view } = await buildStreamedGitView(
+      repo,
+      ids[i]!,
+      ids[i + 1]!,
+      { exclude: ['hidden'], secretPatterns: [] },
+      work,
     );
-    const oldReq = bindRequest(oldView, { operation: 'review', prompt: 'Review this change.' });
-    const newReq = bindRequest(newView, { operation: 'review', prompt: 'Review this change.' });
-    assert.equal(newReq.text, oldReq.text);
-    assert.deepEqual(newReq.binding, oldReq.binding);
+    assert.deepEqual(
+      view.changes.map((c) => c.path),
+      ['hidden/', 'src/main.ts'],
+    );
+    assert.equal(view.listingDigest, undefined);
+    assert.equal(view.listing, undefined);
+    assert.equal(fingerprint(view), hash, 'pair ' + i);
   }
 });
 

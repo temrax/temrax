@@ -6,13 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  buildView,
-  filterTreeMetadata,
-  MAX_BLOB_BYTES,
-  type GitObjects,
-  type SecurityRules,
-} from '@temrax/router';
+import { buildView, MAX_BLOB_BYTES, type GitObjects, type SecurityRules } from '@temrax/router';
 import type { Execution } from '@temrax/supervisor/execution';
 import {
   GitReadFailure,
@@ -306,20 +300,6 @@ test('two-phase readGitMetadata and readGitBlobs skip >1 MiB blobs without buffe
   assert.equal(meta.diffSha256, referenceRead(repo.folder, base, candidate).diffSha256);
   assert.equal(meta.diff.length, 2);
 
-  // Path-level release filter runs BEFORE counting or loading blobs.
-  const filteredBase = filterTreeMetadata(meta.base, { exclude: [], secretPatterns: [] }, 'base');
-  assert.deepEqual(
-    filteredBase.releasable.map((item) => item.path),
-    ['src/small.ts'],
-  );
-  assert.deepEqual(
-    filteredBase.withheld.map((item) => [item.path, item.reason]),
-    [
-      ['.env', 'excluded'],
-      ['assets/huge.bin', 'unreadable'],
-    ],
-  );
-
   // Phase 2 checks blob size before allocating: huge.bin is streaming-hashed and never transferred.
   const smallEntry = meta.candidate.find(
     (entry) => Buffer.from(entry.rawPath).toString('utf8') === 'src/small.ts',
@@ -446,27 +426,13 @@ test('two-phase reader handles a 55,000-file repository well under the 32 MiB st
     deadline: Date.now() + 120_000,
   });
 
-  assert.equal(meta.base.length, 55_002);
-  assert.equal(meta.candidate.length, 55_002);
+  assert.equal(meta.base.filter((e) => e.mode !== '040000').length, 55_002);
+  assert.equal(meta.candidate.filter((e) => e.mode !== '040000').length, 55_002);
   assert.equal(meta.diff.length, 1);
   // Well below supervisor's 32 MiB stdout limit!
   assert.ok(
     metaStdoutBytes < 4 * 1024 * 1024,
     `55k-file metadata payload exceeded 4 MiB: ${metaStdoutBytes}`,
-  );
-
-  const filtered = filterTreeMetadata(
-    meta.candidate,
-    { exclude: [], secretPatterns: [] },
-    'candidate',
-  );
-  assert.equal(filtered.releasable.length, 55_000);
-  assert.deepEqual(
-    filtered.withheld.map((item) => [item.path, item.reason]),
-    [
-      ['.env', 'excluded'],
-      ['assets/large.bin', 'unreadable'],
-    ],
   );
 
   // Phase 2 loads ONLY the changed blob (both sides) in <4 KiB stdout.
@@ -493,6 +459,40 @@ test('two-phase reader handles a 55,000-file repository well under the 32 MiB st
     Buffer.from((await batch.objects.read(change.candidateId!)).bytes).toString('utf8'),
     'const x = 2;',
   );
+});
+
+test('raw metadata keeps added, moved and deleted gitlinks despite submodule ignore settings', async (t) => {
+  const repo = makeRepo(t);
+  repo.write('.gitmodules', '[submodule "dep"]\n\tpath = dep\n\turl = ../dep\n\tignore = all\n');
+  const start = repo.commit('start');
+  const save = (name: string) => repo.git(['commit-tree', repo.git(['write-tree']), '-m', name]);
+  repo.git(['update-index', '--add', '--cacheinfo', `160000,${start},dep`]);
+  const added = save('add');
+  repo.git(['update-index', '--cacheinfo', `160000,${added},dep`]);
+  const moved = save('move');
+  for (const [base, candidate, status, id] of [
+    [start, added, 'A', start],
+    [added, moved, 'M', added],
+    [moved, start, 'D', null],
+  ] as const) {
+    const meta = await readGitMetadata({
+      execution: directExecution(),
+      node: process.execPath,
+      git: gitPath(),
+      repository: repo.folder,
+      workingFolder: repo.folder,
+      base,
+      candidate,
+      environment: winEnv(),
+      deadline: Date.now() + 60_000,
+    });
+    assert.deepEqual(
+      meta.diff.map((d) => [Buffer.from(d.rawPath).toString(), d.status, d.candidateId]),
+      [['dep', status, id]],
+    );
+    assert.equal(meta.candidate.find((e) => e.mode === '160000')?.id ?? null, id);
+    assert.equal(meta.diffSha256, referenceRead(repo.folder, base, candidate).diffSha256);
+  }
 });
 
 test('two-phase reconstruction matches independent ls-tree across SHA-256, mode flips, type changes, dir/file swaps, 0-byte files, candidate size transitions, sandwiched oversized blobs, baseOnly and empty batches', async (t) => {
@@ -542,10 +542,10 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
       deadline: Date.now() + 60_000,
     });
 
-    // Independent ground-truth ls-tree -r -l -z on candidate.
+    // Independent ground-truth ls-tree -r -t -l -z on candidate.
     const truthRaw = spawnSync(
       gitPath(),
-      ['-C', repo.folder, 'ls-tree', '-r', '-l', '-z', '--full-tree', candidate],
+      ['-C', repo.folder, 'ls-tree', '-r', '-t', '-l', '-z', '--full-tree', candidate],
       { env: cleanGitEnv(), maxBuffer: 1 << 26, windowsHide: true },
     ).stdout;
     const truth = truthRaw
@@ -565,22 +565,6 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
       )
       .sort();
     assert.deepEqual(reconstructed, truth, `${format}: reconstructed candidate matches ls-tree`);
-
-    // Candidate size transitions: grows.bin and added-over.bin withheld; shrinks.bin and exact.bin released!
-    const filteredCand = filterTreeMetadata(
-      meta.candidate,
-      { exclude: [], secretPatterns: [] },
-      'candidate',
-    );
-    const candPaths = new Set(filteredCand.releasable.map((e) => e.path));
-    assert.ok(candPaths.has('shrinks.bin'));
-    assert.ok(candPaths.has('exact.bin'));
-    assert.ok(candPaths.has('empty.txt'));
-    assert.ok(candPaths.has('added-empty.txt'));
-    assert.ok(candPaths.has('dir with space/café.txt'));
-    assert.ok(!candPaths.has('grows.bin'));
-    assert.ok(!candPaths.has('added-over.bin'));
-    assert.ok(!candPaths.has('typed-link'));
 
     // Sandwiched oversized blob [normalA, oversized, normalB] + 0-byte blob in one batch.
     const emptyId = meta.candidate.find(

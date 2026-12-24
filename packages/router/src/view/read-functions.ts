@@ -138,7 +138,7 @@ export function changeListLines(view: ReviewView): string[] {
       ? []
       : [
           '',
-          `listing: ${view.listingDigest} (base ${view.listing.base.length}, candidate ${view.listing.candidate.length} unloaded paths; see listing.txt)`,
+          `listing: ${view.listingDigest} (base ${view.listing.base.length}, candidate ${view.listing.candidate.length} unloaded paths, listing.txt in the checkout only)`,
         ]),
   ];
 }

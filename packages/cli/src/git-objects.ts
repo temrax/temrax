@@ -386,7 +386,7 @@ async function main() {
     const diffSha256 = baseOnly ? createHash('sha256').digest('hex') : await streamDiffSha256();
 
     const baseEntries = [];
-    await streamNulRecords(['ls-tree', '-r', '-l', '-z', '--full-tree', '--end-of-options', base], (rec) => {
+    await streamNulRecords(['ls-tree', '-r', '-t', '-l', '-z', '--full-tree', '--end-of-options', base], (rec) => {
       const tab = rec.indexOf(9);
       if (tab === -1) return;
       const meta = rec.subarray(0, tab).toString('latin1').trim().split(/\\s+/u);
@@ -402,7 +402,7 @@ async function main() {
     if (!baseOnly && target !== base) {
       let pendingHeader = null;
       await streamNulRecords(
-        ['diff', '--raw', '--no-abbrev', '-z', '--no-renames', '--end-of-options', base, target],
+        ['diff', '--raw', '-t', '--ignore-submodules=none', '--no-abbrev', '-z', '--no-renames', '--end-of-options', base, target],
         (rec) => {
           if (pendingHeader === null) {
             const text = rec.toString('latin1');
@@ -691,7 +691,7 @@ function decodeRawEntries(raw: unknown): RawTreeEntry[] {
 
 /**
  * Phase 1 of two-phase reading: streams commit validation, `diffSha256`, `diff --raw -z`, and
- * `ls-tree -r -l -z` metadata without loading any blob contents. Reconstructs the candidate tree
+ * `ls-tree -r -t -l -z` metadata without loading any blob contents. Reconstructs the candidate tree
  * metadata from `base` + `diff` so unchanged entries are never transferred twice.
  */
 export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeMetadata> {
@@ -766,7 +766,8 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
     for (const change of diffEntries) {
       const key = Buffer.from(change.rawPath).toString('base64');
       if (change.status === 'D' || change.candidateMode === null || change.candidateId === null) {
-        candidateMap.delete(key);
+        // With -t Git can emit a file addition before deleting the old tree at that path.
+        if (candidateMap.get(key)?.mode === change.baseMode) candidateMap.delete(key);
         continue;
       }
       const isBlob = change.candidateMode === '100644' || change.candidateMode === '100755';
@@ -784,7 +785,9 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
       diffSha256: shape.diffSha256,
       base: baseEntries,
       candidate: [...candidateMap.values()],
-      diff: diffEntries,
+      diff: diffEntries.filter(
+        ({ baseMode, candidateMode }) => baseMode !== '040000' && candidateMode !== '040000',
+      ),
     };
   } catch (error) {
     if (error instanceof GitReadFailure) throw error;

@@ -78,10 +78,10 @@ const refuse = (reason: string) => new RouterRefusal('request_refused', reason);
 
 function composeText(view: ReviewView, prompt: string, attachments: readonly Attachment[]): string {
   const listingNote =
-    view.listingDigest === undefined
+    view.listingDigest === undefined || view.listing === undefined
       ? []
       : [
-          `Additional repository paths that did not fit in the view are listed in listing.txt (digest ${view.listingDigest}).`,
+          `The view limit left ${view.listing.base.length} base and ${view.listing.candidate.length} candidate file paths without contents (checkout only: listing.txt, digest ${view.listingDigest}).`,
         ];
   return [
     prompt,
