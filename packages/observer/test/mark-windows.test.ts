@@ -1,7 +1,7 @@
 // From when the work before a session's first mark counts for the change of that mark. Every name,
 // time and value is invented.
 import assert from 'node:assert/strict';
-import { chmodSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
@@ -9,6 +9,7 @@ import { readLandedLines, readMainLine, type LandedHead } from '../src/index.ts'
 import { commitTime } from '../src/local-git.ts';
 import { markWindows, readMarkedSessions, type PlacedMark } from '../src/mark-windows.ts';
 import { pseudonym } from '../src/digest.ts';
+import { squashMemory } from '../src/squash-memory.ts';
 import type { SessionPlace } from '../src/work-windows.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 import { usage } from './support/world.ts';
@@ -491,4 +492,46 @@ test('a recorded head with a damaged history costs only what it would have said'
   rmSync(file);
   // The lower landing can hold the first commit, and its head cannot say so any more.
   assert.deepEqual(await aims(), [undefined, 'TOY.2']);
+});
+
+test('a squash is worked out once, and what is remembered in another form counts as nothing', async (t) => {
+  const repo = toy(t);
+  const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
+  repo.commitIn(branch, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  const older = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(branch, at('09:10'), 'two.txt', 'two\n', 'TOY.1 More');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.write(at('09:20'), 'other.txt', 'other\n', 'TOY.3 Another change (#3)');
+  repo.squash('toy/branch', at('10:00'), 'TOY.1 The change (#1)');
+  const { merges, line } = await readMainLine(repo.repository, {
+    ...{ main: MAIN, idPattern: ID_PATTERN },
+  });
+  const folder = repo.repository;
+  const file = join(folder, 'squashes.json');
+  const doubts = async (named: string) => {
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ merges, line, main: MAIN, roots: new Map(), squashes: squashMemory(folder) },
+      heads: [{ head: named, pullRequest: 1 }],
+      marks: [{ session: SESSION, worktree: null, head: older, at: at('09:05') }],
+    });
+    return sessions.get(stored)!.marks[0]!.doubts;
+  };
+  assert.deepEqual([await doubts(head), await doubts(older)], [[], ['TOY.1']]);
+  // One landing, one question: what nobody asked for any more is gone.
+  const kept = () => JSON.parse(readFileSync(file, 'utf8')).trees as Record<string, string>;
+  const [name] = Object.keys(kept());
+  assert.deepEqual(Object.keys(kept()), [`${merges.at(-1)!.base} ${older}`]);
+  // The next collection takes the answer from here, whatever it says.
+  const landed = merges.at(-1)!.tree;
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, trees: { [name!]: landed } }));
+  assert.deepEqual(await doubts(older), []);
+  for (const other of [
+    '{',
+    '{"schemaVersion":2,"trees":{}}',
+    `{"schemaVersion":1,"trees":{"${name}":"x"}}`,
+  ]) {
+    writeFileSync(file, other);
+    assert.deepEqual(await doubts(older), ['TOY.1']);
+    assert.deepEqual(Object.keys(kept()), [name]);
+  }
 });

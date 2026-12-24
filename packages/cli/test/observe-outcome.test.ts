@@ -1433,6 +1433,66 @@ test('work that landed without the name of a pull request does not go to the nex
   assert.equal(await missing(), true);
 });
 
+for (const how of [
+  'on main itself',
+  'on a branch that main took as it was',
+  'after the next branch had begun',
+])
+  test(`a commit that a session pushes to main itself, ${how}, gives nothing to its next change`, async (t) => {
+    const {
+      repository,
+      at,
+      main,
+      session,
+      says,
+      change,
+      writes,
+      mark,
+      squash,
+      landed,
+      fetched,
+      report,
+    } = byHand(t);
+    const push = (head: string) =>
+      git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+    let next = how.startsWith('after') ? change('next', at('10:00'), main()) : null;
+    if (how === 'on main itself') {
+      git(repository, null, 'reset', '--quiet', '--hard', main());
+      const fix = commit(repository, at('10:02'), 'fix.txt', 'A small fix');
+      await mark(repository, '10:03', session(1));
+      push(fix);
+    } else {
+      const fix = change('pushed', at('10:02'), main());
+      await mark(fix, '10:03', session(1));
+      push(git(fix, null, 'rev-parse', 'HEAD'));
+    }
+    next ??= change('next', at('10:05'), main());
+    commit(next, at('10:06'), 'more.txt', 'More');
+    await mark(next, '10:07', session(1));
+    squash(writes('others', '10:08', 'others.txt', 'Others'), at('10:08'), 40);
+    landed('Bring it (#37)', '10:09', 'next');
+    fetched(37, next);
+    says(session(1), { '10:01': 1, '10:05': 2 });
+    assert.deepEqual(costsOf(await report()), { 37: [priceOf(2), 0], none: priceOf(1) });
+  });
+
+test('a change says so when only a head of it is known that did not land', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, decided, remove, report } =
+    byHand(t);
+  const thrown = change('thrown', at('10:00'), main());
+  await mark(thrown, '10:01', session(1));
+  decided(40, thrown, '10:02', 'red');
+  remove(thrown);
+  // A colleague wrote the change anew, in a clone of their own.
+  squash(writes('anew', '10:04', 'anew.txt', 'Written anew'), at('10:05'), 40);
+  says(session(1), { '10:00': 1 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 40: [priceOf(1), 0], none: 0 });
+  assert.deepEqual(doubted(shown), ['40']);
+  // A second collection sees the work in its place and still says so.
+  assert.deepEqual(doubted(await report()), ['40']);
+});
+
 test('a landing that names no pull request leaves the commits of a branch above it open', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, report, ...hand } = byHand(t);
   const lower = change('lower', at('10:00'), main());

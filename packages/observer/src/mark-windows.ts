@@ -18,6 +18,7 @@ import {
   reflog,
   type CommitNode,
 } from './local-git.ts';
+import { squashOf, type SquashMemory } from './squash-memory.ts';
 import { instant, markSpan } from './visits.ts';
 import {
   folderKey,
@@ -53,6 +54,8 @@ export interface MarkInput {
   readonly line?: readonly LineEntry[];
   /** The worktrees Git lists, by their digest. */
   readonly roots: ReadonlyMap<string, string | null>;
+  /** What earlier collections had Git work out. */
+  readonly squashes?: SquashMemory;
 }
 
 type Merge = Pick<
@@ -167,8 +170,8 @@ async function readAims(repository: string, input: MarkInput) {
   const graph = windowGraph;
   const parentsOf = (commit: string) => offGraph.get(commit)?.parents ?? graph?.get(commit);
   // Which commits a landing brought is known when its own head can be read, or when main holds the
-  // branch. Another head of the same pull request can be an older one, and Git shows that. It works out
-  // each squash anew, so it is asked only for the landings since the first marked commit.
+  // branch. Another head of the same pull request can be an older one, and Git shows that. It has to work
+  // out the squash, so it is asked only for the landings since the first marked commit.
   const begin = [...marked]
     .flatMap((head) => placed.get(head)?.placed ?? [])
     .reduce((a, b) => (before(a, b) ? a : b), new Date().toISOString());
@@ -183,7 +186,7 @@ async function readAims(repository: string, input: MarkInput) {
       else if (node && item.landing === undefined) perhaps.push({ head, merge });
     }
   const asking = perhaps.filter(({ merge }) => !before(merge.mergedAt, begin));
-  for (const merge of await landedAs(repository, asking)) explained.add(merge);
+  for (const merge of await landedAs(repository, asking, input.squashes)) explained.add(merge);
   const landings = new Map<string, Brought>();
   const landedHeads: Brought[] = [];
   /** The landings with the files of a commit whose head is another one: it is a copy, or it was written anew. */
@@ -304,10 +307,10 @@ async function readAims(repository: string, input: MarkInput) {
     const open = all.filter((merge) => !before(merge.mergedAt, at));
     if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
     if (open.length > 0) return open[0]!;
-    // Its change had landed, or main itself ended with the commit: this is no work on another change.
-    // Any other commit that main holds came there with a landing that names no pull request.
+    // Its change had landed, so this is no work on another change. A commit that came to main without the
+    // name of a pull request divides like one of no known change: a session can have pushed it itself.
     const known = all.length > 0 || recordedFor(commit).length > 0;
-    return known || (onMain.has(commit) && (line.size === 0 || line.has(commit))) ? 'past' : null;
+    return known || (onMain.has(commit) && line.size === 0) ? 'past' : null;
   };
   /** The first commit of the branch that ends at `head`, and the state of main it was built on. */
   const branchOf = (head: string, merge: Merge) => {
@@ -412,10 +415,15 @@ async function readAims(repository: string, input: MarkInput) {
   /**
    * The changes that the work before a mark may belong to, though it is not certain: an earlier landing
    * may have brought the commit, another form of it landed, another head has the same files, or the commit
-   * stands on an older head.
+   * stands on an older head. A change that has the work says so, too, when only an older head is known.
    */
-  const doubtsOf = (mark: PlacedMark): readonly string[] => {
-    if (mark.elsewhere || mark.pullRequest != null) return [];
+  const doubtsOf = (mark: PlacedMark, aim: Aim): readonly string[] => {
+    if (mark.elsewhere || mark.pullRequest != null || aim === 'past') return [];
+    // The commit belongs to the pull request, but another head of it landed.
+    if (aim)
+      return perhaps.some(({ merge }) => merge === aim) && !explained.has(aim)
+        ? [aim.delivery]
+        : [];
     const commits = [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])];
     const groups = commits.flatMap((commit) => [
       doubtful.has(commit) ? landings.get(commit)!.merges : [],
@@ -439,20 +447,30 @@ interface HeadOfLanding {
 async function landedAs(
   repository: string,
   pairs: readonly HeadOfLanding[],
+  squashes?: SquashMemory,
 ): Promise<readonly Merge[]> {
   // The first commit of a repository has nothing before it.
   const known = pairs.flatMap(({ head, merge }) => {
     const onto = baseOf(merge);
-    return onto ? [{ merge, head, onto }] : [];
+    return onto ? [{ merge, head, onto, squash: squashOf(onto, head) }] : [];
   });
-  try {
-    const trees = await mergedTrees(repository, known);
-    return known.flatMap(({ merge }, index) => (trees[index] === merge.tree ? [merge] : []));
-  } catch (error) {
-    // Without an answer of Git every head may be an older one.
-    if (error instanceof GitReadFailure) return [];
+  const before = squashes?.read() ?? new Map<string, string | null>();
+  const open = known.filter(({ squash }) => !before.has(squash));
+  // Without an answer of Git every head may be an older one, and the next collection asks again.
+  const answers = await mergedTrees(repository, open).catch((error: unknown) => {
+    if (error instanceof GitReadFailure) return null;
     throw error;
-  }
+  });
+  const trees = new Map(before);
+  for (const [index, { squash }] of open.entries()) if (answers) trees.set(squash, answers[index]!);
+  // Only what this collection asked for stays, so the memory does not outgrow the landings.
+  if (answers && open.length > 0)
+    squashes?.keep(
+      new Map(
+        known.flatMap(({ squash }) => (trees.has(squash) ? [[squash, trees.get(squash)!]] : [])),
+      ),
+    );
+  return known.flatMap(({ merge, squash }) => (trees.get(squash) === merge.tree ? [merge] : []));
 }
 
 /**
@@ -613,7 +631,7 @@ function withRoles(
       current = mark.role ?? role;
       const runsOn = mark.pullRequest == null;
       const aim = aimOf(mark);
-      const doubts = aim === null ? doubtsOf(mark) : [];
+      const doubts = doubtsOf(mark, aim);
       return { mark, at: mark.at, aim, doubts, role, next: current, runsOn };
     });
 }
@@ -782,7 +800,7 @@ export function markWindows(
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
       const worked =
-        !placed.has(`${name} ${at}`) &&
+        (aim !== null || !placed.has(`${name} ${at}`)) &&
         usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
       const raised = new Set(worked ? open : []);
       for (const delivery of raised)

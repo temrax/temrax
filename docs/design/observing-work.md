@@ -57,8 +57,9 @@ says that a part of its work may be missing, because the commit can also be an e
 
 A commit belongs to the first landing whose head holds it. A record can name an older head of the pull request.
 Git shows that: a squash of the head that landed gives the files of the landing. The observer lets Git work this out in a
-temporary folder. When the two differ, the commits after the known head stay unknown, and the change says that a part of
-its work may be missing. A commit that was changed or rebased keeps its author and the time it was written. When another
+temporary folder and remembers the answer beside the journal, so it asks once for each head and landing. When the two
+differ, the commits after the known head stay unknown. The work up to it counts, because the head belonged to the pull
+request. The change then says that its record is not complete. A commit that was changed or rebased keeps its author and the time it was written. When another
 form of it landed, the work counts for that change only where the folder of the session shows the way, or it stays
 unknown with the same sign. Each of these signs goes away when a later collection sees more, for example after somebody
 fetched the heads. For the pull requests 12 and 15:
@@ -68,8 +69,9 @@ git fetch origin "refs/pull/12/head*:refs/pull/12/head*" "refs/pull/15/head*:ref
 ```
 
 The page of `temrax ui` shows this command with the missing numbers, at most twenty. With the pattern a number that
-is no pull request does no harm. The observer itself fetches none of them and writes nothing. When Git cannot read
-these references, the report counts it as refused by `git-merge`.
+is no pull request does no harm. The observer itself fetches none of them and writes no reference and no object into the
+clone. While it works out a squash, Git can set the time of existing object files to now, so a backup that goes by time
+can copy them again. When Git cannot read these references, the report counts it as refused by `git-merge`.
 
 The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of
 the decision. When its branch had merged the main line before, the first parents of the main line lead along that

@@ -516,8 +516,8 @@ export async function changedFiles(
 
 /**
  * The files that main would hold after a squash of each head onto a commit, as a tree id. `null`: the two
- * do not fit together. Git writes what it merges, so it gets a folder of its own for that, and the
- * repository is only read.
+ * do not fit together. Git writes what it merges, so it gets a folder of its own for that. The repository
+ * gets nothing. Git can set the time of an object file there to now when a merge gives the same object.
  */
 export async function mergedTrees(
   repository: string,
