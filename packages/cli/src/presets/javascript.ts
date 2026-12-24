@@ -1526,12 +1526,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
         );
       }
-      const hasProjectContent =
-        (root !== null && Object.keys(root).length > 0) ||
-        paths.some(
-          (entry) =>
-            entry !== 'package.json' && /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/iu.test(entry),
-        );
+      const hasProjectContent = root !== null && Object.keys(root).length > 0;
       return {
         commands: [],
         environment: [],
