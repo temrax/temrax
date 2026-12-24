@@ -93,8 +93,10 @@ pull request (for example `git switch -c temrax-team-setup`).
    new configuration as a setup trial so you see immediately whether the workflow runs cleanly on
    the runner.
 
-4. **Merge the setup pull request** under your repository's existing rules. Nothing is enforced on
-   GitHub yet.
+4. **Merge the setup pull request** under your repository's existing rules and proceed directly to
+   step 5. Nothing is enforced on GitHub yet, and once `main` sets `teamCheck`, ordinary pull
+   requests are blocked with `source_not_main` until the organization ruleset in step 5 invokes the
+   workflow from `refs/heads/main`.
 
 5. **Import the two rulesets on GitHub** (performed by an organization owner using the two ruleset
    files printed in step 1).

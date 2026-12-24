@@ -137,6 +137,33 @@ function javascriptPackageManager(
   return 'npm';
 }
 
+function dotnetSdkVersions(commands: readonly TestCommandConfig[]): readonly string[] {
+  const versions = new Set<string>();
+  for (const target of dotnetTargets(commands)) {
+    const match = /^net(\d+)\.(\d+)(?:-.*)?$/iu.exec(target);
+    if (match) versions.add(`${match[1]}.${match[2]}.x`);
+  }
+  if (versions.size === 0) return ['10.0.x'];
+  return [...versions].sort((a, b) => {
+    const [aMaj, aMin] = a.split('.').map(Number);
+    const [bMaj, bMin] = b.split('.').map(Number);
+    return aMaj! - bMaj! || aMin! - bMin!;
+  });
+}
+
+function pythonInstallerKind(commands: readonly TestCommandConfig[]): 'uv' | 'poetry' | 'pip' {
+  const tools = commands.map((command) => toolBase(command.tool));
+  if (tools.includes('uv')) return 'uv';
+  if (tools.includes('poetry')) return 'poetry';
+  return 'pip';
+}
+
+function pythonPipInstallArgs(paths: readonly string[]): string {
+  if (paths.includes('requirements.txt')) return '-r requirements.txt';
+  if (paths.includes('pyproject.toml')) return '. pytest';
+  return '-r requirements.txt';
+}
+
 function teamBlockLines(
   kind: TeamExampleKind,
   stack: string,
@@ -154,10 +181,15 @@ function teamBlockLines(
     case 'dotnet': {
       const solutions = dotnetSolutions(paths);
       const restore = solutions.length === 1 ? `dotnet restore ${solutions[0]}` : 'dotnet restore';
+      const sdkVersions = dotnetSdkVersions(commands);
+      const versionLines =
+        sdkVersions.length === 1
+          ? [`          dotnet-version: '${sdkVersions[0]}'`]
+          : ['          dotnet-version: |', ...sdkVersions.map((v) => `            ${v}`)];
       return [
         `      - uses: ${DOTNET_ACTION}`,
         '        with:',
-        "          dotnet-version: '10.0.x'",
+        ...versionLines,
         `      - run: ${restore}`,
       ];
     }
@@ -182,7 +214,33 @@ function teamBlockLines(
       }
       return ['      - run: npm ci --ignore-scripts'];
     }
-    case 'python':
+    case 'python': {
+      const installer = pythonInstallerKind(commands);
+      if (installer === 'uv') {
+        const syncCmd = paths.includes('uv.lock') ? 'uv sync --frozen' : 'uv sync';
+        return [
+          `      - uses: ${PYTHON_ACTION}`,
+          '        with:',
+          "          python-version: '3.12'",
+          '      - run: |',
+          '          python -m pip install uv',
+          '          echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-venv" >> "$GITHUB_ENV"',
+          '          echo "UV_PYTHON_INSTALL_DIR=$RUNNER_TEMP/uv-python" >> "$GITHUB_ENV"',
+          `          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/uv-venv" UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/uv-python" ${syncCmd}`,
+        ];
+      }
+      if (installer === 'poetry') {
+        return [
+          `      - uses: ${PYTHON_ACTION}`,
+          '        with:',
+          "          python-version: '3.12'",
+          '      - run: |',
+          '          python -m pip install poetry',
+          '          echo "POETRY_VIRTUALENVS_PATH=$RUNNER_TEMP/poetry-venvs" >> "$GITHUB_ENV"',
+          '          POETRY_VIRTUALENVS_PATH="$RUNNER_TEMP/poetry-venvs" poetry install --no-interaction',
+        ];
+      }
+      const pipArgs = pythonPipInstallArgs(paths);
       if (stack === 'python') {
         return [
           `      - uses: ${PYTHON_ACTION}`,
@@ -190,7 +248,7 @@ function teamBlockLines(
           "          python-version: '3.12'",
           '      - run: |',
           '          python -m venv --copies "$RUNNER_TEMP/venv"',
-          '          "$RUNNER_TEMP/venv/bin/python" -m pip install -r requirements.txt',
+          `          "$RUNNER_TEMP/venv/bin/python" -m pip install ${pipArgs}`,
           '          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"',
         ];
       }
@@ -198,8 +256,9 @@ function teamBlockLines(
         `      - uses: ${PYTHON_ACTION}`,
         '        with:',
         "          python-version: '3.12'",
-        '      - run: python -m pip install -r requirements.txt',
+        `      - run: python -m pip install ${pipArgs}`,
       ];
+    }
     case 'go':
       return [`      - uses: ${GO_ACTION}`, '        with:', "          go-version: '1.24'"];
     case 'other':

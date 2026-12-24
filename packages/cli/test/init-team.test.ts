@@ -259,7 +259,7 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
       'Shop.sln':
         'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shop.Tests", "Shop.Tests\\Shop.Tests.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
       'Shop.Tests/Shop.Tests.csproj':
-        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0;net8.0-windows7.0</TargetFrameworks></PropertyGroup>' +
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0;net9.0;net10.0;net8.0-windows7.0</TargetFrameworks></PropertyGroup>' +
         '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="xunit" /></ItemGroup></Project>\n',
       'Shop.Tests/UnitTest1.cs': 'public class UnitTest1 {}\n',
     },
@@ -283,6 +283,11 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
 
   const workflow = repo.read(TEAM_WORKFLOW_PATH);
   assert.match(workflow, /actions\/setup-dotnet@[0-9a-f]{40}/u);
+  assert.ok(
+    workflow.includes(
+      'dotnet-version: |\n            8.0.x\n            9.0.x\n            10.0.x',
+    ),
+  );
   assert.ok(workflow.includes('dotnet restore Shop.sln'));
   assert.ok(workflow.includes(`temrax@${runningTemraxVersion()}`));
 
@@ -301,7 +306,7 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
 
   // Hints list target frameworks, solution path, and Windows runner / service container note.
   const notes = repo.terminalNotes.at(-1)!;
-  assert.match(notes, /net8\.0, net8\.0-windows7\.0/u);
+  assert.match(notes, /net10\.0, net8\.0, net8\.0-windows7\.0, net9\.0/u);
   assert.match(notes, /Shop\.sln/u);
   assert.match(notes, /Windows runner.*service containers/u);
 });
@@ -546,14 +551,82 @@ test('T1.2: Python adapter sets venv --copies + VIRTUAL_ENV, command-adapter Pyt
   const pyWf = pyRepo.read(TEAM_WORKFLOW_PATH);
   assert.match(pyWf, /actions\/setup-python@[0-9a-f]{40}/u);
   assert.ok(pyWf.includes('python -m venv --copies "$RUNNER_TEMP/venv"'));
-  assert.ok(pyWf.includes('"$RUNNER_TEMP/venv/bin/python" -m pip install -r requirements.txt'));
+  // pyproject.toml-only repo uses `pip install . pytest` instead of missing requirements.txt.
+  assert.ok(pyWf.includes('"$RUNNER_TEMP/venv/bin/python" -m pip install . pytest'));
   assert.ok(pyWf.includes('echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"'));
 
-  // Command-adapter Python keeps the simpler pip install block.
-  const pyCmdRepo = makeTeamRepo(
+  // requirements.txt repo keeps `pip install -r requirements.txt`.
+  const pyReqRepo = makeTeamRepo(
+    t,
+    {
+      'requirements.txt': 'pytest==8.3.0\n',
+      'tests/test_ok.py': 'def test_ok(): assert True\n',
+    },
+    { id: 7009, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await pyReqRepo.initTeam('--owner', '@acme/py'), EXIT.passed);
+  assert.ok(
+    pyReqRepo
+      .read(TEAM_WORKFLOW_PATH)
+      .includes('"$RUNNER_TEMP/venv/bin/python" -m pip install -r requirements.txt'),
+  );
+
+  // Command-adapter Python with `uv` installs uv and keeps UV_* outside $GITHUB_WORKSPACE.
+  const uvRepo = makeTeamRepo(
     t,
     {
       'pyproject.toml': '[project]\nname = "demo"\n',
+      'uv.lock': 'version = 1\n',
+      'tests/test_ok.py': 'def test_ok(): assert True\n',
+    },
+    { id: 7010, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(
+    await uvRepo.initTeam(
+      '--owner',
+      '@acme/py',
+      '--test-command',
+      'uv run --offline --no-sync python -B -m pytest --junitxml={reports}/pytest.xml',
+      '--test-reports',
+      '{reports}/pytest.xml',
+    ),
+    EXIT.passed,
+  );
+  const uvWf = uvRepo.read(TEAM_WORKFLOW_PATH);
+  assert.ok(uvWf.includes('python -m pip install uv'));
+  assert.ok(uvWf.includes('UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-venv'));
+  assert.ok(uvWf.includes('UV_PYTHON_INSTALL_DIR=$RUNNER_TEMP/uv-python'));
+  assert.ok(uvWf.includes('uv sync --frozen'));
+
+  // Command-adapter Python with `poetry` installs poetry and keeps venvs under $RUNNER_TEMP.
+  const poetryRepo = makeTeamRepo(
+    t,
+    {
+      'pyproject.toml': '[tool.poetry]\nname = "demo"\n',
+      'tests/test_ok.py': 'def test_ok(): assert True\n',
+    },
+    { id: 7011, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(
+    await poetryRepo.initTeam(
+      '--owner',
+      '@acme/py',
+      '--test-command',
+      'poetry run python -B -m pytest --junitxml={reports}/pytest.xml',
+      '--test-reports',
+      '{reports}/pytest.xml',
+    ),
+    EXIT.passed,
+  );
+  const poetryWf = poetryRepo.read(TEAM_WORKFLOW_PATH);
+  assert.ok(poetryWf.includes('python -m pip install poetry'));
+  assert.ok(poetryWf.includes('POETRY_VIRTUALENVS_PATH=$RUNNER_TEMP/poetry-venvs'));
+
+  // Command-adapter Python with plain pytest keeps the simpler pip install block.
+  const pyCmdRepo = makeTeamRepo(
+    t,
+    {
+      'requirements.txt': 'pytest==8.3.0\n',
       'tests/test_ok.py': 'def test_ok(): assert True\n',
     },
     { id: 7008, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
