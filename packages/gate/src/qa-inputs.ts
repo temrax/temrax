@@ -4,6 +4,22 @@ import { blobContents, changedPaths, trackedEntries, type GitRepository } from '
 import { foldPath, isJudgedAffected, type ReferenceSide } from './qa-references.ts';
 import { coveredPaths } from './required.ts';
 
+interface SideSources extends ReferenceSide {
+  /** Judged paths present on this side whose content is non-regular, contains NUL, or is invalid UTF-8. */
+  readonly unreadable: ReadonlySet<string>;
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+function decodeReadableText(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 function collectJsPackages(manifests: readonly [string, string][]) {
   const knownJsPackages = new Set<string>();
   const workspaceRoots = new Map<string, string>();
@@ -40,16 +56,21 @@ async function sources(
   git: GitRepository,
   commit: string,
   judged: ReadonlySet<string>,
-): Promise<ReferenceSide> {
+): Promise<SideSources> {
   const tracked = await trackedEntries(git, commit);
   const links = new Set<string>();
+  const unreadable = new Set<string>();
   const toRead: { path: string; object: string; isManifest: boolean }[] = [];
   for (const entry of tracked) {
     if (entry.mode === '120000') {
       links.add(foldPath(entry.path));
+      if (judged.has(entry.path)) unreadable.add(entry.path);
       continue;
     }
-    if (entry.mode !== '100644' && entry.mode !== '100755') continue;
+    if (entry.mode !== '100644' && entry.mode !== '100755') {
+      if (judged.has(entry.path)) unreadable.add(entry.path);
+      continue;
+    }
     const isManifest = /(?:^|\/)package\.json$/u.test(entry.path);
     if (judged.has(entry.path) || isManifest) {
       toRead.push({ path: entry.path, object: entry.object, isManifest });
@@ -62,18 +83,21 @@ async function sources(
   const files = new Map<string, string>();
   const manifests: [string, string][] = [];
   for (const entry of toRead) {
-    const text = blobs.get(entry.object)!.toString('utf8');
-    if (judged.has(entry.path)) files.set(entry.path, text);
-    if (entry.isManifest) manifests.push([entry.path, text]);
+    const text = decodeReadableText(blobs.get(entry.object)!);
+    if (judged.has(entry.path)) {
+      if (text === undefined) unreadable.add(entry.path);
+      else files.set(entry.path, text);
+    }
+    if (entry.isManifest && text !== undefined) manifests.push([entry.path, text]);
   }
   const { knownJsPackages, workspaceRoots } = collectJsPackages(manifests);
-  return { files, links, knownJsPackages, workspaceRoots };
+  return { files, unreadable, links, knownJsPackages, workspaceRoots };
 }
 
 /** QA may predate the first edit. Take the subject from the pull request now. */
 export async function qaInputs(git: GitRepository, base: string, head: string, paths: PathScope) {
   const judged = new Set(coveredPaths(paths, await changedPaths(git, base, head)));
-  let sides: Promise<ReferenceSide[]> | undefined;
+  let sides: Promise<SideSources[]> | undefined;
   return async (moved: readonly string[]) => {
     if (!judged.size || !moved.length) return false;
     if (coveredPaths([...judged], moved).length) return true;
@@ -81,7 +105,7 @@ export async function qaInputs(git: GitRepository, base: string, head: string, p
     const planMoved = coveredPaths(paths, moved).length > 0;
     sides ??= Promise.allSettled([sources(git, base, judged), sources(git, head, judged)]).then(
       (settled) => {
-        const list: ReferenceSide[] = [];
+        const list: SideSources[] = [];
         for (const item of settled) {
           if (item.status === 'rejected') throw item.reason;
           list.push(item.value);
@@ -93,6 +117,10 @@ export async function qaInputs(git: GitRepository, base: string, head: string, p
     for (const path of judged) {
       let readable = false;
       for (const side of resolvedSides) {
+        if (side.unreadable.has(path)) {
+          if (planMoved) return true;
+          continue;
+        }
         const text = side.files.get(path);
         if (text === undefined) continue;
         readable = true;

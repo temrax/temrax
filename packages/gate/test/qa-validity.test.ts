@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, rmSync } from 'node:fs';
+import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -767,6 +767,99 @@ test('QA reference rule satisfies all 25 acceptance rows including base-only and
         },
       ],
     },
+    {
+      id: '26a: Python import after compound header on same line counts',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'enabled = True\nif enabled: from shop.price import p\n',
+      withoutRef: 'enabled = True\n',
+      baseFiles: {
+        'src/shop/price.py': 'p = 1\n',
+        'src/u.py': 'u = 1\n',
+      },
+      checks: [
+        {
+          label: 'src/shop/price.py counts after if header',
+          moved: { 'src/shop/price.py': 'p = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated src/u.py keeps',
+          moved: { 'src/u.py': 'u = 2\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '26b: Python import after assignment and semicolon counts',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'x = "#"; import shop.price\n',
+      withoutRef: 'x = "#"\n',
+      baseFiles: {
+        'src/shop/price.py': 'p = 1\n',
+        'src/u.py': 'u = 1\n',
+      },
+      checks: [
+        {
+          label: 'src/shop/price.py counts after semicolon',
+          moved: { 'src/shop/price.py': 'p = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated src/u.py keeps',
+          moved: { 'src/u.py': 'u = 2\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '26c: unclassified Python import falls back, while comments/docstrings keep',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'bad import shop.price\n',
+      withoutRef: '# import shop.price\n"""from shop.price import p"""\nvalue = 1\n',
+      baseFiles: {
+        'src/shop/price.py': 'p = 1\n',
+        'src/u.py': 'u = 1\n',
+        'docs/note.md': 'old\n',
+      },
+      checks: [
+        {
+          label: 'unclassified import falls back on in-role file',
+          moved: { 'src/u.py': 'u = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unclassified import keeps out-of-role docs',
+          moved: { 'docs/note.md': 'new\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '27: Python one-component full module import price counts root price.py outside role',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'import price\nvalue = price.p\n',
+      withoutRef: 'label = "price"\nprice = 1\n',
+      baseFiles: {
+        'price.py': 'p = 1\n',
+        'other.py': 'o = 1\n',
+      },
+      checks: [
+        {
+          label: 'root price.py outside role counts for import price',
+          moved: { 'price.py': 'p = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated root other.py keeps',
+          moved: { 'other.py': 'o = 2\n' },
+          expected: 'effective',
+        },
+      ],
+    },
   ];
 
   // Row 25: run every row with the reference on base-only AND on candidate-only.
@@ -867,6 +960,83 @@ test('protective QA validity branches each reject their fault and pass their val
       [linkPlan],
     );
     assert.equal(entry?.validity.status, expected, label);
+  }
+
+  // 1b. Binary (NUL byte) or invalid UTF-8 judged file on one side only falls back, while
+  // absence on one side (newly added text file) and unrelated Python text names keep.
+  const binRepo = gateRepository(t, {
+    config: options,
+    baseFiles: {
+      'src/a.py': 'label = "price"\nprice = 1\n',
+      'src/u.py': 'u = 1\n',
+      'price.py': 'p = 1\n',
+      'docs/note.md': 'old\n',
+    },
+    delivery: {},
+  });
+  // Mere name in unrelated Python text must not match root price.py.
+  const plainHead = binRepo.commitOn(binRepo.base, {
+    'src/a.py': 'label = "price"\nprice = 2\n# import price\n"""from price import p"""\n',
+  });
+  const plainPlan = original(binRepo.base);
+  const movedRootPrice = binRepo.commitOn(binRepo.base, { 'price.py': 'p = 2\n' });
+  const [plainEntry] = await qaResults(
+    binRepo.git,
+    { base: movedRootPrice, head: binRepo.mergeOf(movedRootPrice, plainHead) },
+    config,
+    plainPlan.record.binding.request,
+    [plainPlan],
+  );
+  assert.equal(plainEntry?.validity.status, 'effective', 'mere name in Python text keeps');
+
+  // Absence on base (newly added text file on head) is not unreadable and keeps unrelated src/u.py.
+  const addedHead = binRepo.commitOn(binRepo.base, { 'src/added.py': 'value = 1\n' });
+  const movedU = binRepo.commitOn(binRepo.base, { 'src/u.py': 'u = 2\n' });
+  const [addedEntry] = await qaResults(
+    binRepo.git,
+    { base: movedU, head: binRepo.mergeOf(movedU, addedHead) },
+    config,
+    plainPlan.record.binding.request,
+    [plainPlan],
+  );
+  assert.equal(addedEntry?.validity.status, 'effective', 'absent on base, text on head keeps');
+
+  const commitRawBlob = (parent: string, path: string, bytes: Buffer) => {
+    binRepo.run('checkout', '--quiet', '--detach', parent);
+    writeFileSync(join(binRepo.git.repository, path), bytes);
+    binRepo.run('add', path);
+    binRepo.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Raw blob ${path}`);
+    return binRepo.run('rev-parse', 'HEAD');
+  };
+  for (const [kind, rawBytes] of [
+    ['NUL byte', Buffer.from('plain\0binary')],
+    ['invalid UTF-8', Buffer.from([0xff, 0xfe, 0x61, 0x0a])],
+  ] as const) {
+    for (const side of ['base-unreadable', 'head-unreadable'] as const) {
+      const baseCommit =
+        side === 'base-unreadable'
+          ? commitRawBlob(binRepo.base, 'src/a.py', rawBytes)
+          : binRepo.base;
+      const headCommit =
+        side === 'base-unreadable'
+          ? binRepo.commitOn(baseCommit, { 'src/a.py': 'value = 2\n' })
+          : commitRawBlob(baseCommit, 'src/a.py', rawBytes);
+      const sidePlan = original(baseCommit);
+      for (const [label, upstream, expected] of [
+        [`${kind} (${side}) with in-scope src/u.py`, { 'src/u.py': 'u = 3\n' }, 'stale'],
+        [`${kind} (${side}) with out-of-scope docs`, { 'docs/note.md': 'new\n' }, 'effective'],
+      ] as const) {
+        const movedBase = binRepo.commitOn(baseCommit, upstream);
+        const [entry] = await qaResults(
+          binRepo.git,
+          { base: movedBase, head: binRepo.mergeOf(movedBase, headCommit) },
+          config,
+          sidePlan.record.binding.request,
+          [sidePlan],
+        );
+        assert.equal(entry?.validity.status, expected, label);
+      }
+    }
   }
 
   // 2. No common ancestor yields unknown even when base also moved .temrax/test-concept.md.

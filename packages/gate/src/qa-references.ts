@@ -28,6 +28,12 @@ const JS_SPECIFIER = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`
 const JS_DYNAMIC_OR_LOADER =
   /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n${]*['"`]\s*[),])|\bcreateRequire\b|\brequire\s*\.\s*(?:context|resolve)\b|\bimport\s*\.\s*meta\s*\.\s*(?:glob\w*|url|resolve)\b|\b(?:vi|jest)\s*\.\s*(?:mock|doMock|importActual|importMock)\b|\bmock\s*\.\s*module\b|\/\/\/\s*<reference\b/u;
 const PY_LOADER = /\b(?:importlib|__import__|runpy|pytest_plugins|importorskip)\b/u;
+const PY_STRING_OR_COMMENT =
+  /(?:[rRuUbBfF]{0,2})(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*")|#[^\r\n]*/gu;
+const PY_IDENT = /^[\p{L}\p{N}_]+$/u;
+const PY_DOTTED = /^[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*$/u;
+const PY_IMPORT_ITEM = /^([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
+const PY_FROM_ITEM = /^([\p{L}\p{N}_]+)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
 const QUOTED_NO_SPACE = /['"`]([^\s'"`\r\n]+)['"`]/gu;
 
 /** Case- and trailing-dot/space-folded POSIX path for QA reference matching. */
@@ -90,23 +96,134 @@ interface ExtractedReferences {
   readonly fallback: boolean;
 }
 
-function extractPythonImportLines(text: string): string[] {
-  const joined = text.replace(/\\\r?\n/gu, ' ');
+interface ParsedPythonImport {
+  readonly dots: number;
+  readonly mod: string;
+  readonly names: readonly string[];
+  readonly wildcard: boolean;
+}
+
+function stripPythonStringsAndComments(text: string): string {
+  return text.replace(PY_STRING_OR_COMMENT, (match) => match.replace(/[^\r\n]/gu, ' '));
+}
+
+function unclosedParens(line: string): number {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+  }
+  return depth;
+}
+
+function splitTopLevel(line: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth -= 1;
+    else if (depth === 0 && ch === sep) {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
+}
+
+function stripPythonCompoundHeader(stmt: string): string {
+  if (/^(?:from(?:\s|\.)|import(?:\s|\())/u.test(stmt)) return stmt;
+  let depth = 0;
+  let lastColon = -1;
+  for (let i = 0; i < stmt.length; i += 1) {
+    const ch = stmt[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth -= 1;
+    else if (depth === 0 && ch === ':') lastColon = i;
+  }
+  return lastColon === -1 ? stmt : stmt.slice(lastColon + 1).trim();
+}
+
+function parsePythonImport(stmt: string): ParsedPythonImport | null {
+  const plain = /^import\s+(.+)$/u.exec(stmt);
+  if (plain) {
+    const names: string[] = [];
+    for (const part of plain[1]!.split(',')) {
+      const match = PY_IMPORT_ITEM.exec(part.trim());
+      if (!match) return null;
+      names.push(match[1]!);
+    }
+    return names.length ? { dots: 0, mod: '', names, wildcard: false } : null;
+  }
+  const fromMatch = /^from(?:\s+|\s*(?=\.))([\p{L}\p{N}_.]+)\s+import(?:\s+|\s*(?=\())(.+)$/u.exec(
+    stmt,
+  );
+  if (!fromMatch) return null;
+  const parent = fromMatch[1]!;
+  const dots = /^\.*/u.exec(parent)![0].length;
+  const rawMod = parent.slice(dots);
+  if (rawMod && !PY_DOTTED.test(rawMod)) return null;
+  if (dots === 0 && !rawMod) return null;
+  let rhs = fromMatch[2]!.trim();
+  if (rhs === '*') {
+    return { dots, mod: rawMod.replaceAll('.', '/'), names: [], wildcard: true };
+  }
+  const grouped = rhs.startsWith('(');
+  if (grouped) {
+    if (!rhs.endsWith(')')) return null;
+    rhs = rhs.slice(1, -1).trim();
+  }
+  if (rhs.includes('(') || rhs.includes(')')) return null;
+  const parts = rhs.split(',');
+  if (grouped && parts.length > 1 && parts[parts.length - 1]!.trim() === '') parts.pop();
+  const names: string[] = [];
+  for (const part of parts) {
+    const match = PY_FROM_ITEM.exec(part.trim());
+    if (!match || !PY_IDENT.test(match[1]!)) return null;
+    names.push(match[1]!);
+  }
+  return names.length ? { dots, mod: rawMod.replaceAll('.', '/'), names, wildcard: false } : null;
+}
+
+function extractPythonImportStatements(text: string): {
+  readonly statements: readonly string[];
+  readonly parsed: readonly ParsedPythonImport[];
+  readonly fallback: boolean;
+} {
+  const joined = stripPythonStringsAndComments(text).replace(/\\\r?\n/gu, ' ');
   const rawLines = joined.split(/\r?\n/u);
-  const lines: string[] = [];
+  const statements: string[] = [];
+  const parsed: ParsedPythonImport[] = [];
+  let fallback = false;
   for (let index = 0; index < rawLines.length; index += 1) {
-    let line = rawLines[index]!.replace(/#.*$/u, '');
-    if (!/^\s*(?:from\s+[\p{L}\p{N}_.]+\s+import\b|import\s+)/u.test(line)) continue;
-    let open = (line.match(/\(/gu) ?? []).length - (line.match(/\)/gu) ?? []).length;
+    let line = rawLines[index]!;
+    if (!/\bimport\b/u.test(line)) continue;
+    let open = unclosedParens(line);
     while (open > 0 && index + 1 < rawLines.length) {
       index += 1;
-      const next = rawLines[index]!.replace(/#.*$/u, '');
+      const next = rawLines[index]!;
       line += ' ' + next;
-      open += (next.match(/\(/gu) ?? []).length - (next.match(/\)/gu) ?? []).length;
+      for (const ch of next) {
+        if (ch === '(') open += 1;
+        else if (ch === ')' && open > 0) open -= 1;
+      }
     }
-    lines.push(line);
+    for (const rawStmt of splitTopLevel(line, ';')) {
+      if (!/\bimport\b/u.test(rawStmt)) continue;
+      const stmt = stripPythonCompoundHeader(rawStmt.trim());
+      const entry = parsePythonImport(stmt);
+      if (!entry) {
+        fallback = true;
+        continue;
+      }
+      if (entry.wildcard) fallback = true;
+      statements.push(stmt);
+      parsed.push(entry);
+    }
   }
-  return lines;
+  return { statements, parsed, fallback };
 }
 
 function extractReferences(
@@ -185,31 +302,20 @@ function extractReferences(
 
   if (PY_EXT.test(judgedPath)) {
     if (PY_LOADER.test(text)) fallback = true;
-    const importLines = extractPythonImportLines(text);
-    for (const line of importLines) {
-      for (const stmt of line.split(';')) {
-        const match = /^\s*(?:from\s+([\p{L}\p{N}_.]+)\s+)?import\s+(.+)/u.exec(stmt);
-        if (!match) continue;
-        const parent = match[1] ?? '';
-        const dots = /^\.*/u.exec(parent)![0].length;
-        const mod = parent.slice(dots).replaceAll('.', '/');
-        const names = match[2]!
-          .replace(/[()]/gu, ' ')
-          .split(',')
-          .map((part) => /^\s*([\p{L}\p{N}_.]+)/u.exec(part)?.[1])
-          .filter((name): name is string => Boolean(name));
-        if (dots > 0) {
-          const base = posix.join(judgedDir, '../'.repeat(dots - 1));
-          const prefix = mod ? posix.join(base, mod) : base;
-          if (mod) pyRelativeDirs.push(foldPath(prefix));
-          for (const name of names)
-            pyRelativeDirs.push(foldPath(posix.join(prefix, name.replaceAll('.', '/'))));
-        } else {
-          if (mod) moduleSuffixes.push(foldPath(mod));
-          for (const name of names) {
-            const full = mod ? `${mod}/${name.replaceAll('.', '/')}` : name.replaceAll('.', '/');
-            if (full.includes('/')) moduleSuffixes.push(foldPath(full));
-          }
+    const pyImports = extractPythonImportStatements(text);
+    if (pyImports.fallback) fallback = true;
+    for (const { dots, mod, names } of pyImports.parsed) {
+      if (dots > 0) {
+        const base = posix.join(judgedDir, '../'.repeat(dots - 1));
+        const prefix = mod ? posix.join(base, mod) : base;
+        if (mod) pyRelativeDirs.push(foldPath(prefix));
+        for (const name of names)
+          pyRelativeDirs.push(foldPath(posix.join(prefix, name.replaceAll('.', '/'))));
+      } else {
+        if (mod) moduleSuffixes.push(foldPath(mod));
+        for (const name of names) {
+          const full = mod ? `${mod}/${name.replaceAll('.', '/')}` : name.replaceAll('.', '/');
+          moduleSuffixes.push(foldPath(full));
         }
       }
     }
@@ -219,7 +325,7 @@ function extractReferences(
       pathSuffixes,
       moduleSuffixes,
       workspaceDirs,
-      refWords: wordsOf(importLines.join('\n')),
+      refWords: wordsOf(pyImports.statements.join('\n')),
       fallback,
     };
   }
