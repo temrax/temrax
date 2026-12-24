@@ -273,7 +273,8 @@ outcomes per operation after which the job may switch to the same provider's sub
   A 402 with `RESOURCE_EXHAUSTED` can switch to the personal plan at the same model and effort.
   A 429, a missing key, a login failure or a local budget stop cannot trigger that switch.
   The answer is not streamed. When it takes longer than five minutes, Node ends the call and the
-  attempt is `interrupted` with an unknown cost. The subscription (`agy-cli`) has no such limit.
+  attempt is `interrupted` with an unknown cost. The attempt also ends after 45 minutes when the job
+  allows more. The subscription (`agy-cli`) has neither limit.
 
   The result keeps measured and billable tokens separately. Unknown charges and unexpected
   service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
@@ -306,8 +307,8 @@ outcomes per operation after which the job may switch to the same provider's sub
   before any call is answered. The base URL must be https without credentials.
   The answer is read as a stream: Node ends a request when nothing arrives for five minutes, and a
   model can think for longer. Only the final event counts, which holds the whole response. A stream that
-  ends without it is `unavailable`, and so is a `server_error` inside it. The usage of such an attempt
-  is unknown (`null`), never zero. The deadline of the job (`router.timeoutMs`) is the only limit of
+  ends without it is `unavailable`, and so is a `server_error` inside it. The usage of an attempt whose
+  answer was lost is unknown (`null`), never zero. The deadline of the job (`router.timeoutMs`) is the only limit of
   its time. OpenAI's background mode is not used, because it stores the response for a while.
 - `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription:
   `login status` under a forced ChatGPT login (`forced_login_method = "chatgpt"`) must end with
@@ -553,8 +554,9 @@ job's deadline passes, also for an answer that completed after it; `budget_excee
 attempts have spent the job budget (no further API attempt starts, and the job halts before any
 restore, so a writing job keeps its partial state; a zero budget allows none) or a finished
 attempt went above it;
-`answer_limit_exceeded` for an answer above `answerBytes`; `output_limit_exceeded` for an answer over
-an API that was cut off at its output tokens. Any other limit of a provider stays `limit_exceeded`.
+`answer_limit_exceeded` for an answer above `answerBytes`; `output_limit_exceeded` for an answer
+of `openai-agents-api` or `gemini-api` that was cut off at its output tokens or at the context window of
+the model. Any other limit of a provider stays `limit_exceeded`.
 
 Inside an API attempt the budget holds as well. Each API attempt receives what is left of the job
 budget (`AttemptRequest.spend`) together with the rates that apply to its model: for OpenAI the
@@ -581,7 +583,8 @@ them) at the tier that applied: above the long-context threshold the whole reque
 long-context rates. A detail the usage does not report is priced at the highest rate it may have; a
 response without input and output counts, with more reasoning than output, with an error answer,
 or that did not complete counts at least at its worst case, while every other response keeps its
-reported cost. A response that reports more input than was counted or more output than the limit,
+reported cost. With 128,000 output tokens that is much, so after a lost answer the budget can be too
+small for the next response or profile. A response that reports more input than was counted or more output than the limit,
 each count read on its own, stops the attempt (`invalid_response`), because the worst case no
 longer held; it counts at the bound of what it reported. Real spend therefore stays within the
 budget, and the bound passes it by at most one response's worst case. The attempt reports what it

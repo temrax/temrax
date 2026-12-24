@@ -99,12 +99,12 @@ test('openai-agents-api: an answer that takes longer than five minutes arrives',
   assert.equal(long.cause, null);
   assert.equal(long.text, 'VERDICT: APPROVE');
   assert.equal(clock(), 25 * MINUTE);
+  assert.ok(long.attempt.apiEquivalentCostUsd! > 0);
   // Twin: a provider that shows no life for longer than that is lost. What it cost is unknown, not zero.
   const silent = slow();
   const lost = await review([silent.thinking(25, answer, 6)], { clock: silent.clock });
   assert.equal(lost.cause, 'unavailable');
   assert.equal(lost.attempt.usage, null);
-  assert.equal(lost.attempt.amountPaidUsd, null);
   assert.equal(lost.attempt.apiEquivalentCostUsd, null);
 });
 
@@ -126,7 +126,7 @@ test('openai-agents-api: an answer lost on its way makes the cost of the attempt
     assert.equal(run.cause, cause);
     assert.equal(run.attempt.outcome, 'unavailable');
     assert.equal(run.attempt.usage, null);
-    assert.equal(run.attempt.amountPaidUsd, null);
+    assert.equal(run.attempt.apiEquivalentCostUsd, null);
     assert.equal(run.bodies.length, cause === null ? 3 : 2);
   }
 });
@@ -215,6 +215,7 @@ test("openai-agents-api: a failure inside the stream ends by its code, as unavai
     [{ code: 'credit_balance_exhausted' }, 'credit_exhausted'],
     [{ code: 'project_spend_limit_exceeded' }, 'spending_limit'],
     [{ code: 'server_error' }, 'unavailable'],
+    [{ code: 'rate_limit_exceeded' }, 'rate_limited'],
     [{ code: 'invalid_prompt' }, 'interrupted'],
     [{ message: 'credit_balance_exhausted' }, 'interrupted'],
   ] as const)
@@ -226,9 +227,8 @@ test("openai-agents-api: a failure inside the stream ends by its code, as unavai
       }),
     ]) {
       const run = await review([() => eventStream([ALIVE, last, finished()])]);
-      // Two of the schema's outcomes are stops that only the cause names.
       assert.equal(run.cause, cause, last);
-      assert.equal(run.attempt.amountPaidUsd, null);
+      assert.equal(run.attempt.apiEquivalentCostUsd, null);
     }
 });
 
@@ -261,6 +261,20 @@ test('openai-agents-api: an answer may use the whole output of the model where t
     });
     assert.equal(run.cause, cause, String(tokens));
   }
+});
+
+test('openai-agents-api: a final event counts only for the status it names, and a plain answer is read as before', async () => {
+  for (const [type, body, cause] of [
+    ['response.completed', answer, null],
+    ['response.failed', answer, 'invalid_response'],
+    ['response.incomplete', answer, 'invalid_response'],
+    ['response.completed', { ...answer, status: 'in_progress' }, 'invalid_response'],
+    ['response.completed', undefined, 'invalid_response'],
+  ] as const) {
+    const run = await review([() => eventStream([event(type, { response: body })])]);
+    assert.equal(run.cause, cause, type);
+  }
+  assert.equal((await review([() => Response.json(answer)])).text, 'VERDICT: APPROVE');
 });
 
 test('an answer cut off at its output limit says so, and another limit does not', async () => {

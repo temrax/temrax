@@ -20,7 +20,7 @@ export const INSTRUCTIONS =
 export const MAX_OUTPUT_TOKENS = 128_000;
 export const REDUCED_OUTPUT_TOKENS = 32_000;
 
-// How the detail of an attempt begins that ended because its answer reached the output limit.
+// How the detail of an attempt over an API begins whose answer was cut off at its output limit.
 export const OUTPUT_LIMIT = 'output_limit';
 
 // The HTTP transport, `fetch` in production and a stub in tests.
@@ -34,7 +34,7 @@ export interface ReadFunctions {
 }
 
 export interface ResponsesApiLimits {
-  // The time of an attempt without a deadline. A job always has one (`router.timeoutMs`).
+  // For OpenAI only the time of an attempt without a deadline. A job has one (`router.timeoutMs`).
   readonly turnMs: number;
   readonly functionCalls: number;
 }
@@ -79,12 +79,13 @@ export function statusOutcome(status: number, error: unknown): Outcome {
   return 'invalid_response';
 }
 
-// A failure inside a stream that began with status 200. The provider's own fault is unavailability, as
-// it is with an error status; any other failure of a response that ran stops.
+// A failure inside a stream that began with status 200. The code decides as the error status would have:
+// the provider's own fault is unavailability. Any other failure of a response that ran stops.
 export function streamOutcome(error: unknown): Outcome {
-  return (
-    limitOutcome(error) ?? (field(error, 'code') === 'server_error' ? 'unavailable' : 'interrupted')
-  );
+  const code = field(error, 'code');
+  if (code === 'server_error') return 'unavailable';
+  if (code === 'rate_limit_exceeded') return 'rate_limited';
+  return limitOutcome(error) ?? 'interrupted';
 }
 
 // The usage of one response in the provider-neutral form: the input and output counts are
@@ -170,7 +171,7 @@ export function refusalItem(item: unknown): boolean {
 // functions. Any other item stops the attempt.
 const REPLAYED = ['reasoning', 'message', 'function_call'];
 
-// The events that end a streamed response. Each holds the whole response.
+// The events that end a streamed response. Each holds the whole response, whose status it names.
 const FINAL_EVENTS = ['response.completed', 'response.incomplete', 'response.failed'];
 
 // One review or role call over the OpenAI Responses API. Each model response is one stateless
@@ -235,8 +236,11 @@ async function runResponses(
     if (response.ok && response.body !== null && isEventStream(response)) {
       for await (const event of eventData(response.body)) {
         const type = text(field(event, 'type'));
-        if (type !== null && FINAL_EVENTS.includes(type))
-          return { status: response.status, json: field(event, 'response') };
+        if (type !== null && FINAL_EVENTS.includes(type)) {
+          const json = field(event, 'response');
+          const isNamed = type === `response.${text(field(json, 'status'))}`;
+          return { status: response.status, json: isNamed ? json : undefined };
+        }
         if (type === 'error')
           return {
             status: response.status,
@@ -456,7 +460,7 @@ async function runResponses(
       if (status === 'incomplete') {
         const reason = field(field(response, 'incomplete_details'), 'reason');
         if (reason === 'max_output_tokens')
-          halt('limit_exceeded', `${OUTPUT_LIMIT}: the response reached ${outputLimit} tokens`);
+          halt('limit_exceeded', `${OUTPUT_LIMIT}: the response was cut off`);
         else if (reason === 'content_filter') halt('content_rejected', 'the response was filtered');
         else halt('interrupted', 'the response ended incomplete');
         break;
