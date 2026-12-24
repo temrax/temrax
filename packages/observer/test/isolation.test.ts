@@ -35,6 +35,7 @@ const allowed = new Set([
   'node:child_process',
   'node:crypto',
   'node:fs',
+  'node:os',
   'node:path',
   '@temrax/core/observation',
   '@temrax/pricing',

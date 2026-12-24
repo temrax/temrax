@@ -1205,7 +1205,7 @@ for (const whole of [true, false])
   });
 
 test('a copy of a change does not get it when Git names the branch that landed', async (t) => {
-  const { at, session, says, writes, mark, squash, merge, fetched, costs } = byHand(t);
+  const { at, session, says, writes, mark, squash, merge, fetched, report } = byHand(t);
   // The preset button names its branch itself. Its files are those of the copy.
   const one = writes('one', '10:00', 'same.txt', 'Same');
   const copy = writes('copy', '10:01', 'same.txt', 'Same');
@@ -1221,7 +1221,10 @@ test('a copy of a change does not get it when Git names the branch that landed',
   says(session(1), { '09:58': 1 });
   says(session(2), { '09:59': 2 });
   says(session(3), { '10:06': 4 });
-  assert.deepEqual(await costs(), { 12: [priceOf(1), 0], none: priceOf(2 + 4) });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], none: priceOf(2 + 4) });
+  // A copy can also be an earlier form of what landed, and nothing here tells them apart.
+  assert.deepEqual(doubted(shown), ['12', '13']);
 });
 
 test('a change that the gate let through has its author after every button of GitHub that names it', async (t) => {
@@ -1486,6 +1489,8 @@ for (const gone of [false, true])
     const { at, main, session, says, change, mark, squash, decided, remove, report } = byHand(t);
     const branch = change('branch', at('10:00'), main());
     await mark(branch, '10:01', session(1));
+    put(join(branch, 'forgotten.txt'), 'Forgotten\n');
+    git(branch, null, 'add', '--', 'forgotten.txt');
     const words = ['--amend', '--quiet', '--no-gpg-sign', '-m', 'In better words'];
     git(branch, at('10:02'), 'commit', ...words);
     decided(12, branch, '10:03');

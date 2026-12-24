@@ -179,7 +179,7 @@ async function readAims(repository: string, input: MarkInput) {
       const node = offGraph.get(head);
       const held = !node && !damaged.has(head);
       const certain = item.landing !== undefined && (node || held);
-      if (certain || node?.tree === merge.tree || (held && graph?.has(head))) explained.add(merge);
+      if (certain || (held && graph?.has(head))) explained.add(merge);
       else if (node && item.landing === undefined) perhaps.push({ head, merge });
     }
   const asking = perhaps.filter(({ merge }) => !before(merge.mergedAt, begin));
