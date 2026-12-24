@@ -160,7 +160,12 @@ const gradle = {
 test('Gradle: the tests of an included build are named, those of a module are not', () => {
   const tests = { 'codegen/src/functionalTest/java/PluginTest.java': it };
   const wired = (text: string, build = '') =>
-    notRun({ ...gradle, ...tests, 'settings.gradle': text, 'build.gradle': build });
+    notRun({
+      ...gradle,
+      ...tests,
+      'settings.gradle': `include 'api'\n${text}`,
+      'build.gradle': build,
+    });
   const expected = [
     [
       'codegen',
@@ -173,10 +178,17 @@ test('Gradle: the tests of an included build are named, those of a module are no
   // The root can ask for them, and a build without tests has none to name.
   const asks = "tasks.named('check') { dependsOn gradle.includedBuild('codegen').task(':check') }";
   assert.deepEqual(wired("includeBuild('codegen')", asks), []);
-  assert.deepEqual(notRun({ ...gradle, 'settings.gradle': "includeBuild('codegen')" }), []);
+  assert.deepEqual(
+    notRun({ ...gradle, 'settings.gradle': "include 'api'\nincludeBuild('codegen')" }),
+    [],
+  );
   // A name with characters of a pattern, and a glob that looks like the start of a comment.
   const odd = { 'my build (1)/src/test/java/OddTest.java': it };
-  const spaced = { ...gradle, ...odd, 'settings.gradle': "includeBuild('my build (1)')" };
+  const spaced = {
+    ...gradle,
+    ...odd,
+    'settings.gradle': "include 'api'\nincludeBuild('my build (1)')",
+  };
   assert.deepEqual(
     notRun(spaced).map(([folder]) => folder),
     ['my build (1)'],
@@ -191,7 +203,13 @@ test('Gradle: a Cucumber task that check does not start is named', () => {
   const features = { 'e2e/src/test/resources/pay.feature': 'Feature: pay' };
   const runner = "plugins { id 'se.thinkcode.cucumber-runner' version '0.0.14' }\n";
   const named = (build: string, more: Files = {}) =>
-    notRun({ ...gradle, ...features, 'e2e/build.gradle': build, ...more });
+    notRun({
+      ...gradle,
+      'settings.gradle': "include 'api', 'e2e'",
+      ...features,
+      'e2e/build.gradle': build,
+      ...more,
+    });
   const expected = [
     ['e2e', 'e2e/build.gradle', 'has a task of its own for Cucumber, and check does not start it'],
   ];

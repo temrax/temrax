@@ -156,6 +156,7 @@ import {
   GITHUB_OBSERVATION_OPTIONS,
   type GitHubObservation,
 } from './observe-github.ts';
+import { unreadableProject } from './observe-git.ts';
 
 const TARGET_OPTIONS = {
   '--vcs': 'value',
@@ -331,7 +332,7 @@ async function projectName(host: Host, repository: string) {
     main = (await readWorktrees(repository))[0] ?? repository;
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+    throw unreadableProject(repository);
   }
   return nameOf(host, main);
 }
@@ -789,10 +790,11 @@ function rolloutStart(record: TelemetryFile) {
   const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
-  const { cwd, source } = first.payload;
+  const { cwd, source, parent_thread_id: direct } = first.payload;
   const subagent = plainObject(source) ? source.subagent : null;
   const spawn = plainObject(subagent) ? subagent.thread_spawn : null;
-  const parent = plainObject(spawn) ? spawn.parent_thread_id : null;
+  // A helper that the client itself called, such as its reviewer, has no record of a spawn.
+  const parent = plainObject(spawn) ? spawn.parent_thread_id : plainObject(subagent) && direct;
   return {
     folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
     // The thread that started this one as its helper.
@@ -1215,15 +1217,18 @@ function readJobRecords(
       }
       if (place.delivery !== null) {
         context = { delivery: place.delivery };
+        // Only a review of the landed head has a verdict here. An earlier round or a blocked review
+        // has its time by the binding of its result, as it has its cost. `null`: verdicts disagree.
         const witness = reviews.get(job.result);
         const result = place.review;
-        if (result && witness && witness.delivery === place.delivery) {
+        if (result && witness !== null && (!witness || witness.delivery === place.delivery)) {
           const input = { ...telemetry, delivery: place.delivery };
           if (
             result.job !== job.job ||
-            witness.job !== job.job ||
-            witness.base !== result.base ||
-            witness.head !== result.head ||
+            (witness &&
+              (witness.job !== job.job ||
+                witness.base !== result.base ||
+                witness.head !== result.head)) ||
             (timing && result.attempts !== job.attempts?.length)
           )
             collected.lines.push(timingGap(input, 'review-timing', job.result, 'invalid_record'));
@@ -1251,13 +1256,14 @@ function readJobRecords(
 // what a decision to merge counted. The gate counts a verdict only for a review the base requires.
 const readDecision: DecisionReader = (text) => {
   try {
-    const { subject, decision, inputs } = parseGovernanceRecord(text, 'gate-decision');
+    const { subject, decision, inputs, reasons } = parseGovernanceRecord(text, 'gate-decision');
     const { pullRequest, head, base, tree } = subject;
     const merge =
       decision === 'merge' && inputs.verify !== null
         ? { base, tree, verify: inputs.verify, reviewed: inputs.verdicts.length > 0 }
         : null;
-    return { pullRequest, head, merge };
+    const said = { decision, reasons: reasons.map(({ code }) => code) };
+    return { pullRequest, head, merge, said };
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return null;
     throw error;
@@ -1398,9 +1404,9 @@ async function readProject(
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
     if (error instanceof GitReadFailure)
-      throw new CliRefusal(
-        'repository_unreadable',
-        'Git could not read the repository or its main line',
+      throw unreadableProject(
+        request.repository,
+        'Git could not read the repository or its main line.',
       );
     throw error;
   }
@@ -1665,13 +1671,10 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     check: () => checkOptions(host, options, base),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      const unreadable = new CliRefusal(
-        'repository_unreadable',
-        'Git could not read the project folder.',
-      );
-      if (!read || !(await workingGit(host, options, base.repository))) throw unreadable;
+      if (!read || !(await workingGit(host, options, base.repository)))
+        throw unreadableProject(base.repository);
       const found = await readProject(host, options, base).catch((error: unknown) => {
-        throw error instanceof GitReadFailure ? unreadable : error;
+        throw error instanceof GitReadFailure ? unreadableProject(base.repository) : error;
       });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...found.request, github: null };

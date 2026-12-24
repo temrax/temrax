@@ -18,7 +18,7 @@ import type { NotRun, Preset } from './types.ts';
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:node_modules|vendor|deps|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
 
 const BAZEL_FILE = /(?:^|\/)BUILD(?:\.bazel)?$/u;
 const BAZEL_TEST = /^[ \t]*\w*test\s*\(/mu;
@@ -55,6 +55,45 @@ export const presets: readonly Preset[] = [
   dart,
 ];
 
+const unconfiguredSuiteIgnored =
+  /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|samples?|docs)\//u;
+
+function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string): Preset {
+  return {
+    title,
+    markers: [],
+    commands: ({ paths }) => {
+      const seen = new Set<string>();
+      const notRun: NotRun[] = [];
+      for (const path of paths) {
+        if (unconfiguredSuiteIgnored.test(path) || !pattern.test(path)) continue;
+        const folder = posix.dirname(path);
+        if (seen.has(folder)) continue;
+        seen.add(folder);
+        notRun.push({ folder, file: path, reason });
+      }
+      return { commands: [], environment: [], ...(notRun.length > 0 ? { notRun } : {}) };
+    },
+  };
+}
+
+const BATS_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'Bats',
+  /\.bats$/u,
+  'has Bats shell tests (Temrax has no preset for Bats yet)',
+);
+
+const REGO_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'OPA Rego',
+  /_test\.rego$/u,
+  'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
+);
+
+const PESTER_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'Pester',
+  /\.tests\.ps1$/iu,
+  'has Pester PowerShell tests (Temrax has no preset for Pester yet)',
+);
 export interface FoundProject {
   readonly preset: Preset;
   /** The project folder, `.` for the repository root. */
@@ -98,7 +137,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
 export function findProjects(paths: readonly string[]): readonly FoundProject[] {
   const own = paths.filter((path) => !passedOver.test(path));
-  return presets.flatMap((preset) => {
+  const found: FoundProject[] = presets.flatMap((preset) => {
     const markers = preset.markers.map(
       (marker) =>
         new RegExp(
@@ -130,4 +169,14 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.bats$/u.test(path))) {
+    found.push({ folder: '.', preset: BATS_NOT_RUN_PRESET });
+  }
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /_test\.rego$/u.test(path))) {
+    found.push({ folder: '.', preset: REGO_NOT_RUN_PRESET });
+  }
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.tests\.ps1$/iu.test(path))) {
+    found.push({ folder: '.', preset: PESTER_NOT_RUN_PRESET });
+  }
+  return found;
 }

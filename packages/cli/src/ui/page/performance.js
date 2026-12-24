@@ -220,8 +220,7 @@ const COMPARISONS = {
       if (b === undefined) return null;
       const pick = (key) => {
         const { implementer } = byLanded.find((row) => keyOf(row.implementer) === key);
-        const own = (item) =>
-          item.implementer && item.implementer !== 'several' && keyOf(item.implementer) === key;
+        const own = (item) => isSetup(item.implementer) && keyOf(item.implementer) === key;
         return [setup(implementer), outcomes.filter(own)];
       };
       return {

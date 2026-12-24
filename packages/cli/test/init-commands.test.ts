@@ -1120,3 +1120,137 @@ test('init prints preset notes to the terminal for both kept-adapter and command
     );
   }
 });
+
+test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
+  // Real Stirling-PDF shape: Java project alongside .github/scripts/package.json and other helpers.
+  const javaWithGithub = project(t, {
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    '.github/scripts/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    '.github/actions/check/go.mod': 'module example.com/gh\n',
+    '.github/actions/check/check_test.go': 'package check\nfunc TestCheck(t *testing.T) {}\n',
+    '.github/tools/Check.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="TUnit" /></ItemGroup></Project>',
+  });
+  const javaRes = await javaWithGithub.init();
+  assert.equal(javaRes.exit, EXIT.passed, JSON.stringify(javaRes.answer));
+  assert.deepEqual(
+    javaWithGithub.stack().commands!.map((c) => c.tool),
+    ['mvn'],
+  );
+
+  // Root JavaScript project with a nested helper package under .github/ keeps setup green.
+  const jsWithGithub = project(t, {
+    ...NODE,
+    '.github/actions/release/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+  });
+  const jsRes = await jsWithGithub.init();
+  assert.equal(jsRes.exit, EXIT.passed, JSON.stringify(jsRes.answer));
+  assert.equal(jsWithGithub.read(), NODE_BEFORE);
+});
+
+test('init notes Java frontend overlaps and dynamic Gradle settings on one line without false positives', async (t) => {
+  // 1. Maven frontend-maven-plugin alongside a JavaScript command (jhipster / spring-boot-admin shape).
+  const mavenFrontend = project(t, {
+    'pom.xml':
+      '<project><build><plugins><plugin><groupId>com.github.eirslett</groupId><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    ...NODE,
+  });
+  const mavenRes = await mavenFrontend.init();
+  assert.equal(mavenRes.exit, EXIT.passed, JSON.stringify(mavenRes.answer));
+  assert.match(mavenFrontend.shown.join('\n'), /frontend-maven-plugin/u);
+
+  // Negative counterparts: commented frontend-maven-plugin or Maven-only without JS prints no overlap note.
+  for (const [label, files] of [
+    [
+      'commented frontend-maven-plugin',
+      {
+        'pom.xml': '<project><!-- <artifactId>frontend-maven-plugin</artifactId> --></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+        ...NODE,
+      },
+    ],
+    [
+      'Maven without JS command',
+      {
+        'pom.xml':
+          '<project><build><plugins><plugin><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+      },
+    ],
+  ] as const) {
+    const clean = project(t, files);
+    assert.equal((await clean.init()).exit, EXIT.passed, label);
+    assert.doesNotMatch(clean.shown.join('\n'), /frontend-maven-plugin/u, label);
+  }
+
+  // 2. Gradle module with frontend tasks alongside a JavaScript command (halo-dev/halo shape).
+  const gradleFrontend = project(t, {
+    'settings.gradle': "rootProject.name = 'halo'\ninclude 'api', 'ui'\n",
+    'gradle/libs.versions.toml':
+      '[plugins]\nnode = { id = "com.github.node-gradle.node", version = "7.1.0" }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    'ui/build.gradle':
+      "plugins { id 'base'; alias(libs.plugins.node) }\ntasks.register('test', PnpmTask) { pnpmCommand = ['run', 'test'] }\n",
+    ...moved('ui', NODE),
+  });
+  const gradleRes = await gradleFrontend.init();
+  assert.equal(gradleRes.exit, EXIT.passed, JSON.stringify(gradleRes.answer));
+  assert.match(gradleFrontend.shown.join('\n'), /Gradle includes module "ui".*-x :ui:test/u);
+
+  // Negative counterparts: separate frontend folder not built by Gradle, or `apply false` in root build.gradle.kts.
+  const gradleSeparate = project(t, {
+    'settings.gradle': "include 'api'\n",
+    'build.gradle.kts':
+      'plugins { id("com.github.node-gradle.node") version "7.1.0" apply false }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    ...moved('ui', NODE),
+  });
+  assert.equal((await gradleSeparate.init()).exit, EXIT.passed);
+  assert.doesNotMatch(gradleSeparate.shown.join('\n'), /frontend tasks/u);
+
+  // 3. Dynamic settings.gradle prints a note naming the unverified modules without excluding them.
+  const gradleDynamic = project(t, {
+    'settings.gradle': 'file(\'modules\').listFiles().each { include ":${it.name}" }\n',
+    'modules/billing/src/test/java/BillingTest.java': '@Test void ok() {}\n',
+  });
+  const dynRes = await gradleDynamic.init();
+  assert.equal(dynRes.exit, EXIT.passed, JSON.stringify(dynRes.answer));
+  assert.match(
+    gradleDynamic.shown.join('\n'),
+    /settings\.gradle.*includes modules dynamically.*"modules\/billing"/u,
+  );
+  const reports = gradleDynamic.stack().commands![0]!.reports;
+  assert.ok(reports !== 'stdout' && !reports[0]!.modules!.includes('!modules/billing'));
+});
+
+test('init prints the finished pytest line for a project with Python tests only', async (t) => {
+  for (const path of ['test_cart.py', 'tests/cart_test.py']) {
+    const world = project(t, { 'cart.py': 'TOTAL = 0\n', [path]: 'def test_ok():\n    pass\n' });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.ok(answer.message.includes(JSON.stringify(path)), answer.message);
+    // What it prints is what a person types: the same project takes exactly these words.
+    const said = /temrax init (--test-command .+)\.$/u.exec(answer.message)?.[1];
+    const words = [...(said ?? '').matchAll(/"([^"]*)"|(\S+)/gu)].map((m) => m[1] ?? m[2]!);
+    assert.equal(words.length, 4, answer.message);
+    assert.ok(world.untouched());
+    const second = await world.init(...words);
+    assert.equal(second.exit, EXIT.passed, second.answer.message);
+    const [command] = second.answer.commands;
+    assert.deepEqual([command.tool, ...command.args].join(' '), words[1]);
+  }
+  // A name that pytest does not look for is no Python test.
+  const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
+  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+});

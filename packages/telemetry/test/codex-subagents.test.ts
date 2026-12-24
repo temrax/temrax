@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { CodexSubagents, RolloutActivity, type Activity } from '../src/codex-subagents.ts';
 import {
   codexRolloutSource,
@@ -411,6 +412,52 @@ test('a closed other source makes no parent claim and does not disclose its valu
     assert.equal(rejected.outside[0]!.length, 1);
   }
   assert.deepEqual(read([header({ other: {} })]).gaps, [invalid]);
+});
+
+test('an answer of the reviewer of the client is a gap unless a reviewer of that thread records it', () => {
+  const total = { input_tokens: 11, cached_input_tokens: 0, output_tokens: 7, total_tokens: 18 };
+  const usage = { ...total, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
+  const repeated = {
+    type: 'event_msg',
+    timestamp: at(3),
+    payload: {
+      ...{ type: 'raw_response_completed', response_id: 'canary-response', usage_metadata: null },
+      guardian: { parent_turn_id: 'toy', model: 'canary-model', incomplete_error: false },
+      token_usage: usage,
+    },
+  };
+  const reviewer = (response: string, owner = parent) => [
+    meta(child, { source: { subagent: { other: 'guardian' } }, parent_thread_id: owner }),
+    { type: 'token_usage_record', timestamp: at(3), payload: { response_id: response, usage } },
+  ];
+  const lost = (...files: object[][]) => {
+    const { events, gaps } = read(...files);
+    assert.doesNotMatch(JSON.stringify(events), /canary/u);
+    const own = events.filter(({ context }) => context.session === hash('codex-thread', parent));
+    // Each gap of usage stands with the thread under review, where the answer was given.
+    const usageGap = { dimension: 'usage', reason: 'invalid_record', records: 1 };
+    const found = gaps.filter((gap) => isDeepStrictEqual(gap, usageGap)).length;
+    assert.equal(own.filter(({ kind }) => kind === 'gap').length, found);
+    return found;
+  };
+  // In every order of the files.
+  assert.equal(lost([root, repeated], reviewer('canary-response')), 0);
+  assert.equal(lost(reviewer('canary-response'), [root, repeated]), 0);
+  // No file of the reviewer, one that holds another answer, and the reviewer of another thread.
+  assert.equal(lost([root, repeated]), 1);
+  assert.equal(lost([root, repeated], reviewer('canary-other')), 1);
+  assert.equal(lost([root, repeated], reviewer('canary-response', 'canary-stranger')), 1);
+});
+
+test('a task of the client that names its thread is a helper of it, with no time of its own', () => {
+  const header = (fields: object) =>
+    meta(child, { source: { subagent: { other: 'canary-task' } }, ...fields });
+  const named = read([header({ parent_thread_id: parent })]);
+  assert.deepEqual([named.gaps, named.edges, named.outside], [[missing], [], [[]]]);
+  assert.doesNotMatch(JSON.stringify(named), /canary/u);
+  // A thread cannot have called itself, and a name in another form is none.
+  for (const refused of [child, 7])
+    assert.deepEqual(read([header({ parent_thread_id: refused })]).gaps, [invalid]);
 });
 
 const sourceGap = { dimension: 'source', reason: 'invalid_record', records: 1 };

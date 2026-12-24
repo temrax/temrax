@@ -351,7 +351,7 @@ function markerlessPythonFolders(
   const pythonFolders = projects
     .filter(({ preset }) => preset.title === 'Python')
     .map(({ folder }) => folder);
-  if (pythonFolders.includes('.')) return [];
+  if (projects.length === 0 || pythonFolders.includes('.')) return [];
   const coveredByPython = (path: string) =>
     pythonFolders.some((folder) => path.startsWith(`${folder}/`));
   const byFolder = new Map<string, string[]>();
