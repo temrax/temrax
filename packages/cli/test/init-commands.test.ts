@@ -191,7 +191,14 @@ test('setup names what keeps the project from being verified and still sets it u
     const { line } = await world.verify('plan');
     assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
   }
-  assert.deepEqual(said, {});
+  // A plan that cannot be made stops before the run. A tool that is missing stops the run itself.
+  assert.deepEqual(said, {
+    ...Object.fromEntries(
+      Object.keys(said).map((label) => [label, ['adapter_refused', 'detail.hint']]),
+    ),
+    'a test tool that is not installed': ['inventory_missing', 'hint'],
+    'a type check whose compiler is not installed': ['runner_unqualified', 'hint'],
+  });
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.
   const other = project(t, { ...NODE, ...script('mocha') });
