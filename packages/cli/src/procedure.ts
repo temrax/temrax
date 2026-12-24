@@ -160,9 +160,10 @@ const ship = [
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
   ],
+  ['the matching valid case', 'its valid counterpart'],
+  ['Run the affected\ntests.', 'Run affected\ntests.'],
   ['include current main.', 'include its current base.'],
   ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
-  ['With no local copy, use', 'Without one, use'],
   ['from a different family than the authors', 'from another family than the authors'],
   ['Limit any follow-up', 'Limit follow-up'],
   [
