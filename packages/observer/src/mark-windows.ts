@@ -350,7 +350,7 @@ async function readAims(repository: string, input: MarkInput) {
   };
   // An amended commit and a rebased one keep their author and the time they were written.
   const written = await commitTimes(repository, [
-    ...new Set([...landings.keys(), ...offGraph.keys()]),
+    ...new Set([...landings.keys(), ...offGraph.keys(), ...onMain]),
   ]);
   const formOf = (commit: string) => written.get(commit)?.form;
   const forms = Map.groupBy(
