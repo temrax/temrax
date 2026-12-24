@@ -4,14 +4,16 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
@@ -192,6 +194,8 @@ export interface Prepared {
   // The review path's check without a model call (`temrax review status`), or `null` on route.
   readonly checkArgv: readonly string[] | null;
   readonly authors: Authors | null;
+  // Whether the review runs with a temporary folder of its own (`reviewEnvironment`).
+  readonly ownTemporaryFolder: boolean;
 }
 
 export function parseOptions(
@@ -735,6 +739,40 @@ export function checkPinnedTool(
   checkKeeperRuntime(tool, platform);
 }
 
+/**
+ * How the review is billed. The owner's rule for Temrax's own reviews: a Google reviewer runs over
+ * the subscription and never starts on the API, where it would be billed whenever credit is there.
+ * Every other reviewer starts on the API as before. The caller of the starter cannot choose.
+ */
+export function reviewerRoute(provider: Provider): 'api-first' | 'subscription-only' {
+  return provider === 'google' ? 'subscription-only' : 'api-first';
+}
+
+/**
+ * The environment of a review that gets a temporary folder of its own: the three names a client
+ * reads for it, in any spelling, name `folder`. A Google reviewer's client can read below the folder
+ * these names give it, and the user's own temporary folder holds the work of other programs.
+ */
+export function reviewEnvironment(
+  environment: NodeJS.ProcessEnv,
+  folder: string,
+): NodeJS.ProcessEnv {
+  const kept = Object.entries(environment).filter(
+    ([name]) => !/^(?:TEMP|TMP|TMPDIR)$/iu.test(name),
+  );
+  return { ...Object.fromEntries(kept), TEMP: folder, TMP: folder, TMPDIR: folder };
+}
+
+/** Removes the review's own folder. A folder that a program still holds stays and is named. */
+function removedFolder(folder: string): 'removed' | { readonly left: string } {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+    return 'removed';
+  } catch {
+    return { left: folder };
+  }
+}
+
 function checkClient(
   input: StarterInput,
   provider: Provider,
@@ -848,7 +886,13 @@ export function prepare(
   checkPinnedTool(git, tool, pin, platform);
 
   const cli = join(tool, 'packages', 'cli', 'src', 'main.ts');
-  const caller = ['--route', 'api-first', '--caller-provider', AUTHORS[input.author].provider];
+  const caller = [
+    '--route',
+    reviewerRoute(provider),
+    '--caller-provider',
+    AUTHORS[input.author].provider,
+  ];
+  const ownTemporaryFolder = provider === 'google';
   const clients = [
     ...(input.claude === null ? [] : ['--claude', input.claude]),
     // Registered as the OpenAI provider's subscription adapter: the job starts on the API and
@@ -900,7 +944,16 @@ export function prepare(
       ...clients,
     ];
     const checkArgv = [cli, 'review', 'status', ...target];
-    return { pin, role, slots, decision, argv, checkArgv, authors: review.authors };
+    return {
+      pin,
+      role,
+      slots,
+      decision,
+      argv,
+      checkArgv,
+      authors: review.authors,
+      ownTemporaryFolder,
+    };
   }
   const argv = [
     cli,
@@ -926,7 +979,7 @@ export function prepare(
     git,
     ...clients,
   ];
-  return { pin, role, slots, decision, argv, checkArgv: null, authors: null };
+  return { pin, role, slots, decision, argv, checkArgv: null, authors: null, ownTemporaryFolder };
 }
 
 // The slot code of the pinned clone: the slots package, the configuration loader the router uses,
@@ -1768,8 +1821,8 @@ async function review(args: readonly string[]): Promise<number> {
     );
   // The review path that fails says so with a code; it never falls back to route.
   const failure = (exit: number) => reviewPathFailure(decision.path, input.check, exit);
-  const child = (argv: readonly string[]) =>
-    spawnSync(process.execPath, argv, { cwd: input.tool, stdio: 'inherit', windowsHide: true })
+  const child = (argv: readonly string[], env: NodeJS.ProcessEnv = process.env) =>
+    spawnSync(process.execPath, argv, { cwd: input.tool, env, stdio: 'inherit', windowsHide: true })
       .status ?? 4;
   const taken: SlotTaken =
     prepared.slots === 'observing'
@@ -1800,11 +1853,25 @@ async function review(args: readonly string[]): Promise<number> {
   const runStartedAt = new Date().toISOString();
   write({ slot: taken.record, runStartedAt });
   let exit = 4;
+  // An empty folder of this review alone, removed with whatever the client left in it.
+  const ownFolder = prepared.ownTemporaryFolder
+    ? mkdtempSync(join(tmpdir(), 'temrax-review-'))
+    : null;
   try {
-    exit = child(prepared.argv);
+    exit =
+      ownFolder === null
+        ? child(prepared.argv)
+        : child(prepared.argv, reviewEnvironment(process.env, ownFolder));
   } finally {
     const slot = await releaseSlot(taken);
-    write({ slot, runStartedAt, endedAt: new Date().toISOString(), exit, failure: failure(exit) });
+    write({
+      slot,
+      runStartedAt,
+      endedAt: new Date().toISOString(),
+      exit,
+      failure: failure(exit),
+      ...(ownFolder === null ? {} : { temporaryFolder: removedFolder(ownFolder) }),
+    });
     if (failure(exit) !== null) line({ starter: 'review_path_failed', exit });
   }
   return exit;
