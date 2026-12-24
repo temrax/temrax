@@ -379,15 +379,20 @@ function evidenceOf({ verification, reviews, gate, merges }) {
   );
 }
 
+/**
+ * What is known about the cost of a change. "unknown" also stands beside a change that nobody
+ * verified, so its sentence says nothing about the change itself.
+ */
+const MEASUREMENT = {
+  complete: 'No record of this change is known to be missing.',
+  partial: 'The amounts above may hold only a part of the cost.',
+  unknown:
+    'No usage with a price is recorded for this change, so its cost is unknown. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
+};
+
 function measurementOfRow(outcome) {
   const gaps = Object.entries(outcome.missing);
   const free = Object.entries(outcome.cost.gaps);
-  const words = {
-    complete: 'No record of this change is known to be missing.',
-    partial: 'The amounts above may hold only a part of the cost.',
-    unknown:
-      'No usage with a price is recorded for this change, so its cost is unknown. The change itself is verified and recorded. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
-  };
   const unknown = linesOf(outcome, MATRIX).flatMap((line) => {
     const { entry } = line;
     const name = roleName(line.role);
@@ -404,7 +409,7 @@ function measurementOfRow(outcome) {
     h(
       'p',
       null,
-      words[measurementOf(outcome)],
+      MEASUREMENT[measurementOf(outcome)],
       gaps.length + free.length === 0 ? null : ' Missing:',
     ),
     gaps.length + free.length === 0

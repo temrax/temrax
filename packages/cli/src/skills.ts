@@ -197,8 +197,9 @@ product behaves today, \`main\` is right.
 \`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
 long as the tests take, and do not end it early.
 
-In a sandbox, run this after the merge with the repository and the pull request number, and read
-its answer. The sandbox ends the collection that \`temrax deliver\` starts in the background:
+In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
+request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
+in the background:
 \`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 

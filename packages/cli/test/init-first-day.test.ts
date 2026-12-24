@@ -11,6 +11,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -381,8 +382,26 @@ test('the sandbox sentence of the ship command holds for every client, and both 
     '.agents/skills/temrax-ship/SKILL.md',
   ]) {
     const text = p.read(file);
-    assert.match(text, /\nIn a sandbox, run this after the merge with the repository/u);
-    assert.doesNotMatch(text, /Antigravity/u);
+    assert.match(
+      text,
+      /\nIn Antigravity, or in any other sandbox, run this after the merge with the repository/u,
+    );
     assert.match(text.split('---\n')[1]!, /\ndisable-model-invocation: true\n$/u);
   }
+});
+
+test('the page says whose sessions give model and cost, and nothing about a change it cannot know', () => {
+  const source = readFileSync(new URL('../src/ui/page/detail.js', import.meta.url), 'utf8');
+  // The scripts of the page need its data to run, so only this one constant is evaluated.
+  const literal = /\nconst MEASUREMENT = (\{[\s\S]*?\n\});\n/u.exec(source)?.[1];
+  assert.ok(literal);
+  const words: Record<string, string> = runInNewContext(`(${literal})`);
+  assert.deepEqual(Object.keys(words), ['complete', 'partial', 'unknown']);
+  assert.ok(
+    words['unknown']!.endsWith(
+      'so its cost is unknown. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
+    ),
+  );
+  // The same state stands beside a change that was merged by hand.
+  for (const sentence of Object.values(words)) assert.doesNotMatch(sentence, /verified/iu);
 });
