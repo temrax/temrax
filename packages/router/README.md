@@ -290,8 +290,9 @@ outcomes per operation after which the job may switch to the same provider's sub
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
   Each attempt gets an empty folder of its own for temporary files (`TEMP`, `TMP`, `TMPDIR`).
-  The probe checks the allowed read and each refusal. A second message in the same probe
-  asks for the four lines after a soft denial. The review itself has a single turn.
+  The probe checks the allowed read and each refusal. After a
+  soft denial a second message in the same probe goes on with the files that are left, and a third asks for the
+  four lines. The review itself has a single turn.
   The final cumulative counters give the API equivalent. Add cache reads to fresh input
   once and count thinking within output. The paid amount stays unknown.
 
