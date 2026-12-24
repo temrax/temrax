@@ -1,50 +1,75 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 10,
+  "operation": {
+    "mode": "single-user"
+  },
   "router": {
-    "route": "api-first",
+    "route": "subscription-only",
     "assignments": [
       {
-        "role": "reviewer",
-        "profiles": ["toy-review"]
+        "role": "review",
+        "profiles": ["openai-review"]
       }
     ],
-    "maxBudgetUsd": 2.5,
-    "timeoutMs": 1800000,
-    "effectLevel": "observing"
+    "timeoutMs": 1800000
   },
   "models": [
     {
-      "id": "toy-review",
-      "provider": "toy",
-      "family": "toy-family",
-      "model": "toy-model",
-      "effort": "high",
-      "credentialName": "TEMRAX_TOY_TOKEN",
-      "endpoint": "https://provider.example.invalid/review"
+      "id": "openai-review",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh"
+    },
+    {
+      "id": "claude-author",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high"
     }
   ],
-  "credentials": {
-    "names": [
-      {
-        "provider": "toy",
-        "name": "TEMRAX_TOY_TOKEN"
-      }
-    ]
-  },
   "security": {
     "exclude": ["private/**"],
-    "secretPatterns": ["TOY_SECRET_[A-Z0-9]{8}"],
     "readProfile": {
-      "denyPaths": ["/srv/toy-keys"],
+      "denyPaths": ["/srv/example-keys"],
       "allowedTools": ["read", "search"]
     },
     "providerData": [
       {
-        "provider": "toy",
+        "provider": "openai",
         "operations": ["review"],
         "sides": ["base", "candidate"],
         "attachments": false
       }
     ]
+  },
+  "evidence": {
+    "verify": {
+      "effectLevel": "required"
+    }
+  },
+  "review": {
+    "familyPolicy": [
+      {
+        "role": "review",
+        "policy": "other-family"
+      }
+    ],
+    "required": [
+      {
+        "role": "review",
+        "paths": "repository"
+      }
+    ],
+    "rounds": 4
+  },
+  "mergeGovernance": {
+    "gate": {
+      "effectLevel": "required"
+    },
+    "verdict": {
+      "effectLevel": "required"
+    }
   }
 }

@@ -18,7 +18,7 @@ Replace the example login with an account authorized to approve. Replace the
 date and evidence with the team's actual decision after configuring the
 required queue workflow below. Commit the configuration on the trusted base
 before accepting deliveries. The team preset requires verification, verdicts
-and the gate. Omitting the required queue stage or the approvers blocks setup.
+and the gate. Omitting the required merge-queue check or the approvers blocks setup.
 The [empty override](team/override.json) is optional input for a launcher.
 Keep it outside the project. It grants no authority.
 
@@ -47,8 +47,8 @@ case. The proof uses simulated accounts and local Git.
   checkouts and runners. Use separate developer sessions and one shared records repository.
 - Use the checked commands from the protected checkout. For the person, omit the app
   options. For the app, append `--github-app-id <id> --github-app-key <absolute-file>`
-  to each command below. Keep the pair together and omit `--gh`. The judging pin must
-  support app authentication on `gate --preliminary`.
+  to each command below. Keep the pair together and omit `--gh`. The locked Temrax version
+  configured on the base branch must support app authentication on `gate --preliminary`.
 
   ```text
   node scripts/checked-gh.ts pr create --draft --head <branch> --base main --title <title> --body-file <file>
@@ -59,8 +59,9 @@ case. The proof uses simulated accounts and local Git.
   Run these at the draft, ready and submission steps respectively. Record only the
   pull request number and verified platform identity. Keep command lines out of logs.
 
-- Check that the writer and the server pin both read [v3 team reviews](../design/bot-accounts.md)
-  and preserve historical v1 and v2 records. Keep CI on GitHub Actions for both developers.
+- Check that the writer and the locked Temrax version on the server both read
+  [v3 team reviews](../design/bot-accounts.md) and preserve historical v1 and v2 records. Keep CI
+  on GitHub Actions for both developers.
 
 ## Run two deliveries
 
