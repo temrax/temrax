@@ -1,9 +1,14 @@
 import { existsSync } from 'node:fs';
 
 // The usual places of Git, in order. On Windows the real executable comes first: the launcher in
-// `cmd` starts it as a child, so each call through the launcher costs a second process start.
+// `cmd` starts it as a child, so each call through the launcher costs a second process start. Git
+// for Windows keeps the real one in `ucrt64` since 2.56 and kept it in `mingw64` before.
 const USUAL_GIT: Readonly<Record<'win32' | 'other', readonly string[]>> = {
-  win32: ['C:\\Program Files\\Git\\mingw64\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe'],
+  win32: [
+    'C:\\Program Files\\Git\\ucrt64\\bin\\git.exe',
+    'C:\\Program Files\\Git\\mingw64\\bin\\git.exe',
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+  ],
   other: ['/usr/bin/git'],
 };
 

@@ -2,31 +2,27 @@
 // is called from.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installedGit, usualGitPlaces } from '../src/git-program.ts';
 
 const GIT_SOURCE = new URL('../src/git.ts', import.meta.url).href;
 
 test('the installed Git is the first usual place that exists, and no other place', () => {
-  const [executable, launcher] = usualGitPlaces('win32');
-  assert.ok(
-    executable!.endsWith('\\mingw64\\bin\\git.exe') && launcher!.endsWith('\\cmd\\git.exe'),
+  const [current, earlier, launcher] = usualGitPlaces('win32');
+  assert.deepEqual(
+    [current, earlier, launcher].map((place) => place!.replace('C:\\Program Files\\Git\\', '')),
+    ['ucrt64\\bin\\git.exe', 'mingw64\\bin\\git.exe', 'cmd\\git.exe'],
   );
-  assert.equal(
-    installedGit('win32', () => true),
-    executable,
-  );
-  assert.equal(
-    installedGit('win32', (place) => place === launcher),
-    launcher,
-  );
-  assert.equal(
-    installedGit('win32', () => false),
-    null,
-  );
+  assert.equal(usualGitPlaces('win32').length, 3);
+  const only = (...present: (string | undefined)[]) =>
+    installedGit('win32', (place) => present.includes(place));
+  assert.equal(only(current, earlier, launcher), current);
+  assert.equal(only(earlier, launcher), earlier);
+  assert.equal(only(launcher), launcher);
+  assert.equal(only(), null);
   for (const platform of ['linux', 'darwin'] as const) {
     assert.deepEqual(usualGitPlaces(platform), ['/usr/bin/git']);
     assert.equal(
@@ -35,6 +31,23 @@ test('the installed Git is the first usual place that exists, and no other place
     );
   }
 });
+
+test(
+  'on this computer the store does not end at the launcher while a real Git stands beside it',
+  { skip: process.platform === 'win32' ? false : 'the launcher exists on Windows only' },
+  () => {
+    const found = installedGit();
+    if (found === null || !found.endsWith('\\cmd\\git.exe')) return;
+    // Git for Windows keeps the real program in `<name>\bin` of its folder and has moved it before.
+    // `bin` and `cmd` themselves hold launchers.
+    const home = dirname(dirname(found));
+    const real = readdirSync(home, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !['bin', 'cmd'].includes(entry.name.toLowerCase()))
+      .map((entry) => join(home, entry.name, 'bin', 'git.exe'))
+      .filter((place) => existsSync(place));
+    assert.deepEqual(real, [], 'a real Git that the list of usual places does not name');
+  },
+);
 
 /** A folder with a harmless Windows program under the name of Git, as a current folder would hold it. */
 function folderWithStandIn(t: TestContext): string {
