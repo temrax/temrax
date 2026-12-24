@@ -17,6 +17,7 @@ import type { StackAdapter } from '@temrax/core/evidence';
 import { mergeCommit } from '@temrax/vcs-github';
 import { changedPaths, localEvidenceStore, recheck } from '@temrax/verify';
 import { run } from '../src/cli.ts';
+import { ownCheckout } from '../src/checkout-owner.ts';
 import {
   baseImpactBeforeVerify,
   checkDefaultBranch,
@@ -220,20 +221,22 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
     const moved = await changedPaths(repo, base0, base1);
 
     const modeHost = withAdapterMode(hostFor([row]), mode);
-    const adapter = installedAdapter(modeHost, repo, configuration, merged.tree, {
-      profile: { environment: env },
-      places,
-    });
-    const journal = await journalFolder(repo, configuration.settings.git.approvalRef, places);
-    const after = await recheck({
-      repository: repo,
-      store: { ...repo, ref: configuration.settings.git.approvalRef },
-      evidence: localEvidenceStore(places.evidence),
-      journal,
-      green: greenDigest,
-      candidate: merged.commit,
-      base: base1,
-      adapter,
+    const after = await ownCheckout(modeHost, repo.repository, async (owned) => {
+      const adapter = installedAdapter(modeHost, repo, configuration, merged.tree, {
+        profile: { environment: env },
+        places: owned,
+      });
+      const journal = await journalFolder(repo, configuration.settings.git.approvalRef, places);
+      return await recheck({
+        repository: repo,
+        store: { ...repo, ref: configuration.settings.git.approvalRef },
+        evidence: localEvidenceStore(places.evidence),
+        journal,
+        green: greenDigest,
+        candidate: merged.commit,
+        base: base1,
+        adapter,
+      });
     });
     assert.equal(after.outcome, entry.expected, `recheck outcome for ${entry.label}`);
     if (entry.reason) {

@@ -436,8 +436,6 @@ export async function baseImpactBeforeVerify(
     );
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
-  const verifying = verifyPlaces(places.state);
-  mkdirSync(verifying.jobs, { recursive: true });
   const parent = join(places.state, 'gate', 'checkouts');
   mkdirSync(parent, { recursive: true });
   const folder = mkdtempSync(join(parent, 'recheck-'));
