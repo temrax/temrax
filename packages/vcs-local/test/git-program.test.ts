@@ -84,3 +84,19 @@ test(
     assert.equal(byStore.trim(), '0 installed');
   },
 );
+
+test(
+  'a Git that is at no usual place is found on the search path, and never in the current folder',
+  { skip: process.platform === 'win32' ? false : 'only Windows looks in the current folder' },
+  (t) => {
+    const folder = folderWithStandIn(t);
+    const byStore = printedIn(
+      folder,
+      `import { git, gitInstallation } from ${JSON.stringify(GIT_SOURCE)};
+       gitInstallation.find = () => null;
+       const { code, output } = await git('.', ['--version']);
+       console.log(code, output.startsWith('git version') ? 'search path' : 'stand-in');`,
+    );
+    assert.equal(byStore.trim(), '0 search path');
+  },
+);

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { installedGit, usualGitPlaces } from './git-program.ts';
+import { installedGit } from './git-program.ts';
 
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
 
@@ -12,22 +12,25 @@ export const gitProcess = { run: runGit };
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
+/** Seam for the place of the installed Git. */
+export const gitInstallation = { find: () => installedGit() };
+
 /**
- * The program to start. A full path is never looked up anywhere. Windows looks a bare name up in
- * the current folder before the search path, so there Git has to be at a usual place; elsewhere a
- * Git that is installed in another place is still found by its name.
+ * The program to start: the installed Git by its full path, which is never looked up anywhere. A
+ * Git at another place, such as one the user names with `--git` elsewhere, is found by its name on
+ * the search path. Windows would look in the current folder first, so there this process switches
+ * that lookup off before it starts a program by name. The variable has to stand in the environment
+ * of this process; in the child's alone it comes too late.
  */
 function gitProgram(): string {
-  const installed = installedGit();
+  const installed = gitInstallation.find();
   if (installed !== null) return installed;
-  if (process.platform === 'win32')
-    throw new Error(
-      `Git is not at its usual place (${usualGitPlaces(process.platform).join(', ')})`,
-    );
+  if (process.platform === 'win32') process.env['NoDefaultCurrentDirectoryInExePath'] = '1';
   return 'git';
 }
 
 function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
+  const program = gitProgram();
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
@@ -41,7 +44,7 @@ function runGit(directory: string, args: string[], input?: string): Promise<GitR
   });
   return new Promise((resolve, reject) => {
     const child = execFile(
-      gitProgram(),
+      program,
       ['--git-dir', directory, ...args],
       { env, windowsHide: true, encoding: 'utf8', maxBuffer: MAX_BUFFER },
       (error, stdout, stderr) => {
