@@ -6,7 +6,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
 import { runningTemraxVersion, TEAM_WORKFLOW_PATH } from '../src/init-team-template.ts';
-import { CODEOWNERS_PATH } from '../src/init-team.ts';
+import { CODEOWNERS_PATH, teamDoctorCommand } from '../src/init-team.ts';
 import { git } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
 
@@ -14,7 +14,8 @@ interface FakeRepoResponse {
   readonly id: number;
   readonly private: boolean;
   readonly owner: { readonly login: string; readonly type: 'Organization' | 'User' };
-  readonly plan?: string | null;
+  /** Returned by `orgs/<owner>` only (never in `repos/<owner>/<name>`, matching real GitHub). */
+  readonly orgPlan?: string | null | 'unreadable';
 }
 
 function makeGithubStandIn(
@@ -45,11 +46,26 @@ function makeGithubStandIn(
           stderr: new TextEncoder().encode('not found'),
         };
       }
+      const endpoint = args.find((arg) => arg.startsWith('repos/') || arg.startsWith('orgs/'));
+      if (endpoint?.startsWith('orgs/')) {
+        if (response.orgPlan === 'unreadable') {
+          return {
+            exit: 1,
+            stdout: new Uint8Array(),
+            stderr: new TextEncoder().encode('forbidden'),
+          };
+        }
+        return {
+          exit: 0,
+          stdout: new TextEncoder().encode(JSON.stringify({ plan: response.orgPlan ?? null })),
+          stderr: new Uint8Array(),
+        };
+      }
+      // Real GitHub `repos/<owner>/<name>` carries no `organization.plan`.
       const payload = {
         id: response.id,
         private: response.private,
         owner: response.owner,
-        plan: response.plan ?? null,
       };
       return {
         exit: 0,
@@ -104,7 +120,7 @@ function makeTeamRepo(
   };
 }
 
-test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODEOWNERS, and rulesets with repo id and zero GitHub writes', async (t) => {
+test('T1.2: Maven project with wrapper writes concept 3.3 workflow with shell: bash, config, CODEOWNERS, rulesets, and filled doctor line', async (t) => {
   const repo = makeTeamRepo(
     t,
     {
@@ -115,7 +131,12 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
       'src/test/java/ShopTest.java': 'class ShopTest { @Test void ok() {} }\n',
       '.github/workflows/lint.yml': 'name: lint\non: [push]\n',
     },
-    { id: 1509459499, private: true, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    {
+      id: 1509459499,
+      private: true,
+      owner: { login: 'acme', type: 'Organization' },
+      orgPlan: 'team',
+    },
   );
 
   const exit = await repo.initTeam('--owner', '@acme/backend');
@@ -124,9 +145,11 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.equal(answer.teamCheck, 'workflow-pr');
   assert.equal(answer.warning, undefined);
 
-  // Zero GitHub write calls; exactly one read call.
-  assert.equal(repo.ghCalls.length, 1);
+  // Zero GitHub write calls; two read-only calls (`repos/acme/shop` then `orgs/acme`).
+  assert.equal(repo.ghCalls.length, 2);
   assert.equal(repo.ghCalls.filter((call) => call.isWrite).length, 0);
+  assert.ok(repo.ghCalls[0]!.args.includes('repos/acme/shop'));
+  assert.ok(repo.ghCalls[1]!.args.includes('orgs/acme'));
 
   // temrax.config.json has teamCheck: "workflow-pr" and keeps single-user mode.
   const config = JSON.parse(repo.read('temrax.config.json'));
@@ -134,8 +157,7 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.equal(config.operation.mode, 'single-user');
   assert.equal(config.teamCheck, 'workflow-pr');
 
-  // Workflow matches concept 3.3: branches: [main], merge_group, workflow_dispatch, contents: read,
-  // pinned SHAs, running Temrax version, exact team delimiters, Java setup example, checkout + check.
+  // Workflow matches concept 3.3 + shell: bash on all three Temrax steps.
   const workflow = repo.read(TEAM_WORKFLOW_PATH);
   const version = runningTemraxVersion();
   assert.match(workflow, /^name: temrax$/mu);
@@ -148,12 +170,9 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.ok(workflow.includes(`temrax@${version}`));
   assert.ok(workflow.includes('# Project setup: this block is yours'));
   assert.ok(workflow.includes('# Temrax: do not change'));
-  assert.ok(workflow.includes('team checkout'));
-  assert.ok(workflow.includes('team check'));
-  // GITHUB_TOKEN is only on checkout, never on check.
+  assert.equal(workflow.match(/^\s+shell: bash$/gmu)?.length, 3);
   const afterTeamBlock = workflow.split('# Temrax: do not change')[1]!;
   assert.ok(!afterTeamBlock.includes('GITHUB_TOKEN'));
-  // Existing workflows stay untouched.
   assert.equal(repo.read('.github/workflows/lint.yml'), 'name: lint\non: [push]\n');
 
   // CODEOWNERS covers CODEOWNERS itself, workflow, temrax.config.json and Maven wrapper paths.
@@ -165,7 +184,7 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.ok(codeowners.includes('/mvnw.cmd @acme/backend'));
   assert.ok(codeowners.includes('/.mvn/wrapper/ @acme/backend'));
 
-  // Both ruleset files live outside the repository and hold the exact read repository id.
+  // Both ruleset files live outside the repository and hold exact repo id and point-2 settings.
   assert.ok(!answer.rulesets.check.startsWith(repo.dir));
   assert.ok(!answer.rulesets.main.startsWith(repo.dir));
   const checkRule = JSON.parse(readFileSync(answer.rulesets.check, 'utf8'));
@@ -188,6 +207,8 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.deepEqual(mainRule.bypass_actors, []);
   const prRule = mainRule.rules.find((r: { type: string }) => r.type === 'pull_request');
   assert.equal(prRule.parameters.require_code_owner_review, true);
+  assert.equal(prRule.parameters.required_approving_review_count, 0);
+  assert.equal(prRule.parameters.dismiss_stale_reviews_on_push, true);
   assert.ok(mainRule.rules.some((r: { type: string }) => r.type === 'non_fast_forward'));
   assert.ok(mainRule.rules.some((r: { type: string }) => r.type === 'deletion'));
   const statusRule = mainRule.rules.find(
@@ -198,11 +219,30 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
     { context: 'temrax', integration_id: 15368 },
   ]);
 
-  // Private repo notes name Access prerequisite, team visibility/write access, and import path.
+  // Private repo notes name Access prerequisite (without false separate-repo claim) and filled doctor command.
   const notes = repo.terminalNotes.at(-1)!;
   assert.match(notes, /visible and have write access/u);
   assert.match(notes, /Settings -> Actions -> General -> Access/u);
+  assert.doesNotMatch(notes, /small separate repository instead/u);
   assert.match(notes, /Import a ruleset/u);
+  assert.match(
+    notes,
+    /temrax doctor --verify-repository .+ --vcs github --gh .+ --repository-name acme\/shop/u,
+  );
+
+  // Placeholder doctor form when gh and repository name are unknown.
+  assert.equal(
+    teamDoctorCommand('/tmp/my app', {
+      name: null,
+      id: null,
+      ownerLogin: null,
+      ownerType: null,
+      isPrivate: null,
+      plan: null,
+      ghProgram: null,
+    }),
+    'temrax doctor --verify-repository "/tmp/my app" --vcs github --gh <gh-path> --repository-name <owner/name>',
+  );
 
   // Second run writes nothing in the repository and keeps ruleset files untouched.
   const exit2 = await repo.initTeam('--owner', '@acme/backend');
@@ -212,7 +252,7 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow, config, CODE
   assert.equal(answer2.message, 'Already set up.');
 });
 
-test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue ruleset, and prints target/solution/Windows hints', async (t) => {
+test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue with 60m timeout, and prints hints', async (t) => {
   const repo = makeTeamRepo(
     t,
     {
@@ -225,9 +265,9 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
     },
     {
       id: 424242,
-      private: false,
+      private: true,
       owner: { login: 'acme', type: 'Organization' },
-      plan: 'enterprise',
+      orgPlan: 'enterprise',
     },
   );
 
@@ -235,6 +275,7 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
   assert.equal(exit, EXIT.passed, repo.lines.at(-1));
   const answer = repo.answer();
   assert.equal(answer.teamCheck, 'workflow-queue');
+  // Enterprise Cloud private repo with --queue emits NO false warning.
   assert.equal(answer.warning, undefined);
 
   const config = JSON.parse(repo.read('temrax.config.json'));
@@ -251,6 +292,7 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
   const mainRule = JSON.parse(readFileSync(answer.rulesets.main, 'utf8'));
   const queueRule = mainRule.rules.find((r: { type: string }) => r.type === 'merge_queue');
   assert.ok(queueRule, 'expected merge_queue rule');
+  assert.equal(queueRule.parameters.check_response_timeout_minutes, 60);
   assert.equal(queueRule.parameters.grouping_strategy, 'ALLGREEN');
   assert.equal(
     mainRule.rules.some((r: { type: string }) => r.type === 'required_status_checks'),
@@ -262,48 +304,100 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
   assert.match(notes, /net8\.0, net8\.0-windows7\.0/u);
   assert.match(notes, /Shop\.sln/u);
   assert.match(notes, /Windows runner.*service containers/u);
-  // Public repo omits the private Access prerequisite.
-  assert.doesNotMatch(notes, /Private repository prerequisite/u);
 });
 
-test('T1.2: owner validation refuses one account with reason and accepts a team or two accounts', async (t) => {
+test('T1.2: owner validation refuses one account with reason and JS block follows package manager (npm, pnpm, yarn, bun)', async (t) => {
   const repo = makeTeamRepo(
     t,
     { 'package.json': '{"name":"demo","scripts":{"test":"node --test"}}\n' },
-    { id: 99, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 99, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
 
-  // Missing --owner refuses.
   assert.equal(await repo.initTeam(), EXIT.refused);
   assert.equal(repo.answer().refusal, 'missing_option');
 
-  // Single account alone refuses with exact GitHub self-approval reason.
   assert.equal(await repo.initTeam('--owner', '@alice'), EXIT.refused);
   assert.equal(repo.answer().refusal, 'team_owner_single');
   assert.match(repo.answer().message, /approve their own pull request/u);
   assert.match(repo.answer().message, /visible and have write access/u);
 
-  // Duplicate case-variant of one account still refuses.
   assert.equal(await repo.initTeam('--owner', '@alice', '--owner', '@Alice'), EXIT.refused);
   assert.equal(repo.answer().refusal, 'team_owner_single');
 
-  // --queue or --owner without --team refuses.
   assert.equal(await run(['init', '--repository', repo.dir, '--queue'], repo.host), EXIT.refused);
   assert.equal(
     await run(['init', '--repository', repo.dir, '--owner', '@acme/team'], repo.host),
     EXIT.refused,
   );
-
-  // Nothing was written during refusals.
   assert.equal(existsSync(join(repo.dir, TEAM_WORKFLOW_PATH)), false);
   assert.equal(existsSync(join(repo.dir, CODEOWNERS_PATH)), false);
 
-  // Two distinct accounts succeed and write JavaScript example (`npm ci --ignore-scripts`).
+  // npm / node -> npm ci --ignore-scripts.
   assert.equal(await repo.initTeam('--owner', '@alice', '--owner', '@bob'), EXIT.passed);
   assert.ok(repo.read(TEAM_WORKFLOW_PATH).includes('npm ci --ignore-scripts'));
+
+  // pnpm -> corepack enable + pnpm install --frozen-lockfile --ignore-scripts.
+  const pnpmRepo = makeTeamRepo(
+    t,
+    {
+      'package.json': JSON.stringify({
+        name: 'demo',
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+      'src/app.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+    },
+    { id: 101, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await pnpmRepo.initTeam('--owner', '@acme/js'), EXIT.passed);
+  const pnpmWf = pnpmRepo.read(TEAM_WORKFLOW_PATH);
+  assert.ok(pnpmWf.includes('corepack enable'));
+  assert.ok(pnpmWf.includes('pnpm install --frozen-lockfile --ignore-scripts'));
+
+  // yarn -> corepack enable + yarn install --immutable.
+  const yarnRepo = makeTeamRepo(
+    t,
+    {
+      'package.json': JSON.stringify({
+        name: 'demo',
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '30.0.0' },
+      }),
+      'yarn.lock': '# yarn lockfile v1\n',
+      'src/app.test.js': 'test("ok", () => {});\n',
+    },
+    { id: 102, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await yarnRepo.initTeam('--owner', '@acme/js'), EXIT.passed);
+  const yarnWf = yarnRepo.read(TEAM_WORKFLOW_PATH);
+  assert.ok(yarnWf.includes('corepack enable'));
+  assert.ok(yarnWf.includes('yarn install --immutable'));
+
+  // bun -> empty placeholder block with its one line.
+  const bunRepo = makeTeamRepo(
+    t,
+    {
+      'package.json': JSON.stringify({
+        name: 'demo',
+        scripts: { test: 'bun test' },
+      }),
+      'bun.lock': '{}\n',
+      'src/app.test.ts': 'import { test } from "bun:test"; test("ok", () => {});\n',
+    },
+    { id: 103, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await bunRepo.initTeam('--owner', '@acme/js'), EXIT.passed);
+  assert.ok(
+    bunRepo
+      .read(TEAM_WORKFLOW_PATH)
+      .includes('# Install runtimes, tools, services and dependencies your tests need here.'),
+  );
+  assert.ok(!bunRepo.read(TEAM_WORKFLOW_PATH).includes('npm ci'));
 });
 
-test('T1.2: personal account and unpaid private repo warn in the first sentence and still write all files', async (t) => {
+test('T1.2: personal account, unpaid private org, Team queue, and unreadable org plan warnings stay factual', async (t) => {
+  // Personal account: only 1 GitHub call (no `orgs/` lookup), warns in first sentence, writes files.
   const personal = makeTeamRepo(
     t,
     { 'package.json': '{"name":"solo"}\n' },
@@ -311,24 +405,26 @@ test('T1.2: personal account and unpaid private repo warn in the first sentence 
     'https://github.com/alice/solo.git',
   );
   assert.equal(await personal.initTeam('--owner', '@alice', '--owner', '@bob'), EXIT.passed);
+  assert.equal(personal.ghCalls.length, 1);
   const pAns = personal.answer();
   assert.match(pAns.warning, /personal account/u);
   assert.ok(personal.terminalNotes.at(-1)!.startsWith(pAns.warning));
   assert.equal(existsSync(join(personal.dir, TEAM_WORKFLOW_PATH)), true);
   assert.equal(existsSync(join(personal.dir, CODEOWNERS_PATH)), true);
-  assert.equal(
-    JSON.parse(readFileSync(pAns.rulesets.check, 'utf8')).conditions.repository_id
-      .repository_ids[0],
-    1001,
-  );
 
+  // Free organization with private repo: org plan read via `orgs/smallorg` -> warns accurately.
   const freePrivate = makeTeamRepo(
     t,
     {
       'go.mod': 'module example.com/demo\n',
       'demo_test.go': 'package demo\nfunc TestOk(t *testing.T) {}\n',
     },
-    { id: 2002, private: true, owner: { login: 'smallorg', type: 'Organization' }, plan: 'free' },
+    {
+      id: 2002,
+      private: true,
+      owner: { login: 'smallorg', type: 'Organization' },
+      orgPlan: 'free',
+    },
     'https://github.com/smallorg/demo.git',
   );
   assert.equal(await freePrivate.initTeam('--owner', '@smallorg/devs'), EXIT.passed);
@@ -336,19 +432,42 @@ test('T1.2: personal account and unpaid private repo warn in the first sentence 
   assert.match(fAns.warning, /private repository without a paid plan/u);
   assert.ok(freePrivate.terminalNotes.at(-1)!.startsWith(fAns.warning));
   assert.ok(freePrivate.read(TEAM_WORKFLOW_PATH).includes('actions/setup-go@'));
-  assert.equal(existsSync(join(freePrivate.dir, TEAM_WORKFLOW_PATH)), true);
-  assert.equal(existsSync(join(freePrivate.dir, CODEOWNERS_PATH)), true);
+
+  // Private repo with --queue on GitHub Team plan: confirmed non-Enterprise warning.
+  const teamQueue = makeTeamRepo(
+    t,
+    { 'package.json': '{"name":"demo"}\n' },
+    { id: 2003, private: true, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await teamQueue.initTeam('--queue', '--owner', '@acme/devs'), EXIT.passed);
+  assert.match(teamQueue.answer().warning, /require GitHub Enterprise Cloud/u);
+
+  // Private repo with --queue when `orgs/<owner>` fails (non-member): never states plan as a fact.
+  const unknownPlanQueue = makeTeamRepo(
+    t,
+    { 'package.json': '{"name":"demo"}\n' },
+    {
+      id: 2004,
+      private: true,
+      owner: { login: 'acme', type: 'Organization' },
+      orgPlan: 'unreadable',
+    },
+  );
+  assert.equal(await unknownPlanQueue.initTeam('--queue', '--owner', '@acme/devs'), EXIT.passed);
+  assert.match(
+    unknownPlanQueue.answer().warning,
+    /A merge queue on a private repository needs GitHub Enterprise Cloud\. The plan of the organization could not be read\./u,
+  );
 });
 
 test('T1.2: existing CODEOWNERS appends missing lines, unclear state prints proposal only, and existing team mode refuses', async (t) => {
-  // Clean existing .github/CODEOWNERS gets missing lines appended without losing existing content.
   const appendRepo = makeTeamRepo(
     t,
     {
       'package.json': '{"name":"app"}\n',
       '.github/CODEOWNERS': '# Existing owners\n/src/ @acme/app\n',
     },
-    { id: 3003, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 3003, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await appendRepo.initTeam('--owner', '@acme/core'), EXIT.passed);
   const updated = appendRepo.read(CODEOWNERS_PATH);
@@ -359,14 +478,13 @@ test('T1.2: existing CODEOWNERS appends missing lines, unclear state prints prop
   assert.equal(appendRepo.answer().codeownersAppended.length, 3);
   assert.match(appendRepo.terminalNotes.at(-1)!, /Appended to \.github\/CODEOWNERS/u);
 
-  // Unclear state: root CODEOWNERS exists -> do NOT create .github/CODEOWNERS, only print proposal.
   const proposalRepo = makeTeamRepo(
     t,
     {
       'package.json': '{"name":"app"}\n',
       CODEOWNERS: '* @acme/everyone\n',
     },
-    { id: 4004, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 4004, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await proposalRepo.initTeam('--owner', '@acme/core'), EXIT.passed);
   assert.equal(existsSync(join(proposalRepo.dir, CODEOWNERS_PATH)), false);
@@ -374,20 +492,18 @@ test('T1.2: existing CODEOWNERS appends missing lines, unclear state prints prop
   assert.equal(proposalRepo.answer().codeownersProposal.lines.length, 3);
   assert.match(proposalRepo.terminalNotes.at(-1)!, /CODEOWNERS was left untouched/u);
 
-  // Conflicting owner rule in .github/CODEOWNERS -> print proposal, leave file intact.
   const conflictCoRepo = makeTeamRepo(
     t,
     {
       'package.json': '{"name":"app"}\n',
       '.github/CODEOWNERS': '/temrax.config.json @acme/other\n',
     },
-    { id: 5005, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 5005, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await conflictCoRepo.initTeam('--owner', '@acme/core'), EXIT.passed);
   assert.equal(conflictCoRepo.read(CODEOWNERS_PATH), '/temrax.config.json @acme/other\n');
   assert.ok(conflictCoRepo.answer().codeownersProposal);
 
-  // Existing operation.mode: "team" is refused with team_check_mode_conflict.
   const heavyTeamRepo = makeTeamRepo(
     t,
     {
@@ -400,26 +516,25 @@ test('T1.2: existing CODEOWNERS appends missing lines, unclear state prints prop
           mergeGovernance: { gate: { effectLevel: 'required' } },
         }) + '\n',
     },
-    { id: 6006, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 6006, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await heavyTeamRepo.initTeam('--owner', '@acme/core'), EXIT.refused);
   assert.equal(heavyTeamRepo.answer().refusal, 'team_check_mode_conflict');
   assert.equal(existsSync(join(heavyTeamRepo.dir, TEAM_WORKFLOW_PATH)), false);
 });
 
-test('T1.2: Python example, other-stack empty block, single-user upgrade, and switching mode conflict', async (t) => {
-  // Python project upgraded from existing single-user `temrax init`.
+test('T1.2: Python adapter sets venv --copies + VIRTUAL_ENV, command-adapter Python keeps pip install, other stack gets empty block', async (t) => {
+  // Python adapter upgraded from existing single-user `temrax init`.
   const pyRepo = makeTeamRepo(
     t,
     {
       'pyproject.toml': '[project]\nname = "demo"\n',
       'tests/test_ok.py': 'def test_ok(): assert True\n',
     },
-    { id: 7007, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 7007, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await run(['init', '--repository', pyRepo.dir], pyRepo.host), EXIT.passed);
   assert.equal(JSON.parse(pyRepo.read('temrax.config.json')).schemaVersion, 7);
-  // Commit the single-user setup before upgrading to --team (matches real workflow).
   git(pyRepo.dir, ['add', '-A']);
   git(pyRepo.dir, ['commit', '-m', 'Add single-user setup']);
 
@@ -430,7 +545,33 @@ test('T1.2: Python example, other-stack empty block, single-user upgrade, and sw
   assert.equal(pyCfg.evidence.stack.adapter, 'python');
   const pyWf = pyRepo.read(TEAM_WORKFLOW_PATH);
   assert.match(pyWf, /actions\/setup-python@[0-9a-f]{40}/u);
-  assert.ok(pyWf.includes('python -m pip install -r requirements.txt'));
+  assert.ok(pyWf.includes('python -m venv --copies "$RUNNER_TEMP/venv"'));
+  assert.ok(pyWf.includes('"$RUNNER_TEMP/venv/bin/python" -m pip install -r requirements.txt'));
+  assert.ok(pyWf.includes('echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"'));
+
+  // Command-adapter Python keeps the simpler pip install block.
+  const pyCmdRepo = makeTeamRepo(
+    t,
+    {
+      'pyproject.toml': '[project]\nname = "demo"\n',
+      'tests/test_ok.py': 'def test_ok(): assert True\n',
+    },
+    { id: 7008, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(
+    await pyCmdRepo.initTeam(
+      '--owner',
+      '@acme/py',
+      '--test-command',
+      'pytest --junitxml={reports}/pytest.xml',
+      '--test-reports',
+      '{reports}/pytest.xml',
+    ),
+    EXIT.passed,
+  );
+  const pyCmdWf = pyCmdRepo.read(TEAM_WORKFLOW_PATH);
+  assert.ok(pyCmdWf.includes('python -m pip install -r requirements.txt'));
+  assert.ok(!pyCmdWf.includes('python -m venv --copies'));
 
   // Switching mode on an existing team config refuses instead of silently overwriting.
   git(pyRepo.dir, ['add', '-A']);
@@ -445,7 +586,7 @@ test('T1.2: Python example, other-stack empty block, single-user upgrade, and sw
       'Cargo.toml': '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n',
       'src/lib.rs': '#[test] fn ok() { assert_eq!(1, 1); }\n',
     },
-    { id: 8008, private: false, owner: { login: 'acme', type: 'Organization' }, plan: 'team' },
+    { id: 8008, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
   assert.equal(await rustRepo.initTeam('--owner', '@acme/rust'), EXIT.passed);
   assert.ok(

@@ -35,12 +35,22 @@ What this setup does **not** promise:
 - **Enforcement against an administrator.** Someone who can edit GitHub rulesets can turn the rule
   off or grant an exception; `temrax doctor` reports any missing rule or bypass, nothing more.
 
+## Before you start
+
+- A GitHub organization on **GitHub Team** or **GitHub Enterprise** (a personal account and an
+  organization on the Free plan cannot enforce organization rulesets).
+- For step 5, a person who can change organization rulesets (an organization owner), for about a
+  quarter of an hour; every other step can be done by anyone with write access to the repository.
+- **Temrax 1.1.0 or later** and the **GitHub CLI (`gh`)** signed in on the computer that runs
+  `temrax init --team`.
+
 ## Setup in six steps
 
-Start from a clean, up-to-date `main` branch on github.com.
+Start from a clean, up-to-date `main` branch on github.com and create a new branch for the setup
+pull request (for example `git switch -c temrax-team-setup`).
 
-1. **Generate the files.** Run `temrax init --team` with either a visible GitHub team that has write
-   access to the repository or at least two GitHub accounts:
+1. **Generate the files on the new branch.** Run `temrax init --team` with either a visible GitHub
+   team that has write access to the repository or at least two GitHub accounts:
 
    ```sh
    temrax init --team --owner @your-org/maintainers
@@ -62,11 +72,13 @@ Start from a clean, up-to-date `main` branch on github.com.
      stay intact; if the file's state is unclear, `init` prints the proposed lines without editing
      it.
 
-   `init --team` makes one read-only call to GitHub to read the repository's owner, visibility and
-   numeric ID, writes `temrax-check.ruleset.json` and `temrax-main.ruleset.json` outside the
-   repository, and changes nothing on GitHub. If GitHub cannot enforce the rule on this repository
-   (for example a personal account or a private repository without a paid plan), `init` says so in
-   its first sentence and still writes the files so anyone can prepare the pull request.
+   `init --team` makes read-only calls to GitHub to read the repository's owner, visibility, numeric
+   ID and organization plan, writes `temrax-check.ruleset.json` and `temrax-main.ruleset.json`
+   outside the repository (under the Temrax folder in your home directory, printing both paths), and
+   changes nothing on GitHub. The organization owner in step 5 needs those two files. If GitHub
+   cannot enforce the rule on this repository (for example a personal account or an organization on
+   the Free plan), `init` says so in its first sentence and still writes the files so anyone can
+   prepare the pull request.
 
 2. **Fill in the project setup block.** Edit only the section between
    `# Project setup: this block is yours` and `# Temrax: do not change` in
@@ -76,15 +88,16 @@ Start from a clean, up-to-date `main` branch on github.com.
    never be cached. A `.NET Framework` project needs a Windows runner (`runs-on: windows-latest`),
    where GitHub Actions `services:` containers cannot run.
 
-3. **Open the setup pull request.** Push the branch and open a pull request to `main`. Because
-   `main` does not yet set `teamCheck`, this first run executes the pull request's new
-   configuration as a setup trial so you see immediately whether the workflow runs cleanly on the
-   runner.
+3. **Open the setup pull request.** Push the branch you created in step 1 and open a pull request to
+   `main`. Because `main` does not yet set `teamCheck`, this first run executes the pull request's
+   new configuration as a setup trial so you see immediately whether the workflow runs cleanly on
+   the runner.
 
 4. **Merge the setup pull request** under your repository's existing rules. Nothing is enforced on
    GitHub yet.
 
-5. **Import the two rulesets on GitHub.**
+5. **Import the two rulesets on GitHub** (performed by an organization owner using the two ruleset
+   files printed in step 1).
    - **Private repositories only, first:** open **Settings → Actions → General → Access** on the
      repository and choose **Accessible from repositories in the organization**. Without this,
      GitHub refuses the organization ruleset.
@@ -94,30 +107,36 @@ Start from a clean, up-to-date `main` branch on github.com.
      leaves the bypass list empty.
    - **Repository ruleset (`temrax-main.ruleset.json`):** open **Repository Settings → Rules →
      Rulesets → New ruleset → Import a ruleset** and upload `temrax-main.ruleset.json`. It requires
-     pull requests with code-owner review, blocks force-pushes and branch deletion, and requires
+     pull requests with code-owner review on the four protected files (`required_approving_review_count: 0`,
+     `dismiss_stale_reviews_on_push: true`), blocks force-pushes and branch deletion, and requires
      either the `temrax` GitHub Actions check with an up-to-date branch (`workflow-pr`) or the merge
-     queue requiring every entry to pass (`workflow-queue`).
-   - Run `temrax doctor` to confirm that GitHub's active rules match the setup. Already-open pull
-     requests need a new push or reopen to trigger the required workflow. With `workflow-queue`, a
-     green pull-request check only admits the pull request; the test commands run in the merge
-     group.
+     queue requiring every entry to pass (`workflow-queue`). A team that wants a person's approval on
+     every pull request can raise the required approving review count in GitHub itself; `temrax doctor`
+     accepts that.
+   - Confirm that GitHub's active rules match the setup by running the command printed by `init --team`:
+
+     ```sh
+     temrax doctor --verify-repository <project folder> --vcs github --gh <file> --repository-name <owner/name>
+     ```
+
+     When everything holds, `doctor` answers `"Every pull request is tested on the state that lands, and GitHub requires an up-to-date branch."` (`workflow-pr`) or `"Every group of the merge queue is tested before it lands."` (`workflow-queue`). `doctor` reads GitHub rulesets and does not read classic branch protection rules. Already-open pull requests need a new push or reopen to trigger the required workflow. With `workflow-queue`, a green pull-request check only admits the pull request; the test commands run in the merge group.
 
 6. **Verify with one failing and one passing pull request.** Open a pull request that intentionally
    breaks a test and confirm that the check fails and GitHub blocks the merge. Fix the test, push
-   again, and confirm that the check passes and merges. Only after that remove the duplicated test
-   job from your old CI workflow (keep linters and other checks that Temrax does not run).
+   again, and confirm that the check passes and merges without another person's approval (unless it
+   touches one of the four code-owned files). Only after that remove the duplicated test job from
+   your old CI workflow (keep linters and other checks that Temrax does not run).
 
 ## Where the workflow file lives
 
-By default `.github/workflows/temrax.yml` lives in the project repository itself. On a private
-repository, GitHub requires setting Actions Access to the organization so the organization ruleset
-can invoke the workflow; that lets other private repositories in the same organization call
-workflows and actions from this repository.
+`.github/workflows/temrax.yml` lives in the project repository itself. On a private repository,
+GitHub requires setting **Settings → Actions → General → Access** to **Accessible from repositories
+in the organization** so the organization ruleset can invoke the workflow; that lets a workflow in
+any other repository of the organization fetch this repository's files.
 
-If not every member of the organization should be able to read this repository, place the workflow
-file in a small separate repository dedicated to the check instead and point the organization
-ruleset at that repository. The trade-off is that the setup steps no longer live alongside the
-project code.
+A team for which that is not acceptable must wait for the form with a separate repository, which
+Temrax does not have yet (placing the workflow file in another repository causes the check to refuse
+with `source_not_main` and `temrax doctor` to report `other_repository`).
 
 ## Optional `CODEOWNERS` additions
 

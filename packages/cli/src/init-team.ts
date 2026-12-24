@@ -108,6 +108,7 @@ export interface TeamRepositoryInfo {
   readonly ownerType: 'Organization' | 'User' | null;
   readonly isPrivate: boolean | null;
   readonly plan: string | null;
+  readonly ghProgram: string | null;
 }
 
 function githubProgramForRead(host: Host): string | null {
@@ -121,8 +122,9 @@ function githubProgramForRead(host: Host): string | null {
 }
 
 /**
- * Reads repository owner, visibility, plan (when exposed) and numeric id from GitHub in one
- * read-only GET call. Never writes to GitHub and never throws to stop `init --team`.
+ * Reads repository owner, visibility and numeric id from `repos/<owner>/<name>`, and for
+ * organizations reads `plan.name` via a second read-only GET call to `orgs/<owner>`. Never writes
+ * to GitHub and never throws to stop `init --team`.
  */
 export async function readTeamRepository(
   host: Host,
@@ -130,6 +132,7 @@ export async function readTeamRepository(
   knownName?: string,
   knownGh?: string,
 ): Promise<TeamRepositoryInfo> {
+  const ghProgram = knownGh ?? githubProgramForRead(host);
   let name = knownName ?? null;
   if (!name) {
     try {
@@ -148,10 +151,14 @@ export async function readTeamRepository(
       ownerType: null,
       isPrivate: null,
       plan: null,
+      ghProgram,
     };
   }
-  const gh = knownGh ?? githubProgramForRead(host);
-  const runner = host.github ? host.github(gh ?? 'gh') : gh ? ghCommand({ program: gh }) : null;
+  const runner = host.github
+    ? host.github(ghProgram ?? 'gh')
+    : ghProgram
+      ? ghCommand({ program: ghProgram })
+      : null;
   if (!runner) {
     return {
       name,
@@ -160,6 +167,7 @@ export async function readTeamRepository(
       ownerType: null,
       isPrivate: null,
       plan: null,
+      ghProgram,
     };
   }
   try {
@@ -170,7 +178,7 @@ export async function readTeamRepository(
         'github.com',
         `repos/${name}`,
         '--jq',
-        '{id,private,owner:{login:.owner.login,type:.owner.type},plan:(.organization.plan.name // null)}',
+        '{id,private,owner:{login:.owner.login,type:.owner.type}}',
       ],
       null,
       16384,
@@ -182,7 +190,6 @@ export async function readTeamRepository(
         readonly id?: unknown;
         readonly private?: unknown;
         readonly owner?: { readonly login?: unknown; readonly type?: unknown };
-        readonly plan?: unknown;
       };
       const id =
         typeof parsed.id === 'number' && Number.isInteger(parsed.id) && parsed.id > 0
@@ -197,11 +204,34 @@ export async function readTeamRepository(
           ? parsed.owner.login
           : (name.split('/')[0] ?? null);
       const isPrivate = typeof parsed.private === 'boolean' ? parsed.private : null;
-      const plan =
-        typeof parsed.plan === 'string' && parsed.plan.length > 0
-          ? parsed.plan.toLowerCase()
-          : null;
-      return { name, id, ownerLogin, ownerType, isPrivate, plan };
+      let plan: string | null = null;
+      if (ownerType === 'Organization' && ownerLogin) {
+        try {
+          const orgAnswer = await runner.run(
+            [
+              'api',
+              '--hostname',
+              'github.com',
+              `orgs/${ownerLogin}`,
+              '--jq',
+              '{plan:(.plan.name // null)}',
+            ],
+            null,
+            16384,
+          );
+          if (orgAnswer.exit === 0) {
+            const orgParsed = JSON.parse(
+              new TextDecoder('utf-8', { fatal: true }).decode(orgAnswer.stdout),
+            ) as { readonly plan?: unknown };
+            if (typeof orgParsed.plan === 'string' && orgParsed.plan.length > 0) {
+              plan = orgParsed.plan.toLowerCase();
+            }
+          }
+        } catch {
+          /* Plan is optional; proceed without stating plan facts. */
+        }
+      }
+      return { name, id, ownerLogin, ownerType, isPrivate, plan, ghProgram };
     }
   } catch {
     /* Read-only warning only; never stop file creation. */
@@ -213,12 +243,17 @@ export async function readTeamRepository(
     ownerType: null,
     isPrivate: null,
     plan: null,
+    ghProgram,
   };
+}
+
+function isEnterprisePlan(plan: string): boolean {
+  return plan === 'enterprise' || plan.startsWith('enterprise');
 }
 
 /**
  * First-sentence warning whenever GitHub cannot enforce the ruleset setup on this repository.
- * Returns `null` when enforcement is supported or no refusal condition is known.
+ * Never states a plan fact unless the organization's plan was actually read.
  */
 export function teamEnforcementWarning(
   repo: TeamRepositoryInfo,
@@ -242,11 +277,19 @@ export function teamEnforcementWarning(
       'the files were written anyway so you can prepare the pull request.'
     );
   }
-  if (repo.isPrivate === true && mode === 'workflow-queue' && repo.plan !== 'enterprise') {
-    return (
-      'GitHub merge queues on a private repository require GitHub Enterprise Cloud (on GitHub Team, run temrax init --team without --queue); ' +
-      'the files were written anyway so you can prepare the pull request.'
-    );
+  if (repo.isPrivate === true && mode === 'workflow-queue') {
+    if (repo.plan === null) {
+      return (
+        'A merge queue on a private repository needs GitHub Enterprise Cloud. The plan of the organization could not be read. ' +
+        'The files were written anyway so you can prepare the pull request.'
+      );
+    }
+    if (!isEnterprisePlan(repo.plan)) {
+      return (
+        'GitHub merge queues on a private repository require GitHub Enterprise Cloud (on GitHub Team, run temrax init --team without --queue); ' +
+        'the files were written anyway so you can prepare the pull request.'
+      );
+    }
   }
   if (repo.id === null) {
     return (
@@ -538,6 +581,7 @@ export function writeTeamRulesets(
 
 export interface TeamNotesInput {
   readonly warning: string | null;
+  readonly root: string;
   readonly team: TeamOptions;
   readonly repo: TeamRepositoryInfo;
   readonly commands: readonly TestCommandConfig[];
@@ -546,9 +590,21 @@ export interface TeamNotesInput {
   readonly rulesets: RulesetFiles;
 }
 
+function shellArg(value: string): string {
+  return /\s/u.test(value) ? `"${value}"` : value;
+}
+
+/** Filled-in `temrax doctor` command that asks GitHub to verify the active rulesets (`NAMES.md`). */
+export function teamDoctorCommand(root: string, repo: TeamRepositoryInfo): string {
+  const ghArg = repo.ghProgram ? shellArg(repo.ghProgram) : '<gh-path>';
+  const nameArg = repo.name ?? '<owner/name>';
+  return `temrax doctor --verify-repository ${shellArg(root)} --vcs github --gh ${ghArg} --repository-name ${nameArg}`;
+}
+
 /** Human-readable notes for `temrax init --team`; puts any enforcement warning first. */
 export function teamSetupNotes({
   warning,
+  root,
   team,
   repo,
   commands,
@@ -573,11 +629,14 @@ export function teamSetupNotes({
   notes.push(...teamPresetHints(commands, paths));
   if (repo.isPrivate !== false) {
     notes.push(
-      'Private repository prerequisite before importing the organization ruleset: Settings -> Actions -> General -> Access -> "Accessible from repositories in the organization". Without this, GitHub refuses the first rule. If not every organization member may read this repository, keep the workflow in a small separate repository instead (see docs/delivery/team.md).',
+      'Private repository prerequisite before importing the organization ruleset: Settings -> Actions -> General -> Access -> "Accessible from repositories in the organization". Without this, GitHub refuses the first rule (note that this lets workflows in other repositories of the organization fetch files from this repository; see docs/delivery/team.md).',
     );
   }
   notes.push(
     `Ruleset files written outside the repository (nothing was changed on GitHub): ${rulesets.check} (organization: Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset) and ${rulesets.main} (repository: Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset).`,
+  );
+  notes.push(
+    `After importing both rulesets on GitHub, verify the active rules with: ${teamDoctorCommand(root, repo)}`,
   );
   return notes;
 }

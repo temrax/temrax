@@ -122,7 +122,27 @@ export function teamPresetHints(
   return hints;
 }
 
-function teamBlockLines(kind: TeamExampleKind, paths: readonly string[]): readonly string[] {
+function javascriptPackageManager(
+  commands: readonly TestCommandConfig[],
+  paths: readonly string[],
+): 'pnpm' | 'yarn' | 'bun' | 'npm' {
+  const tools = commands.map((command) => toolBase(command.tool));
+  if (tools.includes('pnpm')) return 'pnpm';
+  if (tools.includes('yarn')) return 'yarn';
+  if (tools.includes('bun')) return 'bun';
+  if (tools.includes('npm') || tools.includes('node')) return 'npm';
+  if (paths.includes('pnpm-lock.yaml')) return 'pnpm';
+  if (paths.includes('yarn.lock')) return 'yarn';
+  if (paths.includes('bun.lock') || paths.includes('bun.lockb')) return 'bun';
+  return 'npm';
+}
+
+function teamBlockLines(
+  kind: TeamExampleKind,
+  stack: string,
+  commands: readonly TestCommandConfig[],
+  paths: readonly string[],
+): readonly string[] {
   switch (kind) {
     case 'java':
       return [
@@ -141,9 +161,39 @@ function teamBlockLines(kind: TeamExampleKind, paths: readonly string[]): readon
         `      - run: ${restore}`,
       ];
     }
-    case 'javascript':
+    case 'javascript': {
+      const pm = javascriptPackageManager(commands, paths);
+      if (pm === 'pnpm') {
+        return [
+          '      - run: |',
+          '          corepack enable',
+          '          pnpm install --frozen-lockfile --ignore-scripts',
+        ];
+      }
+      if (pm === 'yarn') {
+        return [
+          '      - run: |',
+          '          corepack enable',
+          '          yarn install --immutable',
+        ];
+      }
+      if (pm === 'bun') {
+        return ['      # Install runtimes, tools, services and dependencies your tests need here.'];
+      }
       return ['      - run: npm ci --ignore-scripts'];
+    }
     case 'python':
+      if (stack === 'python') {
+        return [
+          `      - uses: ${PYTHON_ACTION}`,
+          '        with:',
+          "          python-version: '3.12'",
+          '      - run: |',
+          '          python -m venv --copies "$RUNNER_TEMP/venv"',
+          '          "$RUNNER_TEMP/venv/bin/python" -m pip install -r requirements.txt',
+          '          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"',
+        ];
+      }
       return [
         `      - uses: ${PYTHON_ACTION}`,
         '        with:',
@@ -172,7 +222,7 @@ export function renderTeamWorkflow({
   paths,
 }: WorkflowTemplateInput): string {
   const kind = teamExampleKind(stack, commands);
-  const block = teamBlockLines(kind, paths);
+  const block = teamBlockLines(kind, stack, commands, paths);
   return [
     '# Written by temrax init --team',
     `name: ${TEAM_WORKFLOW_NAME}`,
@@ -193,7 +243,9 @@ export function renderTeamWorkflow({
     '        with:',
     "          node-version: '24'",
     `      - run: npm install --prefix "$RUNNER_TEMP/temrax" --ignore-scripts temrax@${version}`,
+    '        shell: bash',
     `      - run: '"$RUNNER_TEMP/temrax/node_modules/.bin/temrax" team checkout'`,
+    '        shell: bash',
     '        env:',
     '          GITHUB_TOKEN: ${{ github.token }}',
     '',
@@ -202,6 +254,7 @@ export function renderTeamWorkflow({
     '',
     '      # Temrax: do not change',
     `      - run: '"$RUNNER_TEMP/temrax/node_modules/.bin/temrax" team check'`,
+    '        shell: bash',
     '',
   ].join('\n');
 }

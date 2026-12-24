@@ -68,7 +68,7 @@ export function repositoryMainRuleset({ mode }: RulesetTarget) {
       ? {
           type: 'merge_queue',
           parameters: {
-            check_response_timeout_minutes: 30,
+            check_response_timeout_minutes: 60,
             grouping_strategy: 'ALLGREEN',
             max_entries_to_build: 5,
             max_entries_to_merge: 5,
@@ -106,10 +106,10 @@ export function repositoryMainRuleset({ mode }: RulesetTarget) {
         type: 'pull_request',
         parameters: {
           allowed_merge_methods: ['merge', 'squash', 'rebase'],
-          dismiss_stale_reviews_on_push: false,
+          dismiss_stale_reviews_on_push: true,
           require_code_owner_review: true,
           require_last_push_approval: false,
-          required_approving_review_count: 1,
+          required_approving_review_count: 0,
           required_review_thread_resolution: false,
         },
       },

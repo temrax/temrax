@@ -841,6 +841,7 @@ export async function init(argv: readonly string[], host: Host) {
     team && teamRepo && codeownersPlan && teamRulesets
       ? teamSetupNotes({
           warning: teamWarning,
+          root,
           team,
           repo: teamRepo,
           commands,
