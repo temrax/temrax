@@ -284,6 +284,8 @@ function emitTarget(
 }
 
 const SEPARATE_PLAYWRIGHT_KEYS = ['playwright', 'e2e', 'test:e2e'] as const;
+const E2E_UNSUPPORTED = new Set(['cypress']);
+const CYPRESS_CONFIG = /^cypress\.config\.[cm]?[jt]s$/u;
 
 function separatePlaywrightScript(
   member: WorkspaceMember,
@@ -336,6 +338,7 @@ function scanExtraScripts(
   memberMap: ReadonlyMap<string, WorkspaceMember>,
   skippedMemberPlaywright: ReadonlySet<string>,
   skippedRootScripts: ReadonlySet<string>,
+  notRun: NotRun[],
 ): boolean | string {
   let added = false;
 
@@ -456,9 +459,43 @@ function scanExtraScripts(
         }
         continue;
       }
-      for (const rawLink of links) {
+      const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
+      const resolvedLinkKinds = links.map((rawLink) => {
         const hop = followScriptHop(rawLink, key, scripts);
         const effective = hop?.value ?? rawLink;
+        return { rawLink, hop, effective, parsed: inspectScriptLink(effective) };
+      });
+      if (hasUnitTests && resolvedLinkKinds.length > 1) {
+        const tail = resolvedLinkKinds.at(-1)!;
+        const headNonTest = resolvedLinkKinds
+          .slice(0, -1)
+          .every(
+            ({ effective, parsed }) =>
+              parsed.kind === 'check' ||
+              (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective)),
+          );
+        if (headNonTest && tail.parsed.kind === 'runner' && tail.parsed.runner === 'playwright') {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Playwright in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+        if (
+          headNonTest &&
+          tail.parsed.kind === 'unsupported' &&
+          E2E_UNSUPPORTED.has(tail.parsed.runner)
+        ) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs ${tail.parsed.runner} in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+      }
+      for (const { hop, effective, parsed } of resolvedLinkKinds) {
         const hopLinks = hop && !RUNNER_MENTION.test(effective) ? splitAndChain(effective) : null;
         if (
           hopLinks?.every((part) => {
@@ -468,7 +505,6 @@ function scanExtraScripts(
         ) {
           continue;
         }
-        const parsed = inspectScriptLink(effective);
         if (
           parsed.kind === 'check' ||
           (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective))
@@ -476,6 +512,14 @@ function scanExtraScripts(
           continue;
         }
         if (parsed.kind === 'unsupported') {
+          if (hasUnitTests && E2E_UNSUPPORTED.has(parsed.runner)) {
+            notRun.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: `runs ${parsed.runner} in its separate "${key}" script, not in "test"`,
+            });
+            continue;
+          }
           return refuse(
             `Found test script "${key}" in ${manifestPath(scope)} using ${parsed.runner}.`,
           );
@@ -505,14 +549,10 @@ function scanExtraScripts(
           parsed.kind === 'runner' &&
           parsed.conflict &&
           DEV_FLAG.test(parsed.conflict) &&
-          (!parsed.coverage ||
-            planned.some(
-              (entry) => entry.scope === scope && entry.runner === parsed.runner && entry.coverage,
-            )) &&
           isCovered(
             parsed.runner,
             scope,
-            parsed.args.filter((arg) => arg !== parsed.conflict),
+            parsed.args.filter((arg) => !DEV_FLAG.test(arg)),
             false,
           )
         ) {
@@ -645,7 +685,9 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
   const members = [...memberMap.values()];
   const nested = nestedProjectProblem(paths, read, memberFolders);
   if (nested) return nested;
-  const unsupported = UNSUPPORTED_RUNNERS.find((name) => allDeps.has(name));
+  const unsupported = UNSUPPORTED_RUNNERS.find(
+    (name) => !E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
   if (unsupported) return refuse(`Temrax has no preset for ${unsupported} yet.`);
 
   const rootScripts = scriptsOf(root);
@@ -977,9 +1019,40 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
       memberMap,
       skippedMemberPlaywright,
       skippedRootScripts,
+      notRun,
     );
     if (typeof extraResult === 'string') return extraResult;
     addedExtra = extraResult;
+  }
+
+  const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
+  const e2eUnsupported = UNSUPPORTED_RUNNERS.filter(
+    (name) => E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
+  if (e2eUnsupported.length > 0) {
+    if (!hasUnitTests) {
+      return refuse(`Temrax has no preset for ${e2eUnsupported[0]!} yet.`);
+    }
+    const scopes: readonly [string, ReadonlySet<string>][] = [
+      ['.', rootDeps],
+      ...members.map((member) => [member.folder, member.deps] as [string, ReadonlySet<string>]),
+    ];
+    for (const runner of e2eUnsupported) {
+      for (const [scope, deps] of scopes) {
+        if (!deps.has(runner)) continue;
+        const alreadyNamed = notRun.some(
+          (entry) => entry.folder === scope && entry.reason.includes(runner),
+        );
+        if (alreadyNamed) continue;
+        const cfg = runner === 'cypress' ? findConfigFile(paths, scope, CYPRESS_CONFIG) : undefined;
+        const file = cfg ? (scope === '.' ? cfg : `${scope}/${cfg}`) : manifestPath(scope);
+        notRun.push({
+          folder: scope,
+          file,
+          reason: `declares ${runner} for separate browser tests, which Temrax does not run`,
+        });
+      }
+    }
   }
 
   const result: PresetCommand[] = [];

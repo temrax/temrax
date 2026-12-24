@@ -1970,3 +1970,139 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
     },
   ]);
 });
+
+test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwright install, build&&playwright, cypress)', async (t) => {
+  // 1. Mealie / Authelia / HertzBeat shape: pnpm run vitest --ui --coverage, vitest-preview,
+  //    and playwright install chromium are skipped when unit test runs Vitest.
+  const devAndSetupExtras = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:ui': 'pnpm run vitest --api.host=0.0.0.0 --ui --coverage',
+        'test:preview': 'vitest-preview',
+        'test:browser:install': 'playwright install chromium',
+      },
+      devDependencies: { vitest: '4.0.0', 'vitest-preview': '0.0.6' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const devRes = await devAndSetupExtras.init();
+  assert.equal(devRes.exit, EXIT.passed, JSON.stringify(devRes.answer));
+  assert.equal(devAndSetupExtras.stack().adapter, 'node');
+
+  // Refusal twin: vitest-preview or playwright install as the main "test" script still refuses.
+  for (const bad of ['vitest-preview', 'playwright install chromium']) {
+    const mainSetup = project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: bad },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    const badRes = await mainSetup.init();
+    assert.equal(badRes.exit, EXIT.refused, bad);
+    assert.equal(badRes.answer.refusal, 'stack_unsupported', bad);
+  }
+
+  // 2. Memos shape: separate build && playwright test script is named under notRun alongside Vitest.
+  const memosShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:offline': 'vite build && playwright test --config playwright.offline.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const memosRes = await memosShape.init();
+  assert.equal(memosRes.exit, EXIT.passed, JSON.stringify(memosRes.answer));
+  assert.deepEqual(memosRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason: 'runs Playwright in its separate "test:offline" script, not in "test"',
+    },
+  ]);
+
+  // 3. JHipster shape: cypress in devDependencies (and separate test:cypress script) does not block
+  //    a supported Vitest test script, and is named under notRun.
+  const jhipsterShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run vitest-run --',
+        'test:watch': 'npm run vitest --',
+        vitest: 'vitest',
+        'vitest-run': 'vitest run --coverage',
+        'e2e:cypress': 'cypress open',
+      },
+      devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'cypress.config.ts': 'export default {};\n',
+  });
+  const jhRes = await jhipsterShape.init();
+  assert.equal(jhRes.exit, EXIT.passed, JSON.stringify(jhRes.answer));
+  assert.equal(jhipsterShape.stack().commands!.length, 1);
+  assert.equal(jhipsterShape.stack().commands![0]!.args![2], 'vitest-run');
+  assert.deepEqual(jhRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'cypress.config.ts',
+      reason: 'declares cypress for separate browser tests, which Temrax does not run',
+    },
+  ]);
+
+  // Separate test:cypress script alongside Vitest also moves to notRun without duplicate entries.
+  const separateCypressScript = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:cypress': 'vite build && cypress run',
+      },
+      devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const sepCyRes = await separateCypressScript.init();
+  assert.equal(sepCyRes.exit, EXIT.passed, JSON.stringify(sepCyRes.answer));
+  assert.deepEqual(sepCyRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason: 'runs cypress in its separate "test:cypress" script, not in "test"',
+    },
+  ]);
+
+  // Refusal twin: cypress as the main test script or without any supported unit runner still refuses.
+  for (const [label, files] of [
+    [
+      'cypress as main test script',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'cypress run' },
+          devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+    [
+      'cypress-only project without unit runner',
+      {
+        'package.json': JSON.stringify({
+          scripts: { 'e2e:cypress': 'cypress run' },
+          devDependencies: { cypress: '15.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+  ] as const) {
+    const cyOnly = project(t, files);
+    const cyRes = await cyOnly.init();
+    assert.equal(cyRes.exit, EXIT.refused, label);
+    assert.match(String(cyRes.answer.message), /no preset for cypress/u, label);
+  }
+});

@@ -38,6 +38,7 @@ import { inspect } from '../../supervisor/test/support/work-root.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { tooOldToRead } from '../src/observe-git.ts';
 import { placesOf } from '../src/places.ts';
 import { browserFor } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
@@ -419,6 +420,65 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
     assert.notEqual(dirname(program), folder);
   }
 });
+
+test('only a Git that cannot list worktrees field by field is too old to read a project', () => {
+  const old = ['2.17.1', '2.34.1', '2.35.8', '1.9.5'];
+  assert.deepEqual(
+    old.map((version) => tooOldToRead(`git version ${version}\n`)),
+    old,
+  );
+  assert.equal(tooOldToRead('git version 2.35.2.windows.1\n'), '2.35.2.windows.1');
+  for (const version of ['2.36.0', '2.39.5', '2.50.1 (Apple Git-155)', '3.0.0'])
+    assert.equal(tooOldToRead(`git version ${version}\n`), null, version);
+  assert.equal(tooOldToRead('no version at all'), null);
+});
+
+// A script can stand in for Git on POSIX only.
+test(
+  'observe and ui name a Git that is too old, and no version when it is not the cause',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const world = makeWorld(t);
+    const folder = fresh(world, 'project');
+    writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+    git(folder, null, 'add', '--all');
+    git(folder, '2030-01-01T00:00:00Z', 'commit', '-qm', 'Set up');
+    git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const tools = join(world.root, 'old-tools');
+    mkdirSync(tools);
+    const program = join(tools, 'git');
+    // As Git before 2.36: it does everything but "worktree list -z".
+    const standIn = (version: string) =>
+      writeFileSync(
+        program,
+        `#!/bin/sh\ncase " $* " in\n*" --version "*) echo "git version ${version}"; exit 0;;\n*" worktree list "*) exit 129;;\nesac\nexec "${testGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+    pathOnly(t, world.root);
+    process.env.PATH = tools;
+    const unread = 'Git could not read the project folder.';
+    const line = 'Git could not read the repository or its main line.';
+    const cure = ` Temrax needs Git 2.38 or newer; this is 2.34.1 (${program}).`;
+    const observe = async (...more: string[]) => {
+      const args = ['observe', '--repository', folder, '--main', MAIN, ...more];
+      assert.equal(await run(args, world.host), EXIT.refused);
+      const { refusal, message } = lastLine(world);
+      assert.equal(refusal, 'repository_unreadable');
+      return message;
+    };
+    const observations = join(world.root, 'observations');
+    mkdirSync(observations, { mode: 0o700 });
+    const root = ['--root', observations];
+    standIn('2.34.1');
+    assert.equal(await observe(), unread + cure);
+    assert.equal(await observe(...root), line + cure);
+    assert.equal(await typed(t, world.host, folder), EXIT.passed);
+    assert.equal(dataOf(pageOf(world)).journal.message, unread + cure);
+    standIn('2.50.1');
+    assert.equal(await observe(), unread);
+    assert.equal(await observe(...root), line);
+  },
+);
 
 test('what keeps Temrax from reading a project is named on its page, and a wrong option still refused', async (t) => {
   const world = makeWorld(t);
