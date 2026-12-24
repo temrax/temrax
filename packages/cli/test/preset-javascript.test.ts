@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
@@ -2538,7 +2539,8 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   const svRes = await svelteShape.init();
   assert.equal(svRes.exit, EXIT.passed, JSON.stringify(svRes.answer));
   assert.equal(svelteShape.stack().adapter, 'command');
-  assert.equal(svRes.answer.hint, undefined);
+  // Nothing keeps it from a verification but the program itself, on a computer without it.
+  assert.ok([undefined, cures.notOnPath('pnpm')].includes(svRes.answer.hint as string | undefined));
 
   // Follow-up from #594 reading:
   // (1) planNestedSubprojects keeps the subproject's true refusal reason in both refusal and notRun.
