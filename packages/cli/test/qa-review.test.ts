@@ -91,6 +91,7 @@ for (const [status, reason] of [
     async (t) => {
       const w = await setup(t);
       w.local('switch', '-qc', 'upstream', w.row.base);
+      w.commit('src/direct.ts', 'export const direct = 1;\n');
       w.row.base = w.commit('src/multi.ts', 'one\ntwo\nthree\nfour\nfive\n');
       w.local('switch', '-q', 'feature');
       w.local('merge', '--no-edit', 'upstream');
