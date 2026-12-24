@@ -15,7 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, sep } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 import test from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -68,8 +68,8 @@ function args(project: Observed, extra: readonly string[] = []): string[] {
 }
 
 const last = (world: World) => JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-const reportOf = (root: string, line: Record<string, unknown>): ObservationReport =>
-  JSON.parse(readFileSync(join(root, line.reportJson as string), 'utf8'));
+const reportOf = (_root: string, line: Record<string, unknown>): ObservationReport =>
+  JSON.parse(readFileSync(line.reportJson as string, 'utf8'));
 
 function namespaceFiles(root: string): string[] {
   const found: string[] = [];
@@ -264,9 +264,12 @@ test('observe journals the project and writes its report below the namespace onl
     [line.command, line.exit, line.stream, line.collect],
     ['observe', 0, 'operational', 'collected'],
   );
+  assert.ok(isAbsolute(line.report as string), String(line.report));
+  assert.ok(isAbsolute(line.reportJson as string), String(line.reportJson));
+  assert.ok(existsSync(line.report as string), String(line.report));
   assert.match(
-    line.report as string,
-    /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.md$/u,
+    (line.report as string).replaceAll('\\', '/'),
+    /\/\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.md$/u,
   );
   const report = reportOf(project.store, line);
   assert.equal(report.stream, 'operational');
@@ -375,7 +378,11 @@ test('a version 2 configuration names the namespace and the destination', async 
     observation: { namespace: 'toy-watch', destination: 'git-ref', predicate: 'default' },
   });
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  assert.match(last(world).report as string, /^\.temrax\/toy-watch\/operational\/reports\//u);
+  assert.ok(isAbsolute(last(world).report as string));
+  assert.match(
+    (last(world).report as string).replaceAll('\\', '/'),
+    /\/\.temrax\/toy-watch\/operational\/reports\//u,
+  );
   const refs = execFileSync(testGit, ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
     cwd: project.repository,
     encoding: 'utf8',
@@ -511,7 +518,9 @@ test('a root outside the repository receives the namespace; the repository stays
   const root = join(world.root, 'scratch');
   mkdirSync(root);
   assert.equal(await run(args(project, ['--root', root]), world.host), EXIT.passed);
-  assert.ok(existsSync(join(root, last(world).report as string)));
+  assert.ok(isAbsolute(last(world).report as string));
+  assert.ok((last(world).report as string).startsWith(root));
+  assert.ok(existsSync(last(world).report as string));
   assert.ok(!existsSync(join(project.repository, '.temrax')));
   assert.deepEqual(readdirSync(root), ['.temrax']);
 });

@@ -768,7 +768,10 @@ export async function init(argv: readonly string[], host: Host) {
   const notes = [
     ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(stack === COMMAND_STACK
-      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      ? notCovered.map(
+          ({ technology, folder }) =>
+            `${technology} in "${folder}": Temrax found no test file and no test script.`,
+        )
       : notCovered.length > 0
         ? [
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,

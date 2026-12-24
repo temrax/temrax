@@ -52,7 +52,7 @@ const args = (project: Observed, extra: readonly string[] = []) => [
 ];
 const last = (world: World) => JSON.parse(world.lines.at(-1)!) as Record<string, any>;
 const reportOf = (root: string, line: Record<string, unknown>): ObservationReport =>
-  JSON.parse(readFileSync(join(root, line.reportJson as string), 'utf8'));
+  JSON.parse(readFileSync(line.reportJson as string, 'utf8'));
 const transcriptOf = (world: World, project: Observed) =>
   join(
     world.home,

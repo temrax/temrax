@@ -393,10 +393,23 @@ async function decide(
               branch: pull.ref,
             })
           : undefined;
+      const rawReport = parsed['report'];
+      const report =
+        rawReport !== null &&
+        typeof rawReport === 'object' &&
+        !Array.isArray(rawReport) &&
+        'status' in rawReport &&
+        (rawReport.status === 'reported' || rawReport.status === 'repeated')
+          ? {
+              ...rawReport,
+              where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
+            }
+          : rawReport;
       host.write(
         JSON.stringify({
           ...(message === undefined ? {} : { message }),
           ...parsed,
+          ...(rawReport === undefined ? {} : { report }),
           ...found,
         }),
       );

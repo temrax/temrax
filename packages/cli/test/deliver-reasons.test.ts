@@ -151,6 +151,10 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
     first.message,
     `1 test passed on commit ${row.head.slice(0, 7)}. Pull request #${row.number} is merged into main.`,
   );
+  assert.deepEqual(first.report, {
+    status: 'reported',
+    where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
+  });
   assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
 
   // Second delivery without a terminal (programmatic caller): quiet stderr, reused green count still shown first.
@@ -166,6 +170,10 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
   const second = world.last();
   assert.equal(Object.keys(second)[0], 'message');
   assert.equal(second.message, first.message);
+  assert.deepEqual(second.report, {
+    status: 'repeated',
+    where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
+  });
   assert.deepEqual(silentStderr, []);
 
   // 2. Red delivery with an env-dependent failure includes environmentHint in its own field; plain failure omits it.
