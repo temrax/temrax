@@ -7,13 +7,13 @@ import type { DeliveryMerge, LandedHead, LineEntry } from './deliveries.ts';
 import { pseudonym, sha256 } from './digest.ts';
 import {
   branchTips,
-  changedBlobs,
   changedFiles,
   commitTimes,
   GitReadFailure,
   isAncestor,
   isDescendantInGraph,
   knownCommits,
+  mergedTrees,
   offMainGraph,
   rangeGraph,
   reflog,
@@ -168,8 +168,8 @@ async function readAims(repository: string, input: MarkInput) {
   const graph = windowGraph;
   const parentsOf = (commit: string) => offGraph.get(commit)?.parents ?? graph?.get(commit);
   // Which commits a landing brought is known when its own head can be read, or when main holds the
-  // branch. Another head of the same pull request can be an older one. The files show that, unless main
-  // had changed them as well. Then it counts while no session had built on it before the landing.
+  // branch. Another head of the same pull request can be an older one. Git shows that. Where it cannot,
+  // the head counts while no session had built on it before the landing.
   const above = firstAbove(marked, placed, parentsOf);
   const explained = new Set<Merge>();
   const perhaps: { readonly head: string; readonly merge: Merge; readonly last: boolean }[] = [];
@@ -185,7 +185,7 @@ async function readAims(repository: string, input: MarkInput) {
           last: !item.refused && !(grown && before(grown, merge.mergedAt)),
         });
     }
-  const same = await landedAs(repository, perhaps, { offGraph, line });
+  const same = await landedAs(repository, perhaps);
   for (const [index, { merge, last }] of perhaps.entries())
     if (same[index] ?? last) explained.add(merge);
   const landings = new Map<string, Brought>();
@@ -434,70 +434,26 @@ async function readAims(repository: string, input: MarkInput) {
   return { aimOf, branchOf, folderOf, doubtsOf };
 }
 
-/**
- * Whether each landing is the squash of the head beside it, by the files that both changed. `null`: main had
- * changed one of these files since the branch left it, so the landing can hold it in a third form.
- */
+/** Whether each landing holds what a squash of the head beside it gives. `null`: Git cannot tell. */
 async function landedAs(
   repository: string,
   pairs: readonly { readonly head: string; readonly merge: Merge }[],
-  {
-    offGraph,
-    line,
-  }: {
-    readonly offGraph: ReadonlyMap<string, CommitNode>;
-    readonly line: ReadonlyMap<string, LineEntry>;
-  },
 ): Promise<readonly (boolean | null)[]> {
-  const place = new Map([...line.keys()].map((commit, index) => [commit, index]));
-  /** The last state of main that a branch holds, or `null` when it left main at another commit. */
-  const forkOf = (head: string) => {
-    let last: string | null = null;
-    const seen = new Set<string>([head]);
-    const open = [head];
-    for (let commit = open.pop(); commit !== undefined; commit = open.pop()) {
-      const node = offGraph.get(commit);
-      if (!node) {
-        if (!place.has(commit)) return null;
-        if (last === null || place.get(last)! < place.get(commit)!) last = commit;
-        continue;
-      }
-      for (const parent of node.parents) if (!seen.has(parent)) open.push(parent);
-      for (const parent of node.parents) seen.add(parent);
-    }
-    return last;
-  };
-  const known = pairs.map(({ head, merge }) => {
-    const [fork, base] = [forkOf(head), baseOf(merge)];
-    return fork && base ? { head, fork, base, landed: merge.commit } : null;
+  // The first commit of a repository has nothing before it.
+  const known = pairs.flatMap(({ head, merge }) => {
+    const onto = baseOf(merge);
+    return onto ? [{ head, merge, onto }] : [];
   });
-  const asked = known.flatMap((item) =>
-    item
-      ? [
-          { commit: item.landed, since: item.base },
-          { commit: item.head, since: item.fork },
-          { commit: item.base, since: item.fork },
-        ]
-      : [],
-  );
-  let changes: readonly ReadonlyMap<string, string>[];
   try {
-    changes = await changedBlobs(repository, asked);
+    const trees = await mergedTrees(repository, known);
+    return pairs.map(({ head, merge }) => {
+      const index = known.findIndex((item) => item.head === head && item.merge === merge);
+      return index < 0 ? null : trees[index] === merge.tree;
+    });
   } catch (error) {
-    if (!(error instanceof GitReadFailure)) throw error;
-    return pairs.map(() => null);
+    if (error instanceof GitReadFailure) return pairs.map(() => null);
+    throw error;
   }
-  let index = 0;
-  return known.map((item) => {
-    if (!item) return null;
-    const [landed, own, meanwhile] = changes.slice(index, (index += 3)) as [
-      ...[ReadonlyMap<string, string>, ReadonlyMap<string, string>, ReadonlyMap<string, string>],
-    ];
-    const equal =
-      landed.size === own.size && [...own].every(([file, blob]) => landed.get(file) === blob);
-    if (equal) return own.size > 0;
-    return [...own.keys()].some((file) => meanwhile.has(file)) ? null : false;
-  });
 }
 
 /** The commits that a branch holds and main does not, when one of the marks needs them. */

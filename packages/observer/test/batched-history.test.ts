@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { bundledCatalog } from '@temrax/pricing';
@@ -21,6 +22,7 @@ import {
   type DeliveryMerge,
   type StoredDecision,
 } from '../src/index.ts';
+import { mergedTrees } from '../src/local-git.ts';
 import { readMarkedSessions } from '../src/mark-windows.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 
@@ -551,4 +553,28 @@ test('mark-windows and work-windows confirm on-main heads with isAncestor when m
     ],
   });
   assert.equal(windows.lines.length, 0);
+});
+
+test('a squash is worked out beside the repository, which stays as it is', async (t) => {
+  const repo = toy(t);
+  const first = repo.worktree('first', 'toy/first', '2026-01-02T10:00:00Z');
+  repo.commitIn(first, '2026-01-02T10:00:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
+  const second = repo.worktree('second', 'toy/second', '2026-01-02T10:01:00Z');
+  repo.commitIn(second, '2026-01-02T10:01:00Z', 'one.txt', 'another one\n', 'TOY.2 Work');
+  const [head, other] = [first, second].map((folder) =>
+    git(folder, null, 'rev-parse', 'HEAD').trim(),
+  );
+  repo.write('2026-01-02T10:02:00Z', 'three.txt', 'three\n', 'TOY.3 Work (#3)');
+  const onto = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  const objects = () => git(repo.repository, null, 'count-objects', '-v');
+  const before = objects();
+  const temporary = () => readdirSync(tmpdir()).filter((name) => name.startsWith('temrax-merged-'));
+  const held = temporary();
+  const pairs = [head!, other!].map((one) => ({ onto, head: one }));
+  const [clean] = await mergedTrees(repo.repository, pairs);
+  assert.deepEqual([objects(), temporary()], [before, held]);
+  repo.squash('toy/first', '2026-01-02T10:03:00Z', 'TOY.1 Work (#1)');
+  assert.equal(clean, git(repo.repository, null, 'rev-parse', 'HEAD^{tree}').trim());
+  const landed = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  assert.deepEqual(await mergedTrees(repo.repository, [{ onto: landed, head: other! }]), [null]);
 });

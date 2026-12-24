@@ -1,9 +1,11 @@
 // Read-only questions to Git, the authority on what was merged, which branch a worktree had
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
-// of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
-// talks to a remote.
-import { isAbsolute, parse } from 'node:path';
+// of read-only forms; nothing writes a ref, an object of the repository, the index or a working tree,
+// and nothing talks to a remote.
 import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, parse } from 'node:path';
 import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
@@ -41,7 +43,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'known-commits',
   'commit-times',
   'changed-files',
-  'changed-blobs',
+  'merged-trees',
   'pull-heads',
   'blobs-at',
   'origin',
@@ -87,6 +89,7 @@ function runBuffer(
   timeout = 0,
   git?: string,
   input?: string,
+  places: Readonly<Record<string, string>> = {},
 ) {
   if (git !== undefined) checked(isGitPath(git));
   return new Promise<Buffer>((resolve, reject) => {
@@ -103,7 +106,7 @@ function runBuffer(
       ],
       {
         cwd: folder,
-        env: environment(),
+        env: { ...environment(), ...places },
         windowsHide: true,
         encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
@@ -499,24 +502,37 @@ export async function changedFiles(
   return files;
 }
 
-/** What each commit holds otherwise than another one: its files with their mode and content. */
-export async function changedBlobs(
+/**
+ * The files that main would hold after a squash of each head onto a commit, as a tree id. `null`: the two
+ * do not fit together. Git writes what it merges, so it gets a folder of its own for that, and the
+ * repository is only read.
+ */
+export async function mergedTrees(
   repository: string,
-  pairs: readonly { readonly commit: string; readonly since: string }[],
-): Promise<readonly ReadonlyMap<string, string>[]> {
-  checked(pairs.every(({ commit, since }) => fullId.test(commit) && fullId.test(since)));
-  const changes: Map<string, string>[] = [];
-  if (pairs.length === 0) return changes;
-  const args = ['diff-tree', '--stdin', '--always', '-r', '--no-renames', '--raw', '--no-abbrev'];
-  const input = pairs.map(({ commit, since }) => `${commit} ${since}\n`).join('');
-  const out = await run(repository, 'changed-blobs', args, 0, undefined, input);
-  for (const line of out.split('\n')) {
-    const [, mode, blob, file] = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t(.+)$/u.exec(line) ?? [];
-    if (file !== undefined) changes.at(-1)?.set(file, `${mode} ${blob}`);
-    else if (fullId.test(line)) changes.push(new Map());
+  pairs: readonly { readonly onto: string; readonly head: string }[],
+): Promise<readonly (string | null)[]> {
+  checked(pairs.every(({ onto, head }) => fullId.test(onto) && fullId.test(head)));
+  if (pairs.length === 0) return [];
+  const objects = join(await commonGitFolder(repository), 'objects');
+  const folder = mkdtempSync(join(tmpdir(), 'temrax-merged-'));
+  try {
+    const args = ['merge-tree', '--write-tree', '--no-messages', '--stdin'];
+    const input = pairs.map(({ onto, head }) => `${onto} ${head}\n`).join('');
+    const places = {
+      GIT_OBJECT_DIRECTORY: folder,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+    };
+    const out = await run(repository, 'merged-trees', args, 0, undefined, input, places);
+    // Each answer is a state, a tree and the files in conflict, and ends with an empty field.
+    const answers = out.split('\0\0').slice(0, -1);
+    if (answers.length !== pairs.length) throw new GitReadFailure('merged-trees', null);
+    return answers.map((answer) => {
+      const [clean, tree] = answer.split('\0');
+      return clean === '1' && tree !== undefined && fullId.test(tree) ? tree : null;
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
-  if (changes.length !== pairs.length) throw new GitReadFailure('changed-blobs', null);
-  return changes;
 }
 
 /**

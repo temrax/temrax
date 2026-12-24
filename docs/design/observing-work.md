@@ -45,15 +45,21 @@ branch exactly:
   from the title as always.
 - **"Rebase and merge":** nothing on the main line names the pull request. Only when the gate had let it through
   and the main line did not move since, the new commits have the files and the words of the decided ones, one by
-  one. Otherwise the change is unknown.
+  one. Otherwise the change is unknown, also when the branch had got another commit after the decision.
+
+Work on a commit that reached the main line without the name of a pull request belongs to no change. It is not counted
+for the next one of the same session.
 
 Equal files prove a branch only while nothing names it or the head that landed: somebody else can have made the same
 change. A session whose commit has the files of a landing with another head gets nothing from it. The change then
 says that a part of its work may be missing, because the commit can also be an earlier form of the one that landed.
 
-A commit belongs to the first landing whose head holds it. A head that the gate refused, or on which a session had
-built on before the landing, belongs to the pull request, but a later one landed. The commits after it stay unknown
-until somebody fetches the heads. For the pull requests 12 and 15:
+A commit belongs to the first landing whose head holds it. A record can name an older head of the pull request.
+Git shows that: a squash of the head that landed gives the files of the landing. The observer lets Git work this out in a
+temporary folder. When the two differ, the commits after the known head stay unknown, and the change says that a part of
+its work may be missing. So does a change whose session made a commit that no branch and no folder holds any more. Each
+of these signs goes away when a later collection sees more, for example after somebody fetched the heads. For the pull
+requests 12 and 15:
 
 ```sh
 git fetch origin "refs/pull/12/head*:refs/pull/12/head*" "refs/pull/15/head*:refs/pull/15/head*"
@@ -64,7 +70,8 @@ is no pull request does no harm. The observer itself fetches none of them and wr
 these references, the report counts it as refused by `git-merge`.
 
 The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of
-the decision.
+the decision. When its branch had merged the main line before, the first parents of the main line lead along that
+branch from then on. The base of the decision still names what the main line was, so the earlier landings stay.
 
 ## What the journal retains
 

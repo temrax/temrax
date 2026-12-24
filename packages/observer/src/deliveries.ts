@@ -227,8 +227,11 @@ async function rebasedHeads(
       if (error instanceof GitReadFailure) return [];
       throw error;
     });
-    const same = ({ tree, subject, parents }: LineCommit, index: number) =>
-      parents.length === 1 && tree === row[index]?.tree && subject === row[index].subject;
+    const same = ({ commit, tree, subject, parents }: LineCommit, index: number) =>
+      parents.length === 1 &&
+      commit !== row[index]?.commit &&
+      tree === row[index]?.tree &&
+      subject === row[index].subject;
     if (own.length !== row.length || !own.every(same)) continue;
     if (goesOn(commits, last)) continue;
     rebased.set(row.at(-1)!.commit, decision);
