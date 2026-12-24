@@ -197,8 +197,8 @@ product behaves today, \`main\` is right.
 \`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
 long as the tests take, and do not end it early.
 
-In Antigravity, run this after the merge, with the repository and the number of the pull request, and
-read its answer. Its sandbox ends the collection that \`temrax deliver\` starts in the background:
+In a sandbox, run this after the merge with the repository and the pull request number, and read
+its answer. The sandbox ends the collection that \`temrax deliver\` starts in the background:
 \`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
@@ -218,12 +218,14 @@ const skill = (name: string, description: string, text: string, more = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
 
 /**
- * Claude Code reads `.claude/skills`, Codex and Antigravity read `.agents/skills`. Claude Code and
- * Codex each have a setting that keeps a command from starting by itself. Antigravity has none.
+ * Claude Code reads `.claude/skills`; Codex, Antigravity and most other clients read
+ * `.agents/skills`. The field `disable-model-invocation` keeps a command from starting by itself in
+ * Claude Code, GitHub Copilot in VS Code and opencode, and Codex has its own file for that. A
+ * client that knows neither has the rule in the description.
  */
 export const skillFiles = commands.flatMap(([name, description, text]) => [
   { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
-  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text) },
+  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
   {
     name: `.agents/skills/${name}/agents/openai.yaml`,
     text: 'policy:\n  allow_implicit_invocation: false\n',

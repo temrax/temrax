@@ -386,6 +386,43 @@ function onPath(host: Host, name: string) {
   return Boolean(installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file)))));
 }
 
+const GEMINI_FILE = 'GEMINI.md';
+const GEMINI_FOLDER = '.gemini';
+
+/** Whether the project's own Gemini CLI settings name `AGENTS.md` as a file to read. */
+function geminiReadsAgents(root: string): boolean {
+  try {
+    const settings: unknown = JSON.parse(
+      readFileSync(join(root, GEMINI_FOLDER, 'settings.json'), 'utf8'),
+    );
+    const names = (settings as { context?: { fileName?: unknown } } | null)?.context?.fileName;
+    return [names].flat().includes('AGENTS.md');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only a project where somebody uses it gets the
+ * import: it has the file or the folder of that client, or the client is installed here. A link in
+ * the place of the file already leads somewhere, and settings that name `AGENTS.md` need no file.
+ */
+function needsGeminiImport(
+  root: string,
+  paths: readonly string[],
+  clients: readonly string[],
+  agents: string,
+): boolean {
+  const entry = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
+  const used =
+    clients.includes('gemini') ||
+    entry(GEMINI_FILE) !== undefined ||
+    entry(GEMINI_FOLDER) !== undefined ||
+    paths.some((path) => path === GEMINI_FILE || path.startsWith(GEMINI_FOLDER + '/'));
+  if (!used || agents !== 'AGENTS.md') return false;
+  return !entry(GEMINI_FILE)?.isSymbolicLink() && !geminiReadsAgents(root);
+}
+
 function stackOf(root: string) {
   const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
   const node = has('package.json');
@@ -600,7 +637,7 @@ export async function init(argv: readonly string[], host: Host) {
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
-  const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
+  const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject();
     let checkout;
@@ -659,6 +696,9 @@ export async function init(argv: readonly string[], host: Host) {
     ...(claude === agents.name
       ? []
       : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
+    ...(needsGeminiImport(root, files.paths, clients, agents.name)
+      ? [prepare(root, GEMINI_FILE, '@./AGENTS.md', true, style.eol, style.licenceHeader)]
+      : []),
     ...(restrictions ? [restrictions] : []),
     ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),

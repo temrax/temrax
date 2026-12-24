@@ -385,7 +385,8 @@ function measurementOfRow(outcome) {
   const words = {
     complete: 'No record of this change is known to be missing.',
     partial: 'The amounts above may hold only a part of the cost.',
-    unknown: 'No usage with a price is recorded for this change, so its cost is unknown.',
+    unknown:
+      'No usage with a price is recorded for this change, so its cost is unknown. The change itself is verified and recorded. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
   };
   const unknown = linesOf(outcome, MATRIX).flatMap((line) => {
     const { entry } = line;

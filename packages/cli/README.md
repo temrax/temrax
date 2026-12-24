@@ -108,9 +108,15 @@ Where a project has these files already, setup adds its part, keeps everything e
 under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
 `addByHand` holds the entries. When one of the two instruction files is a link to the other, the
 section goes into the one file and needs no import.
+Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it does setup write a
+`GEMINI.md` with the import `@./AGENTS.md`, or add that line to the one that is there: the project
+has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
+`GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
+`context.fileName`, stay as they are.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
-PATH. Setup writes all thirteen files even when only desktop apps are installed.
+PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
+as the fourteenth where Gemini CLI is used.
 
 | Command         | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
@@ -120,8 +126,10 @@ PATH. Setup writes all thirteen files even when only desktop apps are installed.
 
 In Claude Code and Antigravity type `/temrax-spec`. In the Codex command line and IDE type
 `$temrax-spec`, in the Codex app use `@`. The commands are meant to run only when you call
-them. In Claude Code and Codex a setting in the installed files keeps them from starting by
-themselves. Antigravity has no such setting and reads it in the description of the command. A small, clear order needs no plan.
+them. A setting in the installed files keeps them from starting by themselves: the field
+`disable-model-invocation` in both copies, which Claude Code, GitHub Copilot in VS Code and opencode
+read, and `agents/openai.yaml` for Codex. A client that reads neither, such as Antigravity, has the
+rule in the description of the command. A small, clear order needs no plan.
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
