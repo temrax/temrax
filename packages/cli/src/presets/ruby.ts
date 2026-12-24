@@ -32,6 +32,11 @@ const rspecExample =
 const minitestHint =
   'Minitest writes no structured test report by itself. Either add a JUnit reporter gem (such as minitest-junit or minitest-reporters) and pass --test-command and --test-reports, or run the suite with RSpec.';
 
+const minitestReport = '--junit --junit-filename={reports}/minitest.xml';
+/** Cucumber writes one JUnit file for each feature without another gem. */
+const cucumberOptions =
+  '--test-command "bundle exec cucumber --format junit --out {reports}/cucumber" --test-reports "{reports}/cucumber/*.xml"';
+
 const rootGemspec = /^[^/]+\.gemspec$/u;
 const rspecMention = /\brspec\b/iu;
 
@@ -63,15 +68,62 @@ function declaresMinitestInGemfile(paths: readonly string[], read: PresetProject
   return false;
 }
 
-function hasMinitestSuite(paths: readonly string[], read: PresetProject['read']): boolean {
+/** A file of a Minitest suite outside `spec/`, or `undefined`. */
+function minitestFile(paths: readonly string[], read: PresetProject['read']): string | undefined {
   const outsideSpec = paths.filter((path) => !insideSpec.test(path));
-  if (outsideSpec.some((path) => minitestTestDirFile.test(path))) return true;
-  if (!declaresMinitestInGemfile(paths, read)) return false;
-  return outsideSpec.some((path) => {
-    if (!path.endsWith('.rb')) return false;
-    const text = read(path);
-    return text !== null && minitestRequire.test(text);
-  });
+  const named = outsideSpec.find((path) => minitestTestDirFile.test(path));
+  if (named !== undefined || !declaresMinitestInGemfile(paths, read)) return named;
+  return outsideSpec.find((path) => path.endsWith('.rb') && minitestRequire.test(read(path) ?? ''));
+}
+
+const rakeTestTaskName = /\bRake::TestTask\.new\b(?:\s*\(?\s*(?::|['"])(\w+))?/gu;
+
+/** The options of `temrax init` for a Minitest suite, or `null` when no single Rake task starts it. */
+function minitestOptions(paths: readonly string[], read: PresetProject['read']): string | null {
+  const tasks = paths
+    .filter((path) => rakeTaskFile.test(path))
+    .flatMap((path) => [...(read(path) ?? '').matchAll(rakeTestTaskName)])
+    .map(([, name]) => name ?? 'test');
+  return tasks.length === 1
+    ? `--test-command "bundle exec rake ${tasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`
+    : null;
+}
+
+/** Why the suites beside RSpec stop setup, with the line that runs every suite of the folder. */
+function otherSuites(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  hasRspec: boolean,
+): string | null {
+  const cucumber = paths.find((path) => cucumberFile.test(path));
+  const minitest = minitestFile(paths, read);
+  const suites = [
+    ...(cucumber === undefined ? [] : [`Cucumber features (${cucumber})`]),
+    ...(minitest === undefined ? [] : [`Minitest tests (${minitest})`]),
+  ].join(' and ');
+  if (suites === '') return null;
+  const found = hasRspec
+    ? `Found both RSpec specs and ${suites}, which RSpec does not run.`
+    : `Found ${suites}.`;
+  const gem =
+    minitest === undefined
+      ? ''
+      : ' Minitest writes no report by itself: for Minitest 5 add the gem minitest-junit to the Gemfile.';
+  const started = minitest === undefined ? '' : minitestOptions(paths, read);
+  if (started === null)
+    return `${found}${gem} Then name the command that starts the tests, with ${minitestReport} at its end, with --test-command, and {reports}/minitest.xml with --test-reports.`;
+  const options = [
+    ...(hasRspec ? [rspecExample] : []),
+    ...(cucumber === undefined ? [] : [cucumberOptions]),
+    ...(started === '' ? [] : [started]),
+  ];
+  // Formats count for each command once one of them is named.
+  const formats = hasRspec ? ['rspec-json', ...options.slice(1).map(() => 'junit-xml')] : [];
+  const line = [
+    ...options.map((option) => option.replace(' --test-format rspec-json', '')),
+    ...formats.map((format) => `--test-format ${format}`),
+  ].join(' ');
+  return `${found}${gem} Run \`temrax init ${line}\`, with --test-folder for a folder below the repository root.`;
 }
 
 function findTestUnitNotRun(
@@ -127,17 +179,9 @@ function findRakeCustomPatternNotRun(
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
-  const cucumber = ownPaths.find((path) => cucumberFile.test(path));
-  if (cucumber !== undefined)
-    return `Found Cucumber features (${cucumber}), which RSpec does not run. Configure its test command explicitly with --test-command and --test-reports.`;
-
   const hasRspec = ownPaths.some((path) => rootRspecFile.test(path));
-  const hasMinitest = hasMinitestSuite(ownPaths, read);
-
-  if (hasRspec && hasMinitest)
-    return `Found both RSpec (spec/**/*_spec.rb) and Minitest test files. ${minitestHint} To run both suites, configure each explicitly with --test-command and --test-reports.`;
-
-  if (hasMinitest) return minitestHint;
+  const others = otherSuites(ownPaths, read, hasRspec);
+  if (others !== null) return others;
 
   const nestedSpec = ownPaths.find((path) => anySpecFile.test(path) && !rootRspecFile.test(path));
   if (nestedSpec !== undefined)

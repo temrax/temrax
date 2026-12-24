@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
+import { commandWords } from '../src/commands/command-line.ts';
 import { rspecJson } from '../src/commands/formats/rspec-json.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -208,6 +209,66 @@ test('Minitest, Cucumber, nested specs, and RSpec without Gemfile are refused', 
   );
   assert.equal(typeof minitestSpec, 'string');
   assert.match(minitestSpec as string, /Gemfile does not declare RSpec/u);
+});
+
+test('a refused Ruby suite is named by its file with the line that runs every suite', () => {
+  const rakefile =
+    'require "rake/testtask"\nRake::TestTask.new(:unit) do |t|\n  t.libs << "test"\nend\n';
+  const minitest = { Gemfile: 'gem "minitest"\n', 'test/test_core.rb': '' };
+  const features = { 'features/cache.feature': '' };
+  const refusalOf = (files: Readonly<Record<string, string>>) => {
+    const answer = commands(project(files));
+    assert.ok(typeof answer === 'string', 'expected a refusal');
+    return answer;
+  };
+  const wordsOf = (refusal: string) =>
+    commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(refusal)![0])!;
+  const rspec = [
+    '--test-command',
+    'bundle exec rspec --format json --out {reports}/rspec.json',
+    '--test-reports',
+    '{reports}/rspec.json',
+  ];
+  const cucumber = [
+    '--test-command',
+    'bundle exec cucumber --format junit --out {reports}/cucumber',
+    '--test-reports',
+    '{reports}/cucumber/*.xml',
+  ];
+  const rake = (task: string) => [
+    '--test-command',
+    `bundle exec rake ${task} 'TESTOPTS=--junit --junit-filename={reports}/minitest.xml'`,
+    ...['--test-reports', '{reports}/minitest.xml'],
+  ];
+  const both = refusalOf({ ...minitest, ...features, Rakefile: rakefile });
+  assert.match(
+    both,
+    /^Found Cucumber features \(features\/cache\.feature\) and Minitest tests \(test\/test_core\.rb\)\./u,
+  );
+  assert.deepEqual(wordsOf(both), ['temrax', 'init', ...cucumber, ...rake('unit')]);
+  const command = commandWords(rake('unit')[1]!)!;
+  assert.deepEqual(command.slice(2), [
+    'rake',
+    'unit',
+    'TESTOPTS=--junit --junit-filename={reports}/minitest.xml',
+  ]);
+  assert.deepEqual(
+    wordsOf(refusalOf({ ...minitest, Rakefile: 'Rake::TestTask.new do |t|\nend\n' })),
+    ['temrax', 'init', ...rake('test')],
+  );
+  // With no Rake task or with two of them only the project knows how all its tests start.
+  assert.equal(refusalOf({ ...minitest, Rakefile: rakefile + rakefile }), refusalOf(minitest));
+  const plain = refusalOf(minitest);
+  assert.match(
+    plain,
+    /test\/test_core\.rb.*--junit --junit-filename=\{reports\}\/minitest\.xml at its end/u,
+  );
+  assert.doesNotMatch(plain, /temrax init/u);
+  const mixed = refusalOf({ Gemfile: 'gem "rspec"\n', 'spec/tax_spec.rb': '', ...features });
+  assert.deepEqual(wordsOf(mixed), [
+    ...['temrax', 'init', ...rspec, ...cucumber],
+    ...['--test-format', 'rspec-json', '--test-format', 'junit-xml'],
+  ]);
 });
 
 test('RSpec beside test-unit (test/unit/*.rb) or a custom Rakefile pattern sets up RSpec and names notRun', async (t) => {
