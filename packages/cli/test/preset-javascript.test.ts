@@ -3641,6 +3641,10 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     JSON.stringify(vueNotRun),
   );
   assert.ok(
+    vueNotRun.some((r) => r.includes('"test-dts-only"')),
+    JSON.stringify(vueNotRun),
+  );
+  assert.ok(
     vueNotRun.some((r) => r.includes('"test-e2e"')),
     JSON.stringify(vueNotRun),
   );
