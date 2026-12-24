@@ -412,6 +412,93 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(ignoredRes.exit, EXIT.refused);
   assert.equal(ignoredRes.answer.refusal, 'stack_unknown');
   assert.doesNotMatch(String(ignoredRes.answer.message), /\.venv|vendor|fixtures/u);
+
+  // Codex 2 Major 2: testpaths glob patterns (e.g. pkg/*/tests, pkg/**/tests) match their suites,
+  // still flag files outside the glob, and never claim exclusion on indeterminate pattern syntax.
+  const globTestpaths = project(t, {
+    'pytest.ini': '[pytest]\ntestpaths = pkg/*/tests\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
+    'other/test_y.py': 'def test_y():\n    assert True\n',
+  });
+  const globRes = await globTestpaths.init();
+  assert.equal(globRes.exit, EXIT.passed, JSON.stringify(globRes.answer));
+  assert.deepEqual(globTestpaths.stack().commands, [UV_COMMAND]);
+  assert.ok(
+    globRes.answer.notRun.some((e: { folder: string }) => e.folder === 'other'),
+    JSON.stringify(globRes.answer.notRun),
+  );
+  assert.ok(
+    !globRes.answer.notRun.some((e: { folder: string }) => e.folder === 'pkg/a/tests'),
+    JSON.stringify(globRes.answer.notRun),
+  );
+
+  const globOnlySuite = project(t, {
+    'pytest.ini': '[pytest]\ntestpaths = pkg/*/tests\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
+  });
+  const globOnlyRes = await globOnlySuite.init();
+  assert.equal(globOnlyRes.exit, EXIT.passed, JSON.stringify(globOnlyRes.answer));
+  assert.deepEqual(globOnlySuite.stack().commands, [UV_COMMAND]);
+  assert.equal(globOnlyRes.answer.notRun, undefined);
+
+  const doubleStarTestpaths = project(t, {
+    'pytest.ini': '[pytest]\ntestpaths = pkg/**/tests\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'pkg/tests/test_root.py': 'def test_root():\n    assert True\n',
+    'pkg/a/b/tests/test_deep.py': 'def test_deep():\n    assert True\n',
+  });
+  const doubleStarRes = await doubleStarTestpaths.init();
+  assert.equal(doubleStarRes.exit, EXIT.passed, JSON.stringify(doubleStarRes.answer));
+  assert.equal(doubleStarRes.answer.notRun, undefined);
+
+  const indeterminateTestpaths = project(t, {
+    'pytest.ini': '[pytest]\ntestpaths = pkg/{a,b}/tests\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
+  });
+  const indetRes = await indeterminateTestpaths.init();
+  assert.equal(indetRes.exit, EXIT.passed, JSON.stringify(indetRes.answer));
+  assert.deepEqual(indeterminateTestpaths.stack().commands, [UV_COMMAND]);
+  assert.equal(indetRes.answer.notRun, undefined);
+
+  // Codex 2 Major 1 (both directions with Python preset): helper files under tests/ never tip
+  // Rule 1, while custom python_files tests are counted accurately by the preset.
+  const helperNotCounted = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'tests/test_x.py': 'def test_x():\n    assert True\n',
+    'tests/helpers.py': 'import unittest.mock\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const helperRes = await helperNotCounted.init();
+  assert.equal(helperRes.exit, EXIT.refused, JSON.stringify(helperRes.answer));
+  assert.equal(helperRes.answer.refusal, 'stack_unsupported');
+
+  const customPythonFilesTie = project(t, {
+    'pytest.ini': '[pytest]\npython_files = check_*.py\n',
+    'check_a.py': 'def test_a():\n    assert True\n',
+    'check_b.py': 'def test_b():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const customTieRes = await customPythonFilesTie.init();
+  assert.equal(customTieRes.exit, EXIT.passed, JSON.stringify(customTieRes.answer));
+  assert.equal(customTieRes.answer.notRun?.length, 1);
+
+  const customPythonFilesLoses = project(t, {
+    'pytest.ini': '[pytest]\npython_files = check_*.py\n',
+    'check_a.py': 'def test_a():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const customLosesRes = await customPythonFilesLoses.init();
+  assert.equal(customLosesRes.exit, EXIT.refused, JSON.stringify(customLosesRes.answer));
+  assert.equal(customLosesRes.answer.refusal, 'stack_unsupported');
 });
 
 test('init refuses competing Python managers, bare unsupported managers, and empty uv/Poetry repos', async (t) => {

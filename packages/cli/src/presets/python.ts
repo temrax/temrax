@@ -546,14 +546,20 @@ function parseToxPytestSettings(text: string): readonly ToxPytestRun[] {
   return runs;
 }
 
-function globToRegExp(pattern: string): RegExp {
+function tryGlobToRegExp(pattern: string): RegExp | null {
+  if (/[{}]/u.test(pattern)) return null;
   let out = '^';
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]!;
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        out += '.*';
-        i += 1;
+        if (pattern[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
       } else {
         out += '[^/]*';
       }
@@ -561,21 +567,30 @@ function globToRegExp(pattern: string): RegExp {
       out += '[^/]';
     } else if (ch === '[') {
       const close = pattern.indexOf(']', i + 1);
-      if (close === -1) {
-        out += '\\[';
-      } else {
-        let content = pattern.slice(i + 1, close);
-        if (content.startsWith('!')) content = '^' + content.slice(1);
-        out += `[${content}]`;
-        i = close;
-      }
-    } else if (/[\\^$.|+(){}]/.test(ch)) {
+      if (close === -1) return null;
+      let content = pattern.slice(i + 1, close);
+      if (content.length === 0) return null;
+      if (content.startsWith('!')) content = '^' + content.slice(1);
+      out += `[${content}]`;
+      i = close;
+    } else if (/[\\^$.|+()]/u.test(ch)) {
       out += '\\' + ch;
     } else {
       out += ch;
     }
   }
-  return new RegExp(out + '$', 'u');
+  try {
+    return new RegExp(out + '$', 'u');
+  } catch {
+    return null;
+  }
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const compiled = tryGlobToRegExp(pattern);
+  if (compiled !== null) return compiled;
+  const escaped = pattern.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
+  return new RegExp(`^${escaped}$`, 'u');
 }
 
 function compilePythonFileMatcher(patterns: readonly string[]): (path: string) => boolean {
@@ -592,6 +607,48 @@ function isWithinAnyPrefix(path: string, prefixes: readonly string[]): boolean {
   return prefixes.some(
     (prefix) => prefix === '.' || path === prefix || path.startsWith(prefix + '/'),
   );
+}
+
+const globMetachar = /[*?[{]/u;
+
+/**
+ * Matches paths against pytest `testpaths` entries, supporting literal folders and glob patterns
+ * (such as `pkg/*\/tests` or `pkg/**\/tests`). If any entry uses pattern syntax whose selection
+ * cannot be determined reliably, `indeterminate` is `true` so no suite is falsely excluded.
+ */
+function compileTestpathMatcher(entries: readonly string[]): {
+  readonly indeterminate: boolean;
+  readonly matches: (path: string) => boolean;
+} {
+  let indeterminate = false;
+  const matchers: ((path: string) => boolean)[] = [];
+  for (const entry of entries) {
+    if (entry === '.') {
+      matchers.push(() => true);
+      continue;
+    }
+    if (!globMetachar.test(entry)) {
+      matchers.push((path) => path === entry || path.startsWith(entry + '/'));
+      continue;
+    }
+    const regex = tryGlobToRegExp(entry);
+    if (regex === null) {
+      indeterminate = true;
+      continue;
+    }
+    matchers.push((path) => {
+      if (regex.test(path)) return true;
+      const parts = path.split('/');
+      for (let i = 1; i < parts.length; i += 1) {
+        if (regex.test(parts.slice(0, i).join('/'))) return true;
+      }
+      return false;
+    });
+  }
+  return {
+    indeterminate,
+    matches: (path: string) => matchers.some((match) => match(path)),
+  };
 }
 
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
@@ -696,13 +753,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   let hasUnittestImport = false;
   let hasPytestImport = false;
 
+  const testpathMatcher = compileTestpathMatcher(config.testpaths);
   const explicitExamplePaths =
     config.testpaths.length > 0
       ? paths.filter(
           (path) =>
             !nonExampleIgnoredPath.test(path) &&
             examplePyFile.test(path) &&
-            isWithinAnyPrefix(path, config.testpaths),
+            testpathMatcher.matches(path),
         )
       : [];
   const candidatePyPaths = [...ownPaths, ...explicitExamplePaths].filter(
@@ -727,7 +785,11 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         }
         continue;
       }
-      if (config.testpaths.length > 0 && !isWithinAnyPrefix(path, config.testpaths)) {
+      if (
+        config.testpaths.length > 0 &&
+        !testpathMatcher.indeterminate &&
+        !testpathMatcher.matches(path)
+      ) {
         const folder = posix.dirname(path);
         if (!excludedByTestpaths.has(folder)) {
           excludedByTestpaths.add(folder);
@@ -936,11 +998,27 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
           nestedEnv.add(name);
       }
     }
+    const folderTestCount = (folder: string): number => {
+      const prefix = `${folder}/`;
+      let count = 0;
+      for (const path of ownPaths) {
+        if (!path.startsWith(prefix) || !path.endsWith('.py')) continue;
+        const base = posix.basename(path);
+        if (base === 'conftest.py' || base === '__init__.py') continue;
+        if (matchesPythonFile(path)) count += 1;
+      }
+      return count;
+    };
+    const nestedTestFiles = nestedCommands.reduce(
+      (sum, cmd) => sum + (cmd.cwd ? folderTestCount(cmd.cwd) : 0),
+      0,
+    );
     const leftNested = notRun.length > 0 ? { notRun } : {};
     return {
       commands: nestedCommands,
       environment: [...nestedEnv],
       keepAdapter: false,
+      ...(nestedTestFiles > 0 ? { testFiles: nestedTestFiles } : {}),
       ...leftNested,
     };
   }
@@ -954,8 +1032,12 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       file: files[0]!,
       reason: 'has its own Python lockfile that the root command does not run',
     });
+    const folderPrefix = `${folder}/`;
     const walkedByRoot =
-      (config.testpaths.length === 0 || isWithinAnyPrefix(folder, config.testpaths)) &&
+      (config.testpaths.length === 0 ||
+        testpathMatcher.indeterminate ||
+        testpathMatcher.matches(folder) ||
+        ownPaths.some((path) => path.startsWith(folderPrefix) && testpathMatcher.matches(path))) &&
       !isWithinAnyPrefix(folder, config.ignorePaths);
     if (walkedByRoot) nestedIgnoreArgs.push(`--ignore=${folder}`);
   }
@@ -966,6 +1048,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       commands: [],
       environment: [],
       keepAdapter: manager === 'pip' && notRun.length === 0,
+      testFiles: 0,
       ...left,
     };
   }
@@ -996,6 +1079,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       ],
       environment: ['UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_DIR', 'APPDATA'],
       keepAdapter: false,
+      testFiles: collectedTests.length,
       ...(notes ? { notes } : {}),
       ...left,
     };
@@ -1029,6 +1113,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         'APPDATA',
       ],
       keepAdapter: false,
+      testFiles: collectedTests.length,
       ...(notes ? { notes } : {}),
       ...left,
     };
@@ -1054,6 +1139,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     ],
     environment: [],
     keepAdapter: nestedIgnoreArgs.length === 0 && toxExtraArgs.length === 0,
+    testFiles: collectedTests.length,
     ...(notes ? { notes } : {}),
     ...left,
   };
