@@ -39,7 +39,7 @@ async function verified(t: TestContext, setup: Files, files: Files, installed: F
 }
 
 test('a red step names its first twenty failed tests and the report with their messages', async (t) => {
-  const names = Array.from({ length: 21 }, (_, at) => `case ${String(at + 1).padStart(2, '0')}`);
+  const names = Array.from({ length: 21 }, (_, at) => `case ${40 - at}`);
   const red = names.map((name) => `test('${name}', () => { throw new Error('why ${name}'); });`);
   const { exit, line, repository } = await verified(
     t,
@@ -57,7 +57,7 @@ test('a red step names its first twenty failed tests and the report with their m
   assert.deepEqual(failed, names.slice(0, 20));
   assert.ok(isAbsolute(details) && relative(repository, details).startsWith('..'), details);
   // The report has all of them.
-  assert.match(readFileSync(details, 'utf8'), /why case 21/u);
+  assert.match(readFileSync(details, 'utf8'), /why case 20/u);
 });
 
 test('a failed test is named as its tool shows it, and a report of another form names none', () => {

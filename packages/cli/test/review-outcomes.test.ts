@@ -125,7 +125,7 @@ test(
       'VERDICT: REQUEST_CHANGES',
       '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
       'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
-      'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
+      'FINDING: major | in-scope | T3 | example.ts:1 | loses | keep',
     ].join('\n');
     const pull = await setup(t, answer, { effectLevel: 'observing' });
     assert.equal(await run(pull.args('run'), pull.world.host), EXIT.passed);
@@ -134,27 +134,27 @@ test(
     assert.equal(line.effectLevel, 'observing');
     assert.equal(line.wouldBlock, true);
     assert.deepEqual(line.reasons, ['changes_required']);
-    assert.deepEqual(line.findings, { blocker: 1, major: 0, minor: 2 });
+    assert.deepEqual(line.findings, { blocker: 1, major: 1, minor: 1 });
     assert.deepEqual(
       (line.findingLines as { line: string }[]).map((finding) => finding.line),
       // In the order of the answer, not of their weight.
       [
         '- FINDING: minor | out-of-scope | T2 | example.ts:1 | style | none',
         'FINDING: blocker | in-scope | T1 | example.ts:1 | breaks | fix',
-        'FINDING: minor | in-scope | T3 | example.ts:1 | style | none',
+        'FINDING: major | in-scope | T3 | example.ts:1 | loses | keep',
       ],
     );
     const [verdict] = stored(pull, 'refs/temrax/verdicts', 'verdict');
-    assert.deepEqual(verdict!.findings, { blocker: 1, major: 0, minor: 2 });
+    assert.deepEqual(verdict!.findings, { blocker: 1, major: 1, minor: 1 });
     const report = reportOf(pull, (line.record as { digest: string }).digest);
     assert.ok(report.includes('- Effect level: observing; would block\n'));
-    assert.ok(report.includes('- Findings: Blocker 1, Major 0, Minor 2 ('));
+    assert.ok(report.includes('- Findings: Blocker 1, Major 1, Minor 1 ('));
     // Asked again, the answer has them from this report, the worst first.
     assert.equal(await run(pull.args('run'), pull.world.host), EXIT.passed);
     const again = pull.lastLine().findingLines as { severity: string }[];
     assert.deepEqual(
       again.map(({ severity }) => severity),
-      ['blocker', 'minor', 'minor'],
+      ['blocker', 'major', 'minor'],
     );
     assert.equal(reviewCalls(pull.stub).length, 1);
   },

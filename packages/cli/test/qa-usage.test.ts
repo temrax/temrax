@@ -422,7 +422,8 @@ test(
       ['qa_failed', 'Unexpected failure (TypeError). Run temrax doctor to check the installation.'],
     );
     const [record] = await w.records();
-    assert.ok(!JSON.stringify([line, record]).includes('nobody checked'));
+    const seen = JSON.stringify([line, record, w.world.output]);
+    assert.ok(!seen.includes('nobody checked'), seen);
     const kept = join(w.world.home, '.temrax', 'state', 'router', 'results', record!.job.id);
     assert.equal(existsSync(kept), false);
   },

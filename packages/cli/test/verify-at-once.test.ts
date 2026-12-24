@@ -92,6 +92,10 @@ function project(t: TestContext) {
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
+    reports: () =>
+      readdirSync(join(placesOf(home).state, 'verify')).filter((name) =>
+        name.startsWith('reports-'),
+      ),
   };
 }
 
@@ -208,9 +212,17 @@ test('a test that outlives its Temrax keeps its checkout until it has ended', as
   assert.deepEqual([beside.exit, beside.answer.refusal], [EXIT.refused, 'checkout_busy']);
   assert.match(beside.answer.message, /A job of an earlier Temrax verification still runs/u);
   assert.equal(p.witness().length, 1);
+  const left = [...p.jobs().filter((name) => name !== 'owners'), ...p.reports()];
+  assert.equal(left.length, 2, left.join());
   // Another worktree is not concerned.
   const right = p.verify(other.folder);
   await p.until(() => p.begun('right'), 'the other test begins');
+  // Its start takes nothing away from the test that still runs.
+  const there = [...p.jobs(), ...p.reports()];
+  assert.ok(
+    left.every((name) => there.includes(name)),
+    there.join(),
+  );
   p.letGo();
   assert.equal((await right).answer.outcome, 'passed');
   await p.until(() => p.witness().some((line) => line.startsWith('end left ')), 'the test ends');
@@ -221,5 +233,5 @@ test('a test that outlives its Temrax keeps its checkout until it has ended', as
   for (const end = Date.now() + 30_000; busy() && Date.now() < end; await delay(200))
     after = await p.verify(folder);
   assert.equal(after.answer.outcome, 'passed', JSON.stringify(after.answer));
-  assert.deepEqual(p.jobs(), ['owners']);
+  assert.deepEqual([p.jobs(), p.reports()], [['owners'], []]);
 });

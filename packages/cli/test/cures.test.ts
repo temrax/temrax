@@ -2,7 +2,7 @@
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseCure, passedOnSecond, runCure } from '../src/cures.ts';
+import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -93,7 +93,7 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     [
       'unsafe_git_configuration',
       { keys: ['core.pager', 'pull.twohead'] },
-      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset-all"/u,
+      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset-all", or set them .* "git config --global"/u,
     ],
   ] as const)
     assert.match(baseCure(stop, detail) ?? '', expected, stop);
@@ -109,5 +109,20 @@ test('the sentence about a second attempt names the tests and carries nothing in
       { step: 'types', failed: [] },
     ]),
     /^Failed on the first attempt and passed on the second: "adds \(node\)", "red\?31m\\u0007 \(node\)", "the step types"\. /u,
+  );
+});
+
+test('a project that cannot be planned hears what to add or to change', () => {
+  assert.match(
+    cures.scriptUnread,
+    /"test" script in package\.json: use "node --test" .* --test-command/u,
+  );
+  assert.match(
+    cures.noNodeTest,
+    /found no test: add a test file .* "test" script in package\.json\.$/u,
+  );
+  assert.match(
+    cures.notFound(['vitest']),
+    /find the test tool vitest: install .* lock.* has to name the tool/u,
   );
 });

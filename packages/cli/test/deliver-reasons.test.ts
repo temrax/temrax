@@ -1,6 +1,6 @@
 // What a delivery that stops says: where, why and what to do next.
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ownCheckout } from '../src/checkout-owner.ts';
@@ -57,6 +57,36 @@ test('a test that passed only on its second attempt is named, and its delivery l
   assert.match(readFileSync(retried[0].details, 'utf8'), /Error: failed/u);
   assert.deepEqual(shown, [`stderr: ${passedOnSecond(retried)}\n`]);
   assert.ok(!JSON.stringify(service.calls).includes('fails once'));
+  // Another delivery takes that run over. It starts nothing, and the run has said it already.
+  const { green } = world.last();
+  assert.equal(await deliverProject(host, target), EXIT.passed);
+  assert.deepEqual([world.last().green, world.last().retried, shown.length], [green, undefined, 1]);
+});
+
+test('a delivery that cannot start its tests names the stage and the exact reason', async (t) => {
+  const stopped = async (mode: 'pass' | 'counted', change: (work: string) => void) => {
+    const { world, service, target, row, hostFor } = await setup(t, mode);
+    change(world.work);
+    git(world.work, ['add', '--all']);
+    git(world.work, ['commit', '--quiet', '--message', 'Change']);
+    row.head = git(world.work, ['rev-parse', 'HEAD']).trim();
+    assert.equal(
+      await deliverProject(hostFor([row]), { ...target, head: row.head }),
+      EXIT.domainBlocked,
+    );
+    assert.deepEqual(service.advances(), []);
+    const { stage, reason, hint } = world.last();
+    return { stage, reason, hint };
+  };
+  // Rules and product in one change. A run says 'unbound_plan' there and has this one below it.
+  const mixed = await stopped('pass', (work) =>
+    appendFileSync(join(work, 'temrax.config.json'), '\n'),
+  );
+  assert.deepEqual([mixed.stage, mixed.reason], ['admission', 'mixed_change']);
+  // The tests cannot be listed.
+  assert.deepEqual(await stopped('counted', (work) => rmSync(join(work, 'list.mjs'))), {
+    ...{ stage: 'inventory', reason: 'inventory_missing', hint: cures.notListed },
+  });
 });
 
 test('a delivery of an empty commit says that nothing changed and starts nothing', async (t) => {

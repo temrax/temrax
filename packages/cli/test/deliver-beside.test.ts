@@ -10,7 +10,7 @@ import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
-import { git } from './support/gate-world.ts';
+import { git, NAME, PULL } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 /** It waits as long as `hold` lies beside the checkout and fails when `fail` does. */
@@ -39,10 +39,24 @@ async function world(t: TestContext) {
   const other = join(root, 'other');
   git(work, ['worktree', 'add', '--quiet', '--detach', other]);
   const lines: string[] = [];
-  const verify = async () => {
-    const argv = ['verify', 'run', '--repository', other, '--base', base, '--git', gitPath()];
+  const verifyIn = async (folder: string) => {
+    const argv = ['verify', 'run', '--repository', folder, '--base', base, '--git', gitPath()];
     const exit = await run(argv, { ...world.host, write: (line) => void lines.push(line) });
-    return { exit, reason: JSON.parse(lines.at(-1)!).reason };
+    const { reason, green } = JSON.parse(lines.at(-1)!);
+    return { exit, reason, green };
+  };
+  const verify = async () => {
+    const { exit, reason } = await verifyIn(other);
+    return { exit, reason };
+  };
+  /** The gate by hand, with a green run of this worktree. */
+  const gate = async (green: string) => {
+    const tools = ['--git', gitPath(), '--gh', gitPath()];
+    const pull = ['--repository-name', NAME, '--pull-request', String(PULL), '--green', green];
+    const argv = ['gate', '--vcs', 'github', '--repository', work, ...tools, ...pull];
+    const exit = await run(argv, hostFor([row]));
+    const reasons = world.last().decision?.reasons.map(({ code }: { code: string }) => code);
+    return { exit, reasons, landed: service.advances().length };
   };
   const deliver = async (meanwhile: () => Promise<void>) => {
     const host = hostFor([row]);
@@ -62,7 +76,7 @@ async function world(t: TestContext) {
     assert.equal(left, false);
     return { exit, answer: world.last(), landed: service.advances().length };
   };
-  return { ...{ root, other, commit, verify, deliver } };
+  return { ...{ root, other, commit, verify, deliver, gate }, verifyHere: () => verifyIn(work) };
 }
 
 test('a delivery lands beside a red run and beside an unfinished run of another change', async (t) => {
@@ -87,6 +101,20 @@ test('a delivery lands beside a red run and beside an unfinished run of another 
   assert.ok(existsSync(hold!));
   rmSync(hold!);
   assert.deepEqual(await running, { exit: EXIT.passed, reason: null });
+});
+
+test('a newer failure of this worktree stops the gate, and a newer green run lands', async (t) => {
+  const w = await world(t);
+  const fail = join(w.root, 'fail');
+  const { green } = await w.verifyHere();
+  writeFileSync(fail, '');
+  assert.equal((await w.verifyHere()).reason, 'red_evidence');
+  rmSync(fail);
+  const stopped = await w.gate(green);
+  assert.deepEqual([stopped.exit, stopped.landed], [EXIT.domainBlocked, 0]);
+  assert.deepEqual(stopped.reasons, ['verify_stale']);
+  const landed = await w.gate((await w.verifyHere()).green);
+  assert.deepEqual([landed.exit, landed.landed], [EXIT.passed, 1], JSON.stringify(landed));
 });
 
 test('a failure of another worktree in the same tree stops the delivery', async (t) => {

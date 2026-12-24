@@ -228,7 +228,10 @@ test(
     assert.equal(exit, 2);
     assert.equal(line.results[0].cause, 'budget_exceeded');
     assert.match(line.results[0].message, /"maxBudgetUsd" under "router" .* for example 10 /u);
-    assert.deepEqual(paid.calls(), []);
+    // Neither the order nor a read check went to a model.
+    const asked = ({ args }: { args: readonly string[] }) => args.includes('--model');
+    assert.ok(limited.stub.calls().some(asked));
+    assert.deepEqual(paid.stub.calls().filter(asked), []);
   },
 );
 
@@ -237,7 +240,8 @@ test(
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
-    const lost = '# Test plan\n\nPLAN-MARK\n\nThe state is finished.';
+    // Two different states are none.
+    const lost = '# Test plan\n\nState: finished\n\nPLAN-MARK\n\nState: blocked (A3 waits)';
     w.respond(lost);
     const { exit, line } = await w.invoke('qa');
     assert.equal(exit, 2);
@@ -257,7 +261,7 @@ test(
       assert.throws(() => w.local('grep', 'PLAN-MARK', ref), { status: 1 }, ref);
     await w.judge('result_blocked');
     // The same plan with its state below the heading counts, and the engineer was told the form.
-    const kept = lost.replace('PLAN-MARK', '**State: finished.** No goal is missing.\n\nPLAN-MARK');
+    const kept = '# Test plan\n\n**State: finished.** No goal is missing.\n\nPLAN-MARK';
     w.respond(kept);
     const again = await w.invoke('qa');
     assert.equal(again.exit, 0, JSON.stringify(again.line));

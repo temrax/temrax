@@ -107,6 +107,7 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.equal(await deliverProject(red.hostFor([red.row]), red.target), EXIT.domainBlocked);
   const stopped = JSON.parse(red.world.world.lines.at(-1)!);
   assert.equal(stopped.outcome, 'blocked');
+  assert.ok(!JSON.stringify(stopped).includes('PRINTED-MARK'));
   assert.deepEqual(
     stopped.commands.map((command: { failed: string[] }) => command.failed),
     [[], ['keeps']],
@@ -198,6 +199,21 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     message: cures.gitSettings(['core.sshcommand']),
   });
   git(world.work, ['config', '--unset', 'core.sshCommand']);
+  // A sign-in in such a key reaches nobody, neither here nor from a run.
+  const canary = 'invented-' + 'sign-in';
+  const key = `url.https://user:${canary}@example.invalid/.insteadOf`;
+  git(world.work, ['config', key, 'https://example.invalid/']);
+  const shown = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
+  await assert.rejects(project(world.host, world.work, gitPath()), { message: shown });
+  const verify = ['verify', 'run', '--repository', world.work, '--base', world.base];
+  assert.equal(await run([...verify, '--git', gitPath()], world.host), EXIT.refused);
+  const { lines, output } = world.world;
+  assert.deepEqual(
+    [world.last().refusal, world.last().message],
+    ['unsafe_git_configuration', shown],
+  );
+  assert.ok(!JSON.stringify([lines, output]).includes(canary));
+  git(world.work, ['config', '--unset', key]);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
   await assert.rejects(project(world.host, world.work, untrusted), { code: 'checkout_refused' });

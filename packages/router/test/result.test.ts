@@ -289,7 +289,9 @@ test('the report state stands first or with its label directly below an opening 
     ['no answer', '', null],
   ];
   for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);
-  // The example of the instruction is an answer that can be read.
+  // The instruction names every state, and its example is an answer that can be read.
+  for (const state of ['finished', 'owner_needed', 'blocked'])
+    assert.ok(STATE_FORMAT.includes(`\nState: ${state}\n`), state);
   assert.equal(parseReportState(STATE_FORMAT.split('An example:\n\n')[1]!), 'finished');
 });
 

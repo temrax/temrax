@@ -1,7 +1,7 @@
 // What the reports of a project test command prove and what the run deletes before it
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
@@ -191,48 +192,72 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
   });
   assert.deepEqual(vanishing, { files, unreadable: [] });
   assert.ok(gone > 0);
+  // A file that was listed and is gone at its turn is no report either.
+  const listed = (folder: string) => [...readdirSync(folder), 'gone.xml'];
+  assert.deepEqual(await searchFiles(root, 'target/**/*.xml', listed), { files, unreadable: [] });
 });
 
-test(
-  'an unreadable folder stops the command before the run and blocks a green one after it',
-  {
-    skip:
-      process.platform === 'win32' || process.getuid?.() === 0
-        ? 'this user can read every folder of the test'
-        : false,
-  },
-  async (t) => {
-    const own = command({ reports: [{ files: 'target/**/*.xml' }] });
-    const answer = async (tool: ToolPlan, before?: (repository: string) => void) => {
-      const { repository, reports, evidence } = await runOnce(t, own, plan(tool), before);
-      chmodSync(join(repository, 'target/locked'), 0o755);
-      const index = JSON.parse(readFileSync(join(reports, indexPath(own.name)), 'utf8'));
-      return { evidence, refusal: index.refusal, problems: index.problems };
-    };
-    const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': FAILED };
-    // A red run stays red, whatever else could not be read.
-    const red = { ...write, 'target/a.xml': FAILED };
-    const { evidence } = await answer({ write: red, lock: 'target/locked' });
-    assert.partialDeepStrictEqual(evidence, { failed: 1 });
-    const NAMED = '"target/locked" cannot be read, so';
-    assert.deepEqual(await answer({ write, lock: 'target/locked' }), {
-      evidence: 'tool_failed',
-      refusal: null,
-      problems: [`${NAMED} a report that lies there is missing.`],
-    });
-    const lock = (repository: string) => {
-      mkdirSync(join(repository, 'target/locked'), { recursive: true });
-      chmodSync(join(repository, 'target/locked'), 0);
-    };
-    const witness = join(makeHost(t).root, 'runs');
-    assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED }, witness }, lock), {
-      evidence: 'tool_failed',
-      refusal: `The command did not start: ${NAMED} an old report may lie there.`,
-      problems: [],
-    });
-    assert.equal(existsSync(witness), false);
-  },
-);
+/** While `act` runs, nobody can list a folder named `locked` that is there. */
+async function unlisted<T>(act: () => Promise<T>): Promise<T> {
+  const real = fs.readdirSync;
+  const readdirSync = (folder: string, ...rest: []) => {
+    if (basename(String(folder)) !== 'locked' || !existsSync(folder)) return real(folder, ...rest);
+    throw Object.assign(new Error('as the system says it'), { code: 'EACCES' });
+  };
+  Object.assign(fs, { readdirSync });
+  syncBuiltinESMExports();
+  try {
+    return await act();
+  } finally {
+    Object.assign(fs, { readdirSync: real });
+    syncBuiltinESMExports();
+  }
+}
+
+// Once with the rights of a real folder, and once on every system.
+for (const real of [true, false])
+  test(
+    `an unreadable folder stops the command before the run and blocks a green one after it${real ? '' : ', on every system'}`,
+    {
+      skip:
+        real && (process.platform === 'win32' || process.getuid?.() === 0)
+          ? 'this user can read every folder of the test'
+          : false,
+    },
+    async (t) => {
+      const lock = real ? { lock: 'target/locked' } : {};
+      const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+      const answer = async (tool: ToolPlan, before?: (repository: string) => void) => {
+        const once = () => runOnce(t, own, plan(tool), before);
+        const { repository, reports, evidence } = await (real ? once() : unlisted(once));
+        chmodSync(join(repository, 'target/locked'), 0o755);
+        const index = JSON.parse(readFileSync(join(reports, indexPath(own.name)), 'utf8'));
+        return { evidence, refusal: index.refusal, problems: index.problems };
+      };
+      const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': FAILED };
+      // A red run stays red, whatever else could not be read.
+      const red = { ...write, 'target/a.xml': FAILED };
+      const { evidence } = await answer({ write: red, ...lock });
+      assert.partialDeepStrictEqual(evidence, { failed: 1 });
+      const NAMED = '"target/locked" cannot be read, so';
+      assert.deepEqual(await answer({ write, ...lock }), {
+        evidence: 'tool_failed',
+        refusal: null,
+        problems: [`${NAMED} a report that lies there is missing.`],
+      });
+      const locked = (repository: string) => {
+        mkdirSync(join(repository, 'target/locked'), { recursive: true });
+        if (real) chmodSync(join(repository, 'target/locked'), 0);
+      };
+      const witness = join(makeHost(t).root, 'runs');
+      assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED }, witness }, locked), {
+        evidence: 'tool_failed',
+        refusal: `The command did not start: ${NAMED} an old report may lie there.`,
+        problems: [],
+      });
+      assert.equal(existsSync(witness), false);
+    },
+  );
 
 test('a file behind a link is neither deleted nor read', async (t) => {
   const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };

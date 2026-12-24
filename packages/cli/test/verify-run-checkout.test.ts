@@ -188,6 +188,7 @@ test('two first runs keep a new Node project clean and foreign files still block
     w.line().hint,
     /: "left-1", "left-2", "left-3", "left-4", "left-5" and 1 more\. Commit what belongs to your change, and add what a command left behind to \.gitignore/u,
   );
+  assert.doesNotMatch(w.line().hint, /remove|delete/iu);
   for (const file of six) rmSync(file);
   // A change of a tracked file is no entry beside the commit.
   const manifest = join(w.repository, 'package.json');

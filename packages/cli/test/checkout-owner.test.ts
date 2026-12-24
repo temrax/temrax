@@ -7,12 +7,14 @@ import { once } from 'node:events';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
@@ -118,9 +120,12 @@ test('of several starts at the same moment exactly one owns the checkout', async
 });
 
 test('a job without a confirmed end blocks its checkout and no other', async (t) => {
-  const { root, checkout, folders, own, leave } = world(t);
+  const { root, checkout, folders, jobRoot, own, leave } = world(t);
   const [path, other] = [checkout('project'), checkout('other')];
   const jobs = await leave(path);
+  const run = basename(jobs).split('-')[2]!;
+  const reports = join(dirname(jobRoot), `reports-${run.slice(0, 8)}-left`);
+  mkdirSync(reports);
   const blocked = {
     name: 'CliRefusal',
     code: 'end_unconfirmed',
@@ -130,7 +135,7 @@ test('a job without a confirmed end blocks its checkout and no other', async (t)
   await assert.rejects(own(path, refused), blocked);
   // Another checkout works beside it and leaves the folder alone.
   assert.equal(await own(other, () => 'started'), 'started');
-  assert.deepEqual(folders(), [basename(jobs)]);
+  assert.deepEqual([folders(), existsSync(reports)], [[basename(jobs)], true]);
 
   // What the job left reaches the folder after a move, and a new checkout at the old place.
   const moved = join(root, 'moved');
@@ -142,6 +147,7 @@ test('a job without a confirmed end blocks its checkout and no other', async (t)
   // The operator ended the processes and moved the folder away.
   renameSync(jobs, join(root, 'aside'));
   assert.equal(await own(path, () => 'started'), 'started');
+  assert.equal(existsSync(reports), false);
   assert.equal(await own(moved, () => 'started'), 'started');
 });
 
@@ -294,7 +300,7 @@ test('the note of a step goes when its slot has let it go, whatever that leaves 
 });
 
 test('an ended owner gives way at once, a living one does not; its folder goes too', async (t) => {
-  const { home, checkout, folders, own } = world(t);
+  const { jobRoot, home, checkout, folders, own } = world(t);
   const [path, gone] = [checkout('project'), checkout('gone')];
   const program = `
     import { mkdirSync } from 'node:fs';
@@ -326,6 +332,12 @@ test('an ended owner gives way at once, a living one does not; its folder goes t
   const reports = () =>
     readdirSync(join(placesOf(home).state, 'verify')).filter((name) => name.startsWith('reports-'));
   assert.equal(folders().length, 2);
+  // Age ends nothing.
+  for (const old of [
+    join(jobRoot, 'owners', 'state.json'),
+    ...folders().map((name) => join(jobRoot, name)),
+  ])
+    utimesSync(old, 0, 0);
   await assert.rejects(
     own(path, () => assert.fail('started beside a living owner')),
     busy,
@@ -373,9 +385,12 @@ test('a link in place of an ended folder goes, and what it leads to stays', asyn
   const path = checkout('project');
   const folder = basename(await own(path, (jobs) => jobs));
   symlinkSync(outside, join(jobRoot, folder), 'junction');
+  const reports = join(dirname(jobRoot), `reports-${'a'.repeat(8)}-left`);
+  symlinkSync(outside, reports, 'junction');
   await own(checkout('another'), () => null);
   assert.equal(readFileSync(join(outside, 'below', 'kept.txt'), 'utf8'), 'kept');
   assert.deepEqual(folders(), []);
+  assert.equal(lstatSync(reports, { throwIfNoEntry: false }), undefined);
 });
 
 test('jobs and owners of verifications never lie in the state of the slots', async (t) => {
@@ -431,7 +446,11 @@ test('a record of the owners that does not read exactly is refused and stays', a
 
 test(
   'a job that outlives its Temrax keeps its folder and its reports until it has ended',
-  { skip: process.platform === 'win32' && 'no job outlives its Temrax on Windows' },
+  {
+    skip:
+      process.platform === 'win32' &&
+      'on Windows a look into the folder ends its job; verify-at-once.test.ts has this case there',
+  },
   async (t) => {
     const { host, home, checkout, own } = world(t);
     const [gone, other] = [checkout('gone'), checkout('other')];
