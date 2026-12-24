@@ -44,6 +44,15 @@ function bindRefusal(review: ReviewView, prompt: string): string | null {
 
 test('every fixed recognizer has a name, and its sample is named by it on its line', async () => {
   const review = await view();
+  // The names a person reads, in the order of the recognizers.
+  assert.deepEqual(FIXED_SECRET_KINDS, [
+    'an API key',
+    'a GitHub token',
+    'an AWS access key ID',
+    'a private key block',
+    'a bearer token',
+    'an address with a user and a password',
+  ]);
   assert.equal(FIXED_SECRET_KINDS.length, fixedSecretPatterns.length);
   assert.equal(samples.length, fixedSecretPatterns.length);
   for (const [index, sample] of samples.entries()) {
