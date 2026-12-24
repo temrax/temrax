@@ -453,7 +453,9 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    Without a usable client a required CLI route is blocked.
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
    temporary folders, search path, locale); the adapters remove account and key variables once
-   more, and a child under API billing gets its one key.
+   more, and a child under API billing gets its one key. A client that reviews or plans gets an empty
+   folder of its own for temporary files in place of the user's, new for each attempt and removed
+   after it. Only a client in WSL keeps the one of its Linux system.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
    runs that same adapter on a probe checkout, with a canary in a denied folder, one in a plain
    folder outside the checkout and one below the user's own folder for temporary files, all named
@@ -938,6 +940,9 @@ then the working directory. The observation never changes the exit code or rewri
 The `recording` field says for each client what `temrax observe` cannot record of its work on this
 computer, and why. It only looks whether the client's session folder exists. The observation never
 changes the exit code.
+
+`--probe-profiles` covers Claude Code and Codex. Antigravity is not among them: Temrax probes it at
+the start of each review that it does.
 
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.

@@ -194,6 +194,9 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   denied in addition. Codex runs only when all three tools are allowed. Deny paths are absolute
   host paths from the configuration and from the caller (`cli.hostDeny`, for example the live
   repository and the key files).
+- **Temporary files:** each attempt of a client that reads a checkout gets an empty folder of its own
+  beside it (`TEMP`, `TMP` and `TMPDIR`), removed with the checkout. The user's own folder is not
+  named to the client. A client in WSL gets no variable of the host and uses its Linux system's.
 - **Codex sandbox:** Codex enforces the profile with its own sandbox: bubblewrap on Linux and in
   WSL, the process-isolation backend (`windows.sandbox = "mxc"`) on Windows, the only Windows
   backend that enforces a read allow-list. Codex refuses a command whose profile its backend cannot
@@ -289,10 +292,9 @@ outcomes per operation after which the job may switch to the same provider's sub
   requires the full read profile, passes literal deny paths and denies commands, writes,
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
-  Each attempt gets an empty folder of its own for temporary files (`TEMP`, `TMP`, `TMPDIR`).
-  The probe checks the allowed read and each refusal. After a
-  soft denial a second message in the same probe goes on with the files that are left, and a third asks for the
-  four lines. The review itself has a single turn.
+  The probe checks the allowed read and each refusal. After a soft denial a second message in the same
+  probe goes on with the files that are left, and a third asks for the four lines. The review itself has a
+  single turn.
   The final cumulative counters give the API equivalent. Add cache reads to fresh input
   once and count thinking within output. The paid amount stays unknown.
 

@@ -409,9 +409,10 @@ test('probe precedence: the unconfirmed end keeps its checkout; every other row 
       credential: null,
       profiles,
     }).catch(() => undefined);
+    // The view and the folder for temporary files beside it.
     assert.equal(
       readdirSync(checkouts).length,
-      row.facts.adapterThrows === 'unconfirmed' ? 1 : 0,
+      row.facts.adapterThrows === 'unconfirmed' ? 2 : 0,
       row.name,
     );
   }
