@@ -14,11 +14,13 @@ import {
   canonicalText,
   executePlan,
   gitMarkerStore,
+  indexJournals,
   readApproval,
   readStoredRecord,
   recordDigest,
 } from '../src/index.ts';
 import { approvalOf, toyWorld } from './support/approved.ts';
+import { earlierRuns } from './support/earlier-runs.ts';
 import { executionWorld } from './support/execution.ts';
 import { allGreen, executed } from './support/execution-cases.ts';
 
@@ -151,6 +153,24 @@ test('a record read starts 4 Git processes; the ref name is checked once per sto
   const none = await countGitStarts(world.toy.git, () => readApproval(absent, digest));
   assert.equal(none.result, null);
   assert.deepEqual(subcommands(none.starts), ['check-ref-format', 'for-each-ref', 'symbolic-ref']);
+});
+
+test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (was 4 for each)', async (t) => {
+  for (const count of [1, 5]) {
+    const world = await toyWorld(t);
+    const { evidence, journal } = await earlierRuns(t, world, count);
+    const { result, starts } = await countGitStarts(world.toy.git, () =>
+      indexJournals(journal, '', evidence, { ...world.store }),
+    );
+    assert.equal(result?.length, count);
+    assert.deepEqual(subcommands(starts), [
+      'check-ref-format',
+      'for-each-ref',
+      'ls-tree',
+      'cat-file',
+      'cat-file',
+    ]);
+  }
 });
 
 test('a marker read starts 3 Git processes after the first (was 7)', async (t) => {
