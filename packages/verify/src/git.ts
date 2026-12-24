@@ -452,7 +452,6 @@ async function treeDifference(
       nonDirs.push({ entry, index });
     }
   }
-  const top = process.platform === 'win32' ? await realpath(target.repository) : null;
   for (let depth = 0; depth <= maxDepth; depth++) {
     const level = dirsByDepth.get(depth);
     if (!level) continue;
@@ -463,10 +462,6 @@ async function treeDifference(
         const path = join(target.repository, ...entry.path.split('/'));
         try {
           if (!(await lstat(path)).isDirectory()) dirty = true;
-          // `lstat` takes a junction that names its target by volume for a folder. Its real path
-          // lies elsewhere.
-          const real = top === null ? null : join(top, ...entry.path.split('/'));
-          if (real !== null && (await realpath(path)) !== real) dirty = true;
         } catch {
           dirty = true;
         }
@@ -571,12 +566,21 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
  * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
  * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
+/** Whether a folder of the checkout lies where its name says and not behind a junction. */
+async function isInPlace(target: GitRepository, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const places = [target.repository, join(target.repository, ...parts)].map((at) => realpath(at));
+  const [top, real] = await Promise.all(places).catch(() => []);
+  return top !== undefined && real?.normalize('NFC') === join(top, ...parts).normalize('NFC');
+}
+
 async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
   const missing = new Set(entries.map((entry) => entry.path));
   const folders = [
     '',
     ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
   ];
+  const tracked = new Set(folders);
   let ok = true;
   await runBounded(
     folders,
@@ -594,7 +598,15 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
           ok = false;
           return;
         }
-        if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
+        if (name === null) continue;
+        const path = folder === '' ? name : folder + '/' + name;
+        // `lstat` takes a junction that names its target by volume for a folder, and the listing for
+        // a link. So does it with a folder kept in the cloud, which lies where its name says.
+        if (entry.isSymbolicLink() && tracked.has(path) && !(await isInPlace(target, path))) {
+          ok = false;
+          return;
+        }
+        missing.delete(path);
       }
     },
     () => !ok,
@@ -686,11 +698,8 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
   const found: string[] = [];
   let budget = 100_000;
   const walk = async (path: string): Promise<boolean> => {
-    const folder = join(top, ...path.split('/'));
-    // `lstat` takes a junction that names its target by volume for a folder. Its real path does not.
-    const real = await realpath(folder);
-    if (real.normalize('NFC') !== folder.normalize('NFC')) return false;
-    if (!(await lstat(folder)).isDirectory()) return false;
+    const folder = join(target.repository, ...path.split('/'));
+    if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
     if (entries.length === 0) return false;
     for (const child of entries) {
@@ -705,9 +714,7 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
     }
     return true;
   };
-  let top: string;
   try {
-    top = await realpath(target.repository);
     return (await walk(entry.replace(/\/$/u, ''))) ? found : null;
   } catch {
     return null;
