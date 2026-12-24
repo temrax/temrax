@@ -13,6 +13,7 @@ import type { ExitCode } from './outcome.ts';
 import { createOwnFolder, placesOf, takeBack } from './places.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
+import { planChanges } from './ui/plan-changes.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 
 const UI_OPTIONS = { ...SOURCE_OPTIONS, '--gh': 'value', '--no-open': 'flag' } as const;
@@ -108,6 +109,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
+  const plans = view === null ? undefined : await planChanges(project.repository, view);
   const page = await writePage(
     host,
     project.folder,
@@ -116,7 +118,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
       generatedAt: (host.now?.() ?? new Date()).toISOString(),
       project: { name: github ?? project.name, github },
       journal,
-      cost: view === null ? null : costModel(view, history),
+      cost: view === null ? null : costModel(view, history, plans),
     }),
   );
   const opened = !options.flag('--no-open') && ((await host.showPage?.(page)) ?? false);
