@@ -119,6 +119,8 @@ export interface LineEntry {
   readonly commit: string;
   readonly tree: string;
   readonly mergedAt: string;
+  /** What main was before. */
+  readonly base: string | null;
   /** Whether a pull request is known that it landed. */
   readonly named: boolean;
 }
@@ -315,7 +317,8 @@ export async function readMainLine(
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = known ?? decision?.pullRequest;
-    line.push({ commit, tree, mergedAt: committedAt, named: pullRequest !== undefined });
+    const base = line.at(-1)?.commit ?? parents[0] ?? null;
+    line.push({ commit, tree, base, mergedAt: committedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,

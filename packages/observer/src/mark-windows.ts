@@ -280,14 +280,12 @@ async function readAims(repository: string, input: MarkInput) {
     if (root && !lines.has(mark.worktree!))
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
+  const stretches = new Map([...lines].map(([worktree, text]) => [worktree, timedStretches(text)]));
   /** What the folder of a mark held on the branch of its commit. */
-  const heldWith = (mark: PlacedMark) => {
-    const text = mark.worktree && lines.get(mark.worktree);
-    const stretch =
-      text &&
-      timedStretches(text).find(({ held }) => held.some((item) => item.commit === mark.head));
-    return stretch ? stretch.held : [];
-  };
+  const heldWith = ({ worktree, head }: PlacedMark) =>
+    (worktree === null ? undefined : stretches.get(worktree))?.find(({ held }) =>
+      held.some((item) => item.commit === head),
+    )?.held ?? [];
   /** What came after its commit there, the latest first. */
   const heldAfter = (mark: PlacedMark) =>
     heldWith(mark)
@@ -351,6 +349,20 @@ async function readAims(repository: string, input: MarkInput) {
     );
     return { folder, made: made.map(({ at }) => at) };
   };
+  /**
+   * An earlier landing that brought a later form of the commit. The branch was written anew after another
+   * one had begun on the commit, and that one brought it as it was. Nobody can say which of them counts.
+   */
+  const rewritten = (mark: PlacedMark, aim: Merge) =>
+    heldAfter(mark)
+      .map((commit) => pick(commit, mark.at))
+      .find(
+        (found): found is Merge =>
+          found !== null &&
+          found !== 'past' &&
+          found.delivery !== aim.delivery &&
+          before(found.mergedAt, aim.mergedAt),
+      );
   const aimOf = (mark: PlacedMark): Aim => {
     if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
@@ -364,6 +376,7 @@ async function readAims(repository: string, input: MarkInput) {
       return early && corrected(mark) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
+    if (aim && aim !== 'past' && rewritten(mark, aim)) return null;
     if (aim !== null || !replaced(mark.head)) return aim;
     // An amended commit is in no history. Its folder still shows which commit replaced it.
     const next = heldAfter(mark)
@@ -399,8 +412,8 @@ async function readAims(repository: string, input: MarkInput) {
     replaced(mark.head) && !lines.get(mark.worktree ?? '') && !standing.has(mark.head);
   /**
    * The changes that the work before a mark may belong to, though it is not certain: an earlier landing
-   * may have brought the commit, another head has the same files, the commit stands on an older head or came
-   * after it in the same folder, or the commit is gone and the session went on in the same folder.
+   * may have brought the commit or a later form of it, another head has the same files, the commit stands on
+   * an older head or came after it in the same folder, or it is gone and the session went on there.
    */
   const doubtsOf = (mark: PlacedMark): readonly string[] => {
     if (mark.elsewhere || mark.pullRequest != null) return [];
@@ -415,7 +428,10 @@ async function readAims(repository: string, input: MarkInput) {
           .map(aimOf)
           .find((aim) => aim !== null && aim !== 'past')
       : undefined;
+    const direct = pick(mark.head, mark.at);
+    const other = direct && direct !== 'past' ? rewritten(mark, direct) : undefined;
     const groups = [
+      ...(other ? [[direct as Merge], [other]] : []),
       ...commits.map((commit) => (doubtful.has(commit) ? landings.get(commit)!.merges : [])),
       ...commits.map((commit) => alike.get(commit) ?? []),
       ...commits.map(builtOn),
@@ -509,7 +525,7 @@ async function perhapsEarlier(
     parentsOf,
   }: {
     /** The landings whose head nobody knows. */
-    readonly unknown: readonly Pick<Merge, 'commit' | 'mergedAt'>[];
+    readonly unknown: readonly Pick<Merge, 'commit' | 'mergedAt' | 'base'>[];
     readonly landings: ReadonlyMap<string, Brought>;
     readonly parentsOf: (commit: string) => readonly string[] | undefined;
   },
@@ -543,7 +559,11 @@ async function perhapsEarlier(
   let landed: ReadonlyMap<string, ReadonlySet<string>>;
   try {
     const read = suspects.flatMap(({ work, earlier }) => [work, ...earlier.map((m) => m.commit)]);
-    files = await changedFiles(repository, [...new Set(read)]);
+    // A merge commit has files only beside what main was before it.
+    const bases = suspects.flatMap(({ earlier }) =>
+      earlier.flatMap(({ commit, base }) => (base ? [[commit, base] as const] : [])),
+    );
+    files = await changedFiles(repository, [...new Set(read)], new Map(bases));
     const commits = [...uppers].map(({ commit }) => commit);
     landed = await changedFiles(repository, commits, new Map(since));
   } catch (error) {

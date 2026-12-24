@@ -1544,6 +1544,30 @@ test('a change says that work may be missing when the branch went on after the h
   assert.deepEqual(doubted(shown), []);
 });
 
+for (const named of [true, false])
+  test(`a commit that two landings brought in two forms counts for neither, the first ${named ? 'with' : 'without'} a name`, async (t) => {
+    const { at, main, session, says, change, mark, landed, fetched, remove, report } = byHand(t);
+    const lower = change('lower', at('10:00'), main());
+    await mark(lower, '10:01', session(1));
+    const upper = change('upper', at('10:02'), 'lower');
+    await mark(upper, '10:03', session(2));
+    // The upper branch keeps the first form of the commit.
+    const words = ['--amend', '--quiet', '--no-gpg-sign', '-m', 'In better words'];
+    git(lower, at('10:04'), 'commit', ...words);
+    const head = git(lower, null, 'rev-parse', 'HEAD');
+    if (named) landed('Bring the lower one (#10)', '10:05', head);
+    else landed('Bring it', '10:05', head, head);
+    // Without the name of a pull request only the files speak, so the folder is not needed.
+    if (named) fetched(10, lower);
+    else remove(lower);
+    landed('Bring the upper one (#11)', '10:06', 'upper');
+    says(session(1), { '10:00': 1 });
+    says(session(2), { '10:02': 2 });
+    const shown = await report();
+    assert.deepEqual(costsOf(shown), { 11: [priceOf(2), 0], none: priceOf(1) });
+    assert.deepEqual(doubted(shown), named ? ['10', '11'] : ['11']);
+  });
+
 test('a session counts however large its file is', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
   const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
