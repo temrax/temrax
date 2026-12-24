@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { installedGit, usualGitPlaces } from './git-program.ts';
 
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
 
@@ -10,6 +11,21 @@ export function git(directory: string, args: string[], input?: string): Promise<
 export const gitProcess = { run: runGit };
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+
+/**
+ * The program to start. A full path is never looked up anywhere. Windows looks a bare name up in
+ * the current folder before the search path, so there Git has to be at a usual place; elsewhere a
+ * Git that is installed in another place is still found by its name.
+ */
+function gitProgram(): string {
+  const installed = installedGit();
+  if (installed !== null) return installed;
+  if (process.platform === 'win32')
+    throw new Error(
+      `Git is not at its usual place (${usualGitPlaces(process.platform).join(', ')})`,
+    );
+  return 'git';
+}
 
 function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
   const env = Object.fromEntries(
@@ -25,7 +41,7 @@ function runGit(directory: string, args: string[], input?: string): Promise<GitR
   });
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'git',
+      gitProgram(),
       ['--git-dir', directory, ...args],
       { env, windowsHide: true, encoding: 'utf8', maxBuffer: MAX_BUFFER },
       (error, stdout, stderr) => {
