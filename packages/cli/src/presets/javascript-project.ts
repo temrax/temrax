@@ -63,7 +63,7 @@ export interface ScriptContext {
 export const OWN_LAUNCHER_REFUSAL =
   '`test` is a launcher of your own. Name the command that runs the tests and writes a report.';
 
-export const MAX_COMMANDS = 32;
+export { MAXIMUM_COMMANDS as MAX_COMMANDS } from '../commands/setup.ts';
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   vitest:

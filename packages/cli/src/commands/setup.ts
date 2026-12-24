@@ -14,7 +14,7 @@ import { resolveCommit, treePaths } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { parseOptions, type OptionSpec, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
-import { findProjects, type FoundProject } from '../presets/index.ts';
+import { findProjects, type FoundProject, type TestsNotRun } from '../presets/index.ts';
 import { gitExecutable } from '../settings.ts';
 import { commandWords } from './command-line.ts';
 import { below, RUN_FOLDER } from './patterns.ts';
@@ -28,7 +28,7 @@ export const COMMAND_OPTIONS = {
   '--test-environment': 'list',
 } as const satisfies OptionSpec;
 
-const MAXIMUM_COMMANDS = 32;
+export const MAXIMUM_COMMANDS = 64;
 const MAXIMUM_TEXT = 1024 * 1024;
 const HOW =
   'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".';
@@ -209,47 +209,266 @@ export interface NotCovered {
 const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
 
+const IGNORED_COUNT_DIRS =
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+
+const UNTRACKED_PYTHON_TEST_IGNORED =
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+const MARKERLESS_PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
+
+const RUST_TEST_MARKER = /#\[(?:cfg\(\s*test\s*\)|(?:\w+::)*test\b)\]/u;
+
+function isTestFileForTechnology(
+  title: string,
+  relPath: string,
+  read: (path: string) => string | null,
+): boolean {
+  if (IGNORED_COUNT_DIRS.test(relPath)) return false;
+  switch (title) {
+    case 'JavaScript':
+    case 'TypeScript':
+      return (
+        !/\.d\.[cm]?ts$/iu.test(relPath) &&
+        (/\.(?:test|spec)\.[cm]?[jt]sx?$/iu.test(relPath) ||
+          /(?:^|\/)(?:__tests__|tests?)\/.*\.[cm]?[jt]sx?$/iu.test(relPath))
+      );
+    case 'Python':
+      return (
+        (/(?:^|\/)(?:test_[^/]*|[^/]*_test|tests)\.py$/u.test(relPath) &&
+          !/(?:^|\/)(?:__init__|conftest)\.py$/u.test(relPath)) ||
+        (/(?:^|\/)tests?\/.*\.py$/u.test(relPath) &&
+          !/(?:^|\/)(?:__init__|conftest)\.py$/u.test(relPath)) ||
+        /(?:^|\/)features\/.*\.feature$/u.test(relPath) ||
+        /\.robot$/u.test(relPath)
+      );
+    case 'Go':
+      return /(?:^|\/)[^._][^/]*_test\.go$/u.test(relPath);
+    case 'Java or Kotlin':
+      return (
+        /(?:^|\/)src\/[^/]*[tT]est[^/]*\/.*\.(?:java|kt|groovy)$/u.test(relPath) ||
+        /(?:^|\/)(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase|IT|ITCase))\.(?:java|kt|groovy)$/u.test(
+          relPath,
+        )
+      );
+    case '.NET':
+      return (
+        /(?:^|\/)(?:Test[^/]*|[^/]*(?:Test|Tests|Spec|Specs))\.(?:cs|fs|vb)$/iu.test(relPath) ||
+        /(?:^|\/)(?:tests?|specs?|[^/]*\.Tests?)\/.*\.(?:cs|fs|vb)$/iu.test(relPath)
+      );
+    case 'Rust':
+      if (/(?:^|\/)tests?\/.*\.rs$/u.test(relPath) || /(?:^|\/)[^/]*_test\.rs$/u.test(relPath))
+        return true;
+      return relPath.endsWith('.rs') && RUST_TEST_MARKER.test(read(relPath) ?? '');
+    case 'C or C++':
+      return (
+        /(?:^|\/)(?:tests?|specs?)\/.*\.(?:c|cc|cpp|cxx|h|hpp)$/iu.test(relPath) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*(?:_test|Test|Tests))\.(?:c|cc|cpp|cxx)$/u.test(relPath)
+      );
+    case 'PHP':
+      return (
+        /(?:^|\/)(?:tests?|specs?)\/.*\.php$/iu.test(relPath) ||
+        /(?:^|\/)[^/]*Test\.php$/u.test(relPath)
+      );
+    case 'Ruby':
+      return (
+        /(?:^|\/)(?:spec|test)\/.*_(?:spec|test)\.rb$/u.test(relPath) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*_(?:spec|test)|runner)\.rb$/u.test(relPath) ||
+        /(?:^|\/)features\/.*\.feature$/u.test(relPath)
+      );
+    case 'Elixir':
+      return /_test\.exs$/u.test(relPath);
+    case 'Scala':
+      return (
+        /(?:^|\/)src\/test\/.*\.(?:scala|java)$/u.test(relPath) ||
+        /(?:^|\/)[^/]*(?:Spec|Suite|Test)\.scala$/u.test(relPath)
+      );
+    case 'Swift':
+      return (
+        /(?:^|\/)Tests\/.*\.swift$/u.test(relPath) || /(?:^|\/)[^/]*Tests?\.swift$/u.test(relPath)
+      );
+    case 'Dart':
+      return /_test\.dart$/u.test(relPath);
+    case 'Bazel':
+      return (
+        /(?:^|\/)BUILD(?:\.bazel)?$/u.test(relPath) &&
+        /^[ \t]*\w*test\s*\(/mu.test(read(relPath) ?? '')
+      );
+    default:
+      return (
+        /(?:^|\/)(?:tests?|specs?|__tests__)\//iu.test(relPath) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*(?:[._-](?:test|spec)|Test|Tests|Spec))\.[A-Za-z0-9]+$/u.test(
+          relPath,
+        )
+      );
+  }
+}
+
+function projectTestFileCount(
+  project: FoundProject,
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): number {
+  let count = 0;
+  for (const rel of below(project.folder, paths)) {
+    if (isTestFileForTechnology(project.preset.title, rel, read)) count += 1;
+  }
+  return count;
+}
+
+function markerFileOf(project: FoundProject, paths: readonly string[]): string {
+  const matchers = project.preset.markers.map(
+    (marker) =>
+      new RegExp(
+        `^${marker
+          .split('*')
+          .map((part) => part.replace(/[\\^$.+?()[\]{}|]/gu, '\\$&'))
+          .join('.*')}$`,
+        'u',
+      ),
+  );
+  const direct = below(project.folder, paths)
+    .filter((rel) => !rel.includes('/') && matchers.some((matcher) => matcher.test(rel)))
+    .sort();
+  if (direct.length > 0) return posix.join(project.folder, direct[0]!);
+  return project.folder;
+}
+
 /**
  * The commands of the presets. `adapter` is the installed adapter that fits the root alone.
- * Refusals come first so no technology is swallowed because another one can be set up.
- * Otherwise the root adapter stays when no other technology is covered, and `notCovered` names
- * other covered technologies when an earlier setup keeps that adapter.
+ * By V1.114 Rule 1, a refused side part never stops a larger covered part: when covered parts hold
+ * at least as many test files as refused parts (and at least one test file), setup continues and
+ * names every refused part under `notRun`. Otherwise setup refuses with the largest refused part
+ * first and names every refusal.
  */
+function markerlessPythonFolders(
+  projects: readonly FoundProject[],
+  paths: readonly string[],
+): readonly {
+  readonly folder: string;
+  readonly file: string;
+  readonly testFiles: number;
+}[] {
+  const pythonFolders = projects
+    .filter(({ preset }) => preset.title === 'Python')
+    .map(({ folder }) => folder);
+  if (pythonFolders.includes('.')) return [];
+  const coveredByPython = (path: string) =>
+    pythonFolders.some((folder) => path.startsWith(`${folder}/`));
+  const byFolder = new Map<string, string[]>();
+  for (const path of paths) {
+    if (UNTRACKED_PYTHON_TEST_IGNORED.test(path) || coveredByPython(path)) continue;
+    if (!MARKERLESS_PYTHON_TEST.test(path)) continue;
+    const base = posix.basename(path);
+    if (base === '__init__.py' || base === 'conftest.py') continue;
+    let dir = posix.dirname(path);
+    const parentBase = posix.basename(dir);
+    if (parentBase === 'tests' || parentBase === 'test') {
+      const above = posix.dirname(dir);
+      dir = above === '.' ? '.' : above;
+    }
+    const list = byFolder.get(dir) ?? [];
+    list.push(path);
+    byFolder.set(dir, list);
+  }
+  return [...byFolder.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([folder, files]) => ({ folder, file: files[0]!, testFiles: files.length }));
+}
+
 export function recognizedCommands(
   root: string,
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
   projects: readonly FoundProject[] = findProjects(paths),
-): { readonly setup: CommandSetup | null; readonly notCovered: readonly NotCovered[] } {
+): {
+  readonly setup: CommandSetup | null;
+  readonly notCovered: readonly NotCovered[];
+  readonly notes: readonly string[];
+  readonly notRun?: readonly TestsNotRun[];
+} {
   const own = { node: 'JavaScript', python: 'Python' };
-  const found = projects.map((project) => ({
-    project,
-    answer: project.preset.commands({
+  const found = projects.map((project, order) => {
+    const read = reader(root, project.folder);
+    const answer = project.preset.commands({
       paths: below(project.folder, paths),
-      read: reader(root, project.folder),
-    }),
-  }));
-  const refused = found.filter(({ answer }) => typeof answer === 'string');
-  if (refused.length > 0)
-    throw new CliRefusal(
-      'stack_unsupported',
-      refused.map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`).join(' '),
-    );
+      read,
+    });
+    return { project, order, answer, testFiles: projectTestFileCount(project, paths, read) };
+  });
+  const refused = found.filter(
+    (
+      item,
+    ): item is (typeof found)[number] & {
+      readonly answer: string;
+    } => typeof item.answer === 'string',
+  );
+  const markerlessPython = markerlessPythonFolders(projects, paths);
   const covered = found.filter(
     ({ answer }) => typeof answer !== 'string' && answer.commands.length > 0,
   );
-  const stays =
-    adapter !== null &&
-    found.some(
-      ({ project, answer }) =>
-        project.folder === '.' &&
-        project.preset.title === own[adapter] &&
-        typeof answer !== 'string' &&
-        answer.keepAdapter !== false,
-    );
-  const others = !stays
-    ? []
-    : covered.filter(({ project }) => project.preset.title !== own[adapter]);
+  const kept =
+    adapter === null
+      ? undefined
+      : found.find(
+          ({ project, answer }) =>
+            project.folder === '.' &&
+            project.preset.title === own[adapter] &&
+            typeof answer !== 'string' &&
+            answer.keepAdapter !== false,
+        );
+  const stays = kept !== undefined;
+  const refusedNotRun: TestsNotRun[] = [];
+  if (refused.length > 0 || markerlessPython.length > 0) {
+    const activeCovered = new Set(covered);
+    if (kept) activeCovered.add(kept);
+    const coveredTestFiles = [...activeCovered].reduce((sum, item) => sum + item.testFiles, 0);
+    const refusedTestFiles =
+      refused.reduce((sum, item) => sum + item.testFiles, 0) +
+      markerlessPython.reduce((sum, item) => sum + item.testFiles, 0);
+    const coveredWins =
+      activeCovered.size > 0 && coveredTestFiles > 0 && coveredTestFiles >= refusedTestFiles;
+    if (!coveredWins) {
+      const refusalEntries: {
+        readonly testFiles: number;
+        readonly order: number;
+        readonly message: string;
+      }[] = [
+        ...refused.map(({ project, answer, testFiles, order }) => ({
+          testFiles,
+          order,
+          message: `Found ${placeOf(project)}. ${answer}`,
+        })),
+        ...markerlessPython.map(({ folder, file, testFiles }, index) => ({
+          testFiles,
+          order: found.length + index,
+          message: `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file or name the command with --test-command "python -m pytest --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".`,
+        })),
+      ];
+      const ordered = refusalEntries.sort((a, b) => b.testFiles - a.testFiles || a.order - b.order);
+      throw new CliRefusal('stack_unsupported', ordered.map(({ message }) => message).join(' '));
+    }
+    for (const { project, answer } of refused) {
+      refusedNotRun.push({
+        technology: project.preset.title,
+        folder: project.folder,
+        file: markerFileOf(project, paths),
+        reason: `could not be configured automatically: ${answer.replace(/\.$/u, '')}`,
+      });
+    }
+    for (const { folder, file } of markerlessPython) {
+      refusedNotRun.push({
+        technology: 'Python',
+        folder,
+        file,
+        reason:
+          'has Python test files without a Python project file (pyproject.toml, pytest.ini, requirements.txt, or setup.py)',
+      });
+    }
+  }
+  const others =
+    adapter === null || !stays
+      ? []
+      : covered.filter(({ project }) => project.preset.title !== own[adapter]);
   const notCovered = others.map(({ project }) => ({
     technology: project.preset.title,
     folder: project.folder,
@@ -265,7 +484,21 @@ export function recognizedCommands(
       if (!others.includes(item)) notCovered.push(folder);
     }
   }
-  if (stays && others.length === 0) return { setup: null, notCovered };
+  const collectNotes = (source: readonly { readonly answer: unknown }[]) => {
+    const set = new Set<string>();
+    for (const { answer } of source) {
+      if (typeof answer === 'string' || typeof answer !== 'object' || answer === null) continue;
+      const list = (answer as { readonly notes?: readonly string[] }).notes ?? [];
+      for (const note of list) {
+        const trimmed = note.trim();
+        if (trimmed.length > 0) set.add(trimmed);
+      }
+    }
+    return [...set];
+  };
+  const extraNotRun = refusedNotRun.length > 0 ? { notRun: refusedNotRun } : {};
+  if (stays && others.length === 0)
+    return { setup: null, notCovered, notes: collectNotes([kept]), ...extraNotRun };
   if (found.length > 0 && covered.length === 0) {
     const folders = withoutTests.map(({ folder }) => `"${folder}"`).join(', ');
     throw new CliRefusal(
@@ -273,10 +506,11 @@ export function recognizedCommands(
       `Found ${found.map(({ project }) => placeOf(project)).join(', ')}, but no test${folders ? ' in ' + folders : ''}. ${HOW}`,
     );
   }
-  if (covered.length === 0) return { setup: null, notCovered: [] };
+  if (covered.length === 0) return { setup: null, notCovered: [], notes: [], ...extraNotRun };
 
   const commands: TestCommandConfig[] = [];
   const environment = new Set<string>();
+  const notes = collectNotes(kept ? [kept, ...covered] : covered);
   for (const { project, answer } of covered) {
     if (typeof answer === 'string') continue;
     for (const name of answer.environment) environment.add(name);
@@ -303,7 +537,7 @@ export function recognizedCommands(
     environment: [...environment],
     ...(withoutTests.length ? { withoutTests } : {}),
   };
-  return { setup, notCovered };
+  return { setup, notCovered, notes, ...extraNotRun };
 }
 
 export const noProject = () =>

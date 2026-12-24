@@ -1,0 +1,43 @@
+{
+  "version": "3.13.7",
+  "examples": [
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1]",
+      "description": "uses skip",
+      "full_description": "Pending cases uses skip",
+      "status": "pending",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 3,
+      "run_time": 8.6267e-5,
+      "pending_message": "skipped explicitly"
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:2]",
+      "description": "is disabled via xit",
+      "full_description": "Pending cases is disabled via xit",
+      "status": "pending",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 8,
+      "run_time": 2.29e-6,
+      "pending_message": "Temporarily skipped with xit"
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:3]",
+      "description": "uses pending with failing expectation",
+      "full_description": "Pending cases uses pending with failing expectation",
+      "status": "pending",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 12,
+      "run_time": 0.002350143,
+      "pending_message": "work in progress"
+    }
+  ],
+  "summary": {
+    "duration": 0.003071186,
+    "example_count": 3,
+    "failure_count": 0,
+    "pending_count": 3,
+    "errors_outside_of_examples_count": 0
+  },
+  "summary_line": "3 examples, 0 failures, 3 pending"
+}

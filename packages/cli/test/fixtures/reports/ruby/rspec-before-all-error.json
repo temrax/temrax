@@ -1,0 +1,48 @@
+{
+  "version": "3.13.7",
+  "examples": [
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:1]",
+      "description": "never runs",
+      "full_description": "Hook failure never runs",
+      "status": "failed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 4,
+      "run_time": 7.955e-6,
+      "pending_message": null,
+      "exception": {
+        "class": "RuntimeError",
+        "message": "setup explosion",
+        "backtrace": ["./spec/billing/invoice_spec.rb:3:in 'block (2 levels) in <top (required)>'"]
+      }
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:1]",
+      "description": "returns zero for zero",
+      "full_description": "Tax::Calculator#add_tax returns zero for zero",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 9,
+      "run_time": 0.000359697,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:2]",
+      "description": "adds ten percent",
+      "full_description": "Tax::Calculator#add_tax adds ten percent",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 13,
+      "run_time": 5.8612e-5,
+      "pending_message": null
+    }
+  ],
+  "summary": {
+    "duration": 0.001219189,
+    "example_count": 3,
+    "failure_count": 1,
+    "pending_count": 0,
+    "errors_outside_of_examples_count": 0
+  },
+  "summary_line": "3 examples, 1 failure"
+}
