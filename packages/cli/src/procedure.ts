@@ -150,7 +150,6 @@ const delivery = firstStable
   .replace('include current main.', 'include its current base.')
   .replace('the checks on main.', 'later checks.');
 
-/** What version 1.1.0 installs. */
 const anyDefaultBranch = delivery + planning;
 
 export const previousProcedures = [
@@ -159,7 +158,6 @@ export const previousProcedures = [
   qaProcedure,
   npxProcedure,
   firstStable,
-  anyDefaultBranch,
 ];
 
 // A protected default branch can keep the landing for GitHub. The answer of `temrax deliver` says what
