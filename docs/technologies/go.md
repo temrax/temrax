@@ -2,8 +2,9 @@
 
 Install Go on PATH outside the repository. Run `temrax init` from the root
 after committing your module files and tests. Setup reads tracked names without
-starting Go. Each `go.mod` with a `*_test.go` file gets one command. A nested
-module owns its own tests. Setup skips vendored code, `testdata`, hidden names
+starting Go. Each `go.mod` with a `*_test.go` file defining a `Test`, `Example` or `Fuzz`
+function gets one command; modules with only benchmarks or helpers are listed
+under `notCovered`. A nested module owns its own tests. Setup skips vendored code, `testdata`, hidden names
 and names starting with an underscore.
 
 For example, with a [workspace](https://go.dev/ref/mod#workspaces) containing
