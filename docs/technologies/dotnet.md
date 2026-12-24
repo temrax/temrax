@@ -1,8 +1,8 @@
-# Test C# projects with Temrax
+# Test .NET projects with Temrax (C#, F# and Visual Basic)
 
-Run `temrax init` from the repository root. It reads tracked project files without
-starting the SDK. An SDK-style solution with xUnit, NUnit and MSTest projects can
-use its existing test adapters. No report converter is needed.
+Run `temrax init` from the repository root. It reads tracked C#, F# and Visual Basic
+project files without starting the SDK. An SDK-style solution with xUnit, NUnit, MSTest
+or TUnit projects can use its existing test adapters. No report converter is needed.
 
 Before verification, install the SDK and target runtimes, put `dotnet` on PATH
 outside the checkout and restore the packages in the checkout you will verify.

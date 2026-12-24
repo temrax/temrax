@@ -8,9 +8,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Other languages and tools.** Any project can name its own
   [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
   Automatic presets in `temrax init` cover [JavaScript and TypeScript](../technologies/javascript.md)
-  (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Playwright), [Python](../technologies/python.md)
+  (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Mocha, Playwright), [Python](../technologies/python.md)
   (`uv`, Poetry, pip/venv), [Java, Kotlin and Android](../technologies/java.md) (Maven and Gradle),
-  [SDK-style .NET/C# projects](../technologies/dotnet.md) (TRX, including .NET Framework 4.6.2 through
+  [SDK-style .NET projects (C#, F#, Visual Basic)](../technologies/dotnet.md) (TRX, including .NET Framework 4.6.2 through
   4.8.1 with VSTest on Windows; classic .NET Framework projects need a rebuild and test wrapper),
   [Go](../technologies/go.md), [Rust](../technologies/rust.md), [C and C++](../technologies/cpp.md),
   [PHP](../technologies/php.md), [Ruby](../technologies/ruby.md), [Scala](../technologies/scala.md)
@@ -18,7 +18,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   Xcode test targets go under `notRun`). [Dart and Flutter](../technologies/dart.md) and
   [Elixir](../technologies/elixir.md) have no automatic setup preset: `temrax init` recognizes them and
   names their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
-  Custom test commands run the whole suite for every change.
+  Every project runs its whole test suite for every change, except when scoped paths on a command
+  narrow verification to matching changes.
 - **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
   another server `init`, `qa`, `deliver` and `review` stop in the checkout and name it.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
@@ -28,10 +29,13 @@ Read these limits alongside the [guarantees](guarantees.md). The
   iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
   matching host OS.
 - **Protected default branch without a merge queue.** Without a merge queue, `temrax deliver`
-  advances the default branch by fast-forward only when it has no branch protection or active
-  ruleset; a protected default branch without a merge queue is refused (`queue_required`). On
-  GitHub, merge queues are available for public organization repositories and private repositories
-  on GitHub Enterprise Cloud; see [with your merge queue](your-merge-queue.md).
+  fast-forwards the default branch only where the branch's rules allow moving it directly (no rules,
+  or only creation, deletion, and non-fast-forward rules). On any other protected default branch
+  without a merge queue, `temrax deliver` runs the tests, lets the gate decide, and returns
+  `verified` with the head-bound merge command without merging itself; GitHub's rules and whoever
+  runs the command decide then. On GitHub, merge queues are available for public organization
+  repositories and private repositories on GitHub Enterprise Cloud; see
+  [with your merge queue](your-merge-queue.md).
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
@@ -40,11 +44,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Output of a red test command.** The answer names the failed cases and the file with what the
   command printed. It does not show the text itself, and Temrax never deletes that file.
 - Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
-- **JavaScript and TypeScript limits.** Automatic setup covers Jest, Vitest, Playwright,
+- **JavaScript and TypeScript limits.** Automatic setup covers Jest, Vitest, Mocha, Playwright,
   `bun test` and `node --test` across npm, pnpm, Yarn (`node-modules` linker) and Bun, including
   workspaces expanded from `turbo`, `lage`, `pnpm -r` and `npm-run-all`. Yarn Berry Plug'n'Play
   (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators (`nx`, `yarn workspaces`,
-  `npm --workspaces`), other runners (such as Mocha, AVA or Cypress) and setups exceeding 32
+  `npm --workspaces`), other runners (such as AVA, Karma or Cypress) and setups exceeding 32
   commands are refused with a `--test-command` example. Package managers such as `pnpm` must be
   installed outside `node_modules` (for example via `corepack enable` rather than `pnpm/action-setup`
   placing `pnpm` under `node_modules/.bin`), because Temrax skips `node_modules` directories when
@@ -162,7 +166,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - Use strict confinement for isolation. A gate that rejects a non-strict verdict
   cannot retroactively prevent reads during that job.
-- A zero spending limit can block the Claude Code adapter on subscription. Budget warnings
+- Budget warnings
   allow paid attempts beyond the threshold. A truncated probe error can retain a
   path fragment locally. The Responses adapter follows redirects, so use a trusted
   provider endpoint.
