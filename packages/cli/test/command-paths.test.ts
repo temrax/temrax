@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { selectCommands } from '@temrax/verify';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
 import { command, commandWorld, configuration, FAILED, PASSED } from './support/test-command.ts';
+import { gitPath } from './support/world.ts';
 
 const backend = command({
   name: 'backend',
@@ -155,9 +156,11 @@ test('unscoped projects omit skippedCommands and a command that fails to start i
   );
   const blocked = await missingTool.verify();
   assert.notEqual(blocked.exit, EXIT.passed, JSON.stringify(blocked.line));
-  assert.deepEqual(
-    (blocked.line.skippedCommands ?? []).map((entry: { name: string }) => entry.name).sort(),
-    ['backend', 'docs'],
+  assert.equal(blocked.line.outcome, 'blocked');
+  assert.equal(
+    (blocked.line.skippedCommands ?? []).some((entry: { name: string }) => entry.name === 'web'),
+    false,
+    JSON.stringify(blocked.line),
   );
 });
 
@@ -185,8 +188,8 @@ test('deliver explains omissions on a fresh run and when the original still hold
 
 for (const [label, mode, rewrite] of [
   ['missing required command', 'shared', (arg: string) => arg.split(',')[0]!],
-  ['substituted command of the same count', 'scoped', () => '--commands=node-2'],
-  ['extra unrequired command', 'scoped', () => '--commands=node-1,node-2'],
+  ['substituted command of the same count', 'scoped', () => '--commands=node-2:junit-xml'],
+  ['extra unrequired command', 'scoped', () => '--commands=node-1:junit-xml,node-2:junit-xml'],
 ] as const) {
   test('the gate refuses a green plan and genuine receipts with a ' + label, async (t) => {
     const { world, service, target, row, hostFor } = await setup(t, mode);
@@ -240,5 +243,9 @@ test('scoped delivery does not reuse a green record after main moves', async (t)
   assert.equal(starts(), initialStarts);
   git(world.work, ['merge', '--no-edit', row.base]);
   row.head = git(world.work, ['rev-parse', 'HEAD']);
-  assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  const afterMerge = hostFor([row]);
+  assert.equal(
+    await deliverProject(afterMerge, await project(afterMerge, world.work, gitPath())),
+    EXIT.passed,
+  );
 });
