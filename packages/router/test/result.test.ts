@@ -296,8 +296,58 @@ test('the report state stands first or with its label directly below an opening 
     ['a bare one and another in a list', 'finished\n\n- State: blocked by A3', null],
     ['a bare one and another in a quotation', 'finished\n\n> State: blocked by A3', null],
     ['a bare one and a property', 'finished\n\nStatus: blocked jobs keep their cost.', 'finished'],
+    // What stands behind the marks of a code block is the name of a language.
+    ['a language below a heading', '# Plan\n\n```State: finished\nexample\n```', null],
+    ['a language on the first line', '```State: finished\nexample\n```', null],
+    ['in simple backticks', '`State: finished`', 'finished'],
+    // Lists of the possible states, whatever their capitals and what follows.
+    ['the choices in capitals', '# P\n\nState: finished, Owner_needed or Blocked', null],
+    ['one other choice and a reason', 'State: finished or blocked, depending on A3', null],
+    ['one other choice by a stroke', 'finished / blocked (choose one)', null],
     ['no answer', '', null],
   ];
+  // Every way in which a further line, or the rest of a line, speaks against the state. In each of
+  // them the same state changes nothing.
+  for (const [what, line] of [
+    ['a capital on the same line', 'State: finished. State: Blocked.'],
+    ['a quotation without a space', '>State: blocked'],
+    ['a quotation in a quotation', '> > State: blocked'],
+    ['a list in a list', '- a\n    - State: blocked'],
+    ['a task', '- [ ] State: blocked'],
+    ['a done task in bold', '- [x] **State:** blocked'],
+    ['a bullet sign', '• State: blocked'],
+    ['quotation marks', '"State: blocked"'],
+    ['signs around the state', 'State: [blocked]'],
+    ['a second one behind a property', 'Status: blocked jobs are listed. State: blocked.'],
+    ['one behind the choices', 'State: finished | blocked. State: blocked.'],
+    ['a hard space', 'State:\u00a0blocked'],
+    ['a wide colon', 'State： blocked'],
+    ['an invisible character', '\u200bState: blocked'],
+    ['a lone carriage return', 'Text\rState: blocked'],
+    ['a line separator', 'Text\u2028State: blocked'],
+    ['code on one line before it', '```example```\n\nState: blocked'],
+    ['a language inside a code block', '```\na\n```text\nb\n```\n\nState: blocked'],
+  ] as const)
+    for (const [first, spoken] of [
+      ['State: finished\n\n', line],
+      ['# Plan\n\nState: finished\n\n', line],
+    ] as const) {
+      assert.equal(parseReportState(first + spoken), null, what);
+      const same = spoken.replace(/blocked(?![^]*blocked)/iu, 'finished');
+      assert.equal(parseReportState(first + same), 'finished', what);
+    }
+  assert.equal(parseReportState('State: finished\n\nState: owner needed'), null);
+  assert.equal(parseReportState('finished. Report_state：Blocked'), null);
+  // What is no further statement: code, a table, running text and a property.
+  for (const line of [
+    '    State: blocked',
+    '```text\nState: blocked\n```',
+    '~~~\nState: blocked\n~~~',
+    '| State: blocked |',
+    'The state of A3 is blocked.',
+    '- **Status:** blocked jobs keep their cost.',
+  ])
+    assert.equal(parseReportState('State: finished\n\n' + line), 'finished', line);
   for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);
   // The instruction names every state, and its example is an answer that can be read.
   for (const state of ['finished', 'owner_needed', 'blocked'])
