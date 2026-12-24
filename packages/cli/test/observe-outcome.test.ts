@@ -1565,6 +1565,45 @@ for (const gone of [false, true])
     assert.deepEqual(doubted(shown), []);
   });
 
+test('a session that begins its next change before the last one landed divides its work there', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  const first = change('first', at('10:00'), main());
+  await mark(first, '10:01', session(1));
+  const next = join(dirname(repository), 'next');
+  git(repository, at('10:02'), 'worktree', 'add', '--quiet', '-b', 'next', next, main());
+  await mark(next, '10:03', session(1));
+  squash(first, at('10:06'), 20);
+  commit(next, at('10:08'), 'next.txt', 'Change next');
+  await mark(next, '10:09', session(1));
+  fetched(21, next);
+  squash(next, at('10:10'), 21);
+  says(session(1), { '10:00': 1, '10:04': 2, '10:07': 4 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), {
+    ...{ 20: [priceOf(1), 0], 21: [priceOf(2 + 4), 0], none: 0 },
+  });
+  assert.deepEqual(doubted(shown), []);
+});
+
+test('a session is not taken for another one that made a commit in the same folder', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  git(repository, null, 'reset', '--quiet', '--hard', main());
+  const fix = commit(repository, at('10:02'), 'fix.txt', 'A small fix');
+  await mark(repository, '10:02', session(2));
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', fix);
+  await mark(repository, '10:04', session(1));
+  const next = change('next', at('10:05'), `${fix}^`);
+  await mark(next, '10:06', session(1));
+  fetched(37, next);
+  squash(next, at('10:07'), 37);
+  says(session(1), { '10:01': 1, '10:05': 2 });
+  says(session(2), { '10:01': 4 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 37: [priceOf(1 + 2), 0], none: priceOf(4) });
+  // Both work for one person, so nothing proves whose commit it is.
+  assert.deepEqual(doubted(shown), ['37']);
+});
+
 test('a number that a commit on main names itself, or a session after the landing, gives nothing away', async (t) => {
   const { repository, at, main, session, says, change, mark, squash, landed, report, world } =
     byHand(t);

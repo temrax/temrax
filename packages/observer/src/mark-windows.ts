@@ -438,6 +438,12 @@ async function readAims(repository: string, input: MarkInput) {
     const same = who !== undefined && who !== byGitHub && who === written.get(next)?.by;
     return same && madeSince(session, head);
   };
+  /** The first mark on a commit. Two sessions can share a folder, and one that makes a commit marks it at once. */
+  const firstOn = new Map<string, PlacedMark>();
+  for (const mark of input.marks) {
+    const known = firstOn.get(mark.head);
+    if (!known || before(mark.at, known.at)) firstOn.set(mark.head, mark);
+  }
   const madeOf = (mark: PlacedMark) =>
     mark.made ?? madeIn((mark.worktree && lines.get(mark.worktree)) || '', mark.head);
   /**
@@ -447,7 +453,9 @@ async function readAims(repository: string, input: MarkInput) {
   const beganOn = (mark: PlacedMark, marks: readonly PlacedMark[]): boolean => {
     if (mark.elsewhere || mark.pullRequest != null) return false;
     const { head, at } = mark;
-    const own = marks.filter((other) => other.head === head).some((other) => madeOf(other));
+    const own =
+      firstOn.get(head)?.session === mark.session &&
+      marks.filter((other) => other.head === head).some((other) => madeOf(other));
     const held = line.get(head);
     // The user or another session can have made it in this folder before this one was at work.
     if (held && !before(at, held.mergedAt)) return !own || !madeSince(mark.session, head);
@@ -644,6 +652,8 @@ interface TimedMark {
   /** The changes that do not get the work before this mark, although it may be theirs. */
   readonly doubts: readonly string[];
   readonly at: string;
+  /** When the session marked itself next, at work or where it began something else. */
+  readonly following?: string | undefined;
   readonly aim: Merge | null;
   /** The role of the work before this mark, and of the work after it. */
   readonly role: string;
@@ -693,7 +703,10 @@ export async function readMarkedSessions(
   const { branchOf, folderOf } = aims;
   const branches = new Map<string, { readonly first: string; readonly main: string }>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
-    const marks = withRoles(own, aims).filter((mark): mark is TimedMark => mark.aim !== 'past');
+    const all = withRoles(own, aims);
+    const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
+      aim === 'past' ? [] : [{ ...item, aim, following: all[index + 1]?.at }],
+    );
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
     const { mark, aim, runsOn } = marks[0]!;
@@ -853,7 +866,10 @@ export function markWindows(
         windowEdge(input, { ...both, edge: 'end', at: end }),
       );
     };
-    for (const [index, { mark, at, aim, doubts: own, role, next, runsOn }] of marks.entries()) {
+    for (const [
+      index,
+      { mark, at, aim, doubts: own, role, next, runsOn, following },
+    ] of marks.entries()) {
       const open = index === 0 ? [...new Set([...own, ...unread])] : own;
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
@@ -881,7 +897,6 @@ export function markWindows(
       if (aim) window(aim.delivery, role, at);
       from = later(from, at);
       // The command that lands a change runs on after its mark, and so does the session.
-      const following = marks[index + 1]?.at;
       if (aim && runsOn && (following === undefined || !before(following, aim.mergedAt)))
         window(aim.delivery, next, aim.mergedAt);
     }
