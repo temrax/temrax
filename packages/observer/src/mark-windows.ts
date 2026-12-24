@@ -307,10 +307,11 @@ async function readAims(repository: string, input: MarkInput) {
     const open = all.filter((merge) => !before(merge.mergedAt, at));
     if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
     if (open.length > 0) return open[0]!;
-    // Its change had landed, so this is no work on another change. A commit that came to main without the
-    // name of a pull request divides like one of no known change: a session can have pushed it itself.
-    const known = all.length > 0 || recordedFor(commit).length > 0;
-    return known || (onMain.has(commit) && line.size === 0) ? 'past' : null;
+    // The session looked at a landing on main, which is no work on another change. Every other commit divides:
+    // the work before the mark was for it, whether its change had landed, came to main without a name or
+    // did not land at all.
+    if (line.size === 0) return onMain.has(commit) || all.length > 0 ? 'past' : null;
+    return line.has(commit) && all.length > 0 ? 'past' : null;
   };
   /** The first commit of the branch that ends at `head`, and the state of main it was built on. */
   const branchOf = (head: string, merge: Merge) => {

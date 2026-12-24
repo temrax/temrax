@@ -50,7 +50,7 @@ commit and the project, twenty seconds at most, and runs the same without a mark
 The collector reads the marks of each session in time:
 
 - The work before a mark went into the change of its commit. That is the change whose landing holds
-  the commit, has its tree or was decided for it. A commit below such a head, and one that the same
+  the commit or was decided for it, or has its tree while nothing names the branch that landed. A commit below such a head, and one that the same
   worktree replaced by it, count as well. Which heads are known without a decision stands in
   [a landing without a decision](observing-work.md#a-landing-without-a-decision).
 - A commit below several landed heads counts for the landing that brought it first. A branch can also

@@ -1252,7 +1252,8 @@ test('a change that the gate let through has its author after every button of Gi
       return `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
     };
     const folder = change(`change-${pull}`, at(when(1)), main());
-    if (issue) commit(folder, at(when(2)), `more-${pull}.txt`, 'Mention the wrong total (#8)');
+    if (issue)
+      commit(folder, at(when(2)), `more-${pull}.txt`, `Mention the wrong total (#${800 + pull})`);
     await mark(folder, when(3), `1f2e3d4c-0000-4000-8000-0000000005${pull}`);
     says(`1f2e3d4c-0000-4000-8000-0000000005${pull}`, { [when(0)]: answers });
     decided(pull, folder, when(4));
@@ -1293,6 +1294,9 @@ test('a change that the gate let through has its author after every button of Gi
   // Git holds nothing that names these two, so they stay unknown.
   await deliver(17, true, rebase);
   await deliver(18, true, (when, head) => landed('Bring it', when, head));
+  // Main stood still, so the landed files prove what was tested, whatever the title says.
+  await deliver(28, false, (when, head) => landed('Bring it (#28)', when, head));
+  await deliver(29, false, (when, head) => landed('Bring it', when, head));
   // Two other pull requests bring the same files one after the other. Nobody merged this one.
   await deliver(19, false, (when, head) => {
     for (const [index, revision] of [`${head}^`, head].entries()) {
@@ -1308,10 +1312,12 @@ test('a change that the gate let through has its author after every button of Gi
     ...Object.fromEntries(
       [12, 13, 14, 15, 16].map((pull, power) => [pull, [priceOf(2 ** power), 0]]),
     ),
-    none: priceOf(32 + 64 + 128 + 256 + 512),
+    ...{ 28: [priceOf(512), 0], 29: [priceOf(1024), 0] },
+    none: priceOf(32 + 64 + 128 + 256 + 2048),
   });
   const known = shown.deliveries.filter(
-    ({ delivery }) => Number(delivery) >= 12 && Number(delivery) < 20,
+    ({ delivery }) =>
+      Number(delivery) >= 10 && Number(delivery) < 30 && ![20, 21].includes(Number(delivery)),
   );
   assert.deepEqual(
     known.map(({ delivery, state, process }) => [delivery, state, process.startToMergeSeconds]),
@@ -1322,10 +1328,13 @@ test('a change that the gate let through has its author after every button of Gi
       ['14', 'not_checked', 560],
       ['15', 'not_checked', 560],
       ['16', 'checked', 560],
+      ['28', 'checked', 560],
+      ['29', 'checked', 560],
     ],
   );
   // The commits of the rebase are parts of their change. The number in their words is an issue.
-  assert.equal(shown.deliveries.filter(({ delivery }) => delivery === '8').length, 1);
+  const names = shown.deliveries.map(({ delivery }) => delivery);
+  assert.deepEqual([names.includes('816'), names.includes('16')], [false, true]);
 });
 
 for (const [what, name] of [
@@ -1401,12 +1410,7 @@ test('a number that the history of a fork had already does not take the own chan
   git(github, null, 'update-ref', 'refs/pull/12/head', git(own, null, 'rev-parse', 'HEAD'));
   const heads = [57, 12].map((number) => `refs/pull/${number}/head*:refs/pull/${number}/head*`);
   git(repository, null, 'fetch', '--quiet', github, ...heads);
-  const { deliveries, figures } = await hand.report();
-  assert.deepEqual(
-    deliveries.flatMap(({ delivery, cost }) => (cost.valued ? [[delivery, cost.valued]] : [])),
-    [['12', 1]],
-  );
-  assert.equal(figures.unattributed.valued, 0);
+  assert.deepEqual(await hand.costs(), { 12: [priceOf(1), 0], none: 0 });
 });
 
 test('work that landed without the name of a pull request does not go to the next change of its session', async (t) => {
@@ -1473,7 +1477,8 @@ for (const how of [
     squash(writes('others', '10:08', 'others.txt', 'Others'), at('10:08'), 40);
     landed('Bring it (#37)', '10:09', 'next');
     fetched(37, next);
-    says(session(1), { '10:01': 1, '10:05': 2 });
+    // Both answers came after the commit on which the next branch stands.
+    says(session(1), { '10:03': 1, '10:06': 2 });
     assert.deepEqual(costsOf(await report()), { 37: [priceOf(2), 0], none: priceOf(1) });
   });
 
@@ -1510,7 +1515,7 @@ test('a number that a commit on main names itself, or a session after the landin
     '10:12',
     git(change('other', at('10:09'), main()), null, 'rev-parse', 'HEAD'),
   );
-  says(session(1), { '10:00': 1, '10:03': 2 });
+  says(session(1), { '10:02': 1, '10:03': 2 });
   says(session(2), { '10:07': 4, '10:10': 8 });
   const shown = await report();
   assert.deepEqual(costsOf(shown).none, priceOf(1 + 4));
@@ -1545,7 +1550,10 @@ test('a delivery of a branch that had merged main says nothing about the change 
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
   says(session(1), { '09:59': 1, '10:02': 2, '10:05': 4 });
   const delivered = { 12: [priceOf(1 + 4), 0] };
-  assert.deepEqual(costsOf(await report()), { ...delivered, none: priceOf(2) });
+  const seconds = ({ deliveries }: ObservationReport) =>
+    deliveries.find(({ delivery }) => delivery === '12')!.process.startToMergeSeconds;
+  const first = await report();
+  assert.deepEqual(costsOf(first), { ...delivered, none: priceOf(2) });
   // Another branch merges this state of main and is pushed as it is. Its merge is no landing of the first,
   // and the head of the first is on main through it, which says nothing either.
   const other = change('other', at('10:02'), fix);
@@ -1555,12 +1563,65 @@ test('a delivery of a branch that had merged main says nothing about the change 
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', pushed);
   fetched(12, branch);
   says(session(2), { '10:07': 8 });
-  assert.deepEqual(costsOf(await report()), { ...delivered, none: priceOf(2 + 8) });
+  const second = await report();
+  assert.deepEqual(costsOf(second), { ...delivered, none: priceOf(2 + 8) });
+  // From the first question at 09:58:40 to the decision at 10:07. After the push the first parents of main lead
+  // along the other branch, so the landing is not seen any more. The merge of that branch is not taken for it.
+  assert.deepEqual([seconds(first), seconds(second)], [500, null]);
+});
+
+test('a head that main holds through the change above it does not explain a landing that a colleague wrote', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, landed, decided, report } =
+    byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  decided(12, lower, '10:02', 'red');
+  const upper = change('upper', at('10:03'), 'lower');
+  await mark(upper, '10:04', session(2));
+  squash(writes('anew', '10:05', 'anew.txt', 'Written anew'), at('10:05'), 12);
+  const head = git(upper, null, 'rev-parse', 'HEAD');
+  landed('Merge pull request #13 from toy-org/upper', '10:06', head, head);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], 13: [priceOf(2), 0], none: 0 });
+  assert.deepEqual(doubted(shown), ['12']);
+});
+
+test('a head that landed later than another change brought it divides like any other commit', async (t) => {
+  const { at, main, session, says, change, mark, landed, fetched, report } = byHand(t);
+  // The upper branch lands first, under a title of its own, and the lower one goes on.
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  fetched(11, lower);
+  const upper = change('upper', at('10:02'), 'lower');
+  const head = git(upper, null, 'rev-parse', 'HEAD');
+  landed('Bring it', '10:03', head, head);
+  const next = change('next', at('10:05'), main());
+  await mark(next, '10:06', session(1));
+  landed('Bring the next (#13)', '10:07', 'next');
+  commit(lower, at('10:08'), 'more.txt', 'More');
+  landed('Bring the lower one (#11)', '10:09', 'lower');
+  says(session(1), { '10:00': 1, '10:04': 2 });
+  assert.deepEqual(costsOf(await report()), { 13: [priceOf(2), 0], none: priceOf(1) });
 });
 
 test('a change says so when only a head of it is known that did not land', async (t) => {
-  const { at, main, session, says, change, writes, mark, squash, decided, remove, report } =
-    byHand(t);
+  const {
+    world,
+    repository,
+    at,
+    main,
+    session,
+    says,
+    change,
+    writes,
+    mark,
+    squash,
+    decided,
+    remove,
+    report,
+  } = byHand(t);
   const thrown = change('thrown', at('10:00'), main());
   await mark(thrown, '10:01', session(1));
   decided(40, thrown, '10:02', 'red');
@@ -1568,11 +1629,23 @@ test('a change says so when only a head of it is known that did not land', async
   // A colleague wrote the change anew, in a clone of their own.
   squash(writes('anew', '10:04', 'anew.txt', 'Written anew'), at('10:05'), 40);
   says(session(1), { '10:00': 1 });
+  const state = () => [world.listing(repository), git(repository, null, 'for-each-ref')];
+  const before = state();
   const shown = await report();
   assert.deepEqual(costsOf(shown), { 40: [priceOf(1), 0], none: 0 });
   assert.deepEqual(doubted(shown), ['40']);
   // A second collection sees the work in its place and still says so.
   assert.deepEqual(doubted(await report()), ['40']);
+  // Git worked out a squash for that. The repository has nothing of it.
+  assert.deepEqual(state(), before);
+  // The answer is remembered, so the next collection takes it from there, whatever it says.
+  const observation = join(world.home, '.temrax');
+  const file = world.listing(observation).find((name) => name.endsWith('squashes.json'))!;
+  const remembered = JSON.parse(readFileSync(join(observation, file), 'utf8'));
+  const landed = git(repository, null, 'rev-parse', `${main()}^{tree}`);
+  for (const squash of Object.keys(remembered.trees)) remembered.trees[squash] = landed;
+  writeFileSync(join(observation, file), JSON.stringify(remembered));
+  assert.deepEqual(doubted(await report()), []);
 });
 
 test('the sign of an older head stays when the folder that showed the way is gone', async (t) => {
@@ -1758,11 +1831,17 @@ for (const [form, words] of [
     await mark(branch, '10:05', session(1));
     squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 40);
     landed('Bring it (#12)', '10:07', 'branch');
+    const head = git(branch, null, 'rev-parse', 'HEAD');
     hand.remove(branch);
     says(session(1), { '10:00': 1, '10:04': 2 });
     const shown = await hand.report();
     assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], none: priceOf(2) });
     assert.deepEqual(doubted(shown), ['12']);
+    // Somebody fetches the head.
+    git(hand.repository, null, 'update-ref', 'refs/pull/12/head', head);
+    const known = await hand.report();
+    assert.deepEqual(costsOf(known), { 12: [priceOf(1 + 2), 0], none: 0 });
+    assert.deepEqual(doubted(known), []);
   });
 
 for (const named of [true, false])

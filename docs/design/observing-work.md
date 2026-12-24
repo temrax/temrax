@@ -38,7 +38,7 @@ merges on GitHub by hand, the landing itself may have no decision. Then the obse
 branch exactly:
 
 - **"Squash and merge":** the title ends with the number of the pull request. Its head is known from a decision
-  that let this pull request through, or when somebody fetched `refs/pull/<number>/head`. Without either, the
+  of the gate about this pull request, or when somebody fetched `refs/pull/<number>/head`. Without either, the
   landed files have to be those of a marked commit. That is so when the main line did not move before.
 - **"Create a merge commit":** the commit holds the branch as its second parent. Its preset title names the pull
   request, and so does a decision about that very head. A project with a name pattern of its own reads the name
@@ -61,7 +61,7 @@ temporary folder and remembers the answer beside the journal, so it asks once fo
 differ, the commits after the known head stay unknown. The work up to it counts, because the head belonged to the pull
 request. The change then says that its record is not complete. A commit that was changed or rebased keeps its author and the time it was written. When another
 form of it landed, the work counts for that change only where the folder of the session shows the way, or it stays
-unknown with the same sign. Each of these signs goes away when a later collection sees more, for example after somebody
+unknown with the same sign. A sign goes away when a later collection can tell, for example after somebody
 fetched the heads. For the pull requests 12 and 15:
 
 ```sh
@@ -69,8 +69,8 @@ git fetch origin "refs/pull/12/head*:refs/pull/12/head*" "refs/pull/15/head*:ref
 ```
 
 The page of `temrax ui` shows this command with the missing numbers, at most twenty. With the pattern a number that
-is no pull request does no harm. The observer itself fetches none of them and writes no reference and no object into the
-clone. While it works out a squash, Git can set the time of existing object files to now, so a backup that goes by time
+is no pull request does no harm. The observer itself fetches none of them, and to tell the heads apart it writes no reference and
+no object into the clone. While it works out a squash, Git can set the time of existing object files to now, so a backup that goes by time
 can copy them again. When Git cannot read these references, the report counts it as refused by `git-merge`.
 
 The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of

@@ -330,6 +330,17 @@ test('the page says that a change may be missing only when main got a commit wit
   assert.deepEqual([nothing.unbound.length, nothing.unnamed], [0, false]);
 });
 
+test('the page names what lists the merged pull requests, and only where a change can be missing', () => {
+  const words = (unnamed: boolean, github: string | null) =>
+    runInNewContext(`${read('figures.js')};${read('outcomes.js')};missingChange()`, {
+      ...{ DATA: { cost: { unnamed }, project: { github } } },
+      code: (text: string) => text,
+    }) as readonly string[] | null;
+  const shown = words(true, 'toy-org/toy-repo')?.join('');
+  assert.match(shown ?? '', /merged on GitHub is missing here .* gh pr list --state merged/u);
+  assert.deepEqual([words(false, 'toy-org/toy-repo'), words(true, null)], [null, null]);
+});
+
 test('a sum is an upper bound only when nothing in it is unknown', () => {
   const [first, , , open] = costModel(view()).outcomes as [Outcome, Outcome, Outcome, Outcome];
   // The same outcome with every price, and with a QA engineer known as not used.
