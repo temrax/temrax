@@ -31,6 +31,8 @@ import {
   writeArtifactRecord,
 } from '../artifact.ts';
 import { checkOwnedFolder } from './folders.ts';
+
+export { checkOwnedFolder };
 import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
 
 export interface Ticket {

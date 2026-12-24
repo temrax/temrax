@@ -6,6 +6,7 @@ import {
   fromVersion5,
   fromVersion8,
   mergeGovernanceSettings,
+  routerReadDefaults,
   reviewSettings,
   writtenByEntries,
   workSettings,
@@ -54,6 +55,11 @@ export interface Access {
   readonly keyName: string | null;
   /** `null` when only a job can tell. */
   readonly ready: boolean | null;
+  /**
+   * The check that a client's model reads only what it may: `passed` here not long ago, `not_yet`, or
+   * made by `each_job` anew. `null` when no such check runs, or when the key is open already.
+   */
+  readonly check: 'passed' | 'not_yet' | 'each_job' | null;
   readonly code: 'subscription_not_personal' | 'route_unsupported' | 'key_missing' | null;
 }
 
@@ -233,6 +239,23 @@ const CHECKED_AHEAD: ReadonlySet<string | null> = new Set([
   'key_missing',
 ]);
 
+/** Which check runs before the first job of this model, as the router starts it. */
+function checkOf(
+  config: EffectiveConfig,
+  { provider, model, effort }: ModelProfile,
+  duty: Duty,
+  payment: Payment,
+  computer: Computer,
+): Access['check'] {
+  // A worker writes in a folder of its own, and over the API only Claude runs in its client.
+  if (duty === 'work' || (payment === 'api' && provider !== 'anthropic')) return null;
+  if (provider !== 'openai') return 'each_job';
+  if (config.router.readConfinement === 'non-strict') return null;
+  const age = computer.checked[`${model}:${effort}`];
+  const days = config.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
+  return age !== undefined && age <= days ? 'passed' : 'not_yet';
+}
+
 // In the order the router checks: the subscription, the client, the key.
 function accessOf(
   config: EffectiveConfig,
@@ -251,14 +274,19 @@ function accessOf(
     : allowed && hasClient
       ? ['api', 'subscription']
       : ['api'];
-  const refused = (code: Access['code']) => ({ payments, keyName, ready: false, code }) as const;
+  const check = checkOf(config, profile, duty, payments[0]!, computer);
+  const refused = (code: Access['code']) =>
+    ({ payments, keyName, ready: false, check, code }) as const;
   if (personal && !allowed) return refused('subscription_not_personal');
   const needsClient = personal || profile.provider === 'anthropic';
   if (provider === null || (needsClient && !hasClient)) return refused('route_unsupported');
-  if (personal) return { payments, keyName, ready: true, code: null };
+  // What a check has not shown, no table can promise.
+  const isShown = check === null || check === 'passed';
+  if (personal) return { payments, keyName, ready: isShown ? true : null, check, code: null };
   const key = keyName === null ? 'not_set' : (computer.keys[keyName] ?? 'unknown');
   if (key === 'not_set') return refused('key_missing');
-  return { payments, keyName, ready: key === 'set' ? true : null, code: null };
+  if (key === 'unknown') return { payments, keyName, ready: null, check: null, code: null };
+  return { payments, keyName, ready: isShown ? true : null, check, code: null };
 }
 
 function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[] {

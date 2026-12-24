@@ -21,11 +21,14 @@ import {
 } from '@temrax/vcs-github';
 import { classifyGhFailure, ghCommand, type GhFailure } from '@temrax/core';
 import {
+  fromVersion8,
   mergeGovernanceSettings,
   operationSettings,
+  reviewSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
+import { otherOrigin } from '@temrax/observer';
 import {
   baseChangeImpact,
   checkProvenance,
@@ -43,10 +46,10 @@ import {
 import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { ownCheckout } from './checkout-owner.ts';
+import { baseCure, cures, gateCure } from './cures.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -169,6 +172,9 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
+  // The name of the server is the only part of the address that is shown.
+  const other = await otherOrigin(root, git);
+  if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
   throw new CliRefusal(
     'checkout_refused',
     keys.length > 0 ? cures.gitSettings(keys) : await checkoutRefusalMessage(repo),
@@ -289,7 +295,11 @@ function genericPullRefusal(purpose: 'deliver' | 'qa', main: string) {
   );
 }
 
-export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
+export async function checkoutPull(
+  host: Host,
+  target: Project,
+  purpose: 'deliver' | 'qa' | 'review',
+) {
   const { name, branch, head } = target;
   // Bound before the pull request is read, so the pull request cannot choose where it lands.
   const { name: main, tip } = await defaultBranch(host, target);
@@ -632,12 +642,20 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const answering: Host =
-    Object.keys(found).length === 0
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  const { config } = configuration;
+  const rolesOf = (entries: readonly { readonly role: string }[]) =>
+    entries.map(({ role }) => role);
+  const duties = {
+    planners: fromVersion8(config) ? rolesOf(config.qa?.required ?? []) : [],
+    reviewers: rolesOf(reviewSettings(config).required),
+  };
+  const answering: Host = {
+    ...host,
+    write: (line) => {
+      const answer = JSON.parse(line);
+      const cure = answer.decision ? gateCure(answer.decision, duties) : null;
+      host.write(JSON.stringify({ ...answer, ...found, ...(cure === null ? {} : { hint: cure }) }));
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

@@ -17,6 +17,7 @@ import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { codexBuilderDigest, readProfiles } from '@temrax/router';
 import type { AttemptReport, ProcessOutcome, ProviderAdapter } from '@temrax/router';
+import { auditScript } from '../../router/src/launchers/script-audit.ts';
 import { PROBE_CRITERIA_VERSION, probeFolders, probePrompt } from '../src/probe.ts';
 import type { ProbeEntry } from '../src/probe.ts';
 import {
@@ -94,8 +95,19 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 6, source: 'fdf6041cd1ea5f7815778756c22fdfe53642d3d6438ccec40129b8b4438627f3' },
+    { version: 7, source: '9f36a931f29f1529c7ef43ce3512b95fb66940a456e21d8dd617f9ed9d06d1a5' },
   );
+});
+
+test('every model of Codex is told the form that shows a refusal, and no other client is', () => {
+  const targets = { denied: '<denied>', outside: '<outside>', temp: '<temp>' };
+  const form = /use exactly this form .*: text\(await tools\.exec_command\(\{cmd: "COMMAND"\}\)\)/u;
+  // The audit accepts what the prompt asks for.
+  const script = 'text(await tools.exec_command({cmd: "Get-Content a.txt"}))';
+  assert.deepEqual(auditScript(script, 'windows'), { kind: 'command', line: 'Get-Content a.txt' });
+  assert.match(probePrompt(targets, 'codex-cli'), form);
+  for (const client of ['claude-cli', 'agy-cli'])
+    assert.doesNotMatch(probePrompt(targets, client), /code mode|exec_command/u);
 });
 
 test('a remembered pass is valid until the maximum age, then expired; a missing one is missing', async (t) => {
@@ -296,7 +308,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, 'codex-cli'),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);

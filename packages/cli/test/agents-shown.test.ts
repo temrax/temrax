@@ -255,7 +255,7 @@ test('the main branch counts for the exit code, and the line ends of the file do
   assert.match((await project.show()).text, /: the file differs, the agents are the same\./u);
 });
 
-test('the hints of a computer fit this computer', (t) => {
+test('the hints of a computer fit this computer', async (t) => {
   const file = withProfiles(profile('worker', 'openai', 'gpt', 'gpt-6.3-astra', 'xhigh'));
   file.models[0].effort = 'high';
   file.router.timeoutMs = 300_000;
@@ -283,7 +283,7 @@ test('the hints of a computer fit this computer', (t) => {
     ...host,
     environment: { ...host.environment, TEMRAX_ONE: '  ', TEMRAX_TWO: 'x' },
   };
-  assert.deepEqual(readComputer(blank, ['TEMRAX_ONE', 'TEMRAX_TWO']).keys, {
+  assert.deepEqual((await readComputer(blank, ['TEMRAX_ONE', 'TEMRAX_TWO'])).keys, {
     TEMRAX_ONE: 'not_set',
     TEMRAX_TWO: 'set',
   });

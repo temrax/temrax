@@ -150,12 +150,45 @@ function githubPath(address: string): string | null {
     : null;
 }
 
-/** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
-export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
+/** The address of the project's only origin. It can hold a password, so no caller hands it on. */
+async function onlyOrigin(repository: string, git?: string): Promise<string | null> {
   const args = ['config', '--null', '--get-all', 'remote.origin.url'];
   const answer = await run(repository, 'origin', args, SETTINGS_MS, git).catch(() => '');
   const [address, ...others] = answer.split('\0');
-  const path = address && others.join('') === '' ? githubPath(address) : null;
+  return address && others.join('') === '' ? address : null;
+}
+
+const HOST = /^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
+// A name from the SSH settings can have a dot too, such as `github.com-work` for a second account.
+const ALIAS = /^github\.(?:com.*|[^.]+)$|\.(?!xn--)[a-z0-9-]*[0-9-][a-z0-9-]*$/u;
+
+/**
+ * The server of the project's only origin and the path there, when it is another one than GitHub's.
+ * `null` for everything else, such as a folder, a short name from the SSH settings or no origin.
+ */
+export async function otherOrigin(
+  repository: string,
+  git?: string,
+): Promise<{ readonly host: string; readonly path: string } | null> {
+  const address = await onlyOrigin(repository, git);
+  if (address === null) return null;
+  const short = /^(?:[^@:/\s]+@)?([^@:/\s]+):(?!\/\/)(.+)$/u.exec(address);
+  const url = !short && URL.canParse(address) ? new URL(address) : null;
+  const named = short
+    ? { host: short[1]!, path: short[2]! }
+    : url && ['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol)
+      ? { host: url.hostname, path: url.pathname }
+      : null;
+  const host = named?.host.toLowerCase() ?? '';
+  if (!HOST.test(host) || host === GITHUB || host.endsWith(`.${GITHUB}`)) return null;
+  if ((short || url?.protocol === 'ssh:') && ALIAS.test(host)) return null;
+  return { host, path: named!.path.replace(/^\//u, '').replace(/(?:\.git)?\/?$/u, '') };
+}
+
+/** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
+export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
+  const address = await onlyOrigin(repository, git);
+  const path = address === null ? null : githubPath(address);
   const name =
     path && /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u.exec(path)?.[1];
   return name && !/\/\.{1,2}$/u.test(name) ? name : null;
@@ -349,6 +382,55 @@ export function reflog(worktree: string): Promise<string> {
     'HEAD',
     '--',
   ]);
+}
+
+/** What a branch holds and held on this computer, by its own reflog. */
+export interface BranchHistory {
+  /** The commits `base` does not hold, amended and rebased ones included. */
+  readonly commits: ReadonlySet<string>;
+  /** Every commit the branch stood on, the one it began at included. */
+  readonly tips: ReadonlySet<string>;
+  /** When the reflog begins, in seconds since the epoch; `null` without one. */
+  readonly since: number | null;
+  /** `false` when the reflog was too long or could not be read, so that commits may be missing. */
+  readonly isWhole: boolean;
+}
+
+// More entries than a branch of one change has, and few enough for one command line on Windows.
+const BRANCH_ENTRIES = 400;
+
+export async function branchHistory(
+  repository: string,
+  { branch, head, base }: { branch: string; head: string; base: string },
+  git: string,
+): Promise<BranchHistory> {
+  checked(/^[^\s~^:?*[\\]+$/u.test(branch) && fullId.test(head) && fullId.test(base));
+  const args = ['log', '--walk-reflogs', `--max-count=${BRANCH_ENTRIES + 1}`, '--date=unix'];
+  // A branch without a reflog answers with nothing and is no failure.
+  const log = await run(
+    repository,
+    'reflog',
+    [...args, '--format=%H %gd', `refs/heads/${branch}`, '--'],
+    0,
+    git,
+  ).catch((error: unknown) => {
+    if (error instanceof GitReadFailure) return null;
+    throw error;
+  });
+  const found = (log ?? '').split('\n').flatMap((line) => {
+    const [, tip, at] = /^([0-9a-f]+) .*@\{([0-9]+)\}$/u.exec(line) ?? [];
+    return tip === undefined ? [] : [{ tip, at: Number(at) }];
+  });
+  const entries = found.slice(0, BRANCH_ENTRIES);
+  const tips = new Set([head, ...entries.map(({ tip }) => tip)]);
+  const list = ['rev-list', '--ignore-missing', ...tips, `^${base}`, '--'];
+  const commits = (await run(repository, 'commits-off-main', list, 0, git)).split('\n');
+  return {
+    commits: new Set(commits.filter(Boolean)),
+    tips,
+    since: entries.at(-1)?.at ?? null,
+    isWhole: log !== null && found.length === entries.length,
+  };
 }
 
 /** Local and remote-tracking branches whose history contains the commit, with their tips. */

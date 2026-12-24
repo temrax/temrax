@@ -296,6 +296,8 @@ outcomes per operation after which the job may switch to the same provider's sub
   requires the full read profile, passes literal deny paths and denies commands, writes,
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
+  It lets the model read below the folder that `TEMP` names even with access outside the
+  workspace turned off (seen with 1.6.3), so each attempt gets an empty folder of its own.
   The probe checks the allowed read and each refusal. After a soft denial a second message in the same
   probe goes on with the files that are left, and a third asks for the four lines. The review itself has a
   single turn.
@@ -389,9 +391,13 @@ the `temrax` CLI writes it with `temrax host mark-personal --subscription <ids>`
 Key **names** come from the configuration (`models[].credentialName`, else the provider's
 `credentials.names` entry), always in the `TEMRAX_` form. Values come from a `CredentialSource`:
 `environmentCredentials(env)` reads exactly the named variable; `keyFileCredentials(files, names)`
-reads the first existing file of the list, in dotenv form, only when a key is needed, and refuses a
-file that holds any other name. A value is held as a `Secret`, which serializes, prints and
+reads the first existing file of the list, in dotenv form, only when a key is needed. It passes over
+other names in the `TEMRAX_` form and refuses a file that holds a name of any other form. A value is held as a `Secret`, which serializes, prints and
 inspects as `[REDACTED]`; details and answer texts are redacted of every key value used.
+
+`checkConnection(provider, key, transport)` asks Anthropic, Google or OpenAI for its list of models
+and answers `connected`, `refused` (400, 401 or 403) or `unconfirmed`. It makes one call to the fixed
+address of the vendor, follows no redirect, ends after 15 seconds and passes on no text of the answer.
 
 ## Outcomes
 

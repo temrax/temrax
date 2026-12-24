@@ -337,13 +337,30 @@ test(
 );
 
 test(
-  'a key file holding a name the configuration does not know is refused without its value',
+  'a key file with the key of another project runs, and one with a name of another form is refused without its value',
   compiledToyOptions(),
   async (t) => {
+    const shared = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    // A person has connected all three vendors, and this project has a name for one of them.
+    for (const [vendor, value] of [
+      ['openai', `${KEY_VALUE}-openai`],
+      ['anthropic', KEY_VALUE],
+      ['google', `${KEY_VALUE}-google`],
+    ] as const) {
+      const askHidden = async () => value;
+      const terminal = () => ({ show: () => {}, ask: async () => null, askHidden });
+      const argv = ['keys', 'set', vendor, '--no-check', '--repository', shared.world.repository];
+      assert.equal(await run(argv, { ...shared.world.host, terminal }), EXIT.passed);
+    }
+    const passed = await run(routeArgs(shared.world, shared.stub.executable), shared.world.host);
+    assert.equal(passed, EXIT.passed);
+    const given = shared.stub.calls().map((call) => call.key);
+    assert.ok(given.includes(KEY_VALUE) && given.every((key) => !key || key === KEY_VALUE));
+
     const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
     writeFileSync(
       placesOf(world.home).keyFile,
-      `${KEY_NAME}=${KEY_VALUE}\nTEMRAX_EXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
+      `${KEY_NAME}=${KEY_VALUE}\nEXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
     );
     const exit = await run(routeArgs(world, stub.executable), world.host);
     assert.equal(exit, EXIT.jobBlocked);

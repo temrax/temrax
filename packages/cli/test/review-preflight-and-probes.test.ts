@@ -23,6 +23,10 @@ test(
     const unconfigured = await setup(t, 'VERDICT: APPROVE', { config: older });
     assert.equal(await run(unconfigured.args('run'), unconfigured.world.host), EXIT.refused);
     assert.equal(unconfigured.lastLine().refusal, 'review_unconfigured');
+    assert.match(
+      String(unconfigured.lastLine().message),
+      /has version 4, which knows no review\. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review and/u,
+    );
 
     const pull = await setup(t, 'VERDICT: APPROVE');
     assert.equal(await run(pull.args('run', ['--operation', 'qa']), pull.world.host), EXIT.refused);

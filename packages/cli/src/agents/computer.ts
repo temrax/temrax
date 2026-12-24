@@ -1,13 +1,14 @@
 // What this computer has for the agents of a project: clients, the subscriptions its owner allowed
 // and the names of keys. It reads no key file and keeps no value.
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
 import { environmentCredentials, inspectPersonalHost } from '@temrax/router';
+import { clientPlaces } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import { personalHostPlace } from '../host.ts';
 import type { Host } from '../host.ts';
 import { onPath } from '../init.ts';
 import { placesOf } from '../places.ts';
+import { passedChecks } from '../qualification.ts';
 
 /**
  * The providers Temrax has adapters for, the client of each, the family its models carry and the name
@@ -53,25 +54,24 @@ export interface Computer {
   readonly ci: boolean;
   /** `unknown`: not in the environment, and a key file exists, which only a job opens. */
   readonly keys: Readonly<Record<string, 'set' | 'not_set' | 'unknown'>>;
+  /**
+   * The models of Codex that passed the read check here, each with the days since then. No other
+   * client's passes are remembered.
+   */
+  readonly checked: Readonly<Record<string, number>>;
 }
 
 // Beside the search path: the places where Temrax itself starts a client from.
-function isInstalled(host: Host, program: Program): boolean {
-  const { home, platform } = host;
-  const windows = platform === 'win32';
-  const own = {
-    claude: [join(home, '.local', 'bin', windows ? 'claude.exe' : 'claude')],
-    codex: [],
-    agy: windows ? [join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')] : [],
-  }[program];
-  return onPath(host, program) || installedProgram(own) !== undefined;
-}
+const isInstalled = (host: Host, program: Program): boolean =>
+  onPath(host, program) || installedProgram(clientPlaces(host, program)) !== undefined;
 
 /** The facts for the key names a configuration allows. */
-export function readComputer(host: Host, keyNames: readonly string[]): Computer {
+export async function readComputer(host: Host, keyNames: readonly string[]): Promise<Computer> {
   const mark = inspectPersonalHost(personalHostPlace(host));
   const environment = environmentCredentials(host.environment);
-  const keyFile = lstatSync(placesOf(host.home).keyFile, { throwIfNoEntry: false });
+  const places = placesOf(host.home);
+  const keyFile = lstatSync(places.keyFile, { throwIfNoEntry: false });
+  const now = (host.now?.() ?? new Date()).getTime();
   const stateOf = (name: string) =>
     environment.read(name)?.trim() ? 'set' : keyFile ? 'unknown' : 'not_set';
   return {
@@ -83,5 +83,6 @@ export function readComputer(host: Host, keyNames: readonly string[]): Computer 
     subscriptions: mark.state === 'marked' ? mark.record.subscription : [],
     ci: mark.state === 'ci',
     keys: Object.fromEntries([...new Set(keyNames)].sort().map((name) => [name, stateOf(name)])),
+    checked: await passedChecks(places.qualifications, now),
   };
 }
