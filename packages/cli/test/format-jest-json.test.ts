@@ -454,3 +454,94 @@ test('jest-json refuses all 16 malformed/forged rows and keeps every failure sig
       assert.ok(!judged.failed.join(' ').includes(part), `${rawPath}: leaked ${part}`);
   }
 });
+
+test('V1.115 F1: Jest 30 skipped suites omitting skipped-suite assertions from totals are accepted while strict refusals stay', () => {
+  // jest-runner-eslint shape: 1 passed suite (2 passed, 1 pending) + 2 skipped suites each with
+  // 1 skipped assertion; Jest reports numTotalTests=3, numPendingTests=1 (excluding the 2 skipped-suite assertions).
+  const skippedSuites = baselineJest({
+    numTotalTestSuites: 3,
+    numPassedTestSuites: 1,
+    numPendingTestSuites: 2,
+    numTotalTests: 3,
+    numPassedTests: 2,
+    numPendingTests: 1,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: 'src/sum.test.ts',
+        status: 'passed',
+        assertionResults: [
+          {
+            ancestorTitles: ['sum'],
+            title: 'adds',
+            status: 'passed',
+            invocations: 1,
+            retryReasons: [],
+            failureMessages: [],
+          },
+          {
+            ancestorTitles: ['sum'],
+            title: 'subtracts',
+            status: 'passed',
+            invocations: 1,
+            retryReasons: [],
+            failureMessages: [],
+          },
+          {
+            ancestorTitles: ['sum'],
+            title: 'normal skip',
+            status: 'pending',
+            invocations: 0,
+            retryReasons: [],
+            failureMessages: [],
+          },
+        ],
+      },
+      {
+        name: 'src/lint-a.ts',
+        status: 'skipped',
+        assertionResults: [
+          {
+            ancestorTitles: [],
+            title: 'eslint',
+            status: 'skipped',
+            invocations: 0,
+            retryReasons: [],
+            failureMessages: [],
+          },
+        ],
+      },
+      {
+        name: 'src/lint-b.ts',
+        status: 'skipped',
+        assertionResults: [
+          {
+            ancestorTitles: [],
+            title: 'eslint',
+            status: 'skipped',
+            invocations: 0,
+            retryReasons: [],
+            failureMessages: [],
+          },
+        ],
+      },
+    ],
+  });
+  const ok = judgeBytes(skippedSuites);
+  assert.deepEqual(ok.problems, []);
+  assert.equal(ok.passed, 2);
+  assert.equal(ok.skipped, 3);
+  assert.deepEqual(ok.failed, []);
+
+  // Refusal twin 1: forged numTotalTests off by 1 from both exact and skipped-suite-adjusted counts.
+  const wrongTotal = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<string, unknown>;
+  wrongTotal['numTotalTests'] = 4;
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(wrongTotal))), UnreadableReport);
+
+  // Refusal twin 2: skipped suite with a passed assertion still refuses.
+  const passedInSkipped = JSON.parse(new TextDecoder().decode(skippedSuites)) as {
+    testResults: { assertionResults: { status: string }[] }[];
+  };
+  passedInSkipped.testResults[1]!.assertionResults[0]!.status = 'passed';
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(passedInSkipped))), UnreadableReport);
+});

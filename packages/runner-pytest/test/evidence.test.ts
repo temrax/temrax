@@ -188,6 +188,31 @@ test('the suite counts must be pytest\u2019s own tally of the written entries', 
   const evidence = (counts: string) =>
     readPytestEvidence({ members, report: bytes(one(counts)), listing, exit: 0 });
   assert.equal(evidence('errors="0" failures="0" skipped="0" tests="1"').outcome, 'read');
+  // V1.115 F4b: pytest 9 subtests increment tests above testcase count on both green and red runs,
+  // while missing/extra/mismatched failure counts still refuse.
+  assert.equal(evidence('errors="0" failures="0" skipped="0" tests="5"').outcome, 'read');
+  const redWithSubtests =
+    '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+    '<testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5" time="0.001">' +
+    '<testcase classname="tests.sub.test_deep" name="test_one" time="0.001"><failure message="boom">trace</failure></testcase>' +
+    '</testsuite></testsuites>';
+  const redResult = readPytestEvidence({
+    members,
+    report: bytes(redWithSubtests),
+    listing,
+    exit: 1,
+    exact: true,
+  });
+  assert.equal(redResult.outcome, 'read');
+  assert.deepEqual(redResult.outcome === 'read' && redResult.cases, {
+    total: 1,
+    passed: 0,
+    failed: 1,
+    skipped: 0,
+  });
+  assert.equal(redResult.outcome === 'read' && redResult.files[0]?.detail?.[0]?.outcome, 'failed');
+  const fewerTests = evidence('errors="0" failures="0" skipped="0" tests="0"');
+  assert.equal(fewerTests.outcome === 'refused' && fewerTests.reason, 'unreadable_report');
   const contradicting = evidence('errors="0" failures="0" skipped="1" tests="1"');
   assert.equal(contradicting.outcome === 'refused' && contradicting.reason, 'inconsistent_report');
 });
