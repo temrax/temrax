@@ -1039,6 +1039,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         name: 'python',
         tool: 'python',
         args: [
+          '-B',
           '-m',
           'pytest',
           '-o',

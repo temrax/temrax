@@ -73,6 +73,7 @@ const pythonCommand = {
   name: 'python',
   tool: 'python',
   args: [
+    '-B',
     '-m',
     'pytest',
     '-o',
