@@ -1109,6 +1109,7 @@ function byHand(t: TestContext) {
   return {
     ...own,
     at,
+    world,
     repository,
     session: (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`,
     says: (session: string, answers: Readonly<Record<string, number>>) =>
@@ -1476,6 +1477,87 @@ for (const how of [
     assert.deepEqual(costsOf(await report()), { 37: [priceOf(2), 0], none: priceOf(1) });
   });
 
+test('a number that a commit on main names itself, or a session after the landing, gives nothing away', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, landed, report, world } =
+    byHand(t);
+  // The number in the words is that of an issue.
+  git(repository, null, 'reset', '--quiet', '--hard', main());
+  const fix = commit(repository, at('10:01'), 'fix.txt', 'Fix the total (#7)');
+  await mark(repository, '10:02', session(1));
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', fix);
+  const next = change('next', at('10:04'), main());
+  await mark(next, '10:05', session(1));
+  squash(next, at('10:06'), 37);
+  // A session that steers names a change that has landed, and then the next one.
+  const steer = async (minute: string, pull: number) => {
+    const before = process.cwd();
+    process.chdir(repository);
+    const exit = await run(
+      ['observe', 'session', '--role', 'architect', '--pull-request', `${pull}`],
+      {
+        ...world.host,
+        environment: { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session(2) },
+        now: () => new Date(`2030-01-02T${minute}:30Z`),
+      },
+    );
+    process.chdir(before);
+    assert.equal(exit, EXIT.passed);
+  };
+  await steer('10:08', 37);
+  await steer('10:11', 38);
+  landed(
+    'Bring another (#38)',
+    '10:12',
+    git(change('other', at('10:09'), main()), null, 'rev-parse', 'HEAD'),
+  );
+  says(session(1), { '10:00': 1, '10:03': 2 });
+  says(session(2), { '10:07': 4, '10:10': 8 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown).none, priceOf(1 + 4));
+  const parts = shown.deliveries.flatMap(({ delivery, costByPart: { worker, architect } }) =>
+    worker?.valued || architect?.valued
+      ? [[delivery, worker?.maxUsd ?? null, architect?.maxUsd ?? null]]
+      : [],
+  );
+  assert.deepEqual(
+    parts.map(([delivery, ...costs]) => [delivery, ...costs.map((usd) => usd && Number(usd))]),
+    [
+      ['37', priceOf(2), null],
+      ['38', null, priceOf(8)],
+    ],
+  );
+});
+
+test('a delivery of a branch that had merged main says nothing about the change that main held', async (t) => {
+  const { repository, at, main, session, says, change, mark, decided, fetched, report } = byHand(t);
+  // A session pushes a commit to main, and the decision of the next change stands on it.
+  git(repository, null, 'reset', '--quiet', '--hard', main());
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  const fix = commit(repository, at('10:03'), 'fix.txt', 'A small fix');
+  await mark(repository, '10:04', session(1));
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', fix);
+  const merging = ['-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main()];
+  git(branch, at('10:05'), ...merging);
+  await mark(branch, '10:06', session(1));
+  decided(12, branch, '10:07');
+  const head = git(branch, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  says(session(1), { '09:59': 1, '10:02': 2, '10:05': 4 });
+  const delivered = { 12: [priceOf(1 + 4), 0] };
+  assert.deepEqual(costsOf(await report()), { ...delivered, none: priceOf(2) });
+  // Another branch merges this state of main and is pushed as it is. Its merge is no landing of the first,
+  // and the head of the first is on main through it, which says nothing either.
+  const other = change('other', at('10:02'), fix);
+  await mark(other, '10:08', session(2));
+  git(other, at('10:09'), ...merging.slice(0, -1), main());
+  const pushed = git(other, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', pushed);
+  fetched(12, branch);
+  says(session(2), { '10:07': 8 });
+  assert.deepEqual(costsOf(await report()), { ...delivered, none: priceOf(2 + 8) });
+});
+
 test('a change says so when only a head of it is known that did not land', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, decided, remove, report } =
     byHand(t);
@@ -1491,6 +1573,26 @@ test('a change says so when only a head of it is known that did not land', async
   assert.deepEqual(doubted(shown), ['40']);
   // A second collection sees the work in its place and still says so.
   assert.deepEqual(doubted(await report()), ['40']);
+});
+
+test('the sign of an older head stays when the folder that showed the way is gone', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, fetched, remove, report } =
+    byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  const words = ['--amend', '--quiet', '--no-gpg-sign', '-m', 'In better words'];
+  git(branch, at('10:02'), 'commit', ...words);
+  fetched(40, branch);
+  squash(writes('anew', '10:04', 'anew.txt', 'Written anew'), at('10:05'), 40);
+  says(session(1), { '10:00': 1 });
+  const signs = async () => {
+    const shown = await report();
+    return [costsOf(shown), doubted(shown)];
+  };
+  const expected = [{ 40: [priceOf(1), 0], none: 0 }, ['40']];
+  assert.deepEqual(await signs(), expected);
+  remove(branch);
+  assert.deepEqual(await signs(), expected);
 });
 
 test('a landing that names no pull request leaves the commits of a branch above it open', async (t) => {

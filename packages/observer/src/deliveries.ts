@@ -68,6 +68,8 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
 // "Create a merge commit" is the preset button there. Its commit holds the branch as second parent.
 const MERGE_SUBJECT = /^Merge pull request #([1-9][0-9]{0,8}) from \S/u;
+// Git's own words for a merge that somebody made in a clone. Main is then the second parent as often as the first.
+const LOCAL_MERGE = /^Merge (?:remote-tracking )?(?:branch|branches|commit|tag) /u;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
@@ -310,7 +312,8 @@ export async function readMainLine(
     // What the gate said about this very branch outweighs the subject, which can name an issue. A tree
     // alone does not: another pull request can lead to the same one. A project with its own pattern keeps
     // judging the merges its subjects name by their single events.
-    const certain = own?.pullRequest ?? (branch === null ? undefined : pulls.get(branch));
+    const button = branch !== null && !LOCAL_MERGE.test(subject);
+    const certain = own?.pullRequest ?? (button ? pulls.get(branch) : undefined);
     const known = certain ?? titled ?? undefined;
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
@@ -325,7 +328,8 @@ export async function readMainLine(
     };
     landings.push(landing);
     if (pullRequest === undefined) continue;
-    const head = parents.length === 2 ? parents[1]! : decision?.head;
+    // The head itself on main can be a merge of main into the branch, and its second parent is main then.
+    const head = own?.head ?? (parents.length === 2 ? parents[1] : decision?.head);
     if (head !== undefined && head !== commit) heads.push({ head, pullRequest, landing: commit });
     const delivery = nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;

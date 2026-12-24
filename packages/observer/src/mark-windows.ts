@@ -178,13 +178,10 @@ async function readAims(repository: string, input: MarkInput) {
   const explained = new Set<Merge>();
   const perhaps: HeadOfLanding[] = [];
   for (const head of known)
-    for (const { merge, item } of recordedFor(head)) {
-      const node = offGraph.get(head);
-      const held = !node && !damaged.has(head);
-      const certain = item.landing !== undefined && (node || held);
-      if (certain || (held && graph?.has(head))) explained.add(merge);
-      else if (node && item.landing === undefined) perhaps.push({ head, merge });
-    }
+    for (const { merge, item } of damaged.has(head) ? [] : recordedFor(head))
+      if (item.landing !== undefined || merge.decision?.headOnMain) explained.add(merge);
+      // Main can hold it through another landing, and that says nothing about this one.
+      else perhaps.push({ head, merge });
   const asking = perhaps.filter(({ merge }) => !before(merge.mergedAt, begin));
   for (const merge of await landedAs(repository, asking, input.squashes)) explained.add(merge);
   const landings = new Map<string, Brought>();
@@ -304,6 +301,9 @@ async function readAims(repository: string, input: MarkInput) {
   const pick = (commit: string, at: string): Aim => {
     if (doubtful.has(commit)) return null;
     const all = landings.get(commit)?.merges ?? [];
+    // A session can have put the commit on main itself. The number in its words can be that of an issue.
+    if (all.some((merge) => merge.commit === commit && !explained.has(merge) && !merge.decision))
+      return null;
     const open = all.filter((merge) => !before(merge.mergedAt, at));
     if (new Set(open.map((merge) => merge.delivery)).size > 1) return null;
     if (open.length > 0) return open[0]!;
@@ -373,7 +373,8 @@ async function readAims(repository: string, input: MarkInput) {
     if (mark.pullRequest != null) {
       const own = mergesByPull.get(mark.pullRequest) ?? [];
       const open = own.find((merge) => !before(merge.mergedAt, mark.at));
-      if (!open) return own.length > 0 ? 'past' : null;
+      // The work was for a change that had landed, or that did not land yet. It is for no other one.
+      if (!open) return null;
       // A number from before the first commit can be right, since a branch can be written anew. It was a
       // slip when the session then named the change that holds the very commit it stood on.
       const first = begun.get(open);
@@ -816,7 +817,7 @@ export function markWindows(
       const unnamed = idOf();
       const again = [
         unnamed,
-        ...[...doubted].filter((item) => !raised.has(item)).map((item) => idOf(item)),
+        ...[...doubted].filter((item) => !open.includes(item)).map((item) => idOf(item)),
       ];
       for (const id of again) if (stored.has(id)) settled.add(id);
       if (aim) window(aim.delivery, role, at);
