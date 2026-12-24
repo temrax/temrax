@@ -34,6 +34,16 @@ async function judged(changes: Record<string, Answer> = {}): Promise<QueueSettin
 
 const codes = (report: QueueSettingsReport) => report.problems.map((problem) => problem.code);
 
+test('Enterprise does not identify the Actions app by its public number', async () => {
+  const host = 'org.ghe.com';
+  const gh = fakeGh(configured(), host);
+  const report = await readQueueSettings({ host, repository: 'temrax/temrax', runner: gh.runner });
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.actionsApp, 'unknown');
+  assert.deepEqual(report.checks, [{ context: 'ci-gate', app: 15368 }]);
+  assert.deepEqual(report.notes, []);
+});
+
 test('the configured settings pass: one queue, no bypass, no direct path, a bound required workflow', async () => {
   const answers = configured();
   const gh = fakeGh(answers);

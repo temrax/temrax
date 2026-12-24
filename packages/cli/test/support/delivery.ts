@@ -80,14 +80,17 @@ export async function setup(
     | 'counted' = 'pass',
   /** Whether main has a merge queue. */
   queue = false,
+  githubHost = 'github.com',
 ) {
   const own = mode === 'command' || mode === 'failing-command' || mode === 'cached-command';
   const world = await gateWorld(t, {
     ...(own ? { configText: await setUp(t, commandProject()) } : {}),
     config: {
+      ...(githubHost === 'github.com' ? {} : { version: 10 }),
       required: [],
       gateEffect: 'required',
       extra: {
+        ...(githubHost === 'github.com' ? {} : { githubHost }),
         evidence: {
           ...(mode === 'python' ? { stack: { adapter: 'python' } } : {}),
           verify: { effectLevel: mode === 'observing' ? 'observing' : 'required' },
@@ -138,7 +141,8 @@ export async function setup(
   });
   const { work, head, base } = world;
   git(work, ['branch', '-m', 'feature/first']);
-  git(work, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
+  git(work, ['remote', 'add', 'origin', 'https://' + githubHost + '/' + NAME + '.git']);
+  if (githubHost !== 'github.com') git(work, ['update-ref', 'refs/remotes/origin/main', base]);
   const row = {
     number: PULL,
     source: NAME,
@@ -280,7 +284,7 @@ export async function setup(
     github: () => ({
       run: async (args, input, limit) => {
         if (args[0] === 'api' && args[1] === '--hostname') {
-          assert.equal(args[2], 'github.com');
+          assert.equal(args[2], githubHost);
           assert.equal(
             args[3],
             'repos/' + NAME + '/pulls?state=open&per_page=2&head=example-org%3Afeature%2Ffirst',

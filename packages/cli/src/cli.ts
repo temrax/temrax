@@ -35,7 +35,7 @@ const COMMANDS = {
 type CommandName = keyof typeof COMMANDS;
 
 const HELP = {
-  init: 'temrax init [--repository <dir>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
+  init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',

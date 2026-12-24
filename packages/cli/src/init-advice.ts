@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -82,12 +83,10 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   }
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
-    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
-  // Never echo the remote URL itself in case it contains credentials.
-  if (
-    !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
-  )
-    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com.';
+    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://<host>/<owner>/<repo>.git" and push "main", then run "temrax init".';
+  // Never echo a remote that may contain credentials.
+  if (!parseGithubOrigin(remote.trim()))
+    return 'The "origin" remote is not a GitHub repository. Use a single HTTPS, SSH or scp-style origin for your GitHub host.';
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
     return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
   return fallback;

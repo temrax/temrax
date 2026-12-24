@@ -632,7 +632,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     verification: null,
     viewOf: pairViews(host, places, repository),
     authors: delivery.authors,
-    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs),
+    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs, delivery.repository),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
     pathsOutsideScope(
@@ -739,7 +739,7 @@ async function decide(
   const { vcs, pull, capabilities } = await readPull(host, source);
   const delivery: GateDelivery = {
     ...source,
-    qaOrder: orderReader(host, source.adapter, source.name, vcs),
+    qaOrder: orderReader(host, source.adapter, source.name, vcs, source.repository),
   };
   if (
     expected &&

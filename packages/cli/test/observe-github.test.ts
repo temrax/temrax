@@ -21,7 +21,7 @@ const repository = 'toy-owner/toy-repo';
 const options = ['--github-repository', repository];
 const adapter = 'github-pull';
 
-function project(t: TestContext, schemaVersion = 2) {
+function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
   const world = makeWorld(t);
   const {
     repository: root,
@@ -30,8 +30,11 @@ function project(t: TestContext, schemaVersion = 2) {
     merged,
   } = observed(world, {
     schemaVersion,
+    ...(githubHost ? { githubHost } : {}),
     observation: { predicate: 'merged-router-approval' },
   });
+  if (githubHost)
+    git(root, null, 'remote', 'add', 'origin', 'git@' + githubHost + ':' + repository + '.git');
   const commit = git(root, null, 'rev-parse', MAIN);
   const answers = JSON.parse(
     readFileSync(
@@ -104,6 +107,24 @@ function project(t: TestContext, schemaVersion = 2) {
   }
   return { world, root, store, commit, calls, answers, vcs, observe, merged };
 }
+
+test('Enterprise observation names the pinned host on both queries and every Actions request', async (t) => {
+  const host = 'source.example.org';
+  const { observe, calls, world, root } = project(t, 10, host);
+  const { gaps } = await observe();
+  assert.deepEqual(gaps, []);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.filter(({ args }) => args[1] === 'graphql').length, 2);
+  for (const { args } of calls) assert.equal(args[args.indexOf('--hostname') + 1], host);
+  assert.equal(
+    await run(['ui', '--repository', root, '--main', MAIN, '--no-open'], world.host),
+    EXIT.passed,
+  );
+  const page = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const data = JSON.parse(/id="data">([^<]+)/u.exec(page)![1]!);
+  assert.equal(data.project.githubHost, host);
+  assert.equal(data.project.github, repository);
+});
 
 test('a slow process history leaves gaps while collection and the platform report finish', async (t) => {
   const { observe } = project(t);

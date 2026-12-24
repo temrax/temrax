@@ -17,6 +17,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { ghCommand } from '@temrax/core';
+import { githubSite, singleUserOnly } from './github-site.ts';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
@@ -742,7 +743,9 @@ async function aggregateCi(
   };
   const program = '/usr/bin/gh';
   const runner = host.github?.(program) ?? ghCommand({ program });
-  const vcs = githubAggregate(runner, host.environment);
+  const site = await githubSite(candidate);
+  singleUserOnly(site.host, 'Team mode');
+  const vcs = githubAggregate(runner, host.environment, site.host);
   const run = randomBytes(16).toString('hex');
   let resultFile: string | null = null;
   using reports = verificationReports();

@@ -26,12 +26,12 @@ function oid(value: unknown): string {
   return value;
 }
 
-function platform(runner: GitHubRunner, repository: string) {
+function platform(runner: GitHubRunner, repository: string, host: string) {
   return async (path: string, body?: Row): Promise<unknown> => {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(repository))
       throw invalid();
     const endpoint = path === 'graphql' ? path : 'repos/' + repository + '/' + path;
-    const args = ['api', '--hostname', 'github.com', endpoint];
+    const args = ['api', '--hostname', host, endpoint];
     if (body) args.push('--input', '-');
     const answer = await runner.run(args, body ? Buffer.from(JSON.stringify(body)) : null, limit);
     if (answer.exit !== 0 || answer.stdout.length > limit) throw invalid();
@@ -165,11 +165,12 @@ function githubMarkers(api: Api, repository: string): MarkerStore {
 export function githubAggregate(
   runner: GitHubRunner,
   environment: Readonly<Record<string, string | undefined>>,
+  host = 'github.com',
 ): AggregateVcs {
   const repository = environment.GITHUB_REPOSITORY ?? '';
   const target = environment.GITHUB_REF ?? '';
   const branch = target.slice('refs/heads/'.length);
-  const api = platform(runner, repository);
+  const api = platform(runner, repository, host);
   function matches(run: Row, file: string, head: string) {
     return (
       run.path === '.github/workflows/' + file &&

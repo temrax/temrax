@@ -208,6 +208,10 @@ test('a signed-in single user can use a queue without a required server workflow
       },
     }),
   });
+  await assert.rejects(
+    platformChecks(hostWith(answers).host, github, [required], 'division.ghe.com'),
+    /queue server check is unavailable/,
+  );
   for (const pair of [
     [single, required],
     [required, single],
@@ -219,6 +223,15 @@ test('a signed-in single user can use a queue without a required server workflow
     assert.equal(configuredServer?.status, 'passed');
     assert.equal(configuredServer?.detail.path, 'queue');
   }
+});
+
+test('Enterprise refuses team mode before asking the platform', async () => {
+  const { host, asked } = hostWith(new Map());
+  await assert.rejects(
+    platformChecks(host, github, [team], 'division.ghe.com'),
+    /Team mode is unavailable/,
+  );
+  assert.deepEqual(asked, []);
 });
 
 test('a team needs platform evidence even when the other configuration is single-user', async () => {

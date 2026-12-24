@@ -95,6 +95,7 @@ export interface QueueSettingsReport {
   readonly workflows: readonly RequiredWorkflow[];
   readonly checks: readonly { readonly context: string; readonly app: number | null }[];
   readonly notes: readonly QueueSettingsNote[];
+  readonly actionsApp?: 'unknown';
   readonly rulesets: readonly number[];
 }
 
@@ -147,7 +148,7 @@ async function get(runner: GitHubRunner, host: string, path: string): Promise<un
 
 /** Check the same default branch a personal gate can advance, before a PR exists. */
 export async function readPersonalTarget(
-  options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
+  options: Pick<QueueSettingsOptions, 'repository' | 'runner' | 'host'>,
 ) {
   const { owner, name, host } = platformTarget(options);
   const { exit, document } = await graphqlCall(options.runner, host, [
@@ -182,6 +183,7 @@ export async function readQueueSettings(
     `${owner}/${name}`,
     target,
     options.workflow,
+    host,
   );
 }
 
@@ -206,6 +208,7 @@ export function judgeQueueSettings(
   repository: string,
   target: string,
   workflow: string = GATE_WORKFLOW,
+  host = 'github.com',
 ): QueueSettingsReport {
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
     repository,
@@ -305,10 +308,19 @@ export function judgeQueueSettings(
       if (app !== null && !isId(app)) return unreadable('rules');
       checks.push({ context: entry.context, app });
       if (app === null) problems.push({ code: 'check_unbound', context: entry.context });
-      else if (app === ACTIONS_APP)
+      else if (host === 'github.com' && app === ACTIONS_APP)
         notes.push({ code: 'candidate_satisfiable', context: entry.context });
     }
   }
 
-  return { repository, target, problems, workflows, checks, notes, rulesets: ids };
+  return {
+    repository,
+    target,
+    problems,
+    workflows,
+    checks,
+    notes,
+    rulesets: ids,
+    ...(host === 'github.com' ? {} : { actionsApp: 'unknown' as const }),
+  };
 }

@@ -1,6 +1,7 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
 import { ghCommand } from '@temrax/core';
+import { publicHost, singleUserOnly } from './github-site.ts';
 import { queueGateStage } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
@@ -132,11 +133,16 @@ export async function platformChecks(
   host: Host,
   request: VcsDoctorRequest | null,
   configurations: readonly EffectiveConfig[],
+  githubHost = publicHost,
 ): Promise<Check[]> {
   const team = configurations.some((config) => operationSettings(config).mode === 'team');
   if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
 
+  if (team) singleUserOnly(githubHost, 'Team mode');
+  if (configurations.some((config) => queueGateStage(config).stage !== 'absent'))
+    singleUserOnly(githubHost, 'The queue server check');
+  const site = githubHost === publicHost ? {} : { githubHost, actionsApp: 'unknown' };
   let needsServer = team;
   let report: QueueSettingsReport;
   try {
@@ -144,13 +150,20 @@ export async function platformChecks(
     if (!team) {
       // A public repository read alone does not establish sign-in. Discard the response at source.
       const auth = await runner.run(
-        ['api', '--hostname', 'github.com', '-X', 'GET', '/user', '--silent'],
+        ['api', '--hostname', githubHost, '-X', 'GET', '/user', '--silent'],
         null,
         0,
       );
       if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
       if (auth.exit !== 0)
-        return [finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', { action: 'gh auth login' })];
+        return [
+          finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', {
+            action:
+              githubHost === publicHost
+                ? 'gh auth login'
+                : 'gh auth login --hostname ' + githubHost,
+          }),
+        ];
       for (const config of configurations) {
         const stage = queueGateStage(config);
         if (stage.status === 'refused')
@@ -158,20 +171,25 @@ export async function platformChecks(
         if (stage.stage === 'required') needsServer = true;
       }
       if (!needsServer) {
-        const target = await readPersonalTarget({ repository: request.repository, runner });
+        const target = await readPersonalTarget({
+          repository: request.repository,
+          runner,
+          host: githubHost,
+        });
         if (target !== 'queue') {
           const available = target === 'fast-forward';
           return [
             finding(VCS_SETTINGS_CHECK, available ? null : target, {
               repository: request.repository,
               target: 'main',
+              ...site,
               path: available ? target : 'blocked',
             }),
           ];
         }
       }
     }
-    report = await readQueueSettings({ repository: request.repository, runner });
+    report = await readQueueSettings({ repository: request.repository, runner, host: githubHost });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
     const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
@@ -182,7 +200,14 @@ export async function platformChecks(
       ? report.problems
       : report.problems.filter(({ code }) => code !== 'required_workflow_missing');
     const path = problems.length ? 'blocked' : 'queue';
-    return [finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, { ...report, problems, path })];
+    return [
+      finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, {
+        ...report,
+        ...site,
+        problems,
+        path,
+      }),
+    ];
   }
 
   // A failed read gives no evidence about the queue or either protection.

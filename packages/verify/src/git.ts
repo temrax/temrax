@@ -4,6 +4,7 @@
 // or transport. Only the read of the two checkout settings sees user and system configuration.
 // Admission checks repository configuration before anything else. Only keys that
 // start no program and move no path are allowed.
+import { parseGithubOrigin } from './github-origin.ts';
 import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
@@ -1190,24 +1191,29 @@ export async function hasLine(
   return found !== undefined && found.trim().length > 0;
 }
 
-/** Read a single checkout's branch and GitHub origin. Never return an arbitrary remote URL. */
-export async function githubCheckout(target: GitRepository) {
-  if ((await untrustedConfigurationKeys(target)).length) return null;
-  if ((await gitText(target, ['rev-parse', '--show-prefix'])).trimEnd() !== '') return null;
-  const url = await gitText(target, [
+/** Read a single origin as data only. The caller must confirm the host independently. */
+export async function githubRemote(target: GitRepository) {
+  const read = await runGit(target, [
     'config',
     '--no-includes',
     '--null',
     '--get-all',
     'remote.origin.url',
   ]);
-  const match =
-    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?\0$/u.exec(
-      url,
-    );
-  if (!match || ['.', '..'].includes(match[1]!.split('/')[1]!)) return null;
+  if (read.code === 1) return undefined;
+  if (read.code !== 0) throw new VerifyRefusal('git_failed');
+  const url = decodeText(read.stdout);
+  return url.endsWith('\0') ? parseGithubOrigin(url.slice(0, -1)) : null;
+}
+
+/** Read a single checkout's branch and GitHub origin. Never return an arbitrary remote URL. */
+export async function githubCheckout(target: GitRepository, expected = 'github.com') {
+  if ((await untrustedConfigurationKeys(target)).length) return null;
+  if ((await gitText(target, ['rev-parse', '--show-prefix'])).trimEnd() !== '') return null;
+  const remote = await githubRemote(target);
+  if (remote?.host !== expected) return null;
   const ref = await gitText(target, ['symbolic-ref', '--quiet', 'HEAD']);
   const branch = /^refs\/heads\/([^\r\n]+)\r?\n$/u.exec(ref)?.[1];
   const head = await resolveCommit(target, 'HEAD');
-  return head && branch ? { name: match[1]!, branch, head } : null;
+  return head && branch ? { name: remote.name, branch, head } : null;
 }

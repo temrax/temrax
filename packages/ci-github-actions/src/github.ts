@@ -249,7 +249,7 @@ export async function githubCall(
   return answer.stdout;
 }
 
-export function repositoryApi(repository: string, runner: GhRunner) {
+export function repositoryApi(repository: string, runner: GhRunner, host = 'github.com') {
   if (typeof repository !== 'string' || !forms.repository.test(repository))
     throw new CiRefusal('invalid_request');
   const base = `repos/${repository}`;
@@ -259,7 +259,7 @@ export function repositoryApi(repository: string, runner: GhRunner) {
     input: Uint8Array | null,
     limit: number,
   ): Promise<Uint8Array> {
-    const args = ['api', '--hostname', 'github.com', '--method', method, ...headers];
+    const args = ['api', '--hostname', host, '--method', method, ...headers];
     if (input !== null) args.push('--input', '-');
     args.push(base + endpoint);
     return githubCall(runner, args, input, limit);
@@ -270,8 +270,8 @@ export function repositoryApi(repository: string, runner: GhRunner) {
 }
 
 /** The GitHub calls of the CI adapter on `repository` (`owner/name`) through `runner`. */
-export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
-  const { get, call } = repositoryApi(repository, runner);
+export function actionsApi(repository: string, runner: GhRunner, host?: string): ActionsApi {
+  const { get, call } = repositoryApi(repository, runner, host);
   const checked = (value: string, pattern: RegExp) => {
     if (typeof value !== 'string' || !pattern.test(value)) throw new CiRefusal('invalid_request');
     return value;

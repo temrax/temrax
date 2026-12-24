@@ -357,6 +357,7 @@ export async function githubOrder(
   runner: GitHubRunner | Vcs,
   repository: string,
   number: number,
+  host = 'github.com',
 ): Promise<string | null> {
   try {
     if (!isNumber(number) || !repositoryName.test(repository)) return null;
@@ -366,7 +367,7 @@ export async function githubOrder(
       [
         'api',
         '--hostname',
-        'github.com',
+        host,
         'repos/' + repository + '/pulls/' + number,
         '--jq',
         '{title,body}',

@@ -1367,6 +1367,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   assert.deepEqual([...new Set(proxied)], []);
   await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  proxied.length = 0;
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo', 'git.example.org');
+  assert.deepEqual([...new Set(proxied)], ['git.example.org:443']);
   git(repository, null, 'config', '--remove-section', `remote.${GITHUB}toy-org/toy-repo.git`);
   proxied.length = 0;
   assert.equal(await collected(), 0);

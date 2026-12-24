@@ -44,7 +44,28 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
-test('configuration 10 adds only the test commands, environment names and one switch', () => {
+test('only version 10 pins a single DNS host, without a scheme, path or port', () => {
+  for (const githubHost of ['org.ghe.com', 'git.example.org', 'github.com'])
+    assert.equal(code(JSON.stringify({ schemaVersion: 10, githubHost })), 'accepted');
+  for (const githubHost of [
+    'git',
+    'a..com',
+    '-x.com',
+    'git.example.org/',
+    'git.example.org:443',
+    'git.example.org\n',
+    'A.org',
+    1,
+    null,
+  ])
+    assert.equal(code(JSON.stringify({ schemaVersion: 10, githubHost })), 'invalid_document');
+  assert.equal(
+    code(JSON.stringify({ schemaVersion: 9, githubHost: 'org.ghe.com' })),
+    'invalid_document',
+  );
+});
+
+test('configuration 10 adds test commands, environment names, a host and one switch', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -58,6 +79,8 @@ test('configuration 10 adds only the test commands, environment names and one sw
     testCommand,
     ...definitions
   } = structuredClone(v10.$defs);
+  const { githubHost, ...properties } = v10.properties;
+  assert.ok(githubHost);
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
@@ -67,7 +90,7 @@ test('configuration 10 adds only the test commands, environment names and one sw
     {
       ...v10,
       title: v9.title,
-      properties: { ...v10.properties, schemaVersion: { const: 9 } },
+      properties: { ...properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },

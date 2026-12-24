@@ -582,7 +582,7 @@ function timelineOf({ landedAt, startToLandedSeconds, evidence }) {
 
 /** The way to the same outcome elsewhere: the other area, GitHub, and the address of this row. */
 function linksOf(outcome, area) {
-  const { github } = DATA.project;
+  const { github, githubHost = 'github.com' } = DATA.project;
   const { pullRequest } = outcome;
   const [other, label] =
     area.id === 'cost'
@@ -596,7 +596,7 @@ function linksOf(outcome, area) {
       ? null
       : h(
           'a',
-          { href: `https://github.com/${github}/pull/${pullRequest}`, rel: 'noreferrer' },
+          { href: `https://${githubHost}/${github}/pull/${pullRequest}`, rel: 'noreferrer' },
           'Pull request on GitHub',
         ),
     h('a', { href: addressOfRow(area.id, outcome) }, 'Link to this row'),
