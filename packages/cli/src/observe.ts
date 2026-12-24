@@ -1422,10 +1422,7 @@ async function readProject(
   const last = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
   const certain = new Set(merges.heads.map(({ landing }) => landing));
   const named: readonly LandedHead[] = [
-    ...decisions.map(({ pullRequest, head, merge }) => ({
-      ...{ pullRequest, head },
-      ...(merge === null ? { refused: true as const } : {}),
-    })),
+    ...decisions,
     ...[...(fetched ?? [])].flatMap(([pullRequest, head]) =>
       certain.has(last.get(pullRequest)) ? [] : [{ pullRequest, head }],
     ),

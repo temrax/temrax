@@ -1498,6 +1498,11 @@ for (const gone of [false, true])
       gone ? { none: priceOf(1) } : { 12: [priceOf(1), 0], none: 0 },
     );
     assert.deepEqual(doubted(shown), gone ? ['12'] : []);
+    if (gone) return;
+    // What was placed once stays so, also when nothing shows any more how.
+    remove(branch);
+    const again = await report();
+    assert.deepEqual([costsOf(again), doubted(again)], [costsOf(shown), []]);
   });
 
 test('a change says that work may be missing when the branch went on after the head that is known', async (t) => {
@@ -1529,8 +1534,6 @@ test('a change says that work may be missing when the branch went on after the h
   squash(writes('others', '10:10', 'others.txt', 'Others'), at('10:10'), 40);
   landed('Bring it (#12)', '10:11', 'branch');
   landed('Bring the other (#13)', '10:12', 'other');
-  // An empty landing has the files of the one before it and proves nobody.
-  landed('Bring the other again (#14)', '10:13', 'other');
   says(session(1), { '10:00': 1, '10:08': 2 });
   says(session(2), { '10:03': 4 });
   says(session(3), { '10:06': 8 });
@@ -1543,6 +1546,50 @@ test('a change says that work may be missing when the branch went on after the h
   assert.deepEqual(costsOf(shown), { ...known, 12: [priceOf(3), 0], none: priceOf(8) });
   assert.deepEqual(doubted(shown), []);
 });
+
+test('a landing that changed nothing proves nobody, and one under an older base is no rebase', async (t) => {
+  const { at, main, session, says, change, mark, landed, decided, report, repository } = byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  landed('Bring it', '10:02', 'branch');
+  landed('Bring it again (#12)', '10:03', 'branch');
+  // The gate lets both through on the same main. The lower one lands as it is, then the upper one anew.
+  const lower = change('lower', at('10:10'), main());
+  await mark(lower, '10:11', session(2));
+  const upper = change('upper', at('10:12'), 'lower');
+  await mark(upper, '10:13', session(3));
+  decided(21, upper, '10:14');
+  decided(20, lower, '10:15');
+  const head = git(lower, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  landed('Change upper', '10:17', 'upper');
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:10': 2 });
+  says(session(3), { '10:12': 4 });
+  assert.deepEqual(costsOf(await report()), { 20: [priceOf(2), 0], none: priceOf(1 + 4) });
+});
+
+for (const [form, words] of [
+  ['stands on it', []],
+  ['stands on another form of it', ['--amend', '--quiet', '--no-gpg-sign', '-m', 'New']],
+] as const)
+  test(`a change says that work may be missing when its folder is gone and the later commit ${form}`, async (t) => {
+    const { at, main, session, says, change, writes, mark, squash, landed, decided, ...hand } =
+      byHand(t);
+    const branch = change('branch', at('10:00'), main());
+    await mark(branch, '10:01', session(1));
+    decided(12, branch, '10:02');
+    if (words.length > 0) git(branch, at('10:03'), 'commit', ...words);
+    commit(branch, at('10:04'), 'more.txt', 'More');
+    await mark(branch, '10:05', session(1));
+    squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 40);
+    landed('Bring it (#12)', '10:07', 'branch');
+    hand.remove(branch);
+    says(session(1), { '10:00': 1, '10:04': 2 });
+    const shown = await hand.report();
+    assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], none: priceOf(2) });
+    assert.deepEqual(doubted(shown), ['12']);
+  });
 
 for (const named of [true, false])
   test(`a commit that two landings brought in two forms counts for neither, the first ${named ? 'with' : 'without'} a name`, async (t) => {
@@ -1557,9 +1604,8 @@ for (const named of [true, false])
     const head = git(lower, null, 'rev-parse', 'HEAD');
     if (named) landed('Bring the lower one (#10)', '10:05', head);
     else landed('Bring it', '10:05', head, head);
-    // Without the name of a pull request only the files speak, so the folder is not needed.
     if (named) fetched(10, lower);
-    else remove(lower);
+    remove(lower);
     landed('Bring the upper one (#11)', '10:06', 'upper');
     says(session(1), { '10:00': 1 });
     says(session(2), { '10:02': 2 });

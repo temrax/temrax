@@ -6,7 +6,6 @@ import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-e
 import type { DeliveryMerge, LandedHead, LineEntry } from './deliveries.ts';
 import { pseudonym, sha256 } from './digest.ts';
 import {
-  branchTips,
   changedFiles,
   commitTimes,
   GitReadFailure,
@@ -168,26 +167,23 @@ async function readAims(repository: string, input: MarkInput) {
   const graph = windowGraph;
   const parentsOf = (commit: string) => offGraph.get(commit)?.parents ?? graph?.get(commit);
   // Which commits a landing brought is known when its own head can be read, or when main holds the
-  // branch. Another head of the same pull request can be an older one. Git shows that. Where it cannot,
-  // the head counts while no session had built on it before the landing.
-  const above = firstAbove(marked, placed, parentsOf);
+  // branch. Another head of the same pull request can be an older one, and Git shows that. It works out
+  // each squash anew, so it is asked only for the landings since the first marked commit.
+  const begin = [...marked]
+    .flatMap((head) => placed.get(head)?.placed ?? [])
+    .reduce((a, b) => (before(a, b) ? a : b), new Date().toISOString());
   const explained = new Set<Merge>();
-  const perhaps: { readonly head: string; readonly merge: Merge; readonly last: boolean }[] = [];
+  const perhaps: HeadOfLanding[] = [];
   for (const head of known)
     for (const { merge, item } of recordedFor(head)) {
-      const grown = above.get(head);
-      const held = !offGraph.has(head) && !damaged.has(head);
-      if (item.landing !== undefined ? held || offGraph.has(head) : held && graph?.has(head))
-        explained.add(merge);
-      else if (item.landing === undefined && offGraph.has(head))
-        perhaps.push({
-          ...{ head, merge },
-          last: !item.refused && !(grown && before(grown, merge.mergedAt)),
-        });
+      const node = offGraph.get(head);
+      const held = !node && !damaged.has(head);
+      const certain = item.landing !== undefined && (node || held);
+      if (certain || node?.tree === merge.tree || (held && graph?.has(head))) explained.add(merge);
+      else if (node && item.landing === undefined) perhaps.push({ head, merge });
     }
-  const same = await landedAs(repository, perhaps);
-  for (const [index, { merge, last }] of perhaps.entries())
-    if (same[index] ?? last) explained.add(merge);
+  const asking = perhaps.filter(({ merge }) => !before(merge.mergedAt, begin));
+  for (const merge of await landedAs(repository, asking)) explained.add(merge);
   const landings = new Map<string, Brought>();
   const landedHeads: Brought[] = [];
   /** The landings with the files of a commit whose head is another one: it is a copy, or it was written anew. */
@@ -281,17 +277,15 @@ async function readAims(repository: string, input: MarkInput) {
       lines.set(mark.worktree!, await reflog(root).catch(() => ''));
   }
   const stretches = new Map([...lines].map(([worktree, text]) => [worktree, timedStretches(text)]));
-  /** What the folder of a mark held on the branch of its commit. */
-  const heldWith = ({ worktree, head }: PlacedMark) =>
-    (worktree === null ? undefined : stretches.get(worktree))?.find(({ held }) =>
-      held.some((item) => item.commit === head),
-    )?.held ?? [];
-  /** What came after its commit there, the latest first. */
-  const heldAfter = (mark: PlacedMark) =>
-    heldWith(mark)
+  /** What the folder of a mark held after its commit, the latest first. */
+  const heldAfter = ({ worktree, head, at }: PlacedMark) => {
+    const all = worktree === null ? [] : (stretches.get(worktree) ?? []);
+    const stretch = all.find(({ held }) => held.some((item) => item.commit === head));
+    return (stretch?.held ?? [])
       .toReversed()
-      .filter((item) => !before(item.at, mark.at.slice(0, 19) + 'Z'))
+      .filter((item) => !before(item.at, at.slice(0, 19) + 'Z'))
       .map((item) => item.commit);
+  };
   const replaced = (commit: string) => !landings.has(commit) && !onMain.has(commit);
   const asked = new Set(
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
@@ -349,20 +343,28 @@ async function readAims(repository: string, input: MarkInput) {
     );
     return { folder, made: made.map(({ at }) => at) };
   };
+  // An amended commit and a rebased one keep their author and the time they were written.
+  const written = await commitTimes(repository, [
+    ...new Set([...landings.keys(), ...offGraph.keys()]),
+  ]);
+  const formOf = (commit: string) => written.get(commit)?.form;
+  const forms = Map.groupBy(
+    [...landings.keys()].filter((commit) => formOf(commit) !== undefined),
+    formOf,
+  );
+  /** The landings that brought another form of a commit. */
+  const otherForms = (commit: string) =>
+    (forms.get(formOf(commit)) ?? [])
+      .filter((other) => other !== commit)
+      .flatMap((other) => landings.get(other)!.merges.slice(0, 1));
   /**
-   * An earlier landing that brought a later form of the commit. The branch was written anew after another
+   * The earlier landing that brought a commit in another form. The branch was written anew after another
    * one had begun on the commit, and that one brought it as it was. Nobody can say which of them counts.
    */
-  const rewritten = (mark: PlacedMark, aim: Merge) =>
-    heldAfter(mark)
-      .map((commit) => pick(commit, mark.at))
-      .find(
-        (found): found is Merge =>
-          found !== null &&
-          found !== 'past' &&
-          found.delivery !== aim.delivery &&
-          before(found.mergedAt, aim.mergedAt),
-      );
+  const rewritten = (commit: string, aim: Merge) =>
+    otherForms(commit).find(
+      (merge) => merge.delivery !== aim.delivery && before(merge.mergedAt, aim.mergedAt),
+    );
   const aimOf = (mark: PlacedMark): Aim => {
     if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
@@ -376,7 +378,7 @@ async function readAims(repository: string, input: MarkInput) {
       return early && corrected(mark) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
-    if (aim && aim !== 'past' && rewritten(mark, aim)) return null;
+    if (aim && aim !== 'past' && rewritten(mark.head, aim)) return null;
     if (aim !== null || !replaced(mark.head)) return aim;
     // An amended commit is in no history. Its folder still shows which commit replaced it.
     const next = heldAfter(mark)
@@ -384,130 +386,73 @@ async function readAims(repository: string, input: MarkInput) {
       .find((found) => found !== null && found !== 'past');
     return next ?? null;
   };
-  const grownFrom = new Map(
-    perhaps.filter(({ merge }) => !explained.has(merge)).map(({ head, merge }) => [head, merge]),
+  const older = Map.groupBy(
+    perhaps.filter(({ merge, head }) => !explained.has(merge) && formOf(head) !== undefined),
+    ({ head }) => formOf(head),
   );
-  /** The landings whose pull request had an older head below a commit that is not certainly in another one. */
+  /** The landings whose pull request had an older head, in any form, at or below a commit. */
   const builtOn = (commit: string) => {
     const found: Merge[] = [];
     const seen = new Set<string>();
-    const certain = landings.has(commit) && !doubtful.has(commit);
-    const open = certain ? [] : [...(offGraph.get(commit)?.parents ?? [])];
+    const open = [commit];
     for (let own = open.pop(); own !== undefined; own = open.pop()) {
       if (seen.has(own)) continue;
       seen.add(own);
-      const merge = grownFrom.get(own);
-      if (merge) found.push(merge);
-      else open.push(...(offGraph.get(own)?.parents ?? []));
+      const heads = older.get(formOf(own)) ?? [];
+      found.push(...heads.map(({ merge }) => merge));
+      if (heads.length === 0) open.push(...(offGraph.get(own)?.parents ?? []));
     }
     return found;
   };
-  const standing = await onBranches(
-    repository,
-    input.marks.filter((mark) => replaced(mark.head) && !lines.get(mark.worktree ?? '')),
-    input.main,
-  );
-  /** Whether nothing shows any more what became of a commit: no branch holds it, and its folder is gone. */
-  const lost = (mark: PlacedMark) =>
-    replaced(mark.head) && !lines.get(mark.worktree ?? '') && !standing.has(mark.head);
+  const both = (commit: string) => {
+    const [aim] = landings.get(commit)?.merges ?? [];
+    const earlier = aim && rewritten(commit, aim);
+    return earlier ? [[aim, earlier]] : [];
+  };
   /**
    * The changes that the work before a mark may belong to, though it is not certain: an earlier landing
-   * may have brought the commit or a later form of it, another head has the same files, the commit stands on
-   * an older head or came after it in the same folder, or it is gone and the session went on there.
+   * may have brought the commit, another form of it landed, another head has the same files, or the commit
+   * stands on an older head.
    */
   const doubtsOf = (mark: PlacedMark): readonly string[] => {
     if (mark.elsewhere || mark.pullRequest != null) return [];
     const commits = [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])];
-    const next = lost(mark)
-      ? input.marks
-          .filter(
-            ({ session, worktree, at }) =>
-              session === mark.session && worktree === mark.worktree && before(mark.at, at),
-          )
-          .toSorted((a, b) => (before(a.at, b.at) ? -1 : 1))
-          .map(aimOf)
-          .find((aim) => aim !== null && aim !== 'past')
-      : undefined;
-    const direct = pick(mark.head, mark.at);
-    const other = direct && direct !== 'past' ? rewritten(mark, direct) : undefined;
-    const groups = [
-      ...(other ? [[direct as Merge], [other]] : []),
-      ...commits.map((commit) => (doubtful.has(commit) ? landings.get(commit)!.merges : [])),
-      ...commits.map((commit) => alike.get(commit) ?? []),
-      ...commits.map(builtOn),
-      heldWith(mark).flatMap(({ commit }) => grownFrom.get(commit) ?? []),
-      next ? [next as Merge] : [],
-    ];
-    return [
-      ...new Set(
-        groups.flatMap((merges) => {
-          const merge = merges.find(({ mergedAt }) => !before(mergedAt, mark.at));
-          return merge ? [merge.delivery] : [];
-        }),
-      ),
-    ];
+    const groups = commits.flatMap((commit) => [
+      doubtful.has(commit) ? landings.get(commit)!.merges : [],
+      ...both(commit),
+      replaced(commit) ? otherForms(commit) : [],
+      alike.get(commit) ?? [],
+      !landings.has(commit) || doubtful.has(commit) ? builtOn(commit) : [],
+    ]);
+    const open = groups.flat().filter(({ mergedAt }) => !before(mergedAt, mark.at));
+    return [...new Set(open.map(({ delivery }) => delivery))];
   };
   return { aimOf, branchOf, folderOf, doubtsOf };
 }
 
-/** Whether each landing holds what a squash of the head beside it gives. `null`: Git cannot tell. */
+interface HeadOfLanding {
+  readonly head: string;
+  readonly merge: Merge;
+}
+
+/** The landings that hold what a squash of the head beside them gives. */
 async function landedAs(
   repository: string,
-  pairs: readonly { readonly head: string; readonly merge: Merge }[],
-): Promise<readonly (boolean | null)[]> {
+  pairs: readonly HeadOfLanding[],
+): Promise<readonly Merge[]> {
   // The first commit of a repository has nothing before it.
   const known = pairs.flatMap(({ head, merge }) => {
     const onto = baseOf(merge);
-    return onto ? [{ head, merge, onto }] : [];
+    return onto ? [{ merge, head, onto }] : [];
   });
   try {
     const trees = await mergedTrees(repository, known);
-    return pairs.map(({ head, merge }) => {
-      const index = known.findIndex((item) => item.head === head && item.merge === merge);
-      return index < 0 ? null : trees[index] === merge.tree;
-    });
+    return known.flatMap(({ merge }, index) => (trees[index] === merge.tree ? [merge] : []));
   } catch (error) {
-    if (error instanceof GitReadFailure) return pairs.map(() => null);
+    // Without an answer of Git every head may be an older one.
+    if (error instanceof GitReadFailure) return [];
     throw error;
   }
-}
-
-/** The commits that a branch holds and main does not, when one of the marks needs them. */
-async function onBranches(
-  repository: string,
-  marks: readonly PlacedMark[],
-  main: string,
-): Promise<ReadonlyMap<string, unknown>> {
-  if (marks.length === 0) return new Map();
-  try {
-    return await offMainGraph(repository, await branchTips(repository), main);
-  } catch (error) {
-    if (!(error instanceof GitReadFailure)) throw error;
-    // Without an answer every commit may still stand on one.
-    return new Map(marks.map(({ head }) => [head, null]));
-  }
-}
-
-/** When the first marked commit was made that stands on a commit, for every commit below a mark. */
-function firstAbove(
-  marked: ReadonlySet<string>,
-  placed: ReadonlyMap<string, { readonly placed: string }>,
-  parentsOf: (commit: string) => readonly string[] | undefined,
-): ReadonlyMap<string, string> {
-  const heads = [...marked].flatMap((head) => {
-    const time = placed.get(head);
-    return time ? [{ head, at: time.placed }] : [];
-  });
-  const above = new Map<string, string>();
-  for (const { head, at } of heads.sort((a, b) => (before(a.at, b.at) ? -1 : 1))) {
-    const open = [...(parentsOf(head) ?? [])];
-    for (let commit = open.pop(); commit !== undefined; commit = open.pop()) {
-      if (above.has(commit)) continue;
-      above.set(commit, at);
-      open.push(...(parentsOf(commit) ?? []));
-    }
-  }
-  return above;
 }
 
 /**

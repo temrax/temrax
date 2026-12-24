@@ -60,8 +60,6 @@ export interface LandedHead {
   readonly pullRequest: number;
   /** The commit on the main line that brought this very head. Absent: a later head can have landed. */
   readonly landing?: string;
-  /** The gate did not let this head through, so the one that landed is another. */
-  readonly refused?: true;
 }
 
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */

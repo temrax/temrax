@@ -150,10 +150,9 @@ export function decidedHeads(
       .filter((merge) => !merge.decision?.headOnMain)
       .map((merge) => [merge.pullRequest, merge.delivery]),
   );
-  return decisions.flatMap(({ pullRequest, head, refused }) => {
+  return decisions.flatMap(({ pullRequest, head }) => {
     const delivery = byPull.get(pullRequest);
-    if (delivery === undefined) return [];
-    return [{ head, pullRequest, delivery, ...(refused && { refused }) }];
+    return delivery === undefined ? [] : [{ head, pullRequest, delivery }];
   });
 }
 

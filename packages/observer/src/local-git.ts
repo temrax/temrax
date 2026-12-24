@@ -456,20 +456,32 @@ export async function pullHeads(repository: string): Promise<ReadonlyMap<number,
   );
 }
 
+export interface CommitTimes {
+  /** By its author's clock. A rebase and a change of the commit keep it. */
+  readonly written: string;
+  /** When it was put where it stands. */
+  readonly placed: string;
+  /** Who wrote it when: the same for all forms that one commit had. */
+  readonly form: string;
+}
+
 /** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
 export async function commitTimes(
   repository: string,
   commits: readonly string[],
-): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
+): Promise<ReadonlyMap<string, CommitTimes>> {
   checked(commits.every((commit) => fullId.test(commit)));
-  const times = new Map<string, { written: string; placed: string }>();
+  const times = new Map<string, CommitTimes>();
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
-    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
+    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct%x00%ae', ...part, '--'];
     for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
-      const [commit, written, placed] = line.split('\0');
+      const [commit, written, placed, author] = line.split('\0');
       if (commit && placed !== undefined)
-        times.set(commit, { written: commitTime(written), placed: commitTime(placed) });
+        times.set(commit, {
+          ...{ written: commitTime(written), placed: commitTime(placed) },
+          form: `${written} ${author}`,
+        });
     }
   }
   return times;
