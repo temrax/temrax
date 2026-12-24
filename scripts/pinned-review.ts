@@ -764,7 +764,7 @@ export function reviewEnvironment(
 }
 
 /** Removes the review's own folder. A folder that a program still holds stays and is named. */
-function removedFolder(folder: string): 'removed' | { readonly left: string } {
+export function removedFolder(folder: string): 'removed' | { readonly left: string } {
   try {
     rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     return 'removed';

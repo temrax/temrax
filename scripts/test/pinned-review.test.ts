@@ -41,6 +41,7 @@ import {
   parseOptions,
   PIN_PATH,
   prepare,
+  removedFolder,
   repositoryNameOf,
   reviewEnvironment,
   reviewerRoute,
@@ -1745,4 +1746,17 @@ test('a Google review runs in an empty temporary folder of its own, which is gon
   }
   for (const out of ['check', 'other'])
     assert.ok(!('temporaryFolder' in json(join(f.root, out, 'starter.json'))));
+});
+
+test('a folder that cannot be removed is named and stops nothing', (t) => {
+  const root = mkdtempSync(join(temporary(), 'pinned-review-folder-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, 'own');
+  mkdirSync(folder);
+  write(folder, 'left-by-the-client.txt', 'x');
+  assert.equal(removedFolder(folder), 'removed');
+  assert.ok(!existsSync(folder));
+  // A name that no file system takes stands for a folder that a program still holds.
+  const held = join(root, 'held\0');
+  assert.deepEqual(removedFolder(held), { left: held });
 });
