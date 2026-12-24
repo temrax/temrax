@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { selectCommands } from '@temrax/verify';
+import { stackRequestDigest } from '@temrax/schema/stack-protocol';
+import { commandMember, commandTool, selectCommands } from '@temrax/verify';
 import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
@@ -199,13 +200,59 @@ for (const [label, mode, rewrite] of [
         ...host,
         execution: (slot) =>
           basename(slot) === 'adapter'
-            ? (request) =>
-                adapter({
+            ? async (request) => {
+                const body = JSON.parse(request.input);
+                if (
+                  mode === 'scoped' &&
+                  body.operation === 'evidence' &&
+                  body.input.step.label === 'node-2'
+                ) {
+                  return {
+                    started: true,
+                    confirmedEnd: true,
+                    aborted: false,
+                    expired: false,
+                    code: 0,
+                    stdout: JSON.stringify({
+                      requestDigest: stackRequestDigest(request.input),
+                      outcome: 'answered',
+                      output: {
+                        ...(body.input.reportDigest === undefined
+                          ? {}
+                          : { reportDigest: body.input.reportDigest }),
+                        step: body.input.step.id,
+                        cases: { total: 1, passed: 1, failed: 0, skipped: 0 },
+                        files: [
+                          {
+                            path: commandMember('node-2'),
+                            testKind: 'project',
+                            cases: 1,
+                            failed: 0,
+                            ...(body.input.reportDigest === undefined ? {} : { detail: null }),
+                          },
+                        ],
+                        images: [],
+                        fingerprint: null,
+                      },
+                    }),
+                    stderr: '',
+                  };
+                }
+                const result = await adapter({
                   ...request,
                   args: request.args.map((arg) =>
                     arg.startsWith('--commands=') ? rewrite(arg) : arg,
                   ),
-                })
+                });
+                if (mode === 'scoped' && body.operation === 'steps') {
+                  const reply = JSON.parse(result.stdout);
+                  for (const entry of reply.output.steps) {
+                    if (entry.group === 'node-2') entry.step.command.tool = commandTool('node-1');
+                  }
+                  return { ...result, stdout: JSON.stringify(reply) };
+                }
+                return result;
+              }
             : host.execution(slot),
       },
       target,

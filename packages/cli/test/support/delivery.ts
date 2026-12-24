@@ -175,6 +175,7 @@ export async function setup(
     ref: 'main',
   };
   let lastMerge = '';
+  let advanced = false;
   let hook: (() => void) | undefined;
   const service = platform({
     read: () => {
@@ -190,8 +191,9 @@ export async function setup(
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
-    landing: (n) => {
-      const after = n % 2 === 0;
+    landing: () => {
+      const after = advanced;
+      if (after) advanced = false;
       const result = landingAnswer(row.base, row.head, after);
       if (row.base !== base) {
         const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
@@ -222,7 +224,10 @@ export async function setup(
       }
       return ok(JSON.stringify(result));
     },
-    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    advance: () => {
+      advanced = true;
+      return ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } }));
+    },
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
