@@ -522,7 +522,6 @@ test('setup without command-line clients still serves desktop apps and npx users
     command: 'init',
     exit: 0,
     stack: 'node',
-    notCovered: [{ technology: 'JavaScript', folder: '.' }],
     clients: [],
     hostChecked: false,
     changed: files,

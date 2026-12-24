@@ -1521,23 +1521,30 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         );
       }
       const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
-      return testFile
-        ? refuse(
-            `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
-          )
-        : {
-            commands: [],
-            environment: [],
-            withoutTests: ['.'],
-            keepAdapter:
-              (pm === 'npm' || pm === 'pnpm') &&
-              ignoredLockfiles.length === 0 &&
-              githubNotRun.length === 0 &&
-              memberFolders.length === 0 &&
-              !has('pnpm-workspace.yaml') &&
-              !root?.['workspaces'],
-            ...(notRun.length ? { notRun } : {}),
-          };
+      if (testFile) {
+        return refuse(
+          `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
+        );
+      }
+      const hasProjectContent =
+        (root !== null && Object.keys(root).length > 0) ||
+        paths.some(
+          (entry) =>
+            entry !== 'package.json' && /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/iu.test(entry),
+        );
+      return {
+        commands: [],
+        environment: [],
+        ...(hasProjectContent ? { withoutTests: ['.'] } : {}),
+        keepAdapter:
+          (pm === 'npm' || pm === 'pnpm') &&
+          ignoredLockfiles.length === 0 &&
+          githubNotRun.length === 0 &&
+          memberFolders.length === 0 &&
+          !has('pnpm-workspace.yaml') &&
+          !root?.['workspaces'],
+        ...(notRun.length ? { notRun } : {}),
+      };
     }
     if (isOwnLauncherCommand(rawTestScript, 'test', rootScripts)) return OWN_LAUNCHER_REFUSAL;
     return refuse('Temrax does not know the test script of its package.json.');
