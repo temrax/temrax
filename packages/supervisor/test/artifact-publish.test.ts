@@ -1,31 +1,36 @@
 // Publishing a helper version while another program holds its new files. Windows refuses to rename
 // a folder while any program has one of its files open, which a virus scanner does with every new
-// program for a moment. The rename, the pause and the clock are planted here, so no scanner is
-// needed and no test waits. The store's folders are real. Paths are the test's own.
+// program for a moment. The pause and the clock are planted here, so no test waits: the tests count
+// pauses and renames and never read the real clock. A planted refusal applies only to the rename
+// of the build folder to the version's name. The store's folders are real. Paths are the test's own.
 import { freshHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
+  helperStore,
   provisionHelper,
   PUBLISH_PAUSE_MS,
   PUBLISH_WAIT_MS,
   variantFolder,
   versionKey,
 } from '../src/artifact.ts';
-import type { HelperBuilder, PublishHost } from '../src/artifact.ts';
+import type { HelperArtifact, HelperBuilder, PublishHost } from '../src/artifact.ts';
 import { HelperFailure } from '../src/helper.ts';
+import type { HelperFailureRecord } from '../src/helper.ts';
 import { checkOwnedFolder, createOwnedFolder, ownFolder } from '../src/windows/folders.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
+const onWindows = { skip: !windows };
 
 // An invented builder: its "helper" is random bytes, so two builds never have the same digest.
-function invented() {
-  const counts = { build: 0 };
+// `whileVerifying` runs with the built file, after the build and before the publish.
+function invented(whileVerifying: (file: string) => void = () => {}) {
+  const counts = { build: 0, verify: 0 };
   const builder: HelperBuilder = {
     variant: 'invented-x64',
     executable: 'helper.bin',
@@ -39,7 +44,10 @@ function invented() {
       writeFileSync(file, randomBytes(64));
       return file;
     },
-    verify() {},
+    verify(file) {
+      counts.verify++;
+      whileVerifying(file);
+    },
   };
   return { builder, counts };
 }
@@ -48,8 +56,8 @@ const refused = (code: string): NodeJS.ErrnoException =>
   Object.assign(new Error(code + ': planted refusal'), { code });
 
 /**
- * A host whose rename is refused with `refusals[attempt - 1]` and is the real one after the list
- * ends (`always` refuses every rename with that code). Its clock moves only while it pauses.
+ * A host whose rename is refused with `refusals[attempt - 1]` and is the real one where the list
+ * names none (`always` refuses every rename with that code). Its clock moves only while it pauses.
  */
 function plantedHost(
   platform: NodeJS.Platform,
@@ -78,61 +86,120 @@ function plantedHost(
   return { host, seen };
 }
 
-const buildFolders = (variant: string) =>
-  readdirSync(variant).filter((name) => name.startsWith('build-'));
-const provisionDetail = (error: unknown): string | null =>
-  error instanceof HelperFailure &&
-  error.record.outcome === 'helper_start_failed' &&
-  error.record.cause.call === 'provision'
-    ? error.record.cause.detail
-    : null;
+const sha256 = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const pausesOf = (count: number) => Array.from({ length: count }, () => PUBLISH_PAUSE_MS);
+
+// The version stands at `<variant>/<key>/<executable>` with the digest of the file that is there,
+// and the variant folder holds nothing else.
+function assertPublished(artifact: HelperArtifact, builder: HelperBuilder): void {
+  const variant = variantFolder(builder);
+  const key = versionKey(builder);
+  assert.equal(artifact.path, join(variant, key, builder.executable));
+  assert.equal(artifact.key, key);
+  assert.equal(artifact.sha256, sha256(artifact.path));
+  assert.deepEqual(readdirSync(variant), [key]);
+}
+
+function refusalRecord(run: () => unknown): HelperFailureRecord {
+  try {
+    run();
+  } catch (error) {
+    assert.ok(error instanceof HelperFailure);
+    return error.record;
+  }
+  return assert.fail('the provision was not refused');
+}
+
+for (const refusals of [['EPERM', 'EPERM'], ['EACCES'], ['EBUSY'], ['EPERM', 'EACCES', 'EBUSY']])
+  test(
+    `on Windows a rename refused with ${refusals.join(', ')} is tried again and the version is published`,
+    supported,
+    (t) => {
+      freshHelperStore(t);
+      const { builder, counts } = invented();
+      const { host, seen } = plantedHost('win32', refusals);
+      const artifact = provisionHelper(builder, host);
+      assertPublished(artifact, builder);
+      assert.deepEqual(seen.pauses, pausesOf(refusals.length));
+      assert.equal(seen.renames, refusals.length + 1);
+      assert.deepEqual(counts, { build: 1, verify: 1 });
+    },
+  );
 
 test(
-  'on Windows a rename refused with EPERM, EACCES and EBUSY is tried again and the version is published',
-  supported,
+  'Windows itself refuses the rename while a new file is held open, and the publish goes through once it is let go',
+  onWindows,
   (t) => {
     freshHelperStore(t);
-    const { builder, counts } = invented();
-    const { host, seen } = plantedHost('win32', ['EPERM', 'EACCES', 'EBUSY']);
+    let held: number | undefined;
+    t.after(() => held !== undefined && closeSync(held));
+    const { builder, counts } = invented((file) => {
+      held = openSync(file, 'r');
+    });
+    const refusals: (string | undefined)[] = [];
+    const seen = { pauses: 0 };
+    let clock = 0;
+    const host: PublishHost = {
+      platform: 'win32',
+      rename(from, to) {
+        try {
+          renameSync(from, to);
+        } catch (error) {
+          refusals.push((error as NodeJS.ErrnoException).code);
+          throw error;
+        }
+      },
+      pause(milliseconds) {
+        clock += milliseconds;
+        if (++seen.pauses === 2) {
+          closeSync(held!);
+          held = undefined;
+        }
+      },
+      now: () => clock,
+    };
     const artifact = provisionHelper(builder, host);
-    assert.equal(artifact.key, versionKey(builder));
-    assert.ok(existsSync(artifact.path));
-    assert.equal(seen.renames, 4);
-    assert.deepEqual(seen.pauses, [PUBLISH_PAUSE_MS, PUBLISH_PAUSE_MS, PUBLISH_PAUSE_MS]);
-    assert.equal(counts.build, 1);
-    assert.deepEqual(buildFolders(dirname(dirname(artifact.path))), []);
+    assertPublished(artifact, builder);
+    assert.equal(seen.pauses, 2);
+    assert.equal(refusals.length, 2);
+    for (const code of refusals) assert.ok(['EPERM', 'EACCES', 'EBUSY'].includes(code ?? ''), code);
+    assert.deepEqual(counts, { build: 1, verify: 1 });
   },
 );
 
 test(
-  'on Windows a rename that stays refused gives up after the wait and says what holds the files and where',
+  'on Windows a rename that stays refused gives up after five seconds and says what holds the files and where',
   supported,
   (t) => {
     freshHelperStore(t);
     const { builder, counts } = invented();
     const variant = variantFolder(builder);
     const { host, seen } = plantedHost('win32', { always: 'EPERM' });
-    let detail: string | null = null;
-    assert.throws(
-      () => provisionHelper(builder, host),
-      (error) => (detail = provisionDetail(error)) !== null,
+    assert.deepEqual(
+      refusalRecord(() => provisionHelper(builder, host)),
+      {
+        outcome: 'helper_start_failed',
+        cause: {
+          call: 'provision',
+          executable: helperStore(),
+          code: null,
+          errno: null,
+          status: null,
+          signal: null,
+          detail: `helper-publish-failed: another program, probably a virus scanner, holds the new files in ${variant}; start again`,
+        },
+        evidence: 'not_queried',
+        policy: null,
+      },
     );
-    assert.equal(
-      detail,
-      `helper-publish-failed: another program, probably a virus scanner, holds the new files in ${variant}; start again`,
-    );
-    // The wait is the whole of the pauses: the planted clock moves nowhere else.
-    assert.equal(
-      seen.pauses.reduce((sum, pause) => sum + pause, 0),
-      PUBLISH_WAIT_MS,
-    );
+    // Fifty pauses of 100 ms are the five seconds: the planted clock moves nowhere else.
     assert.equal(PUBLISH_WAIT_MS, 5000);
-    assert.equal(seen.renames, seen.pauses.length + 1);
+    assert.deepEqual(seen.pauses, pausesOf(50));
+    assert.equal(seen.renames, 51);
     // Nothing was published, no build is recorded as failed, and the build folder is gone.
     assert.deepEqual(readdirSync(variant), []);
     // Starting again, as the refusal says, builds and publishes.
-    const artifact = provisionHelper(builder);
-    assert.ok(existsSync(artifact.path));
+    assertPublished(provisionHelper(builder), builder);
     assert.equal(counts.build, 2);
   },
 );
@@ -143,67 +210,75 @@ test(
   (t) => {
     freshHelperStore(t);
     const { builder, counts } = invented();
-    let other: ReturnType<typeof provisionHelper> | undefined;
-    const { host, seen } = plantedHost('win32', { always: 'EACCES' }, (pause) => {
-      if (pause === 2) other = provisionHelper(builder);
+    const other = invented();
+    let published: HelperArtifact | undefined;
+    const { host, seen } = plantedHost('win32', { always: 'EPERM' }, (pause) => {
+      if (pause === 1) published = provisionHelper(other.builder);
     });
     const artifact = provisionHelper(builder, host);
-    assert.ok(other !== undefined);
-    assert.deepEqual(artifact, other);
-    assert.equal(counts.build, 2);
-    // Two refused renames, each followed by a pause; after the second pause the version stands.
-    assert.equal(seen.renames, 2);
-    assert.equal(seen.pauses.length, 2);
-    assert.deepEqual(buildFolders(dirname(dirname(artifact.path))), []);
+    assert.ok(published !== undefined);
+    assert.deepEqual(artifact, published);
+    assertPublished(artifact, builder);
+    assert.deepEqual({ renames: seen.renames, pauses: seen.pauses }, { renames: 1, pauses: [100] });
+    assert.deepEqual([counts.build, other.counts.build], [1, 1]);
   },
 );
 
 test(
-  'a rename refused because the version stands is answered at once, on Windows too',
+  'a rename the system refuses because the version stands is answered at once, without a pause',
   supported,
   (t) => {
     freshHelperStore(t);
-    const { builder } = invented();
-    for (const platform of ['win32', 'linux'] as const) {
+    // The other run publishes while this one verifies, after this one looked and before it renames.
+    const other = invented();
+    let published: HelperArtifact | undefined;
+    const { builder, counts } = invented(() => {
+      published = provisionHelper(other.builder);
+    });
+    const { host, seen } = plantedHost(process.platform, []);
+    const artifact = provisionHelper(builder, host);
+    assert.ok(published !== undefined);
+    assert.deepEqual(artifact, published);
+    assertPublished(artifact, builder);
+    assert.deepEqual(seen, { renames: 1, pauses: [] });
+    assert.deepEqual([counts.build, other.counts.build], [1, 1]);
+  },
+);
+
+for (const platform of ['linux', 'darwin'] as const)
+  test(
+    `on ${platform} a refused rename without a version refuses at once, as before`,
+    supported,
+    (t) => {
+      freshHelperStore(t);
+      const { builder } = invented();
       const variant = variantFolder(builder);
-      for (const name of readdirSync(variant))
-        renameSync(join(variant, name), join(dirname(variant), 'set-aside-' + platform));
-      // The other run wins between this run's look and its rename.
-      let other: ReturnType<typeof provisionHelper> | undefined;
-      const seen = { renames: 0, pauses: 0 };
-      const host: PublishHost = {
-        platform,
-        rename() {
-          seen.renames++;
-          other = provisionHelper(builder);
-          throw refused('EPERM');
-        },
-        pause: () => void seen.pauses++,
-        now: () => 0,
-      };
-      assert.deepEqual(provisionHelper(builder, host), other, platform);
-      assert.deepEqual(seen, { renames: 1, pauses: 0 }, platform);
-    }
-  },
-);
-
-test(
-  'off Windows a refused rename without a version refuses at once, as before',
-  supported,
-  (t) => {
-    freshHelperStore(t);
-    const { builder } = invented();
-    const variant = variantFolder(builder);
-    for (const platform of ['linux', 'darwin'] as const) {
       const { host, seen } = plantedHost(platform, { always: 'EPERM' });
-      let detail: string | null = null;
-      assert.throws(
-        () => provisionHelper(builder, host),
-        (error) => (detail = provisionDetail(error)) !== null,
-      );
-      assert.equal(detail, 'helper-publish-failed', platform);
-      assert.deepEqual(seen, { renames: 1, pauses: [] }, platform);
-      assert.deepEqual(readdirSync(variant), [], platform);
-    }
-  },
-);
+      const record = refusalRecord(() => provisionHelper(builder, host));
+      assert.equal(record.outcome, 'helper_start_failed');
+      assert.equal(record.cause.call, 'provision');
+      assert.equal(record.cause.detail, 'helper-publish-failed');
+      assert.deepEqual(seen, { renames: 1, pauses: [] });
+      assert.deepEqual(readdirSync(variant), []);
+    },
+  );
+
+for (const [platform, code] of [
+  ['win32', 'ENOSPC'],
+  ['linux', 'EBUSY'],
+] as const)
+  test(
+    `on ${platform} a rename refused with ${code} keeps its own message and is not waited for`,
+    supported,
+    (t) => {
+      freshHelperStore(t);
+      const { builder } = invented();
+      const variant = variantFolder(builder);
+      const { host, seen } = plantedHost(platform, { always: code });
+      const record = refusalRecord(() => provisionHelper(builder, host));
+      assert.equal(record.cause.call, 'provision');
+      assert.equal(record.cause.detail, code + ': planted refusal');
+      assert.deepEqual(seen, { renames: 1, pauses: [] });
+      assert.deepEqual(readdirSync(variant), []);
+    },
+  );
