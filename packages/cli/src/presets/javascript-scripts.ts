@@ -1053,6 +1053,44 @@ function applyLifecycleHooks(
   return [...targets];
 }
 
+function scriptMentionsRunner(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  visited: ReadonlySet<string>,
+  depth = 0,
+): boolean {
+  if (depth > 4) return false;
+  if (RUNNER_MENTION.test(value)) return true;
+  const links = splitAndChain(value);
+  if (!links) return false;
+  for (const raw of links) {
+    const hop =
+      followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
+    if (hop && !visited.has(hop.key)) {
+      const next = new Set(visited);
+      next.add(hop.key);
+      if (scriptMentionsRunner(hop.value, hop.key, scripts, next, depth + 1)) return true;
+      continue;
+    }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some((name) => {
+          if (visited.has(name) || !scripts[name]) return false;
+          const next = new Set(visited);
+          next.add(name);
+          return scriptMentionsRunner(scripts[name]!, name, scripts, next, depth + 1);
+        })
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function resolveSingleLink(
   ctx: ScriptContext,
   scope: string,
@@ -1138,8 +1176,14 @@ function resolveSingleLink(
         );
       }
     }
+    const hasRecognizedRunner =
+      targets.length > 0 ||
+      names.some((name) => {
+        const sub = scripts[name];
+        return Boolean(sub && scriptMentionsRunner(sub, name, scripts, localVisited));
+      });
     if (failures.length > 0) {
-      if (targets.length === 0 && hasOwnLauncher && key === 'test' && scope === '.') {
+      if (!hasRecognizedRunner && hasOwnLauncher && key === 'test' && scope === '.') {
         return OWN_LAUNCHER_REFUSAL;
       }
       return failures[0]!;
@@ -1394,7 +1438,12 @@ export function resolveScript(
   ) {
     return fail(`runs a test runner followed by "${last.raw}".`);
   }
-  if (key === 'test' && scope === '.' && isOwnLauncherCommand(value, key, scripts, 0)) {
+  if (
+    runnerLinks.length === 0 &&
+    key === 'test' &&
+    scope === '.' &&
+    isOwnLauncherCommand(value, key, scripts, 0)
+  ) {
     return OWN_LAUNCHER_REFUSAL;
   }
   const firstNonCheckError = resolved.find(

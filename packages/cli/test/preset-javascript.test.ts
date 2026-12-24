@@ -2811,17 +2811,20 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
     JSON.stringify(vmRes.answer.notRun),
   );
 
-  // (d) twbs/bootstrap: npm-run-all with build steps (dist, docs-build) refuses honestly instead of skipping builds.
+  // (d) twbs/bootstrap: npm-run-all with build steps (dist, docs-build) refuses honestly naming the build step (not own launcher).
   const bootstrapShape = project(t, {
     'package.json': JSON.stringify({
       scripts: {
         lint: 'eslint .',
-        dist: 'node build/build.mjs',
+        dist: 'npm-run-all css js',
+        css: 'sass scss/bootstrap.scss:dist/css/bootstrap.css',
+        js: 'node build/build-plugins.mjs',
         'js-typecheck-dist': 'tsc --noEmit',
         'docs-build': 'node build/docs.mjs',
         'docs-lint': 'node build/docs-lint.mjs',
-        'js-test': 'npm-run-all js-test-unit',
+        'js-test': 'npm-run-all js-test-unit js-test-integration',
         'js-test-unit': 'vitest run --config js/tests/vitest.config.mts',
+        'js-test-integration': 'rolldown --config js/tests/integration/rolldown.bundle.mjs',
         'css-test': 'jasmine',
         test: 'npm-run-all lint dist js-typecheck-dist js-test docs-build docs-lint',
       },
@@ -2831,7 +2834,29 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   });
   const bsRunAllRes = await bootstrapShape.init();
   assert.equal(bsRunAllRes.exit, EXIT.refused, JSON.stringify(bsRunAllRes.answer));
-  assert.match(String(bsRunAllRes.answer.message), /"dist"/u);
+  assert.doesNotMatch(String(bsRunAllRes.answer.message), /launcher of your own/u);
+  assert.match(String(bsRunAllRes.answer.message), /css|dist|sass/u);
+
+  // (e) vuejs/vue: chain mixing build:types (`rimraf temp && tsc --emitDeclarationOnly`) with real vitest suites refuses naming rimraf (not own launcher).
+  const vueBuildChain = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'ts-check': 'tsc --noEmit',
+        build: 'node scripts/build.js',
+        'build:types': 'rimraf temp && tsc --emitDeclarationOnly',
+        'test:types': 'npm run build:types && tsc -p ./types/tsconfig.json',
+        'test:unit': 'vitest run test/unit',
+        'test:e2e': 'npm run build && vitest run test/e2e',
+        test: 'npm run ts-check && npm run test:types && npm run test:unit && npm run test:e2e',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const vbRes = await vueBuildChain.init();
+  assert.equal(vbRes.exit, EXIT.refused, JSON.stringify(vbRes.answer));
+  assert.doesNotMatch(String(vbRes.answer.message), /launcher of your own/u);
+  assert.match(String(vbRes.answer.message), /rimraf temp|build:types/u);
 });
 
 test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1), hooks (S3), turbo dependsOn (S4), cycles (S5), wrapped hops (S6)', async (t) => {
