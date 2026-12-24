@@ -80,7 +80,7 @@ export function builderDigest(inputs: BuilderInputs): string {
 export function qualificationBuilder(): string {
   return builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }),
     criteria: PROBE_CRITERIA_VERSION,
   });
 }

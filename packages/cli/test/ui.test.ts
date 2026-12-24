@@ -362,6 +362,22 @@ test('an outcome belongs to the setup with more than half of its implementer cos
   assert.deepEqual(first.evidence.reviews[0]?.reviewer, reviewer);
   assert.equal(second.evidence.reviews[0]?.reviewer, null);
   assert.deepEqual(model.current, [{ role: 'review', name: 'review', ...reviewer }]);
+  // The reviewer of one author's work is set as well.
+  const own = { model: 'invented-second', effort: 'low' };
+  const { config } = rest;
+  const profile = { ...config.models.find(({ model: name }) => name === reviewer.model)!, ...own };
+  const more = {
+    ...{ ...config, schemaVersion: 10 },
+    models: [...config.models, { ...profile, id: 'second' }],
+    review: {
+      ...reviewSettings(config),
+      writtenBy: [{ role: 'review', family: 'toy', profiles: ['second'] }],
+    },
+    work: workSettings(config),
+  } as unknown as typeof config;
+  assert.deepEqual(costModel({ report, ...rest, config: more }).current, [
+    ...[reviewer, own].map((setup) => ({ role: 'review', name: 'review', ...setup })),
+  ]);
   // Two verified outcomes are too few for a figure, three are enough.
   const sizeFor = (...items: Outcome[]) => page.setupsOf(items)[0]!.size;
   assert.equal(sizeFor(second, second), null);

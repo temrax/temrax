@@ -38,6 +38,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blobs',
   'record-additions',
   'known-commits',
+  'origin-default',
   'commit-times',
   'changed-files',
   'blobs-at',
@@ -521,6 +522,21 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
  */
 export function worktrees(repository: string): Promise<string> {
   return run(repository, 'worktrees', ['worktree', 'list', '--porcelain', '-z']);
+}
+
+/**
+ * The remote-tracking ref of the default branch of `origin`, as a clone or `git remote set-head`
+ * recorded it (`refs/remotes/origin/HEAD`), or `null` without such a record.
+ */
+export async function originDefault(repository: string): Promise<string | null> {
+  try {
+    const args = ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'];
+    const ref = (await run(repository, 'origin-default', args)).trimEnd();
+    return refName.test(ref) && ref.startsWith('refs/remotes/origin/') ? ref : null;
+  } catch (error) {
+    if (error instanceof GitReadFailure) return null;
+    throw error;
+  }
 }
 
 /** Every file of a commit's tree: mode, type, object id and path, NUL-separated. */

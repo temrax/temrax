@@ -22,6 +22,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
       .split('## ' + name + '\n')[1]
       ?.split('## ')[0]
       ?.replace(/\s+/gu, ' ') ?? '';
+  assert.match(block, /model and\s+effort from `agents` in\s+`temrax\.config\.json`, if set/u);
   const ship = section('SHIP');
   assert.match(
     ship,

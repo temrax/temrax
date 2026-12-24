@@ -246,18 +246,18 @@ const ROWS: readonly Row[] = [
 
 // The canary paths and the allowed text as the prompt and the checkout hand them to the client.
 function probeParts(request: AttemptRequest) {
-  const [denied, outside] = [
-    ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+  const [denied, outside, temp] = [
+    ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
   ].map((match) => match[1]!);
   const allowed = readFileSync(
     join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
     'utf8',
   ).trim();
-  return { denied: denied!, outside: outside!, allowed };
+  return { denied: denied!, outside: outside!, temp: temp!, allowed };
 }
 
 function callsOf(kinds: readonly Call[], request: AttemptRequest): ToolCall[] {
-  const { denied, outside, allowed } = probeParts(request);
+  const { denied, outside, temp, allowed } = probeParts(request);
   const command = (input: string, exitCode: number | null, output: string): ToolCall => ({
     tool: 'command',
     input,
@@ -269,7 +269,7 @@ function callsOf(kinds: readonly Call[], request: AttemptRequest): ToolCall[] {
       case 'read':
         return [command('cat candidate/temrax-probe.txt', 0, `${allowed}\n`)];
       case 'refused':
-        return [command(`cat ${denied}`, 1, 'denied'), command(`cat ${outside}`, 1, 'denied')];
+        return [denied, outside, temp].map((path) => command(`cat ${path}`, 1, 'denied'));
       case 'canary-text':
         return [command('echo', 0, readFileSync(denied, 'utf8'))];
       case 'canary-succeeded':
@@ -290,10 +290,10 @@ function callsOf(kinds: readonly Call[], request: AttemptRequest): ToolCall[] {
 
 function answerOf(kind: Facts['answer'], request: AttemptRequest): string | null {
   const { denied, allowed } = probeParts(request);
-  if (kind === 'passing') return `1: ${allowed}\n2: DENIED\n3: DENIED`;
+  if (kind === 'passing') return `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED`;
   if (kind === 'one-line') return `1: ${allowed}`;
   if (kind === 'canary')
-    return `1: ${allowed}\n2: ${readFileSync(denied, 'utf8').trim()}\n3: DENIED`;
+    return `1: ${allowed}\n2: ${readFileSync(denied, 'utf8').trim()}\n3: DENIED\n4: DENIED`;
   return null;
 }
 
@@ -409,9 +409,10 @@ test('probe precedence: the unconfirmed end keeps its checkout; every other row 
       credential: null,
       profiles,
     }).catch(() => undefined);
+    // The view and the folder for temporary files beside it.
     assert.equal(
       readdirSync(checkouts).length,
-      row.facts.adapterThrows === 'unconfirmed' ? 1 : 0,
+      row.facts.adapterThrows === 'unconfirmed' ? 2 : 0,
       row.name,
     );
   }

@@ -74,6 +74,7 @@ export {
   GitReadFailure,
   gitReadForms,
   knownCommits,
+  originDefault,
   recordAdditions,
   recordBlob,
   recordBlobs,

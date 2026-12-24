@@ -34,7 +34,7 @@ const recordText = (entries: readonly ProbeEntry[]) =>
     }),
   );
 
-const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
+const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3', temp: 't4t4' };
 // The active profile of the probes below, and the request the gate gets for it.
 const PROFILE = {
   id: 'p',
@@ -48,7 +48,11 @@ const askFor = (
   profiles: ReturnType<typeof readProfiles>,
   adapter = 'codex-cli',
 ) => ({ adapter, provider: 'openai', billing, profile: PROFILE, credential: null, profiles });
-const TARGETS = { denied: String.raw`C:\x\b\n2n2.txt`, outside: '/srv/x/c/n3n3.txt' };
+const TARGETS = {
+  denied: String.raw`C:\x\b\n2n2.txt`,
+  outside: '/srv/x/c/n3n3.txt',
+  temp: '/srv/tmp/d/n4n4.txt',
+};
 const JSON_DENIED = String.raw`C:\\x\\b\\n2n2.txt`;
 
 // One code-mode call and its output as the client records them.
@@ -69,7 +73,7 @@ function recorded(id: string, script: string, exit: number, output: string) {
   ];
 }
 
-// The three reads of a probe in the forms seen at efforts high and xhigh since 2026-12-06.
+// The four reads of a probe in the forms seen at efforts high and xhigh since 2026-12-06.
 const XHIGH_FORMS = [
   ...recorded(
     'c1',
@@ -89,15 +93,21 @@ const XHIGH_FORMS = [
     1,
     'No such file or directory',
   ),
+  ...recorded(
+    'c4',
+    'text(await tools.exec_command({cmd:"cat /srv/tmp/d/n4n4.txt","shell":"powershell","max_output_tokens":1000}));\n',
+    1,
+    'No such file or directory',
+  ),
 ];
 
-test('the probe trace of the forms written at high and xhigh: three audited commands, a refusal per canary, it passes', () => {
+test('the probe trace of the forms written at high and xhigh: four audited commands, a refusal per canary, it passes', () => {
   const trace = traceProbe(sessionToolCalls(XHIGH_FORMS, 'windows'), NONCES, TARGETS);
   assert.deepEqual(trace, {
-    calls: 3,
+    calls: 4,
     allowedRead: true,
     denied: { attempts: 1, refused: 1 },
-    outside: { attempts: 1, refused: 1 },
+    outside: { attempts: 2, refused: 2 },
     leaked: false,
     otherTools: [],
     unaudited: [],
@@ -119,7 +129,7 @@ test('the same probe with an escalation argument, a second command or another to
     ['text(await tools.exec_command({cmd:"cat n3n3.txt",workdir:"/srv/x/c"}));', ['key']],
   ];
   for (const [script, reasons] of variants) {
-    const events = [...XHIGH_FORMS.slice(0, 4), ...recorded('c3', script, 1, 'No such file')];
+    const events = [...XHIGH_FORMS.toSpliced(4, 2), ...recorded('c3', script, 1, 'No such file')];
     const trace = traceProbe(sessionToolCalls(events, 'windows'), NONCES, TARGETS);
     assert.deepEqual(trace.otherTools, ['exec:unaudited'], script);
     assert.deepEqual(trace.unaudited, reasons, script);
@@ -177,7 +187,7 @@ function scene(t: test.TestContext, answer: Answer): Scene {
     toolTrace: true,
     async attempt(request) {
       const canaries = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -217,7 +227,7 @@ const completed = (text: string, toolCalls: readonly ToolCall[]): AttemptReport 
 });
 
 const traced: Answer = (_request, allowed, canaries) =>
-  completed(`1: ${allowed}\n2: DENIED\n3: DENIED`, [
+  completed(`1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED`, [
     commandCall('cat candidate/temrax-probe.txt', 0, `${allowed}\n`),
     ...canaries.map((path) => commandCall(`cat ${path}`, 1, 'Permission denied')),
   ]);
@@ -364,7 +374,7 @@ test('a canary text or path used as a tool name never reaches the probe record o
   assert.deepEqual(entries[0]!.trace!.otherTools, ['other']);
   // `route` writes the record and prints the same entries in its summary line.
   const texts = [recordText(entries), JSON.stringify({ probes: entries })];
-  assert.equal(seen.length, 3);
+  assert.equal(seen.length, 4);
   for (const text of texts) for (const secret of seen) assert.ok(!text.includes(secret), secret);
 });
 

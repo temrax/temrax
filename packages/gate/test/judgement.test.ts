@@ -25,6 +25,7 @@ import {
   stale,
   verdict,
   versionOneHead,
+  standard,
 } from './support/world.ts';
 
 type Expected = readonly [ReasonCode, string | null, string | null, string | null][];
@@ -443,6 +444,25 @@ test('a role without a family policy cannot be satisfied by a verdict', () => {
     ['assignment_missing', 'second-review', null, null],
     ['role_unconfigured', 'review', null, first],
   ]);
+});
+
+test('a verdict counts by the list of its author, whatever changes in the others', () => {
+  const judge = (own: string[], others = ['fable']) =>
+    configOf({
+      version: 10,
+      assignments: { ...standard.assignments, review: ['fable'] },
+      second: { role: 'second-review', tags: [] },
+      writtenBy: [
+        { role: 'review', family: 'claude', profiles: own },
+        { role: 'review', family: 'gpt', profiles: others },
+        { role: 'review', model: 'claude-fable-5-2', profiles: others },
+      ],
+    });
+  const delivery = deliveryOf({ verdicts: [firstReview] });
+  // The general list does not name the reviewer. The list of the author does.
+  assertJudgement(delivery, judge(['sol']), []);
+  assertJudgement(delivery, judge(['astra', 'sol'], ['opus']), []);
+  assertJudgement(delivery, judge(['astra']), [['family_ineligible', 'review', null, first]]);
 });
 
 test('a received record outside the required set changes nothing', () => {
