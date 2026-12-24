@@ -191,6 +191,7 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
     ['branch.main.description', 'Main development branch'],
     ['branch.feat/v1.0.remote', 'https://github.com/fork-owner/repo.git'],
     ['branch.feat/v1.0.merge', 'refs/heads/feat/v1.0'],
+    ['branch.feat/v1.0.deleteMerged', 'true'],
     ['branch.feat/v1.0.vscode-merge-base', 'origin/main'],
     ['branch.feat/v1.0.gh-merge-base', 'main'],
     ['branch.feat/v1.0.github-pr-base-branch', 'main'],

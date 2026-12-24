@@ -221,6 +221,14 @@ test('one listing names every folder that holds more than ignored files, and no 
     else process.env.GIT_CONFIG_GLOBAL = previous;
   });
   process.env.GIT_CONFIG_GLOBAL = join(user, 'gitconfig');
+  mkdirSync(join(user, 'git'));
+  writeFileSync(join(user, 'git', 'ignore'), '*.user\n');
+  const xdg = process.env.XDG_CONFIG_HOME;
+  t.after(() => {
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+  });
+  process.env.XDG_CONFIG_HOME = user;
 
   // Only ignored files, and ignored links that nobody follows: outside, and round in a circle.
   write('clean-flat/__pycache__/a.pyc');
@@ -277,16 +285,21 @@ test('one listing names every folder that holds more than ignored files, and no 
   if (process.platform !== 'win32') {
     write('pipe/a.pyc');
     execFileSync('mkfifo', [join(root, 'pipe', 'b.pyc')]);
-    // Close to the longest path that Git reads. Two bytes for each letter, so that a count of
-    // letters is far below.
-    const letters = 'ü'.repeat(90);
-    let folder = join(root, 'long');
-    while (Buffer.byteLength(folder, 'utf8') < 3900) folder = join(folder, letters);
-    assert.ok(folder.length < 2200, String(folder.length));
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, 'a.pyc'), 'x');
-    write(`clean-long/${`${letters}/`.repeat(10)}a.pyc`);
-    expected.push('long/', 'pipe/');
+    expected.push('pipe/');
+  }
+  // One folder more than Git can answer for, and the last that it can.
+  write(`deep/${'d/'.repeat(23)}a.pyc`);
+  write(`clean-deep/${'d/'.repeat(22)}a.pyc`);
+  expected.push('deep/');
+  // Close to the longest path that Git reads, which is longer than any on macOS. Two bytes for each
+  // letter, so that a count of letters is far below.
+  if (process.platform !== 'darwin') {
+    const folder = `${'ü'.repeat(122)}/`;
+    const long = `long/${folder.repeat(16)}a.pyc`;
+    assert.ok(Buffer.byteLength(long, 'utf8') >= 3900 && join(root, long).length < 3900);
+    write(long);
+    write(`clean-long/${folder.repeat(14)}a.pyc`);
+    expected.push('long/');
   }
   const index = commitIndex({ repository: root, git: world.toy.git }, world.head);
   try {

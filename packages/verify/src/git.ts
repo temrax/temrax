@@ -637,6 +637,10 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
 // beyond that length, so an unignored deep file must fail closed as dirty.
 const MAXIMUM_IGNORED_PATH_BYTES = 3900;
 
+// `git check-ignore -v` keeps one list for the top and one for each folder on the way down. The 25th
+// moves them all, and Git then reads the rule's file from the old place: it crashes, or says anything.
+const MAXIMUM_IGNORED_FOLDERS = 23;
+
 // HFS+ passes over these characters in a name, so it opens `.git<U+200C>ignore` as `.gitignore`. The
 // list is the one of Git itself (`next_hfs_char` in its `utf8.c`).
 const passedOver = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
@@ -690,15 +694,17 @@ async function ignoredByCommit(
 
 /**
  * Every file and link in an untracked folder, without following a link, or `null` when it holds what no
- * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long that
- * Git could miss it, or a folder that lies somewhere else. That Git lists nothing in a folder is no
+ * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long or so
+ * deep that Git cannot answer for it, or a folder that lies somewhere else. That Git lists nothing in a folder is no
  * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
  */
 async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
   const found: string[] = [];
   let budget = 100_000;
   const walk = async (path: string): Promise<boolean> => {
-    const folder = join(target.repository, ...path.split('/'));
+    const parts = path.split('/');
+    if (parts.length > MAXIMUM_IGNORED_FOLDERS) return false;
+    const folder = join(target.repository, ...parts);
     if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
     if (entries.length === 0) return false;

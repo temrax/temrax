@@ -84,8 +84,11 @@ test('a section named as the remote cannot start its program, neither when listi
   const program = join(dir, 'program.sh');
   writeFileSync(program, `#!/bin/sh\necho started > "${slashed(marker)}"\nexit 1\n`);
   chmodSync(program, 0o755);
-  // The section leads the address to a folder here, so no call leaves this computer.
-  const address = 'https://github.com/example-org/example-repo.git';
+  // The section leads the address to a folder here, so no call leaves this computer. Only on Windows
+  // can a section be named as a path: elsewhere it begins with a slash, and Git passes over it. For
+  // an address, our own fetch lets nothing but https start, so there the marker proves less.
+  const address =
+    process.platform === 'win32' ? remote : 'https://github.com/example-org/example-repo.git';
   git(run, ['config', `remote.${address}.url`, remote]);
   git(run, ['config', `remote.${address}.uploadpack`, slashed(program)]);
   // Git itself starts it with this configuration, for exactly the address that is asked for below.

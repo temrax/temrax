@@ -74,7 +74,12 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
   git(world.repository, ['config', '--unset', 'core.pager']);
   assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
-  assert.equal(world.line().reason, 'unsupported_submodule');
+  const again = world.line();
+  assert.deepEqual(
+    [again.outcome, again.stage, again.reason],
+    ['blocked', 'plan', 'unsupported_submodule'],
+  );
+  assert.deepEqual(again.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub']);
 });
 
 test('verify plan refuses a gitlink when .gitmodules is also present without starting the adapter (S2)', async (t) => {
@@ -94,16 +99,18 @@ test('verify plan refuses a gitlink when .gitmodules is also present without sta
   ]);
   addGitlink(world.repository, world.base, 'vendor/lib', 'Add vendor/lib submodule');
 
-  const exit = await run(['verify', 'plan', ...world.shared()], host);
-  assert.equal(exit, EXIT.domainBlocked);
-  assert.equal(adapterCalls(), 0);
-  const answer = world.line();
-  assert.equal(answer.outcome, 'blocked');
-  assert.equal(answer.stage, 'plan');
-  assert.equal(answer.reason, 'unsupported_submodule');
-  assert.deepEqual(answer.detail.submodules, ['vendor/lib']);
-  assert.equal(typeof answer.detail.hint, 'string');
-  assert.ok(answer.detail.hint.length > 0);
+  for (const op of ['plan', 'run'] as const) {
+    const exit = await run(['verify', op, ...world.shared()], host);
+    assert.equal(exit, EXIT.domainBlocked, op);
+    assert.equal(adapterCalls(), 0, op);
+    const answer = world.line();
+    assert.equal(answer.outcome, 'blocked', op);
+    assert.equal(answer.stage, 'plan', op);
+    assert.equal(answer.reason, 'unsupported_submodule', op);
+    assert.deepEqual(answer.detail.submodules, ['vendor/lib'], op);
+    assert.equal(typeof answer.detail.hint, 'string', op);
+    assert.ok(answer.detail.hint.length > 0, op);
+  }
 });
 
 test('verify plan accepts a candidate that removes a base gitlink and keeps .gitmodules, invoking the adapter (S5)', async (t) => {
