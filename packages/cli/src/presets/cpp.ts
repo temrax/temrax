@@ -4,12 +4,26 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
-import { standaloneFolders, type CMakeFile } from './cmake-folders.ts';
+import {
+  isWithin,
+  outermostProjects,
+  standaloneFolders,
+  testsPerFolder,
+  type CMakeFile,
+} from './cmake-folders.ts';
 import { testOptions } from './cmake-options.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'C or C++';
-export const markers = ['CMakeLists.txt', 'meson.build'];
+export const markers = [
+  'CMakeLists.txt',
+  'meson.build',
+  // Builds that setup cannot start. Without them only a CMake helper below would be seen.
+  'MODULE.bazel',
+  'WORKSPACE',
+  'WORKSPACE.bazel',
+  '*.gyp',
+];
 /** A library of headers builds nothing itself, so its only project is often the one of its tests. */
 export const onlyInTests = true;
 
@@ -308,13 +322,15 @@ function chooseBuild(
   const presets = readPresets(read, COMMON_GENERATOR);
   if (typeof presets === 'string')
     return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
-  const { usable, misnamed, untested } = presets;
+  const { usable, misnamed, untested, needToolchain } = presets;
   const [preset] = usable;
   if (preset)
     return usable.length + misnamed.length > 1
       ? choosePreset(presets)
       : { build: preset, notRun: [] };
-  if (misnamed.length + untested.length > 0)
+  if (misnamed.length === 0 && needToolchain)
+    return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
+  if (misnamed.length > 0)
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
   if (paths.some((path) => /^conanfile\.(?:txt|py)$/u.test(path)))
     return (
@@ -341,45 +357,48 @@ function chooseBuild(
 
 const nothingToTest: PresetAnswer = { commands: [], environment: [] };
 
-export function commands(project: PresetProject): PresetAnswer {
-  const paths = project.paths.filter((path) => !copiedProject.test(path));
-  const code = paths.find((path) => testCode.test(path));
-  if (!paths.includes('CMakeLists.txt')) {
-    const meson = paths
-      .filter((path) => /(?:^|\/)meson\.build$/u.test(path))
-      .find((path) => /^[ \t]*test\s*\(/mu.test(project.read(path) ?? ''));
-    const found = meson ?? code;
-    return found === undefined
-      ? nothingToTest
-      : `Found tests in ${found}. Temrax sets up CMake projects with CTest only. For Meson, Bazel or a Makefile name one command that builds and tests with --test-command and its JUnit reports with --test-reports.`;
-  }
+/** The command of a folder with a `CMakeLists.txt`. `paths` are the files of the project itself. */
+function cmakeProject(project: PresetProject, paths: readonly string[]): PresetAnswer {
+  const code = paths.filter((path) => testCode.test(path));
   const own: readonly CMakeFile[] = paths
     .filter((path) => cmakeFile.test(path))
     .map((path) => ({ path, text: project.read(path) ?? '' }));
   const registered = own.filter(({ text }) => testRegistration.test(text));
-  if (registered.length === 0)
-    return code === undefined
-      ? nothingToTest
-      : `Found test code such as ${code}, but no test is registered with CTest. Register it with add_test or gtest_discover_tests. Or name another test command with --test-command and its reports with --test-reports.`;
+  if (registered.length === 0) return withoutCTest(project, paths);
   const folders = standaloneFolders(own, registered);
   if (folders.length === 0)
     return `Found tests in ${registered[0]!.path}, but no CMakeLists.txt with a project() call above them. ${NAME_IT}`;
-  const chosen = chooseBuild(project, own, registered);
+  const tests = new Set([...registered.map(({ path }) => path), ...code]);
+  const counts = testsPerFolder(folders, [...tests]);
+  const beside = folders.filter((folder) => folder !== '.');
+  const besideCount = beside.reduce((sum, folder) => sum + (counts.get(folder) ?? 0), 0);
+  const isMainAtRoot = folders.includes('.') && (counts.get('.') ?? 0) >= besideCount;
+  const isMain = ({ path }: CMakeFile) =>
+    !isMainAtRoot || !beside.some((folder) => isWithin(posix.dirname(path), folder));
+  const chosen = chooseBuild(project, own.filter(isMain), registered.filter(isMain));
   if (typeof chosen === 'string') return chosen;
-  const { build, notRun } = chosen;
-  if (folders.length > 1 || folders[0] !== '.') {
-    const builds = folders.map((folder) => (folder === '.' ? build : commonBuild()));
+  if (!isMainAtRoot) {
+    const builds = folders.map((folder) => (folder === '.' ? chosen.build : commonBuild()));
     return (
       `Found CMake projects with tests of their own in ${folders.join(', ')}. No CMakeLists.txt above adds ` +
       `them with add_subdirectory. To test each of them run ${setupLine(builds, folders)}. ${LINE_HELP}`
     );
   }
+  const notRun = [
+    ...chosen.notRun,
+    ...beside.map((folder) => ({
+      folder,
+      file: `${folder}/CMakeLists.txt`,
+      reason:
+        'is a CMake project of its own that no CMakeLists.txt above adds with add_subdirectory',
+    })),
+  ];
   return {
     commands: [
       {
         name: 'ctest',
         tool: 'cmake',
-        args: scriptArgumentsOf(build),
+        args: scriptArgumentsOf(chosen.build),
         format: 'junit-xml',
         reports: [{ files: REPORT }],
       },
@@ -387,4 +406,124 @@ export function commands(project: PresetProject): PresetAnswer {
     environment,
     ...(notRun.length > 0 ? { notRun } : {}),
   };
+}
+
+/** Tests that belong to a build which setup cannot start. */
+interface OtherBuild {
+  readonly file: string;
+  readonly tool: 'Meson' | 'Bazel' | 'gyp';
+  /** What a person has to give, as whole sentences. */
+  readonly advice: string;
+}
+
+/** A line for a script of the project. It gets a new folder for each run. */
+const scriptLine = (folder: string, reports: string) =>
+  `Then run \`temrax init --test-command './test.sh ${folder}' --test-reports '${reports}'\`.`;
+
+const MESON_ADVICE = `Commit a script such as test.sh that calls meson setup and then meson test -C, both for the folder it is given. ${scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml')}`;
+const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;
+const GYP_ADVICE =
+  'Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports.';
+
+const mesonFile = /(?:^|\/)meson\.build$/u;
+const mesonTest = /^[ \t]*test\s*\(/mu;
+const bazelRoot = /^(?:MODULE\.bazel|WORKSPACE(?:\.bazel)?)$/u;
+const bazelFile = /(?:^|\/)BUILD(?:\.bazel)?$/u;
+/** `cc_test` and the macros that projects name after it, such as `tf_cc_test`. */
+const bazelTest = /^[ \t]*\w*cc_test\s*\(/mu;
+/** Every native Node.js module has a `binding.gyp`. Its tests are written in JavaScript. */
+const gypRoot = /^(?!binding\.gyp$)[^/]+\.gyp$/u;
+
+function otherBuild({ read }: PresetProject, paths: readonly string[]): OtherBuild | null {
+  const holds = (files: RegExp, test: RegExp) =>
+    paths.find((path) => files.test(path) && test.test(read(path) ?? ''));
+  const meson = paths.includes('meson.build') ? holds(mesonFile, mesonTest) : undefined;
+  if (meson !== undefined) return { file: meson, tool: 'Meson', advice: MESON_ADVICE };
+  const bazel = paths.some((path) => bazelRoot.test(path))
+    ? holds(bazelFile, bazelTest)
+    : undefined;
+  if (bazel !== undefined) return { file: bazel, tool: 'Bazel', advice: BAZEL_ADVICE };
+  const code = paths.find((path) => testCode.test(path));
+  const isGyp = paths.some((path) => gypRoot.test(path));
+  return isGyp && code !== undefined ? { file: code, tool: 'gyp', advice: GYP_ADVICE } : null;
+}
+
+const refusalOf = ({ file, tool, advice }: OtherBuild) =>
+  `Found tests in ${file}. The project builds them with ${tool}, and Temrax sets up CMake projects with CTest only. ${advice}`;
+
+/** A folder with a build file that registers no test with CTest. */
+function withoutCTest(project: PresetProject, paths: readonly string[]): PresetAnswer {
+  const other = otherBuild(project, paths);
+  if (other !== null) return refusalOf(other);
+  const code = paths.find((path) => testCode.test(path));
+  if (code === undefined) return nothingToTest;
+  return paths.includes('CMakeLists.txt')
+    ? `Found test code such as ${code}, but no test is registered with CTest. Register it with add_test or gtest_discover_tests. Or name another test command with --test-command and its reports with --test-reports.`
+    : `Found test code such as ${code}, but no meson.build registers a test. ${NAME_IT}`;
+}
+
+/** The CMake projects below a root that has none, as if each of them stood alone. */
+function projectsBelow(project: PresetProject, paths: readonly string[]) {
+  return outermostProjects(paths).map((folder) => ({
+    folder,
+    answer: commands({
+      paths: paths
+        .filter((path) => path.startsWith(`${folder}/`))
+        .map((path) => path.slice(folder.length + 1)),
+      read: (path) => project.read(`${folder}/${path}`),
+    }),
+  }));
+}
+
+/** A root that only names another build, such as Bazel. CMake projects may still lie below it. */
+function rootWithoutCMake(project: PresetProject, paths: readonly string[]): PresetAnswer {
+  const other = otherBuild(project, paths);
+  const below = projectsBelow(project, paths);
+  const ready = below.flatMap(({ folder, answer }) =>
+    typeof answer === 'string' || answer.commands.length === 0 ? [] : [{ folder, answer }],
+  );
+  if (other !== null) {
+    const code = paths.filter((path) => testCode.test(path));
+    const counts = testsPerFolder(
+      ready.map(({ folder }) => folder),
+      code,
+    );
+    const covered = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    if (ready.length === 0 || covered < code.length - covered) return refusalOf(other);
+  }
+  const refused = below.filter(({ answer }) => typeof answer === 'string');
+  if (refused.length > 0)
+    return refused.map(({ folder, answer }) => `In "${folder}": ${String(answer)}`).join(' ');
+  if (ready.length === 0) return nothingToTest;
+  const notRun = ready.flatMap(({ folder, answer }) =>
+    (answer.notRun ?? []).map((part) => ({
+      ...part,
+      folder: posix.join(folder, part.folder),
+      file: posix.join(folder, part.file),
+    })),
+  );
+  if (other !== null)
+    notRun.push({
+      folder: '.',
+      file: other.file,
+      reason: `registers tests with ${other.tool}, which Temrax does not set up`,
+    });
+  return {
+    commands: ready.flatMap(({ folder, answer }) =>
+      answer.commands.map((command) => ({
+        ...command,
+        cwd: posix.join(folder, command.cwd ?? '.'),
+      })),
+    ),
+    environment,
+    ...(notRun.length > 0 ? { notRun } : {}),
+  };
+}
+
+export function commands(project: PresetProject): PresetAnswer {
+  const paths = project.paths.filter((path) => !copiedProject.test(path));
+  if (paths.includes('CMakeLists.txt')) return cmakeProject(project, paths);
+  return paths.includes('meson.build')
+    ? withoutCTest(project, paths)
+    : rootWithoutCMake(project, paths);
 }

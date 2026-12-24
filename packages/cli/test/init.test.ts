@@ -142,6 +142,10 @@ test('the three commands are the same for every client and wait for the user', a
         ),
         stop,
       );
+    // The collection that a delivery starts in the background asks for the same three things.
+    const collects =
+      '`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>`';
+    assert.equal(text.includes(collects), name === 'temrax-ship');
     for (const [minute, call] of calls.entries()) {
       const at = new Date(Date.UTC(2030, 0, 2, hour, minute)).toISOString();
       assert.equal(await p.type(call.replace('<number>', '21'), session, at), EXIT.passed);

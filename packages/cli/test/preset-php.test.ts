@@ -143,6 +143,69 @@ test('Pest project selects vendor/bin/pest via composer.json or composer.lock', 
   assert.equal(fromLock.args![0], 'vendor/bin/pest');
 });
 
+const bridgeComposer = JSON.stringify({
+  name: 'example/bridge',
+  'require-dev': { 'symfony/phpunit-bridge': '^7.4|^8.0' },
+});
+const bridgeFiles: Readonly<Record<string, string>> = {
+  ...basePhpunitFiles,
+  'composer.json': bridgeComposer,
+};
+const bridgeLauncher =
+  "#!/usr/bin/env php\n<?php\nrequire __DIR__.'/vendor/symfony/phpunit-bridge/bin/simple-phpunit';\n";
+
+test('a project with only the Symfony bridge starts its launcher or simple-phpunit', () => {
+  const end = [
+    ...['--do-not-cache-result', '--configuration', 'phpunit.xml.dist'],
+    ...['--log-junit', '{reports}/phpunit.xml'],
+  ];
+  for (const [files, program] of [
+    [{}, 'vendor/bin/simple-phpunit'],
+    [{ phpunit: bridgeLauncher }, 'phpunit'],
+    [{ 'bin/phpunit': bridgeLauncher }, 'bin/phpunit'],
+  ] as const) {
+    const command = commandOf({ ...bridgeFiles, ...files });
+    assert.equal(command.tool, 'php');
+    assert.deepEqual(command.args, [program, ...end]);
+    assert.deepEqual(command.environment, ['COMPOSER_HOME', 'SYMFONY_PHPUNIT_VERSION']);
+  }
+  // Without a configuration file the tests are not passed over either.
+  const { 'phpunit.xml.dist': _, ...withoutConfiguration } = bridgeFiles;
+  assert.deepEqual(commandOf(withoutConfiguration).args!.slice(-1), ['tests']);
+  // A declared PHPUnit has its own program, also beside the launcher of a Symfony application.
+  const application = commandOf({
+    ...basePhpunitFiles,
+    'composer.json': JSON.stringify({
+      'require-dev': { 'phpunit/phpunit': '^13', 'symfony/phpunit-bridge': '^8' },
+    }),
+    'bin/phpunit': bridgeLauncher,
+  });
+  assert.equal(application.args![0], 'vendor/bin/phpunit');
+  assert.deepEqual(application.environment, []);
+});
+
+test('a PHPUnit that nothing installs is never started, the refusal says what is missing', () => {
+  const unnamed = { ...basePhpunitFiles, 'composer.json': '{"name": "example/plain"}' };
+  const refusalOf = (files: Readonly<Record<string, string>>) => {
+    const answer = commands(project(files));
+    assert.ok(typeof answer === 'string', 'expected a refusal');
+    return answer;
+  };
+  assert.match(refusalOf(unnamed), /names no package that installs PHPUnit.*--test-command/u);
+  const locked = JSON.stringify({ 'packages-dev': [{ name: 'phpunit/phpunit' }] });
+  assert.equal(commandOf({ ...unnamed, 'composer.lock': locked }).args![0], 'vendor/bin/phpunit');
+  const testbench = '{"require-dev": {"orchestra/testbench": "^11"}}';
+  assert.equal(
+    commandOf({ ...unnamed, 'composer.json': testbench }).args![0],
+    'vendor/bin/phpunit',
+  );
+  for (const files of [unnamed, bridgeFiles])
+    assert.match(
+      refusalOf({ ...files, phpunit: '#!/bin/sh\nexec tools/run-tests "$@"\n' }),
+      /^"phpunit" is a launcher of your own\. Name the command .*--test-command and --test-reports/u,
+    );
+});
+
 test('custom config.bin-dir is respected and invalid bin-dir or unreadable composer.json is refused', () => {
   const custom = commandOf({
     ...basePhpunitFiles,

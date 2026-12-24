@@ -73,6 +73,88 @@ test('a session keeps its time before the branch only when nothing else is known
   assert.equal(await begins([], [{ ...mark, pullRequest: 2 }]), '09:00');
 });
 
+for (const history of ['written anew', 'by a new author', 'with a fast clock'] as const)
+  test(`an early number counts, since a branch can be ${history}`, async (t) => {
+    const repo = toy(t);
+    repo.write(at('08:00'), 'main.txt', 'main\n', 'TOY.1 Another change (#1)');
+    const old = git(repo.repository, null, 'rev-parse', 'main').trim();
+    const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
+    const clock = history === 'with a fast clock' ? '10:30' : '10:01';
+    repo.commitIn(branch, at(clock), 'one.txt', 'one\n', 'TOY.2 Work');
+    const first = git(branch, null, 'rev-parse', 'HEAD').trim();
+    // The architect names the change that it has just opened. Somebody else then builds it.
+    if (history === 'written anew') {
+      git(branch, at('10:20'), 'reset', '--quiet', '--soft', 'main');
+      repo.commitIn(branch, at('10:20'), 'two.txt', 'two\n', 'TOY.2 All of it');
+    }
+    if (history === 'by a new author')
+      git(
+        branch,
+        at('10:20'),
+        ...['commit', '--quiet', '--no-gpg-sign', '--amend', '--reset-author', '--no-edit'],
+      );
+    const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+    repo.squash('toy/branch', at('11:00'), 'TOY.2 The change (#2)');
+    const other = repo.worktree('other', 'toy/other', at('11:05'));
+    repo.commitIn(other, at('11:06'), 'other.txt', 'other\n', 'TOY.3 Work');
+    const next = git(other, null, 'rev-parse', 'HEAD').trim();
+    repo.squash('toy/other', at('12:00'), 'TOY.3 The next change (#3)');
+    const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+    const heads = [
+      { head, pullRequest: 2 },
+      { head: next, pullRequest: 3 },
+    ];
+    const aims = async (...notes: readonly (readonly [string, string, number])[]) => {
+      const marks = notes.map(([when, commit, pullRequest]) => ({
+        ...{ session: SESSION, worktree: null, head: commit, at: at(when), pullRequest },
+      }));
+      const input = { marks, merges, main: MAIN, heads, roots: new Map() };
+      const own = (await readMarkedSessions(repo.repository, input)).get(stored);
+      return own?.marks.map(({ aim }) => aim?.delivery ?? null);
+    };
+    // From the branch or from the main checkout, and also when the session then goes on to another change.
+    for (const from of [first, old]) {
+      assert.deepEqual(await aims(['10:05', from, 2]), ['TOY.2']);
+      const both = await aims(['10:05', from, 2], ['11:07', from === first ? next : from, 3]);
+      assert.deepEqual(both, ['TOY.2', 'TOY.3']);
+    }
+  });
+
+test('an early number that the session corrects on the same commit was a slip', async (t) => {
+  const repo = toy(t);
+  const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
+  repo.commitIn(branch, at('10:01'), 'one.txt', 'one\n', 'TOY.3 Work');
+  const commit = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(branch, at('10:20'), 'two.txt', 'two\n', 'TOY.3 More');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/branch', at('10:30'), 'TOY.3 The change (#3)');
+  // Only an hour later somebody opens a change that gets the wrong number.
+  const other = repo.worktree('other', 'toy/other', at('11:20'));
+  repo.commitIn(other, at('11:20'), 'other.txt', 'other\n', 'TOY.5 Work');
+  const later = git(other, null, 'rev-parse', 'HEAD').trim();
+  git(repo.repository, null, 'merge', '--squash', '--quiet', 'toy/other');
+  // Somebody edits the squash, so only a record can name the head of it.
+  repo.write(at('11:30'), 'other.txt', 'other, edited\n', 'TOY.5 Another change (#5)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const known = [
+    { head, pullRequest: 3 },
+    { head: later, pullRequest: 5 },
+  ];
+  const aims = async (heads: readonly LandedHead[]) => {
+    const note = (when: string, pullRequest: number): PlacedMark => ({
+      ...{ session: SESSION, worktree: null, head: commit, at: at(when), pullRequest },
+    });
+    const marks = [note('10:05', 5), note('10:06', 3)];
+    const input = { marks, merges, main: MAIN, heads, roots: new Map() };
+    const own = (await readMarkedSessions(repo.repository, input)).get(stored);
+    return own?.marks.map(({ aim }) => aim?.delivery ?? null);
+  };
+  // The work before the slip stays without a change.
+  assert.deepEqual(await aims(known), [null, 'TOY.3']);
+  // Where the commits of the wrong change are not known, nothing speaks against its number.
+  assert.deepEqual(await aims([known[0]!]), ['TOY.5', 'TOY.3']);
+});
+
 test('a commit belongs to the landing that brought it first, or to none when that is not sure', async (t) => {
   const repo = toy(t);
   const head = (folder: string) => git(folder, null, 'rev-parse', 'HEAD').trim();

@@ -7,7 +7,8 @@ If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SP
 for a list of packages, this file wins.
 
 First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
-a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
 
 1. **Keep the source.** Leave out secrets. In a public repository, ask before you store the text;
    without a yes, keep only the plan. Save pasted input word for word as \`docs/plan/SOURCE.md\`,
@@ -99,7 +100,8 @@ If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\`
 section, stop and name \`temrax init\`.
 
 First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
-a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
 
 ## A milestone, such as \`M2\`
 
@@ -183,13 +185,19 @@ order given with this command. If the package already has a draft pull request, 
 the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
 
 First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
-a name. Without a local copy use \`npx temrax\`. Go on whatever it answers.
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
 
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
 its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
-product behaves today, \`main\` is right.`;
+product behaves today, \`main\` is right.
+
+In Antigravity, run this after the merge, with the repository and the number of the pull request, and
+read its answer. Its sandbox ends the collection that \`temrax deliver\` starts in the background:
+\`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
+Then go on, whatever it answers.`;
 
 const runs = 'Runs only when the user calls it.';
 const commands = [

@@ -18,6 +18,8 @@ export interface UsageRecord {
   readonly provider: string;
   readonly model: string;
   readonly tokens: TokenCounts;
+  /** The cache writes by how long they are kept, where the source says it. */
+  readonly cacheWriteTiers?: { readonly fiveMinutes: number; readonly oneHour: number } | null;
 }
 
 /** The rate group of the catalog entry that priced a response. */
@@ -79,7 +81,12 @@ export type Valuation =
 
 type TokenName = keyof TokenCounts;
 type Counts = Readonly<Record<TokenName, bigint | null>>;
-type KnownCounts = Counts & { readonly input: bigint; readonly output: bigint };
+type KnownCounts = Counts & {
+  readonly input: bigint;
+  readonly output: bigint;
+  /** The cache writes at the shorter and at the longer lifetime, or `null` when it is not known. */
+  readonly writes: readonly [bigint, bigint] | null;
+};
 
 /** Rates of one tier in nano-USD per million tokens; `null` where the catalog has none. */
 interface RateGroup {
@@ -190,6 +197,14 @@ function partsFit(counts: KnownCounts): boolean {
   );
 }
 
+// Only Anthropic prices the two lifetimes that a source tells apart.
+function writesOf(tiers: unknown, provider: string, written: bigint | null) {
+  if (tiers === undefined || tiers === null || provider !== 'anthropic') return null;
+  if (!isObject(tiers) || !isCount(tiers.fiveMinutes) || !isCount(tiers.oneHour)) return 'invalid';
+  const writes = [BigInt(tiers.fiveMinutes), BigInt(tiers.oneHour)] as const;
+  return writes[0] + writes[1] === written ? writes : 'invalid';
+}
+
 type ReadUsage = { readonly entry: PriceEntry; readonly counts: KnownCounts } | ValuationGapResult;
 
 // The members the valuation reads to choose a rate group, by exact type; the rates themselves are
@@ -211,7 +226,7 @@ function entryFits(entry: PriceEntry): boolean {
 
 function readUsage(catalog: PriceCatalog, usage: unknown): ReadUsage {
   if (!isObject(usage)) return gap('invalid_usage');
-  const { provider, model, tokens } = usage;
+  const { provider, model, tokens, cacheWriteTiers } = usage;
   if (typeof provider !== 'string' || typeof model !== 'string') return gap('invalid_usage');
   const counts = readCounts(tokens);
   if (counts === null) return gap('invalid_usage');
@@ -220,7 +235,9 @@ function readUsage(catalog: PriceCatalog, usage: unknown): ReadUsage {
   if (!entryFits(entry)) return gap('missing_rate');
   if (entry.provider !== provider) return gap('provider_mismatch');
   if (counts.input === null || counts.output === null) return gap('missing_usage');
-  const known = counts as KnownCounts;
+  const writes = writesOf(cacheWriteTiers, provider, counts.cacheWrite);
+  if (writes === 'invalid') return gap('invalid_usage');
+  const known = { ...counts, writes } as KnownCounts;
   if (!partsFit(known)) return gap('invalid_usage');
   return { entry, counts: known };
 }
@@ -295,12 +312,16 @@ function tiersAbove(entry: PriceEntry, input: bigint): TiersAbove {
 function bucketsOf(counts: KnownCounts, group: RateGroup): readonly Bucket[] {
   const { input, cachedInput, cacheWrite, output, reasoning } = counts;
   const writes = group.cacheWrites;
+  const written: Bucket[] =
+    counts.writes === null
+      ? [{ tokens: cacheWrite ?? 0n, rates: writes }]
+      : counts.writes.map((tokens, index) => ({ tokens, rates: [writes[index]!] }));
   const inputBuckets: Bucket[] =
     cachedInput !== null && cacheWrite !== null
       ? [
           { tokens: input - cachedInput - cacheWrite, rates: [group.input] },
           { tokens: cachedInput, rates: [group.cachedInput] },
-          { tokens: cacheWrite, rates: writes },
+          ...written,
         ]
       : cachedInput !== null
         ? [
@@ -308,10 +329,7 @@ function bucketsOf(counts: KnownCounts, group: RateGroup): readonly Bucket[] {
             { tokens: input - cachedInput, rates: [group.input, ...writes] },
           ]
         : cacheWrite !== null
-          ? [
-              { tokens: cacheWrite, rates: writes },
-              { tokens: input - cacheWrite, rates: [group.input, group.cachedInput] },
-            ]
+          ? [...written, { tokens: input - cacheWrite, rates: [group.input, group.cachedInput] }]
           : [{ tokens: input, rates: [group.input, group.cachedInput, ...writes] }];
   const outputBuckets: Bucket[] =
     reasoning !== null

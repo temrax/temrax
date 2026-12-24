@@ -10,6 +10,8 @@ per Composer project folder that has PHPUnit or Pest tests:
 
 - **PHPUnit:** `php vendor/bin/phpunit --do-not-cache-result --configuration <file> --log-junit {reports}/phpunit.xml`
 - **Pest:** `php vendor/bin/pest --do-not-cache-result --configuration <file> --log-junit {reports}/pest.xml`
+- **Symfony PHPUnit Bridge without PHPUnit itself:** `php vendor/bin/simple-phpunit …` with the same options,
+  or `php phpunit …` or `php bin/phpunit …` when Git tracks such a launcher of the bridge
 
 Details of what `temrax init` writes:
 
@@ -28,6 +30,9 @@ Details of what `temrax init` writes:
   `--configuration`, and `--log-junit` flags, but PHPUnit refuses to run Pest test files directly.
   When `pestphp/pest` is declared in `composer.json` or `composer.lock`, `temrax init` selects
   `<bin-dir>/pest`.
+- **PHPUnit that nothing installs:** `temrax init` stops when a PHPUnit configuration is tracked, but
+  `composer.json` and `composer.lock` name neither PHPUnit nor a package that brings it. It also stops
+  when a tracked `phpunit` or `bin/phpunit` is a launcher of your own. Name the command yourself then.
 - **Multiple Composer folders and mixed repositories:** Sibling folders with their own
   `composer.json` each receive a test command. A `composer.json` folder with no supported test
   runner or no tests does not block other projects in the repository; if it is the only project in
@@ -36,6 +41,9 @@ Details of what `temrax init` writes:
 ## Before delivery
 
 - Install locked dependencies before running `temrax deliver` (`composer install`).
+- The Symfony bridge installs a PHPUnit of its own at its first start and needs the network for that.
+  Run `php vendor/bin/simple-phpunit install` (or your launcher with `install`) before, and again after
+  an update of the bridge.
 - Keep `vendor/` in `.gitignore` in normal projects. If a repository commits `vendor/`, Temrax
   ignores files inside `vendor/` during setup and runs the committed `vendor/bin/phpunit` or
   `vendor/bin/pest` (just as it handles a committed `node_modules/`).

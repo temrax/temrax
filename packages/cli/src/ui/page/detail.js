@@ -94,11 +94,13 @@ const NO_SESSION_TIME =
   'No start and end of the work is recorded. Its session file was not found here or holds no times.';
 const FROM_GITHUB =
   'This time comes from GitHub. Temrax asks there only when temrax observe runs with --github-repository.';
+const LOCAL_GATE = 'The gate on this computer notes when it decided, not when it began.';
 /** Why the time of a step is missing. */
 const NO_STEP_TIME = {
   verification: 'No test run with a start and an end is recorded on this computer.',
   gate: FROM_GITHUB,
   queue: FROM_GITHUB,
+  ready_to_merge: FROM_GITHUB,
   'wait-owner': 'No session of this change recorded a pause that waited for you.',
 };
 /** Why a line has no cost, or `null` when nothing is missing or its words say it already. */
@@ -294,18 +296,21 @@ const addReview = () => [
   ' to add it.',
 ];
 
+const UNFINISHED =
+  'A review that did not finish leaves no verdict, and only a verdict names the role, the round and the findings.';
 function evidenceOf({ verification, reviews, gate, merges }) {
+  const unknown = ({ status }) => missingWord('unknown', status === 'finished' ? null : UNFINISHED);
   const tables = [
     [
       'Reviews',
       ['Role', 'Reviewer', 'Round', 'Verdict', 'Findings', 'Result', 'Time'],
       reviews.map((item) => [
-        item.role ?? 'unknown',
+        item.role ?? unknown(item),
         item.reviewer === null ? 'unknown' : setup(item.reviewer),
-        item.round === null ? 'unknown' : String(item.round),
+        item.round === null ? unknown(item) : String(item.round),
         code(item.verdict ?? item.status),
         item.findings === null
-          ? 'unknown'
+          ? unknown(item)
           : Object.entries(item.findings)
               .map(([level, count]) => `${count} ${level}`)
               .join(', '),
@@ -436,7 +441,7 @@ function measurementOfRow(outcome) {
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */
-const STEPS = ['verification', 'gate', 'queue', 'wait-owner'];
+const STEPS = ['verification', 'gate', 'queue', 'ready_to_merge', 'wait-owner'];
 /** Phases that stand with the role that did them. */
 const OF_ROLES = ['turn', 'review', 'qa'];
 
@@ -495,7 +500,8 @@ function stepTimes({ evidence, spans, direct, ...outcome }, long, at) {
     const seconds = known.get(key);
     if (key === 'queue' && direct)
       return { cells: [name, '', '', missingWord(GAPS.unused), '', ''], name, why: null };
-    const why = seconds === undefined ? NO_STEP_TIME[key] : null;
+    const reason = key === 'gate' && direct ? LOCAL_GATE : NO_STEP_TIME[key];
+    const why = seconds === undefined ? reason : null;
     if (seconds === undefined && end === null)
       return { cells: [name, '', '', long(seconds, why), '', ''], name, why };
     const [from, to] = spans[key.replace('wait-', '')] ?? [];
