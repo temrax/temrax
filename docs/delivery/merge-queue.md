@@ -53,7 +53,7 @@ and other scripts stay with the Linux suite. The nightly run repeats Windows on 
 Two changes run less on Windows, because no other test reads them. A change of the measured
 times in `scripts/ci/` alone starts no Windows job. A change of the test side of the packages
 alone (`packages/<name>/test/`) runs the changed tests and every package test that reads a
-changed file, without the proof. A test-side file that no test names, or that product code or a
+changed file, without the proof. A test-side file that no package test names, or that product code or a
 Windows script reads, keeps the full suite. For every other change the plan's summary names how
 many Windows test files the change reaches. That line is a measurement and leaves nothing out.
 

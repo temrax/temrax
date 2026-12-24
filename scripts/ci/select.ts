@@ -26,8 +26,9 @@
 //   - The measured times (TIMES_FILE) only deal the tests into parts. They start no Windows job.
 //   - The test side of a package (`packages/<name>/test/`) is read by tests alone. Windows runs the
 //     changed tests and every package test that reads a changed file, through any number of files,
-//     and no proof. A test-side file that nothing names, or that a product file or a Windows script
-//     reads, keeps the full suite: there the search cannot say who is affected.
+//     and the package tests that read the whole tree, and no proof. A test-side file that no
+//     package test names, or that a product file or a Windows script reads, keeps the full suite:
+//     there the search cannot say who is affected.
 // Every other change keeps the full suite; the plan names the tests it reaches, which is a
 // measurement and leaves nothing out.
 //
@@ -363,11 +364,11 @@ function testSideDoubt(
         if (packageOf(reader) === undefined) {
           if (WINDOWS_CODE.test(reader)) return `${change}, read by ${reader}`;
         } else if (!TEST_SIDE.test(reader)) return `${change}, read by ${reader}`;
-        if (isRunnableTest(reader)) named = true;
+        if (PACKAGE_TEST.test(reader)) named = true;
         reached.add(reader);
       }
     }
-    if (!named) return `${change}, which no test names`;
+    if (!named) return `${change}, which no package test names`;
   }
   return undefined;
 }
@@ -395,7 +396,11 @@ export function windowsChoice(changes: readonly string[], tree: RepositoryTree):
     return { kind: 'none', why: 'no changed path can alter a Windows result' };
   const doubt = testSideDoubt(testSide, tree, readers);
   if (doubt !== undefined) return full(doubt);
-  const tests = reachedTests(testSide, tree, readers);
+  const reached = reachedTests(testSide, tree, readers);
+  // A test that reads every tracked file reads the changed ones too.
+  const tracked = new Set(tree.files);
+  const wholeTree = WHOLE_TREE_TESTS.filter((file) => PACKAGE_TEST.test(file) && tracked.has(file));
+  const tests = reached.length === 0 ? [] : [...new Set([...reached, ...wholeTree])].sort();
   return tests.length === 0
     ? { kind: 'none', why: 'the change removes test-side files and leaves no test to run' }
     : { kind: 'tests', why: 'only the test side of the packages changed', tests };

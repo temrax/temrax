@@ -250,7 +250,7 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
   for (const [changes, why] of [
     [
       ['packages/toy/test/support/orphan.ts'],
-      'packages/toy/test/support/orphan.ts, which no test names',
+      'packages/toy/test/support/orphan.ts, which no package test names',
     ],
     [
       ['packages/near/test/samples/one.json'],
