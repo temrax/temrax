@@ -57,9 +57,10 @@ says that a part of its work may be missing, because the commit can also be an e
 A commit belongs to the first landing whose head holds it. A record can name an older head of the pull request.
 Git shows that: a squash of the head that landed gives the files of the landing. The observer lets Git work this out in a
 temporary folder. When the two differ, the commits after the known head stay unknown, and the change says that a part of
-its work may be missing. So does a change whose session made a commit that no branch and no folder holds any more. Each
-of these signs goes away when a later collection sees more, for example after somebody fetched the heads. For the pull
-requests 12 and 15:
+its work may be missing. A commit that was changed or rebased keeps its author and the time it was written. When another
+form of it landed, the work counts for that change only where the folder of the session shows the way, or it stays
+unknown with the same sign. Each of these signs goes away when a later collection sees more, for example after somebody
+fetched the heads. For the pull requests 12 and 15:
 
 ```sh
 git fetch origin "refs/pull/12/head*:refs/pull/12/head*" "refs/pull/15/head*:refs/pull/15/head*"
