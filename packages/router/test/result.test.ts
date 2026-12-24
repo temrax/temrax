@@ -288,7 +288,8 @@ test('the report state stands first or with its label directly below an opening 
     ['another state right behind it', 'State: finished, blocked jobs are listed below.', null],
     ['another state with a reason', 'State: finished, owner_needed for the licence.', null],
     ['its word in the next sentence', 'State: finished. Nothing is blocked.', 'finished'],
-    ['its word on the next line', 'State: finished\nblocked goals come last.', 'finished'],
+    ['the words on the next line', 'State: finished\nblocked, owner_needed: none.', 'finished'],
+    ['a bare state on the next line', 'State: finished\nblocked', 'finished'],
     ['the choices line by line', 'State: finished\nowner_needed\nblocked', null],
     [
       'the choices with their meaning',

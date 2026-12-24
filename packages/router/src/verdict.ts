@@ -311,22 +311,21 @@ function runOf(tokens: readonly Token[]) {
   }
 }
 
+/** The tokens of a line on which nothing but states stands. */
+function onlyStates(line: string): readonly Token[] {
+  const tokens = tokensOf(line);
+  return runOf(tokens).end === tokens.length ? tokens : [];
+}
+
 /**
- * Whether `rest`, the opening line behind its state, or the line below it takes the state back: it goes
- * on with another state, as a list of the possible ones does, names all three or labels another one.
+ * Whether `rest`, the opening line behind its state, takes the state back: it goes on with another
+ * state, labels another one or names all three, also together with the two lines `below` it.
  */
-function takesBack(state: ReportState, rest: string, below: string): boolean {
+function takesBack(state: ReportState, rest: string, below: readonly string[]): boolean {
   const tokens = tokensOf(rest);
-  const more = tokensOf(below);
-  const run = runOf(more);
   return (
-    namesAll([...tokensOf(state), ...tokens]) ||
-    [
-      ...runOf(tokens).states,
-      ...statementsFrom(tokens, 0),
-      // A list that goes on line by line: nothing but states stands there.
-      ...(run.end === more.length ? run.states : []),
-    ].some((other) => other !== state)
+    namesAll([...tokensOf(state), ...tokens, ...below.flatMap(onlyStates)]) ||
+    [...runOf(tokens).states, ...statementsFrom(tokens, 0)].some((other) => other !== state)
   );
 }
 
@@ -390,7 +389,7 @@ export function parseReportState(text: string | null): ReportState | null {
     (CODE.test(opening) ? null : (below ? LABELLED : FIRST_LINE).exec(opening)) ?? [];
   if (state === undefined) return null;
   const own = state as ReportState;
-  if (takesBack(own, rest, lines[place + 1] ?? '')) return null;
+  if (takesBack(own, rest, lines.slice(place + 1, place + 3))) return null;
   const readings = READINGS.map((reading) => fencedIn(lines, reading));
   const indented = indentedIn(lines);
   const prose = lines.filter(
