@@ -522,7 +522,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       files,
     };
   }
-  if (committed && own === 'unknown') throw unknownProject();
+  if (committed && own === 'unknown') throw unknownProject(paths);
   return { ...standard, notCovered, notRun, files };
 }
 
@@ -540,7 +540,7 @@ export async function init(argv: readonly string[], host: Host) {
   const style = detectProjectStyle(host, root, files);
   const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
   if (arg === undefined) {
-    if (stack === 'unknown') throw unknownProject();
+    if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
       checkout = await project(host, root);

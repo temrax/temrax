@@ -5,8 +5,8 @@ runs the whole suite on every change and reads the JUnit report CTest writes. Go
 and plain test programs work the same way.
 
 You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older versions.
-Meson, Bazel and plain Makefiles have no setup yet. For those, name one command that builds and
-tests, and its reports.
+Meson, Bazel, gyp and plain Makefiles have no setup yet. For those, name one command that builds and
+tests, and its reports. [Other builds](#other-builds) shows how.
 
 ## Setup
 
@@ -29,8 +29,9 @@ to the parallel build command.
 
 - **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
   variables, `buildPresets` / `testPresets.execution` job limits (`jobs`), and test filter. The test
-  preset must have the same name as its configure preset, or CTest does not find it. If you only
-  have configure presets, add a test preset:
+  preset must have the same name as its configure preset, or CTest does not find it. Without any
+  test preset the command builds the project without presets. If each configure preset names a
+  toolchain file, that build would miss it, so `temrax init` stops. Then add a test preset:
 
   ```json
   "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
@@ -52,14 +53,44 @@ to the parallel build command.
 It never leaves out tests without a word. It stops and names the place if it finds:
 
 - test code, but no test that is registered with CTest
-- a CMake project of its own in a folder that no other `CMakeLists.txt` adds. The printed line gives
-  each project its own command.
+- tests that Bazel or gyp builds
+- CMake projects of their own, in folders that no other `CMakeLists.txt` adds, with more tests than the
+  project at the root. The printed line gives each project its own command. With fewer tests they stop
+  nothing, and `temrax init` names them under `notRun`.
 - tests in a Meson project
 
 Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `vendor`, `deps` or
 `subprojects` do not count as your tests.
 
 If you change the test preset later, change the filter in `temrax.config.json` too.
+
+### Other builds
+
+For Meson commit a script such as `test.sh` that gets a new folder for each run:
+
+```sh
+#!/bin/sh
+meson setup "$1" && meson test -C "$1"
+```
+
+```sh
+temrax init --test-command './test.sh {reports}/build' --test-reports '{reports}/build/meson-logs/testlog.junit.xml'
+```
+
+Bazel keeps its reports behind the link `bazel-testlogs`, outside the checkout, so the script copies them:
+
+```sh
+#!/bin/sh
+bazel test //...
+code=$?
+(cd bazel-testlogs && find . -name test.xml | tar -cf - -T - | tar -xf - -C "$1")
+bazel shutdown
+exit $code
+```
+
+```sh
+temrax init --test-command './test.sh {reports}' --test-reports '{reports}/**/*.xml'
+```
 
 ## What counts
 

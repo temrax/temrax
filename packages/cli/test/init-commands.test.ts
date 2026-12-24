@@ -782,3 +782,25 @@ test('init gives language-specific no-test hints and a general unknown-project h
   );
   assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
 });
+
+test('init prints the finished pytest line for a project with Python tests only', async (t) => {
+  for (const path of ['test_cart.py', 'tests/cart_test.py']) {
+    const world = project(t, { 'cart.py': 'TOTAL = 0\n', [path]: 'def test_ok():\n    pass\n' });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.ok(answer.message.includes(JSON.stringify(path)), answer.message);
+    // What it prints is what a person types: the same project takes exactly these words.
+    const said = /temrax init (--test-command .+)\.$/u.exec(answer.message)?.[1];
+    const words = [...(said ?? '').matchAll(/"([^"]*)"|(\S+)/gu)].map((m) => m[1] ?? m[2]!);
+    assert.equal(words.length, 4, answer.message);
+    assert.ok(world.untouched());
+    const second = await world.init(...words);
+    assert.equal(second.exit, EXIT.passed, second.answer.message);
+    const [command] = second.answer.commands;
+    assert.deepEqual([command.tool, ...command.args].join(' '), words[1]);
+  }
+  // A name that pytest does not look for is no Python test.
+  const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
+  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+});

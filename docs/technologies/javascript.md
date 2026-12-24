@@ -2,8 +2,10 @@
 
 `temrax init` configures JavaScript and TypeScript projects through
 [project test commands](../design/test-commands.md). Existing single-package npm
-(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9) projects that use `node --test`, Vitest or
-Playwright keep the [Node stack adapter](../../packages/stack-node/README.md) unchanged.
+(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without `pnpm-workspace.yaml`) projects
+that use `node --test` or Playwright keep the
+[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest and workspace projects
+always write explicit test commands.
 
 ## Running project scripts through the package manager
 
@@ -19,6 +21,11 @@ each workspace member's working directory.
 | **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                             |
 | **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                              |
 | **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                                                                                                                           |
+
+**pnpm 11 offline note:** `--config.manage-package-manager-versions=false` stops standalone pnpm 10
+from downloading a different `packageManager` version offline; pnpm 11 ignores that option without
+error and replaced it with `pmOnFail`, so offline hosts running pnpm 11 against a different
+`packageManager` version need matching pnpm installed or `pnpm_config_pm_on_fail=ignore`.
 
 **Trust:** because `temrax` runs the project's script through its package manager, the script text
 comes from the change under test rather than the protected base, the same as Maven and Gradle build
@@ -71,25 +78,38 @@ Setups without a `scripts.test` entry keep direct commands byte for byte:
 Workspaces (`pnpm-workspace.yaml` or `package.json#workspaces`, with `pnpm-workspace.yaml` taking
 precedence) support:
 
-- **Task runners and script patterns (never started):** `turbo [run]`, `lage [run]`, `pnpm -r` /
-  `--recursive` / `--filter`, `bun run --filter`, same-manifest `pnpm run "/^test:.*/"` regex
-  patterns, and `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager
-  command per matching test script (plus Turbo `//#<task>` root tasks), up to 32 commands (more than
-  32 refuses with the exact count). Pure lint/format/typecheck scripts matched by a regex pattern
-  are skipped when at least one test script matches. Only plain package names and folder filters are
-  accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
-- **`&&` chains and hops:** unquoted `&&` chains and same-manifest script hops (`node --run`,
-  `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a known runner
-  (including `vp test [run]`). A build or check link (`tsc`, `eslint`, `pnpm run build`,
-  `turbo run build`) or a test runner followed by another command refuses by name.
-- **Secondary `test:*` scripts and Vitest browser projects:** dev-only scripts (`--watch`, `--ui`,
-  `-u`), `:local` duplicates, and non-test check scripts (`test:typecheck`, `test:lint`) are skipped
-  when the main suite covers them; secondary type/build scripts (`test-dts`) and separate Vitest
-  browser/E2E scripts (`test-e2e`) are reported under `notRun` rather than aborting setup; where a
-  Vitest configuration defines a separate browser project, `temrax init` selects the unit project
-  script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project under
-  `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
+- **Task runners, script hops, and regex patterns (never started):** `turbo [run]`, `lage [run]`,
+  `pnpm -r` / `--recursive` / `--filter`, `bun [run] --filter`, `npm [run] <task> --workspaces` /
+  `--workspace`, `pnpm -w` / `--workspace-root`, `npm --prefix <dir>` / `pnpm --dir <dir>` /
+  `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
+  `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager command per
+  matching suite (plus Turbo `//#<task>` root tasks), up to 32 commands (more than 32 refuses with
+  the exact count). Pure lint/format/typecheck scripts matched by a regex pattern are skipped when
+  at least one test script matches. Workspace members not selected by a filtered root `test` script
+  are named under `notRun` instead of added as extra commands. Only plain package names and folder
+  filters are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by
+  name.
+- **`&&` chains, preparation steps, and hops:** unquoted `&&` chains and same-manifest script hops
+  (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a
+  known runner (including `vp test [run]`). Non-runner preparation or check steps in front of a
+  trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation inside the
+  script; a test runner followed by another command refuses by name. A project's own test launcher
+  refuses directly without offering an unrelated Jest command.
+- **Secondary `test:*` scripts, side runners, and Vitest browser projects:** dev-only scripts
+  (`--watch`, `--ui`, `-u`), `:local` duplicates, and non-test check scripts (`test:typecheck`,
+  `test:lint`) are skipped when the main suite covers them; secondary type/build scripts
+  (`test-dts`), separate Vitest browser/E2E scripts (`test-e2e`), separate Playwright scripts whose
+  `--config` declares `webServer`, unhandled secondary `test:*` scripts, and unused unsupported
+  runners in `devDependencies` are named under `notRun` rather than blocking a working main suite;
+  where a Vitest configuration defines a separate browser project, `temrax init` selects the unit
+  project script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project
+  under `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
   thresholds; packages with only `test:*` scripts (and no `test` script) are discovered directly.
+- **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
+  `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
+  switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.
+  Workspace monorepos and Vitest projects likewise use test commands rather than the single-package
+  Node adapter.
 
 ## Excluded setups (refused at `temrax init`)
 
@@ -97,22 +117,28 @@ precedence) support:
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `--outputFile`,
   `--reporter`, `--test-reporter`, `--update-snapshots=all`).
-- **Unhandled orchestrators:** `nx`, `yarn workspace` / `yarn workspaces`, and `npm --workspaces`
-  (none of our reference monorepos required them; pass `--test-command` and `--test-reports`).
+- **Unhandled orchestrators:** `nx` and `yarn workspace` / `yarn workspaces` (pass
+  `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in
   `.yarnrc.yml`.
-- **Competing lockfiles** at the root or inside workspace members.
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.
 - **Other runners and syntax:** AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
   QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
   `||`/`;`/`|` shell operators, more than 32 commands, and nested non-workspace `package.json`
-  projects with tests.
+  projects when they hold more test files than the configured main project.
 
 ## Discovery limits
 
 - Folders holding dependencies, examples, or test data (`node_modules/`, `vendor/`, `third_party/`,
-  `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when looking for nested
-  JavaScript projects.
+  `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`), `.github/` helper packages without
+  test files, bare `package.json` markers without `name`, `scripts`, dependencies or runner config
+  (such as `{"type": "module"}`), and nested folders without test files, test scripts or runner
+  configs are skipped. `.github/` helper packages that contain test files are named under `notRun`.
+- Separate nested JavaScript projects outside declared workspaces do not block the main project
+  when the configured part holds at least as many test files; they are listed under `notRun` with
+  their folder, file, reason, and `--test-command ... --test-folder <dir>` line. When the root
+  `package.json` has no tests of its own, a runnable nested project is configured in its folder
+  (`cwd`).
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
 - A JavaScript folder with `package.json` and no tests is reported under `notCovered` instead of

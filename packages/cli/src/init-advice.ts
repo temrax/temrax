@@ -17,7 +17,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   Python:
-    'Name the test command, for example: temrax init --test-command "pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+    'Name the test command, for example: temrax init --test-command "python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
   PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
   Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
   'C or C++':
@@ -35,8 +35,17 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 export const GENERAL_COMMAND_HINT =
   'Name the test command with --test-command and --test-reports, for example: temrax init --test-command "<command>" --test-reports "<path/to/junit.xml>".';
 
-export const unknownProject = () =>
-  new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${GENERAL_COMMAND_HINT}`);
+const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
+
+/** `paths` are the files of the project. Tests for pytest say what the finished line has to be. */
+export function unknownProject(paths: readonly string[]): CliRefusal {
+  const test = paths.find((path) => PYTHON_TEST.test(path));
+  const hint =
+    test === undefined
+      ? GENERAL_COMMAND_HINT
+      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+  return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
+}
 
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
