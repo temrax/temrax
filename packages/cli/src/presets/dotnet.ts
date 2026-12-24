@@ -928,3 +928,14 @@ export function commands(project: PresetProject): PresetAnswer {
     ...(notRun.length > 0 ? { notRun } : {}),
   };
 }
+
+/** One-line `temrax init` note for Microsoft.Testing.Platform projects on .NET 10+. */
+export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {
+  const usesMtp = configured.some(
+    (command) => command.tool === 'dotnet' && (command.args ?? []).includes('--project'),
+  );
+  if (!usesMtp) return [];
+  return [
+    'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
+  ];
+}

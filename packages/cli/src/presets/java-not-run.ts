@@ -163,49 +163,120 @@ function testSourceDirectoryOf(poms: readonly Pom[]): string | null {
 function declaredModulesIn(text: string): readonly string[] {
   return blocks(text, 'modules')
     .flatMap((block) => blocks(block, 'module'))
-    .map((entry) => posix.normalize(entry.trim().replaceAll('\\', '/')).replace(/\/+$/u, ''))
+    .map((raw) => {
+      const cleaned = raw.trim().replaceAll('\\', '/').replace(/\/+$/u, '');
+      const dir = /\.xml$/iu.test(cleaned) ? posix.dirname(cleaned) : cleaned;
+      return posix.normalize(dir).replace(/\/+$/u, '');
+    })
     .filter((entry) => entry.length > 0 && entry !== '.' && !entry.startsWith('..'));
+}
+
+interface ProfileModuleInfo {
+  readonly id: string;
+  readonly unknownActivation: boolean;
+}
+
+function profileActivationOf(profileBlock: string): 'default' | 'unknown' | 'manual' {
+  const activations = blocks(profileBlock, 'activation');
+  if (activations.length === 0) return 'manual';
+  let hasDefault = false;
+  let hasCondition = false;
+  for (const activation of activations) {
+    if (/<(?:jdk|os|property|file)\b/iu.test(activation)) hasCondition = true;
+    if (valueOf(activation, 'activeByDefault')?.toLowerCase() === 'true') hasDefault = true;
+  }
+  if (hasCondition) return 'unknown';
+  return hasDefault ? 'default' : 'manual';
 }
 
 function reachableMavenModules(project: PresetProject): {
   readonly active: ReadonlySet<string> | null;
-  readonly profileOnly: ReadonlySet<string>;
+  readonly profileModules: ReadonlyMap<string, ProfileModuleInfo>;
 } {
-  if (!project.paths.includes('pom.xml')) return { active: null, profileOnly: new Set() };
+  if (!project.paths.includes('pom.xml')) return { active: null, profileModules: new Map() };
   const rawRoot = (project.read('pom.xml') ?? '').replace(/<!--[\s\S]*?-->/gu, '');
   const rootNoProfiles = without(rawRoot, 'profiles');
   const rootModules = declaredModulesIn(rootNoProfiles);
-  const profileOnly = new Set<string>();
-  for (const profile of blocks(rawRoot, 'profile')) {
-    for (const mod of declaredModulesIn(profile)) profileOnly.add(mod);
-  }
-  if (rootModules.length === 0) return { active: null, profileOnly };
+  const profileModules = new Map<string, ProfileModuleInfo>();
+  const defaultProfileRoots: string[] = [];
+  const walkProfile = (baseFolder: string, profileBlock: string) => {
+    const activation = profileActivationOf(profileBlock);
+    const mods = declaredModulesIn(profileBlock).map((mod) =>
+      posix.normalize(posix.join(baseFolder, mod)),
+    );
+    if (activation === 'default') {
+      for (const mod of mods)
+        if (mod !== '.' && !mod.startsWith('..')) defaultProfileRoots.push(mod);
+      return;
+    }
+    const id = valueOf(profileBlock, 'id') ?? '';
+    const info: ProfileModuleInfo = { id, unknownActivation: activation === 'unknown' };
+    const queue = [...mods];
+    while (queue.length > 0) {
+      const folder = queue.shift()!;
+      if (folder === '.' || folder.startsWith('..') || profileModules.has(folder)) continue;
+      profileModules.set(folder, info);
+      const pom = posix.join(folder, 'pom.xml');
+      if (!project.paths.includes(pom)) continue;
+      const text = (project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+      for (const child of declaredModulesIn(without(text, 'profiles'))) {
+        const joined = posix.normalize(posix.join(folder, child));
+        if (!joined.startsWith('..') && !profileModules.has(joined)) queue.push(joined);
+      }
+    }
+  };
+  for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile);
+  if (rootModules.length === 0 && defaultProfileRoots.length === 0)
+    return { active: null, profileModules };
   const active = new Set<string>(['.']);
-  const queue = rootModules.map((mod) => posix.normalize(mod));
+  const queue = [...rootModules.map((mod) => posix.normalize(mod)), ...defaultProfileRoots];
   while (queue.length > 0) {
     const folder = queue.shift()!;
     if (active.has(folder)) continue;
     active.add(folder);
     const pom = posix.join(folder, 'pom.xml');
     if (!project.paths.includes(pom)) continue;
-    const text = without((project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, ''), 'profiles');
+    const raw = (project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+    for (const profile of blocks(raw, 'profile')) {
+      const before = defaultProfileRoots.length;
+      walkProfile(folder, profile);
+      for (let i = before; i < defaultProfileRoots.length; i += 1) {
+        const next = defaultProfileRoots[i]!;
+        if (!active.has(next)) queue.push(next);
+      }
+    }
+    const text = without(raw, 'profiles');
     for (const child of declaredModulesIn(text)) {
       const joined = posix.normalize(posix.join(folder, child));
       if (!joined.startsWith('..') && !active.has(joined)) queue.push(joined);
     }
   }
-  return { active, profileOnly };
+  for (const folder of active) profileModules.delete(folder);
+  return { active, profileModules };
 }
 
 function isTychoTestBundle(pomText: string): boolean {
-  const packaging = valueOf(without(pomText, 'parent'), 'packaging');
+  const withoutParent = without(pomText, 'parent');
+  const packaging = valueOf(withoutParent, 'packaging');
   if (packaging === 'eclipse-test-plugin') return true;
+  if (declaredModulesIn(without(pomText, 'profiles')).length > 0) return false;
   return /<artifactId>\s*tycho-surefire-plugin\s*<\/artifactId>/u.test(pomText);
+}
+
+function hasPomlessTycho(project: PresetProject): boolean {
+  const extensions = project.read('.mvn/extensions.xml') ?? '';
+  const rootPom = project.read('pom.xml') ?? '';
+  const usesTycho =
+    /tycho-(?:build|maven-plugin|surefire-plugin)/u.test(extensions) ||
+    /tycho-(?:build|maven-plugin)/u.test(rootPom);
+  if (!usesTycho) return false;
+  return project.paths.some((path) => /(?:^|\/)META-INF\/MANIFEST\.MF$/u.test(path));
 }
 
 export interface MavenAnalysis {
   readonly notRun: readonly NotRun[];
   readonly excludedModules: readonly string[];
+  readonly optionalProfileModules: readonly string[];
   readonly customTestDirs: readonly string[];
   readonly customKotlinDirs: readonly string[];
   readonly tychoBundles: readonly {
@@ -213,6 +284,7 @@ export interface MavenAnalysis {
     readonly file: string;
     readonly testFiles: number;
   }[];
+  readonly tychoPomless: boolean;
   readonly coveredUnitTestFiles: number;
   readonly runs: boolean;
 }
@@ -225,7 +297,7 @@ export function mavenAnalysis(
   project: PresetProject,
   isSurefireTestFile: (path: string) => boolean,
 ): MavenAnalysis {
-  const { active, profileOnly } = reachableMavenModules(project);
+  const { active, profileModules } = reachableMavenModules(project);
   const pomFolders = [
     ...new Set(
       project.paths
@@ -286,6 +358,7 @@ export function mavenAnalysis(
 
   const notRun: NotRun[] = [];
   const excludedModules: string[] = [];
+  const optionalProfileModules: string[] = [];
   const customTestDirs = new Set<string>();
   const customKotlinDirs = new Set<string>();
   const coveredModules = new Set<string>();
@@ -311,16 +384,27 @@ export function mavenAnalysis(
         files.some((path) => failsafeName.test(path) || isTest(project, path))
       ) {
         excludedModules.push(`!${folder}`);
-        const inProfile = [...profileOnly].some(
-          (entry) => folder === entry || folder.startsWith(`${entry}/`),
+        const profileEntry = [...profileModules.entries()].find(
+          ([entry]) => folder === entry || folder.startsWith(`${entry}/`),
         );
-        notRun.push({
-          folder,
-          file: 'pom.xml',
-          reason: inProfile
-            ? 'includes this module only in a profile, so it does not run by default'
-            : 'does not include this module',
-        });
+        if (profileEntry !== undefined) {
+          optionalProfileModules.push(folder);
+          const [, info] = profileEntry;
+          const label = info.id ? `profile "${info.id}"` : 'a profile';
+          notRun.push({
+            folder,
+            file: 'pom.xml',
+            reason: info.unknownActivation
+              ? `is in ${label} whose activation cannot be determined from pom.xml`
+              : `is in ${label}`,
+          });
+        } else {
+          notRun.push({
+            folder,
+            file: 'pom.xml',
+            reason: 'does not include this module',
+          });
+        }
       }
       continue;
     }
@@ -390,12 +474,19 @@ export function mavenAnalysis(
   const baseModulesCount = 12 + customTestDirs.size * 8;
   const safeExclusions = baseModulesCount + validExclusions.length <= 64 ? validExclusions : [];
 
+  const safeExclusionSet = new Set(safeExclusions);
+  const safeOptionalProfileModules = [...new Set(optionalProfileModules)]
+    .filter((folder) => safeExclusionSet.has(`!${folder}`))
+    .sort();
+
   return {
     notRun: distinct(notRun),
     excludedModules: safeExclusions,
+    optionalProfileModules: safeOptionalProfileModules,
     customTestDirs: [...customTestDirs].sort(),
     customKotlinDirs: [...customKotlinDirs].sort(),
     tychoBundles,
+    tychoPomless: tychoBundles.length === 0 && hasPomlessTycho(project),
     coveredUnitTestFiles,
     runs,
   };

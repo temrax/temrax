@@ -496,15 +496,91 @@ test('V1.114 Maven: inherited <testSourceDirectory>, root <modules> omission, an
     ].join('\n'),
     'tools/babel/pom.xml': '<project><artifactId>babel</artifactId></project>',
     'tools/babel/src/test/java/BabelTest.java': '@Test void ok() {}',
+    'test/pom.xml': [
+      '<project><artifactId>test-parent</artifactId><modules><module>org.jkiss.dbeaver.model.test</module></modules>',
+      '<build><plugins><plugin><artifactId>tycho-surefire-plugin</artifactId></plugin></plugins></build></project>',
+    ].join('\n'),
     'test/org.jkiss.dbeaver.model.test/pom.xml':
       '<project><artifactId>model.test</artifactId><packaging>eclipse-test-plugin</packaging></project>',
     'test/org.jkiss.dbeaver.model.test/src/ModelTest.java': '@Test void ok() {}',
     'test/org.jkiss.dbeaver.model.test/src/SqlTest.java': '@Test void ok() {}',
   };
   const dbeaverRefusal = refusalOf(dbeaver);
-  assert.match(dbeaverRefusal, /Eclipse Tycho.*eclipse-test-plugin/u);
+  assert.match(
+    dbeaverRefusal,
+    /Eclipse Tycho \(1 eclipse-test-plugin bundle, such as "test\/org\.jkiss\.dbeaver\.model\.test"\)/u,
+  );
   assert.match(dbeaverRefusal, /--test-command/u);
   assert.match(dbeaverRefusal, /--test-folder/u);
+
+  // READING-597 M2: `<module>core/pom.xml</module>` is treated as folder `core`, an
+  // `<activeByDefault>true</activeByDefault>` profile module counts as required (matching main),
+  // an activation-conditioned profile module is named with unknown activation + optional reports,
+  // and a manual profile module is named with its profile id + optional reports.
+  const profileAndXml: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>root</artifactId>',
+      '<modules><module>core/pom.xml</module></modules>',
+      '<profiles>',
+      '<profile><id>default-on</id><activation><activeByDefault>true</activeByDefault></activation><modules><module>extras</module></modules></profile>',
+      '<profile><id>jdk17</id><activation><jdk>17</jdk></activation><modules><module>jdk17-mod</module></modules></profile>',
+      '<profile><id>manual-only</id><modules><module>manual-mod</module></modules></profile>',
+      '</profiles>',
+      '</project>',
+    ].join('\n'),
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extras/pom.xml': '<project><artifactId>extras</artifactId></project>',
+    'extras/src/test/java/BarTest.java': '@Test void ok() {}',
+    'jdk17-mod/pom.xml': '<project><artifactId>jdk17-mod</artifactId></project>',
+    'jdk17-mod/src/test/java/JdkTest.java': '@Test void ok() {}',
+    'manual-mod/pom.xml': '<project><artifactId>manual-mod</artifactId></project>',
+    'manual-mod/src/test/java/ManualTest.java': '@Test void ok() {}',
+  };
+  const profileAnswer = commands(project(profileAndXml));
+  assert.ok(typeof profileAnswer !== 'string');
+  assert.deepEqual(profileAnswer.notRun, [
+    {
+      folder: 'jdk17-mod',
+      file: 'pom.xml',
+      reason: 'is in profile "jdk17" whose activation cannot be determined from pom.xml',
+    },
+    { folder: 'manual-mod', file: 'pom.xml', reason: 'is in profile "manual-only"' },
+  ]);
+  const profileCmd = profileAnswer.commands[0]!;
+  assert.ok(profileCmd.reports !== 'stdout');
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'jdk17-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'manual-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.deepEqual(requiredBy(profileAndXml).slice(0, 3), [['core', 'extras'], [], []]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: profileAnswer.commands } },
+      }),
+    ),
+  );
+
+  // READING-597 S2: pomless Tycho (`.mvn/extensions.xml` with `tycho-build` + MANIFEST.MF) refuses
+  // with the Tycho message instead of "no test".
+  const pomlessTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>tycho-root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'bundles/demo.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: demo.tests\n',
+    'bundles/demo.tests/src/DemoTest.java': '@Test void ok() {}',
+  };
+  assert.match(refusalOf(pomlessTycho), /Eclipse Tycho.*pomless/u);
 
   // Rule 1 counterpart: a side eclipse-test-plugin bundle beside a larger standard Maven suite
   // sets up Maven and names the Tycho bundle under notRun.

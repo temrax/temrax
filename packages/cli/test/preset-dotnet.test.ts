@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { projectFiles, recognizedCommands } from '../src/commands/setup.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands } from '../src/presets/dotnet.ts';
+import { commands, dotnetSetupNotes } from '../src/presets/dotnet.ts';
 import { findProjects } from '../src/presets/index.ts';
 import { makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
@@ -1248,4 +1248,12 @@ test('V1.114 C7: literal tracked MSBuild imports, TUnit under MTP, non-literal o
       '<ItemGroup><PackageReference Include="NUnit" /><PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup></Project>',
   });
   assert.equal(mauiWithGlobalJson.commands[0]!.args?.[1], '--project');
+
+  // READING-597 S8: `init` prints a note naming MSBUILDDISABLENODEREUSE=1 for MTP projects and
+  // stays quiet for VSTest projects.
+  const mtpNotes = dotnetSetupNotes(mauiWithGlobalJson.commands);
+  assert.equal(mtpNotes.length, 1);
+  assert.match(mtpNotes[0]!, /MSBUILDDISABLENODEREUSE=1/u);
+  const vstest = configured({ 'Demo.csproj': project('xunit') });
+  assert.deepEqual(dotnetSetupNotes(vstest.commands), []);
 });

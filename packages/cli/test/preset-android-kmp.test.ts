@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { requiredModules } from '../src/commands/patterns.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands } from '../src/presets/java.ts';
+import { commands, javaSetupNotes } from '../src/presets/java.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
@@ -267,6 +267,58 @@ test('V1.114 C6: flavored Android projects without variant test folders run test
   };
   const kameraAnswer = answerOf(kamera);
   assert.equal(kameraAnswer.commands[0]!.args!.at(-1), 'desktopTest');
+
+  // READING-597 M1: flavors or custom buildTypes in an external script applied via `apply from:`
+  // must still be seen so setup never emits non-existent `testDebugUnitTest`.
+  const applyFromFlavors: Files = {
+    'settings.gradle': "include ':app'",
+    'flavors.gradle': "android { flavorDimensions 'store'; productFlavors { fdroid {}; play {} } }",
+    'app/build.gradle':
+      'plugins { id "com.android.application" }\napply from: "$rootDir/flavors.gradle"\n',
+    'app/src/test/java/x/ATest.kt': '@Test fun ok() {}',
+  };
+  const applyFromAnswer = answerOf(applyFromFlavors);
+  assert.equal(applyFromAnswer.commands[0]!.args!.at(-1), 'test');
+  assert.notEqual(applyFromAnswer.commands[0]!.args!.at(-1), 'testDebugUnitTest');
+
+  const applyFromCustomType: Files = {
+    ...applyFromFlavors,
+    'flavors.gradle':
+      "android { flavorDimensions 'store'; productFlavors { fdroid {}; play {} }; buildTypes { staging {} } }",
+  };
+  const applyFromRefusal = refusalOf(applyFromCustomType);
+  assert.match(applyFromRefusal, /product flavors \(fdroid, play\)/u);
+  assert.match(applyFromRefusal, /custom build types \(staging\)/u);
+
+  // READING-597 M1: an unreadable or dynamic `apply from:` script means "unknown" and refuses
+  // naming the script expression / file path instead of guessing testDebugUnitTest.
+  const dynamicApply: Files = {
+    'settings.gradle': "include ':app'",
+    'app/build.gradle':
+      'plugins { id "com.android.application" }\napply from: project.ext.sharedScript\n',
+    'app/src/test/java/x/ATest.kt': '@Test fun ok() {}',
+  };
+  const dynamicRefusal = refusalOf(dynamicApply);
+  assert.match(dynamicRefusal, /project\.ext\.sharedScript/u);
+  assert.match(dynamicRefusal, /app\/build\.gradle/u);
+
+  const unreadableApplied = commands({
+    paths: Object.keys(applyFromFlavors).sort(),
+    read: (path) => (path === 'flavors.gradle' ? null : (applyFromFlavors[path] ?? null)),
+  });
+  assert.ok(typeof unreadableApplied === 'string');
+  assert.match(unreadableApplied, /"flavors\.gradle"/u);
+
+  // READING-597 S4: `init` prints a note explaining that `test` runs every variant and reports
+  // each test class once per variant.
+  const s4Notes = javaSetupNotes(
+    applyFromAnswer.commands,
+    Object.keys(applyFromFlavors),
+    (path) => applyFromFlavors[path] ?? null,
+  );
+  assert.equal(s4Notes.length, 1);
+  assert.match(s4Notes[0]!, /every Android variant/u);
+  assert.match(s4Notes[0]!, /--test-command/u);
 });
 
 test('Android project with only device tests or com.android.test returns no command and names notRun', () => {

@@ -70,6 +70,12 @@ const REGO_NOT_RUN_PRESET = unconfiguredSuitePreset(
   'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
 );
 
+const PESTER_NOT_RUN_PRESET = unconfiguredSuitePreset(
+  'Pester',
+  /\.tests\.ps1$/iu,
+  'has Pester PowerShell tests (Temrax has no preset for Pester yet)',
+);
+
 export interface FoundProject {
   readonly preset: Preset;
   /** The project folder, `.` for the repository root. */
@@ -150,6 +156,9 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
   }
   if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /_test\.rego$/u.test(path))) {
     found.push({ folder: '.', preset: REGO_NOT_RUN_PRESET });
+  }
+  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.tests\.ps1$/iu.test(path))) {
+    found.push({ folder: '.', preset: PESTER_NOT_RUN_PRESET });
   }
   return found;
 }

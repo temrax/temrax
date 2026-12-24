@@ -171,6 +171,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     return {
       notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
       excludedModules: settings.excludedModules,
+      optionalProfileModules: [] as readonly string[],
       customTestDirs: [] as readonly string[],
       customKotlinDirs: [] as readonly string[],
       refusal: null as string | null,
@@ -186,6 +187,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       return {
         notRun: analysis.notRun,
         excludedModules: analysis.excludedModules,
+        optionalProfileModules: analysis.optionalProfileModules,
         customTestDirs: analysis.customTestDirs,
         customKotlinDirs: analysis.customKotlinDirs,
         refusal:
@@ -204,15 +206,31 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     return {
       notRun: distinctNotRun([...analysis.notRun, ...tychoNotRun]),
       excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
       customTestDirs: analysis.customTestDirs,
       customKotlinDirs: analysis.customKotlinDirs,
       refusal: null as string | null,
       runs: analysis.runs,
     };
   }
+  if (analysis.tychoPomless && analysis.coveredUnitTestFiles === 0) {
+    return {
+      notRun: analysis.notRun,
+      excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
+      customTestDirs: analysis.customTestDirs,
+      customKotlinDirs: analysis.customKotlinDirs,
+      refusal:
+        'This Maven project uses Eclipse Tycho (pomless Tycho build with OSGi MANIFEST.MF bundles), which the standard Maven preset does not cover. ' +
+        `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
+        'For a folder below the repository root add --test-folder with its name.',
+      runs: false,
+    };
+  }
   return {
     notRun: analysis.notRun,
     excludedModules: analysis.excludedModules,
+    optionalProfileModules: analysis.optionalProfileModules,
     customTestDirs: analysis.customTestDirs,
     customKotlinDirs: analysis.customKotlinDirs,
     refusal: null as string | null,
@@ -233,10 +251,15 @@ export function commands(project: PresetProject): PresetAnswer {
       baseArgs: gradleBaseArgs,
     });
   }
-  const { notRun, excludedModules, customTestDirs, customKotlinDirs, refusal, runs } = testsOf(
-    project,
-    tool,
-  );
+  const {
+    notRun,
+    excludedModules,
+    optionalProfileModules,
+    customTestDirs,
+    customKotlinDirs,
+    refusal,
+    runs,
+  } = testsOf(project, tool);
   if (refusal !== null) return refusal;
   const left = notRun.length > 0 ? { notRun } : {};
   if (!runs) return { commands: [], environment: [], ...left };
@@ -247,7 +270,10 @@ export function commands(project: PresetProject): PresetAnswer {
       { ...gradle.reports[0], modules: [...gradle.reports[0].modules, ...excludedModules] },
       gradle.reports[1],
     ];
-  } else if (tool === maven && (customTestDirs.length > 0 || excludedModules.length > 0)) {
+  } else if (
+    tool === maven &&
+    (customTestDirs.length > 0 || excludedModules.length > 0 || optionalProfileModules.length > 0)
+  ) {
     const customSurefire = customTestDirs.flatMap((dir) =>
       surefireNames.flatMap((name) => [
         `{module}/${dir}/**/${name}.java`,
@@ -255,6 +281,10 @@ export function commands(project: PresetProject): PresetAnswer {
       ]),
     );
     const customKotlin = customKotlinDirs.map((dir) => `{module}/${dir}/**/*.kt`);
+    const optionalReports: ReportPlace[] = optionalProfileModules.slice(0, 29).map((folder) => ({
+      files: `${folder}/target/surefire-reports/TEST-*.xml`,
+      optional: true,
+    }));
     reports = [
       {
         ...maven.reports[0],
@@ -265,6 +295,7 @@ export function commands(project: PresetProject): PresetAnswer {
         ...maven.reports[2],
         modules: [...maven.reports[2].modules, ...customKotlin, ...excludedModules],
       },
+      ...optionalReports,
     ];
   }
   return {

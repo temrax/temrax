@@ -150,7 +150,7 @@ function blockEntryNames(
     ))
       if (!ignored.has(match[1]!)) names.add(match[1]!);
     let depth = 0;
-    for (const line of body.split('\n')) {
+    for (const line of body.split(/[\n;]/u)) {
       if (depth === 0) {
         const direct = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*\{/u.exec(line);
         if (direct && !ignored.has(direct[1]!)) names.add(direct[1]!);
@@ -366,6 +366,81 @@ function analyzeVariants(
   for (const path of project.paths) {
     if (insideAny(path, aux) && /\.(?:kt|groovy)$/u.test(path)) {
       sharedTexts.push(stripComments(project.read(path) ?? ''));
+    }
+  }
+  const applyFromCall = /\bapply\s*(?:\(\s*from\s*[:=]\s*([^),\n]+)|\s+from\s*:\s*([^\n;,]+))/gu;
+  const resolveAppliedScript = (ownerFolder: string, rawExpr: string): string | null => {
+    const trimmed = rawExpr.trim();
+    const fileCall = /^(?:(rootProject|project)\.)?file\s*\(\s*["']([^"']+)["']\s*\)$/u.exec(
+      trimmed,
+    );
+    const plainQuoted = /^["']([^"']+)["']$/u.exec(trimmed);
+    const quoted = fileCall?.[2] ?? plainQuoted?.[1] ?? null;
+    if (quoted === null) return null;
+    let rel = quoted.trim();
+    let baseFolder = fileCall?.[1] === 'rootProject' ? '.' : ownerFolder;
+    const rootVar =
+      /^(?:\$rootDir|\$\{rootDir\}|\$rootProject\.projectDir|\$\{rootProject\.projectDir\})\/(.+)$/u.exec(
+        rel,
+      );
+    if (rootVar) {
+      rel = rootVar[1]!;
+      baseFolder = '.';
+    } else if (/^\$\{?projectDir\}?\/(.+)$/u.test(rel)) {
+      rel = rel.replace(/^\$\{?projectDir\}?\//u, '');
+    } else if (rel.includes('$')) {
+      return null;
+    }
+    const candidate = posix.normalize(posix.join(baseFolder, rel));
+    if (project.paths.includes(candidate)) return candidate;
+    const fromRoot = posix.normalize(rel);
+    if (project.paths.includes(fromRoot)) return fromRoot;
+    return null;
+  };
+
+  const rootFile = project.paths.includes('build.gradle.kts') ? 'build.gradle.kts' : 'build.gradle';
+  const applyQueue: { readonly file: string; readonly folder: string; readonly text: string }[] = [
+    ...androidTested.map((mod) => ({ file: mod.file, folder: mod.folder, text: mod.text })),
+    ...(rootText ? [{ file: rootFile, folder: '.', text: rootText }] : []),
+  ];
+  const visitedApplied = new Set<string>();
+  const unreadableApplyRefusal = (what: string) =>
+    `This Android project applies an external Gradle script (${what}) that Temrax cannot read to its end, so Temrax cannot verify its unit test variants from reading alone. ` +
+    `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/testDebugUnitTest/TEST-*.xml', environment)}\` ` +
+    'with the variant task that counts (or `test` for all variants). ' +
+    'For a folder below the repository root add --test-folder with its name.';
+
+  while (applyQueue.length > 0) {
+    const owner = applyQueue.shift()!;
+    for (const match of owner.text.matchAll(applyFromCall)) {
+      const expr = (match[1] ?? match[2] ?? '').trim();
+      const target = resolveAppliedScript(owner.folder, expr);
+      if (target === null) {
+        return {
+          refusal: unreadableApplyRefusal(`${expr} in "${owner.file}"`),
+          flavoredAllVariantsModules: new Set(),
+        };
+      }
+      if (visitedApplied.has(target)) continue;
+      if (visitedApplied.size >= 16) {
+        return {
+          refusal: unreadableApplyRefusal(`"${target}" via "${owner.file}"`),
+          flavoredAllVariantsModules: new Set(),
+        };
+      }
+      visitedApplied.add(target);
+      const rawScript = project.read(target);
+      if (rawScript === null) {
+        return {
+          refusal: unreadableApplyRefusal(`"${target}" via "${owner.file}"`),
+          flavoredAllVariantsModules: new Set(),
+        };
+      }
+      const scriptText = stripComments(rawScript);
+      if (/\b(?:productFlavors|flavorDimensions|buildTypes)\b/u.test(scriptText)) {
+        sharedTexts.push(scriptText);
+      }
+      applyQueue.push({ file: target, folder: posix.dirname(target), text: scriptText });
     }
   }
 

@@ -244,11 +244,16 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
     'client/service_test.go':
       '//go:build !frps\n\npackage client\nfunc TestService(t *testing.T) {}\n',
     'pkg/msg/msg_test.go': 'package msg\nfunc TestMsg(t *testing.T) {}\n',
+    'server/service_test.go': 'package server\nfunc TestServer(t *testing.T) {}\n',
     'test/bench/main_test.go': 'package main\nfunc TestBench(t *testing.T) {}\n',
     'test/e2e/e2e_test.go': 'package e2e\nfunc TestE2E(t *testing.T) {}\n',
     'test/e2e/compatibility/compat_test.go': 'package compat\nfunc TestCompat(t *testing.T) {}\n',
     'pkg/integration_test.go':
       '//go:build integration\n\npackage pkg\nfunc TestLiveCluster(t *testing.T) {}\n',
+    'pkg/sub/more_integration_test.go':
+      '//go:build integration\n\npackage sub\nfunc TestMoreCluster(t *testing.T) {}\n',
+    'web/frps/embed_test.go':
+      '//go:build !noweb\n\npackage frps\nfunc TestEmbedded(t *testing.T) {}\n',
   });
   if (typeof frp === 'string') assert.fail(frp);
   assert.deepEqual(frp.commands, [
@@ -266,7 +271,7 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
         'noweb',
         './client/...',
         './pkg/...',
-        './test/bench/...',
+        './server/...',
       ],
       format: 'go-json',
       reports: 'stdout',
@@ -274,14 +279,26 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
   ]);
   assert.deepEqual(frp.notRun, [
     {
+      folder: 'web/frps',
+      file: 'web/frps/embed_test.go',
+      reason: 'is switched off by the tag "noweb", which setup adds because "dist" is not tracked',
+    },
+    {
       folder: 'pkg',
       file: 'pkg/integration_test.go',
-      reason: 'requires build tag "integration", which default go test does not set',
+      reason: 'requires build tag "integration" (2 folders), which default go test does not set',
+    },
+    {
+      folder: 'test/bench',
+      file: 'test/bench/main_test.go',
+      reason:
+        'is left out because the folder is named bench; to run it too, add `--test-command "go test -json ./test/bench/..." --test-format go-json --test-reports stdout`',
     },
     {
       folder: 'test/e2e',
       file: 'test/e2e/compatibility/compat_test.go',
-      reason: 'holds end-to-end tests that default go test does not run',
+      reason:
+        'is left out because the folder is named e2e; to run it too, add `--test-command "go test -json ./test/e2e/..." --test-format go-json --test-reports stdout`',
     },
   ]);
 
@@ -325,6 +342,7 @@ test('V1.114 N9: Bats (*.bats) and OPA Rego (*_test.rego) suites are named under
     '.github/scripts/tests/release.bats': '@test "ok" { true; }\n',
     'tests/aws.bats': '@test "aws" { true; }\n',
     'internal/opa/policy/policy_test.rego': 'package policy\ntest_allow { true }\n',
+    'test/powershell/Modules.Tests.ps1': 'Describe "m" { It "ok" { $true | Should -Be $true } }\n',
   });
   const exit = await run(['init', '--repository', repo], host);
   const answer = JSON.parse(lines.at(-1)!);
@@ -339,6 +357,7 @@ test('V1.114 N9: Bats (*.bats) and OPA Rego (*_test.rego) suites are named under
       ['Bats', '.github/scripts/tests', '.github/scripts/tests/release.bats'],
       ['Bats', 'tests', 'tests/aws.bats'],
       ['OPA Rego', 'internal/opa/policy', 'internal/opa/policy/policy_test.rego'],
+      ['Pester', 'test/powershell', 'test/powershell/Modules.Tests.ps1'],
     ],
   );
 });
@@ -421,4 +440,22 @@ test('V1.115 F2: go.work runs only modules listed in use directives and names ot
       reason: 'is not listed in sub/go.work',
     },
   ]);
+
+  // READING-597 S1: single-line parenthesized block `use ( ./a ./b )` sets up both modules.
+  const singleLineBlock = setupFiles({
+    'go.work': 'go 1.24\nuse ( ./a "./b" )\n',
+    'a/go.mod': 'module example.com/a\n',
+    'a/a_test.go': goTest,
+    'b/go.mod': 'module example.com/b\n',
+    'b/b_test.go': goTest,
+  });
+  if (typeof singleLineBlock === 'string') assert.fail(singleLineBlock);
+  assert.deepEqual(
+    singleLineBlock.commands.map((cmd) => cmd.args),
+    [
+      ['-C', 'a', ...testArgs],
+      ['-C', 'b', ...testArgs],
+    ],
+  );
+  assert.equal(singleLineBlock.notRun, undefined);
 });
