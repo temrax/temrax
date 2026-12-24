@@ -1667,6 +1667,27 @@ test('a change says so when only a head of it is known that did not land', async
   assert.deepEqual(doubted(await report()), []);
 });
 
+test('the sign of an older head stays when main gets its commits through a landing without a name', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, landed, fetched, report } =
+    byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  fetched(12, branch);
+  squash(writes('anew', '10:02', 'anew.txt', 'Written anew'), at('10:03'), 12);
+  says(session(1), { '10:00': 1 });
+  const signs = async () => {
+    const shown = await report();
+    return [costsOf(shown), doubted(shown)];
+  };
+  const expected = [{ 12: [priceOf(1), 0], none: 0 }, ['12']];
+  assert.deepEqual(await signs(), expected);
+  // Somebody goes on with the branch and merges it under a title of their own.
+  commit(branch, at('10:04'), 'more.txt', 'More');
+  const head = git(branch, null, 'rev-parse', 'HEAD');
+  landed('Bring it', '10:05', head, head);
+  assert.deepEqual(await signs(), expected);
+});
+
 test('the sign of an older head stays when the folder that showed the way is gone', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, fetched, remove, report } =
     byHand(t);

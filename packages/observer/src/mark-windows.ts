@@ -162,7 +162,8 @@ async function readAims(repository: string, input: MarkInput) {
   if (onMainHeads.length > 0 && merges.length > 0) {
     const oldest = merges[0]!;
     const oldestBefore = oldest.decision?.headOnMain ? oldest.decision.base : oldest.base;
-    const tip = merges.at(-1)!.commit;
+    // A landing without a name can stand above the last one that has one.
+    const tip = input.line?.at(-1)?.commit ?? merges.at(-1)!.commit;
     windowGraph = await rangeGraph(repository, tip, oldestBefore ? [oldestBefore] : []).catch(
       () => null,
     );
