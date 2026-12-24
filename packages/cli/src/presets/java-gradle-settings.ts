@@ -933,6 +933,25 @@ export function javaSetupNotes(
         );
       }
     }
+
+    // S4: flavored Android module running `test` runs every variant (each test reported per variant).
+    const runsAllVariantsTest = gradleCommands.some(
+      (command) =>
+        (command.cwd ?? '.') === gradleCwd &&
+        (command.args ?? []).some((arg) => arg === 'test' || arg.endsWith(':test')),
+    );
+    if (
+      runsAllVariantsTest &&
+      relPaths.some(
+        (rel) =>
+          /\.gradle(?:\.kts)?$/u.test(rel) &&
+          /\b(?:productFlavors|flavorDimensions)\b/u.test(readInGradle(rel) ?? ''),
+      )
+    ) {
+      notes.push(
+        'Gradle task "test" runs every Android variant (each test class is reported once per variant); name one variant task with --test-command to run it once.',
+      );
+    }
   }
 
   return [...new Set(notes)];
