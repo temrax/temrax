@@ -12,7 +12,6 @@ import { placesOf } from './places.ts';
 import { whereToOpen } from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
-import { planChanges } from './ui/plan-changes.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 import { claimPageFolder, replacePage } from './ui/page-file.ts';
 import { planChanges } from './ui/plan-changes.ts';
