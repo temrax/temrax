@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { ProviderRegistry, responsesApiProvider, runJob, Secret } from '../src/index.ts';
 import type { ModelProfile, Transport } from '../src/index.ts';
 import { exercise, reply as googleReply } from './support/google.ts';
@@ -140,6 +141,20 @@ test('openai-agents-api: the deadline of the job is the only limit of its time',
   const late = await within(40 * MINUTE);
   assert.equal(late.cause, 'time_limit_exceeded');
   assert.equal(late.bodies.length, 1);
+  // The limit for an attempt without a deadline ends none that has one, on the real clock either.
+  const { model, effort } = openaiPrimary;
+  const credential = new Secret('invented');
+  const plain = { operation: 'review', model, effort, prompt: 'Review.', credential } as const;
+  const attempt = { ...plain, release: releaseFor('.') };
+  const patient = responsesApiProvider({
+    transport: async (_url, { signal }) => {
+      await setTimeout(90, undefined, { signal: signal! });
+      return eventStream([finished()]);
+    },
+    limits: { turnMs: 30 },
+  });
+  const deadline = Date.now() + MINUTE;
+  assert.equal((await patient.attempt({ ...attempt, deadline })).outcome, 'completed');
   // An attempt that no job started has no deadline and ends after 45 minutes.
   for (const [minutes, outcome] of [
     [44, 'completed'],
@@ -151,13 +166,7 @@ test('openai-agents-api: the deadline of the job is the only limit of its time',
       transport: async (_url, init) => replies.shift()!(init),
       clock,
     });
-    const { model, effort } = openaiPrimary;
-    const credential = new Secret('invented');
-    const attempt = { operation: 'review', model, effort, prompt: 'Review.', credential } as const;
-    assert.equal(
-      (await adapter.attempt({ ...attempt, release: releaseFor('.') })).outcome,
-      outcome,
-    );
+    assert.equal((await adapter.attempt(attempt)).outcome, outcome);
   }
 });
 
@@ -202,8 +211,9 @@ test('openai-agents-api: a stream is read however its pieces are cut, and only t
     event('response.output_text.delta', { delta: 'VERDICT: REQUEST_CHANGES' }),
     finished(umlaut),
   ];
-  const cut = (ending: string, size: number): Reply => {
-    const bytes = new TextEncoder().encode(events.map((item) => item + ending).join(''));
+  const cut = (line: string, size: number): Reply => {
+    const all = events.map((item) => `${item}\n\n`).join('');
+    const bytes = new TextEncoder().encode(all.replaceAll('\n', line));
     const pieces = Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) =>
       bytes.slice(index * size, (index + 1) * size),
     );
@@ -218,23 +228,35 @@ test('openai-agents-api: a stream is read however its pieces are cut, and only t
         { headers: { 'content-type': 'Text/Event-Stream; charset=utf-8' } },
       );
   };
-  for (const [ending, size] of [
-    ['\n\n', 1],
-    ['\r\n\r\n', 1],
-    ['\r\n\r\n', 7],
-    ['\n\n', 100_000],
+  for (const [line, size] of [
+    ['\n', 1],
+    ['\r\n', 1],
+    ['\r\n', 7],
+    ['\n', 100_000],
   ] as const) {
-    const run = await review([cut(ending, size)]);
+    const run = await review([cut(line, size)]);
     assert.equal(run.text, 'Größe geprüft\nVERDICT: APPROVE');
     assert.deepEqual(run.attempt.usage, { inputTokens: 1000, outputTokens: 200 });
   }
   // A text that already arrived is no answer until the final event does, and that needs its empty line.
   const delta = event('response.output_text.delta', { delta: 'VERDICT: APPROVE' });
-  for (const [pieces, ending] of [
-    [[delta], '\n\n'],
-    [[finished()], '\n'],
-  ] as const) {
-    const run = await review([() => eventStream(pieces, ending)]);
+  const broken = () => {
+    const pieces = [ALIVE, delta];
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const piece = pieces.shift();
+        if (piece === undefined) controller.error(new TypeError('terminated'));
+        else controller.enqueue(new TextEncoder().encode(`${piece}\n\n`));
+      },
+    });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  for (const reply of [
+    () => eventStream([ALIVE, delta]),
+    () => eventStream([finished()], '\n'),
+    broken,
+  ]) {
+    const run = await review([reply]);
     assert.equal(run.cause, 'unavailable');
     assert.equal(run.text, null);
     assert.equal(run.attempt.usage, null);
@@ -280,6 +302,8 @@ test('openai-agents-api: an answer may use the whole output of the model where t
   }
   const none = await review([], { budgetUsd: 0.321 });
   assert.equal(none.cause, 'budget_exceeded');
+  assert.equal(none.attempt.outcome, 'limit_exceeded');
+  assert.equal(none.bodies.length, 0);
   // Each response gets what the rest covers: the first costs 0.003 (1,000 input, 100 output).
   for (const [budgetUsd, second] of [
     [1.285, 128_000],
