@@ -221,7 +221,7 @@ the outcome `verified` and exit 0:
   "hint": "Nothing has landed yet. ...",
   "next": {
     "merge": "gh pr merge 12 --repo <owner/repo> --squash --match-head-commit <head>",
-    "collect": "temrax observe --fetch --github-repository <owner/repo> --github-pull-request 12"
+    "collect": "temrax observe --fetch --main refs/remotes/origin/main --github-repository <owner/repo> --github-pull-request 12"
   },
   "outcome": "verified"
 }
@@ -229,7 +229,8 @@ the outcome `verified` and exit 0:
 
 - `next.merge` lets GitHub merge exactly the checked commit, in the first way that the repository and its
   rules allow: a squash, a merge commit, a rebase. It is `null` when they allow none that Temrax knows.
-- Run it once. GitHub refuses while an approval or a check is missing, and says why.
+- Run it once. GitHub refuses while an approval or a check is missing, and says why. When it is there, run
+  `temrax deliver` again: it repeats no test for the same change and gives the command again.
 - The result holds for the head and the base in the answer alone. When one of them has moved, run
   `temrax deliver` again. **A merge on a base that has moved lands files that nobody has tested together**,
   unless the rules ask for branches that are up to date.
@@ -1331,7 +1332,8 @@ experimental.
 - **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
   its content policy forbids every request. The page changes nothing. It shows commands to copy.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
-  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
+  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet, also when that
+  change still waits for its merge on GitHub.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an

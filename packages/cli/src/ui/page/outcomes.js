@@ -88,7 +88,7 @@ function fetchFirst() {
     h(
       'p',
       null,
-      `The gate let ${plural(count, 'pull request')} through that your local copy of the main branch does not hold yet. Fetch it, then run `,
+      `The gate let ${plural(count, 'pull request')} through that your local copy of the main branch does not hold yet. Where the rules leave the merge to GitHub, merge there first. Then fetch it and run `,
       code('temrax ui'),
       ' again.',
     ),

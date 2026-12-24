@@ -106,7 +106,7 @@ The output is one JSON line: `outcome` (`merged`, `enqueued`, `verified`, `obser
 `merge_refused`, `refused`, `not_current`, `report_failed`), the pull request, base, head and merge
 tree, the contract's package and digest, the green digest, the decision (kind, effect level, digest,
 `repeated`, `current`, reasons, disclosures, required set), the report's status, the merge answer
-and the number of judgements. A second run is safe: the same inputs give the same decision digest
+and the number of judgements. With `verified` it begins with `hint` and `next`: what is left to do. A second run is safe: the same inputs give the same decision digest
 (`repeated`) and the same report. The single-user adapter answers `merged` again for a merged
 binding. The serialized path requires a ready request on every acquisition.
 

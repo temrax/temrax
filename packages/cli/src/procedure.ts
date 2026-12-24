@@ -175,8 +175,11 @@ export const procedure = [
   ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
   [
     'If the base or head changes, refresh both and verify again.',
-    'If the base or head changes, verify again.',
+    'Verify again if base or head changes.',
   ],
-  ['Watch the merge and later checks.', 'Watch later checks.'],
+  [
+    'Fix or revert a broken delivery before shipping more.',
+    'Fix or revert a broken delivery first.',
+  ],
   ['a different family than', 'another family than'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), anyDefaultBranch);

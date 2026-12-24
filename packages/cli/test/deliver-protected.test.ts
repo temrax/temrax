@@ -31,23 +31,47 @@ const decided = ({ world }: World) => {
 };
 
 test('a protected default branch is tested and judged, and the answer hands the landing over', async (t) => {
-  const at = await setup(t, 'counted');
+  const at = await setup(t, 'counted', 'develop');
   const { world, service, row, remote } = at;
+  accountHome(t, world.host.home);
   const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8');
   remote.rules = pullRule('SQUASH', 'REBASE');
-  assert.equal(await deliver(at), EXIT.passed, JSON.stringify(world.last()));
+  let background: readonly string[] = [];
+  const host = {
+    ...at.hostFor([row]),
+    background: (argv: readonly string[]) => void (background = argv),
+  };
+  assert.equal(await deliverProject(host, at.target), EXIT.passed, JSON.stringify(world.last()));
   const line = world.last();
   // Whoever reads no further than this knows that nothing has landed.
   assert.deepEqual(Object.keys(line).slice(0, 3), ['command', 'exit', 'hint']);
-  assert.ok(line.hint.startsWith('Nothing has landed yet.'), line.hint);
-  for (const part of [`The rules of ${row.ref} `, `${row.head} on ${row.base} alone`])
-    assert.ok(line.hint.includes(part), line.hint);
+  assert.equal(
+    line.hint,
+    [
+      'Nothing has landed yet.',
+      'The rules of develop let only GitHub land a change, so Temrax has tested and judged it and changed nothing.',
+      'Run the command "merge" under "next" once: it merges exactly this commit.',
+      'Then read whether the pull request is merged, and say so.',
+      'When GitHub refuses, for example while a check or an approval is missing, name the reason and stop:',
+      'never repeat the command, add an option or go around a rule.',
+      'After the merge run "collect" once. A failure of that changes nothing.',
+      `The result holds for ${row.head} on ${row.base} alone:`,
+      'when the branch or develop has moved, or what was missing is there, run temrax deliver again.',
+    ].join(' '),
+  );
   assert.deepEqual(line.next, {
     merge: `gh pr merge 7 --repo ${NAME} --squash --match-head-commit ${row.head}`,
-    collect: `temrax observe --fetch --github-repository ${NAME} --github-pull-request 7`,
+    collect: `temrax observe --fetch --main refs/remotes/origin/develop --github-repository ${NAME} --github-pull-request 7`,
   });
+  // Afterwards the same is collected as in the background, which knows the programs and the folder.
+  const known = ['--repository', '--git', '--gh'];
+  const collected = background.filter(
+    (word, index) => !known.includes(word) && !known.includes(background[index - 1]!),
+  );
+  assert.equal(line.next.collect, `temrax ${collected.join(' ')}`);
   assert.equal(line.outcome, 'verified');
   assert.deepEqual(line.merge, { outcome: 'verified', state: 'ready' });
+  assert.equal(line.report.status, 'reported');
   assert.deepEqual(service.advances(), []);
   assert.deepEqual(service.enqueues(), []);
 

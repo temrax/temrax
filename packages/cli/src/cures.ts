@@ -65,7 +65,7 @@ export const cures = {
       merge === null
         ? 'They allow no way to merge that Temrax knows: merge the pull request on GitHub yourself.'
         : 'Run the command "merge" under "next" once: it merges exactly this commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.'
-    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, run temrax deliver again.`,
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,

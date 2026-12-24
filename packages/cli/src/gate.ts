@@ -365,7 +365,8 @@ function handOver(repository: string, { pull, target, methods: [method] }: HandO
     hint: cures.verified({ target, base, head, merge }),
     next: {
       merge,
-      collect: `temrax observe --fetch --github-repository ${repository} --github-pull-request ${id}`,
+      // As the collection in the background does: without its name the main line would be guessed.
+      collect: `temrax observe --fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
     },
   };
 }
