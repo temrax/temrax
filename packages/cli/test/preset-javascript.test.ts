@@ -2719,14 +2719,105 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
 
   const mercuriusShape = project(t, {
     'package.json': JSON.stringify({
-      scripts: { lint: 'eslint .', test: 'npm run lint && borp -p "test/*.test.js"' },
+      scripts: {
+        lint: 'eslint .',
+        unit: 'borp "test/*.test.js"',
+        test: 'npm run lint && npm run unit',
+      },
     }),
     'package-lock.json': NPM_LOCK_V3,
     'test/a.test.js': '',
   });
   const mercRes = await mercuriusShape.init();
   assert.equal(mercRes.exit, EXIT.refused, JSON.stringify(mercRes.answer));
-  assert.match(String(mercRes.answer.message), /borp/u);
+  assert.match(String(mercRes.answer.message), /npm run unit/u);
   assert.doesNotMatch(String(mercRes.answer.message), /\blint\b/iu);
   assert.doesNotMatch(String(mercRes.answer.message), /\bjest\b/iu);
+
+  // Harness follow-ups:
+  // (a) MMM-Remote-Control: pure check/lint/spelling links before unwrapped positional `node --test <globs>`
+  const mmmShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        lint: 'eslint && prettier . --check',
+        'test:spelling': 'cspell .',
+        test: 'node --run lint && node --run test:spelling && node --test tests/**/*.test.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/unit/a.test.js': '',
+  });
+  const mmmRes = await mmmShape.init();
+  assert.equal(mmmRes.exit, EXIT.passed, JSON.stringify(mmmRes.answer));
+  assert.equal(mmmShape.stack().commands![0]!.tool, 'node');
+  assert.ok(mmmShape.stack().commands![0]!.args!.includes('tests/**/*.test.js'));
+
+  // (b) dopamine: node --experimental-vm-modules node_modules/jest/bin/jest.js recognized as Jest
+  const dopamineShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'test:main': 'jest -w 1',
+        'test:esm': 'node --experimental-vm-modules node_modules/jest/bin/jest.js -w 1',
+        test: 'npm run test:main && npm run test:esm',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const dopRes = await dopamineShape.init();
+  assert.equal(dopRes.exit, EXIT.passed, JSON.stringify(dopRes.answer));
+  assert.equal(dopamineShape.stack().commands!.length, 2);
+  assert.ok(dopamineShape.stack().commands!.every((cmd) => cmd.format === 'jest-json'));
+
+  // (c) vuejs/vue: root vitest script with basename positional arg (`vitest run compiler-sfc`) covers workspace member
+  const vueMemberShape = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: {
+        'ts-check': 'tsc --noEmit',
+        test: 'npm run ts-check && npm run test:unit && npm run test:sfc',
+        'test:unit': 'vitest run test/unit',
+        'test:sfc': 'vitest run compiler-sfc',
+        'test:transition': 'karma start',
+      },
+      devDependencies: { vitest: '4.0.0', karma: '6.4.4' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'packages/compiler-sfc/package.json': JSON.stringify({ name: '@vue/compiler-sfc' }),
+    'packages/compiler-sfc/test/compile.spec.ts': '',
+  });
+  const vmRes = await vueMemberShape.init();
+  assert.equal(vmRes.exit, EXIT.passed, JSON.stringify(vmRes.answer));
+  assert.equal(vueMemberShape.stack().commands!.length, 2);
+  assert.ok(
+    (vmRes.answer.notRun as { reason: string }[]).some((entry) => entry.reason.includes('karma')),
+  );
+
+  // (d) twbs/bootstrap: npm-run-all mixing dist/docs/lint non-test scripts with js-test (vitest) sets up vitest + jasmine in notRun
+  const bootstrapShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        lint: 'eslint .',
+        dist: 'node build/build.mjs',
+        'js-typecheck-dist': 'tsc --noEmit',
+        'docs-build': 'node build/docs.mjs',
+        'docs-lint': 'node build/docs-lint.mjs',
+        'js-test': 'npm-run-all js-test-unit',
+        'js-test-unit': 'vitest run --config js/tests/vitest.config.mts',
+        'css-test': 'jasmine',
+        test: 'npm-run-all lint dist js-typecheck-dist js-test docs-build docs-lint',
+      },
+      devDependencies: { vitest: '4.0.0', jasmine: '5.1.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const bsRunAllRes = await bootstrapShape.init();
+  assert.equal(bsRunAllRes.exit, EXIT.passed, JSON.stringify(bsRunAllRes.answer));
+  assert.equal(bootstrapShape.stack().commands!.length, 1);
+  assert.ok(
+    (bsRunAllRes.answer.notRun as { reason: string }[]).some((entry) =>
+      entry.reason.includes('jasmine'),
+    ),
+  );
 });

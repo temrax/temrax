@@ -25,7 +25,7 @@ import {
 } from './javascript-project.ts';
 
 const CHECK_TOOL =
-  /^(?:tsc|vue-tsc|svelte-check|eslint|prettier|biome|oxlint|stylelint|knip|sherif|publint|attw|depcheck|markdownlint|tsup|tsdown|esbuild|rollup|webpack|parcel|swc|babel|rimraf|graphql-codegen|size-limit)$/u;
+  /^(?:tsc|vue-tsc|svelte-check|eslint|prettier|biome|oxlint|stylelint|cspell|knip|sherif|publint|attw|depcheck|markdownlint|tsup|tsdown|esbuild|rollup|webpack|parcel|swc|babel|rimraf|graphql-codegen|size-limit)$/u;
 
 const BUILTIN_COMMANDS = new Set([
   'jest',
@@ -530,6 +530,18 @@ export function inspectScriptLink(link: string) {
 
   if (rest[0] === 'node') {
     const args = rest.slice(1);
+    const jestBinIndex = args.findIndex((arg) =>
+      /(?:^|\/)node_modules\/jest\/bin\/jest\.js$/u.test(arg.replaceAll('\\', '/')),
+    );
+    if (jestBinIndex >= 0) {
+      const jestArgs = args.slice(jestBinIndex + 1);
+      return {
+        ...matchedRunner('jest', jestArgs, {
+          coverage: jestArgs.includes('--coverage'),
+        }),
+        wrapped: true,
+      };
+    }
     if (!args.includes('--test')) {
       return isCheckCommand(rest)
         ? { kind: 'check' as const, label: rest.join(' ') }
@@ -797,7 +809,9 @@ function resolveSingleLink(
         const runner = /Temrax has no preset for (\S+) yet\./u.exec(sub)![1]!;
         unsupportedNotes.push({ name, runner });
       } else {
-        if (isOwnLauncherCommand(value, name, scripts, 0)) hasOwnLauncher = true;
+        if (!NON_TEST_SCRIPT.test(name) && isOwnLauncherCommand(value, name, scripts, 0)) {
+          hasOwnLauncher = true;
+        }
         failures.push(
           typeof sub === 'string'
             ? sub
@@ -951,6 +965,18 @@ export function resolveScript(
   ) {
     return [{ ...lastTarget, scriptKey: key, wrapped: true }];
   }
+  // Pure check/lint/spelling links before an unwrapped positional `node --test <globs>` command:
+  // run `node --test` directly so `--test-reporter=junit` works before positional globs.
+  if (
+    allowPrepLinks &&
+    lastTarget &&
+    lastTarget.runner === 'node' &&
+    lastTarget.nodePositional &&
+    !lastTarget.wrapped &&
+    resolved.slice(0, -1).every((entry) => isPureCheckLink(entry.raw, key, scripts, 0))
+  ) {
+    return [{ ...lastTarget, scriptKey: undefined, wrapped: true }];
+  }
   // Multi-link chains of named scripts where some links are pure checks/builds alongside real test scripts
   // (e.g. vuejs/vue: `npm run ts-check && npm run test:types && npm run test:unit && ...`).
   const runnerLinks = resolved.filter(
@@ -977,10 +1003,17 @@ export function resolveScript(
   if (key === 'test' && scope === '.' && isOwnLauncherCommand(value, key, scripts, 0)) {
     return OWN_LAUNCHER_REFUSAL;
   }
-  const firstError =
-    resolved.find(
-      (entry) => typeof entry.result === 'string' && !isPureCheckLink(entry.raw, key, scripts, 0),
-    ) ?? resolved.find((entry) => typeof entry.result === 'string');
+  const firstNonCheckError = resolved.find(
+    (entry) => typeof entry.result === 'string' && !isPureCheckLink(entry.raw, key, scripts, 0),
+  );
+  if (typeof firstNonCheckError?.result === 'string') return firstNonCheckError.result;
+  const nonCheckLink = resolved.find(
+    (entry) => entry.result === null && !isPureCheckLink(entry.raw, key, scripts, 0),
+  );
+  if (nonCheckLink) {
+    return fail(`includes "${nonCheckLink.raw}", which is not a recognized test runner.`);
+  }
+  const firstError = resolved.find((entry) => typeof entry.result === 'string');
   return typeof firstError?.result === 'string'
     ? firstError.result
     : fail(`includes "${links.join(' && ')}".`);

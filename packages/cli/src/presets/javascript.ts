@@ -455,6 +455,7 @@ function scanExtraScripts(
       const resolved = resolveScript(ctx, scope, key, value, scripts, 0, [], true);
       if (Array.isArray(resolved)) {
         for (const target of resolved) {
+          if (target.scope !== '.' && excludedMembers.has(target.scope)) continue;
           const cfg = configArgFrom(target.args ?? []);
           const targetsSkippedMember =
             target.runner === 'playwright' &&
@@ -1080,6 +1081,26 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       if (
         testFiles.length > 0 &&
         testFiles.every((file) => rootNodePositionals.some((arg) => nodeArgReaches(arg, file)))
+      ) {
+        coveredMembers.add(member);
+      }
+    }
+  }
+  const rootVitestArgs = planned
+    .filter((target) => target.runner === 'vitest' && target.scope === '.')
+    .flatMap((target) => (target.args ?? []).filter((arg) => !arg.startsWith('-')));
+  if (rootVitestArgs.length > 0 && !allCoveredBy.has('vitest')) {
+    for (const member of memberFolders) {
+      if (coveredMembers.has(member)) continue;
+      const base = posix.basename(member);
+      if (
+        rootVitestArgs.some(
+          (arg) =>
+            arg === member ||
+            arg === base ||
+            arg.startsWith(`${member}/`) ||
+            nodeArgReaches(arg, member),
+        )
       ) {
         coveredMembers.add(member);
       }
