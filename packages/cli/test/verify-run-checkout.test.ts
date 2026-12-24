@@ -125,7 +125,10 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     assert.doesNotMatch(JSON.stringify(refused), /git clone -c core\.autocrlf=false/u);
     if (reason === 'dirty_tree_line_endings')
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
-    else assert.match(refused.hint, /staged, modified and untracked/u);
+    else {
+      assert.match(refused.hint, /"test\/a\.test\.mjs"/u);
+      assert.match(refused.hint, /git status.*temrax verify run/u);
+    }
   }
   assert.equal(
     await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
@@ -194,4 +197,29 @@ test('two first runs keep a new Node project clean and foreign files still block
     assert.equal(status(), '?? ' + path);
     unlinkSync(foreign);
   }
+});
+
+test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to three changed files on dirty_tree', async (t) => {
+  const w = verifyWorld(t, { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } });
+  const badBaseExit = await run(
+    ['verify', 'run', '--repository', w.repository, '--base', 'main'],
+    w.host,
+  );
+  assert.equal(badBaseExit, EXIT.refused);
+  const badBase = w.line();
+  assert.equal(badBase.refusal, 'invalid_option');
+  assert.match(badBase.message, /40-character commit SHA.*git rev-parse origin\/main/u);
+
+  assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
+  const approval = w.line().approval;
+  for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'dirty\n');
+  }
+  const dirtyExit = await run(['verify', 'run', ...w.shared(), '--approval', approval], w.host);
+  assert.equal(dirtyExit, EXIT.domainBlocked);
+  const dirty = w.line();
+  assert.equal(dirty.reason, 'dirty_tree');
+  assert.match(dirty.hint, /"a\.txt", "b\.txt", "c\.txt" and 1 more/u);
+  assert.doesNotMatch(dirty.hint, /"d\.txt"/u);
+  assert.match(dirty.hint, /git status.*temrax verify run/u);
 });

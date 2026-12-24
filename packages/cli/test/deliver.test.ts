@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -538,4 +538,64 @@ test('T7: merge queue on non-main default branch develop enqueues, and rename or
     service.advances().map((c) => c.variables.ref),
     ['refs/heads/develop'],
   );
+});
+
+test('V1.119 item 5: deliver checkout_refused gives a specific sentence and command for each cause', async (t) => {
+  const { world } = await setup(t, 'counted');
+  const expectMsg = async (root: string, gh: string, pattern: RegExp) => {
+    await assert.rejects(project(world.host, root, gh), (error: unknown) => {
+      assert.equal((error as { code?: string }).code, 'checkout_refused');
+      assert.match((error as Error).message, pattern);
+      return true;
+    });
+  };
+
+  // 1. Tool inside checkout
+  const insideTool = join(world.work, 'tool-inside');
+  writeFileSync(insideTool, 'x');
+  await expectMsg(world.work, insideTool, /outside the repository checkout.*temrax deliver/u);
+
+  // 2. Folder outside any Git repository
+  const nonGit = join(world.world.root, 'not-a-repo');
+  mkdirSync(nonGit, { recursive: true });
+  await expectMsg(nonGit, gitPath(), /not a Git repository.*temrax deliver/u);
+
+  // 3. Subfolder inside Git repository
+  const sub = join(world.work, 'sub');
+  mkdirSync(sub, { recursive: true });
+  await expectMsg(sub, gitPath(), /root folder.*not a subfolder/u);
+
+  // 4. Detached HEAD
+  git(world.work, ['checkout', '--detach', 'HEAD']);
+  await expectMsg(world.work, gitPath(), /detached HEAD.*git switch/u);
+  git(world.work, ['checkout', '-']);
+
+  // 5. Multiple URLs on origin
+  git(world.work, [
+    'config',
+    '--add',
+    'remote.origin.url',
+    'https://github.com/example-org/other.git',
+  ]);
+  await expectMsg(world.work, gitPath(), /multiple URLs.*temrax verify run/u);
+  git(world.work, [
+    'config',
+    '--replace-all',
+    'remote.origin.url',
+    'git@github.com:' + NAME + '.git',
+  ]);
+
+  // 6. Non-GitHub origin (must not echo URL)
+  git(world.work, ['remote', 'set-url', 'origin', 'https://token@gitlab.example.com/org/repo.git']);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.match(msg, /not a GitHub repository.*temrax verify run/u);
+    assert.doesNotMatch(msg, /gitlab\.example\.com|token/u);
+    return true;
+  });
+
+  // 7. Missing origin remote
+  git(world.work, ['remote', 'remove', 'origin']);
+  await expectMsg(world.work, gitPath(), /no "origin" remote.*git remote add origin/u);
 });

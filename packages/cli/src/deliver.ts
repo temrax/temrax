@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import {
   accessSync,
   constants,
@@ -103,6 +104,49 @@ function githubProgram(host: Host) {
   return gh;
 }
 
+function readGit(git: string, root: string, args: readonly string[]): string | null {
+  const result = spawnSync(git, ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
+}
+
+function checkoutRefusalMessage(git: string, root: string): string {
+  const top = readGit(git, root, ['rev-parse', '--show-toplevel']);
+  if (top === null)
+    return 'This folder is not a Git repository. Clone your GitHub repository first, then run "temrax deliver" in its root folder.';
+  try {
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
+      return 'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.';
+  } catch {
+    /* Fall through to remote checks. */
+  }
+  const remotes = (readGit(git, root, ['remote']) ?? '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!remotes.includes('origin'))
+    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and run "temrax deliver" again.';
+  if (remotes.length > 1)
+    return 'This repository has more than one remote; temrax deliver needs a single GitHub "origin" remote, or run "temrax verify run" locally.';
+  const urls = (readGit(git, root, ['config', '--get-all', 'remote.origin.url']) ?? '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  // Never echo the remote URL itself in case it contains credentials.
+  if (urls.length !== 1)
+    return 'The "origin" remote has multiple URLs; temrax deliver needs one GitHub repository URL on "origin", or run "temrax verify run" locally.';
+  if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!))
+    return 'The "origin" remote is not a GitHub repository. temrax deliver works only with repositories on github.com; run "temrax verify run" locally.';
+  if (readGit(git, root, ['symbolic-ref', '--short', 'HEAD']) === null)
+    return 'This checkout is on a detached HEAD, not a branch. Run "git switch <branch>" or "git switch -c <branch>", then run "temrax deliver" again.';
+  return 'The "origin" remote does not name a valid GitHub repository. Point "origin" to https://github.com/<owner>/<repo>.git or run "temrax verify run" locally.';
+}
+
 export async function project(host: Host, root: string, gh = githubProgram(host)) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
@@ -112,15 +156,19 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
       { role: 'git', location: git },
       { role: 'git', location: gh },
     ]);
+  } catch {
+    throw new CliRefusal(
+      'checkout_refused',
+      'Temrax, git, and gh must be installed outside the repository checkout. Move the tools outside the checkout and run "temrax deliver" again.',
+    );
+  }
+  try {
     const checkout = await githubCheckout(repo);
     if (checkout) return { ...checkout, repo, gh };
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
-  throw new CliRefusal(
-    'checkout_refused',
-    'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
-  );
+  throw new CliRefusal('checkout_refused', checkoutRefusalMessage(git, root));
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
