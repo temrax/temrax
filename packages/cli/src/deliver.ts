@@ -23,7 +23,8 @@ import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
+import { baseCure, cures, deliveryMergedMessage } from './cures.ts';
+import type { VerifiedCases } from './red-steps.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
@@ -185,7 +186,12 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
         ? 'Push this branch and open one pull request to main in the same repository.'
         : 'Push this branch and make exactly one same-repository pull request to main ready.',
     );
-  return { number: pull.number as number, base: pull.base as string, head };
+  return {
+    number: pull.number as number,
+    base: pull.base as string,
+    head,
+    ref: pull.ref as string,
+  };
 }
 
 export async function deliver(argv: readonly string[], host: Host) {
@@ -305,9 +311,11 @@ async function decide(
       : undefined;
   await checkLanding(host, target, base, python);
   configured(configuration.config, pull.number);
+  host.terminal?.()?.show(cures.deliveryStartNotice);
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
+  let originalCases: VerifiedCases | null = null;
   let line = '{}';
   const verification = await verifyMerge(
     host,
@@ -315,15 +323,17 @@ async function decide(
     base,
     repositoryHead(),
     python,
-    (digest) => {
+    (digest, cases) => {
       original = digest;
+      originalCases = cases;
     },
     (written) => {
       line = written;
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const { stage, stopped, reason, detail, hint, environmentHint, failures, commands, retried } =
+    JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),
@@ -347,6 +357,7 @@ async function decide(
         // JSON leaves out what verification did not say.
         detail,
         hint,
+        ...(environmentHint === undefined ? {} : { environmentHint }),
         failures,
         ...found,
       }),
@@ -355,12 +366,41 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const answering: Host =
-    Object.keys(found).length === 0
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  let verifiedCases: VerifiedCases | null = originalCases;
+  if (verifiedCases === null && verification?.execution?.outcome === 'executed') {
+    let passed = 0;
+    let skipped = 0;
+    let counted = false;
+    for (const entry of verification.execution.obligations) {
+      if ('cases' in entry && entry.cases !== null) {
+        passed += entry.cases.passed;
+        skipped += entry.cases.skipped;
+        counted = true;
+      }
+    }
+    if (counted) verifiedCases = { passed, skipped };
+  }
+  const answering: Host = {
+    ...host,
+    write: (answer) => {
+      const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const message =
+        parsed['outcome'] === 'merged'
+          ? deliveryMergedMessage({
+              cases: verifiedCases,
+              head,
+              pullRequest: pull.number,
+              branch: pull.ref,
+            })
+          : undefined;
+      host.write(
+        JSON.stringify({
+          ...(message === undefined ? {} : { message }),
+          ...parsed,
+          ...found,
+        }),
+      );
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

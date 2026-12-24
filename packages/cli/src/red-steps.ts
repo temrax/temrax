@@ -2,6 +2,7 @@
 // the first failed tests by name and the file with the whole report. Both come from the private
 // evidence store; a report that cannot be read back leaves them out and changes no verdict. Project
 // test commands have an answer of their own.
+import { closeSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type StepBody } from '@temrax/schema/verify';
@@ -12,6 +13,74 @@ import {
   type Verification,
 } from '@temrax/verify';
 import { shown } from './commands/answer.ts';
+import { mayNeedEnvironment } from './cures.ts';
+
+export interface VerifiedCases {
+  readonly passed: number;
+  readonly skipped: number;
+}
+
+const MAX_ENV_SCAN_BYTES = 256 * 1024;
+
+/** Reads stored report or output files safely and checks whether any looks env-dependent. */
+export function failuresMayNeedEnvironment(files: readonly string[]): boolean {
+  for (const file of files) {
+    let fd: number | null = null;
+    try {
+      fd = openSync(file, 'r');
+      const buffer = Buffer.alloc(MAX_ENV_SCAN_BYTES);
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, 0);
+      if (mayNeedEnvironment(buffer.subarray(0, bytesRead).toString('utf8'))) return true;
+    } catch {
+      // Unreadable reports never block a delivery answer.
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
+  }
+  return false;
+}
+
+/** Sums passed and skipped test cases from a stored green record for reuse messages. */
+export async function greenCaseCounts(
+  evidence: string,
+  greenDigest: string,
+): Promise<VerifiedCases | null> {
+  try {
+    const store = localEvidenceStore(evidence);
+    const rawGreen = await store.get(greenDigest);
+    if (rawGreen === null) return null;
+    const green = parseVerifyRecord(
+      new TextDecoder('utf-8', { fatal: true }).decode(rawGreen),
+      'green-record',
+    );
+    let passed = 0;
+    let skipped = 0;
+    let counted = false;
+    for (const entry of green.steps) {
+      let digest: string | null = entry.record;
+      for (let hop = 0; hop < 8 && digest !== null; hop += 1) {
+        const rawStep = await store.get(digest);
+        if (rawStep === null) break;
+        const step = parseVerifyRecord(
+          new TextDecoder('utf-8', { fatal: true }).decode(rawStep),
+          'step-record',
+        );
+        if (step.origin === 'fresh') {
+          if (step.receipt.cases !== null) {
+            passed += step.receipt.cases.passed;
+            skipped += step.receipt.cases.skipped;
+            counted = true;
+          }
+          break;
+        }
+        digest = step.original.record;
+      }
+    }
+    return counted ? { passed, skipped } : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface RedStep {
   readonly step: string;

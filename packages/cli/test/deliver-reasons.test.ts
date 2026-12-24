@@ -128,3 +128,63 @@ test('a delivery names what holds its checkout, sends nothing, and lands once it
   // The delivery verified and judged in more than one checkout. Nothing of them stays.
   assert.deepEqual(readdirSync(dirname(jobs)), ['owners']);
 });
+
+test('V1.127 Part A: merged delivery starts with message, env hint fires only for env failures, and terminal notice stays quiet for programs', async (t) => {
+  // 1. Merged delivery puts `message` first on fresh run and reused green run; terminal notice prints only when a terminal exists.
+  const { world, target, row, hostFor } = await setup(t);
+  const terminalLines: string[] = [];
+  const withTerminal = {
+    ...hostFor([row]),
+    terminal: () => ({
+      show: (text: string) => terminalLines.push(text),
+      ask: async () => assert.fail('deliver never prompts'),
+    }),
+  };
+  assert.equal(
+    await deliverProject(withTerminal, target),
+    EXIT.passed,
+    JSON.stringify(world.last()),
+  );
+  const first = world.last();
+  assert.equal(Object.keys(first)[0], 'message');
+  assert.equal(
+    first.message,
+    `1 test passed on commit ${row.head.slice(0, 7)}. Pull request #${row.number} is merged into main.`,
+  );
+  assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
+
+  // Second delivery without a terminal (programmatic caller): quiet stderr, reused green count still shown first.
+  const silentStderr: string[] = [];
+  const silentHost = {
+    ...hostFor([row]),
+    terminal: () => null,
+    output: (channel: string, bytes: Uint8Array) => {
+      if (channel === 'stderr') silentStderr.push(String(bytes));
+    },
+  };
+  assert.equal(await deliverProject(silentHost, target), EXIT.passed, JSON.stringify(world.last()));
+  const second = world.last();
+  assert.equal(Object.keys(second)[0], 'message');
+  assert.equal(second.message, first.message);
+  assert.deepEqual(silentStderr, []);
+
+  // 2. Red delivery with an env-dependent failure includes environmentHint in its own field; plain failure omits it.
+  const envWorld = await setup(t, 'red');
+  writeFileSync(
+    join(envWorld.world.work, 'test', 'a.test.mjs'),
+    "import test from 'node:test';\ntest('needs env', () => { throw new Error('DATABASE_URL is not set'); });\n",
+  );
+  git(envWorld.world.work, ['add', '--all']);
+  git(envWorld.world.work, ['commit', '--quiet', '--message', 'Env failure']);
+  envWorld.row.head = git(envWorld.world.work, ['rev-parse', 'HEAD']).trim();
+  assert.equal(
+    await deliverProject(envWorld.hostFor([envWorld.row]), {
+      ...envWorld.target,
+      head: envWorld.row.head,
+    }),
+    EXIT.domainBlocked,
+  );
+  const envStopped = envWorld.world.last();
+  assert.equal(envStopped.hint, cures.redTest);
+  assert.equal(envStopped.environmentHint, cures.redTestEnvironment);
+});
