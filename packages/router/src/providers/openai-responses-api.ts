@@ -239,12 +239,13 @@ async function runResponses(
         if (type !== null && FINAL_EVENTS.includes(type)) {
           const json = field(event, 'response');
           const isNamed = type === `response.${text(field(json, 'status'))}`;
-          return { status: response.status, json: isNamed ? json : undefined };
+          return { status: response.status, json: isNamed ? json : undefined, isStream: true };
         }
         if (type === 'error')
           return {
             status: response.status,
             json: undefined,
+            isStream: true,
             error: field(event, 'error') ?? event,
           };
       }
@@ -257,7 +258,7 @@ async function runResponses(
     } catch {
       json = undefined;
     }
-    return { status: response.status, json };
+    return { status: response.status, json, isStream: false };
   };
 
   // What the attempt has spent by its own account, in US dollars: each finished response priced
@@ -466,7 +467,11 @@ async function runResponses(
         break;
       }
       if (status === 'failed') {
-        halt(streamOutcome(field(response, 'error')), 'the response failed');
+        const error = field(response, 'error');
+        halt(
+          reply.isStream ? streamOutcome(error) : (limitOutcome(error) ?? 'interrupted'),
+          'the response failed',
+        );
         break;
       }
       if (

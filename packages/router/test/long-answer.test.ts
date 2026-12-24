@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ProviderRegistry, responsesApiProvider, runJob } from '../src/index.ts';
+import { ProviderRegistry, responsesApiProvider, runJob, Secret } from '../src/index.ts';
 import type { ModelProfile, Transport } from '../src/index.ts';
 import { exercise, reply as googleReply } from './support/google.ts';
 import { context, job, LIMITS, openaiFallback, openaiPrimary } from './support/jobs.ts';
 import { call, counted, eventStream, message, reasoning, response } from './support/openai.ts';
+import { releaseFor } from './support/view.ts';
 
 const MINUTE = 60_000;
 type Reply = (init: RequestInit) => Response;
@@ -111,9 +112,7 @@ test('openai-agents-api: an answer that takes longer than five minutes arrives',
 // The first response costs what its usage says. The second is lost and counts at its worst case, 1.282 of
 // the budget (see the test on the output limits), so the next profile starts only when more is left.
 test('openai-agents-api: an answer lost on its way makes the cost of the attempt unknown and is held against the budget', async () => {
-  const lost: Reply = () => {
-    throw new TypeError('terminated');
-  };
+  const lost: Reply = () => eventStream([ALIVE]);
   const other = { ...answer, model: openaiFallback.model };
   for (const [budgetUsd, cause] of [
     [1.7, null],
@@ -127,6 +126,7 @@ test('openai-agents-api: an answer lost on its way makes the cost of the attempt
     assert.equal(run.attempt.outcome, 'unavailable');
     assert.equal(run.attempt.usage, null);
     assert.equal(run.attempt.apiEquivalentCostUsd, null);
+    assert.equal(run.attempt.amountPaidUsd, null);
     assert.equal(run.bodies.length, cause === null ? 3 : 2);
   }
 });
@@ -140,12 +140,31 @@ test('openai-agents-api: the deadline of the job is the only limit of its time',
   const late = await within(40 * MINUTE);
   assert.equal(late.cause, 'time_limit_exceeded');
   assert.equal(late.bodies.length, 1);
+  // An attempt that no job started has no deadline and ends after 45 minutes.
+  for (const [minutes, outcome] of [
+    [44, 'completed'],
+    [46, 'limit_exceeded'],
+  ] as const) {
+    const { thinking, clock } = slow();
+    const replies = [thinking(minutes, asking), thinking(0)];
+    const adapter = responsesApiProvider({
+      transport: async (_url, init) => replies.shift()!(init),
+      clock,
+    });
+    const { model, effort } = openaiPrimary;
+    const credential = new Secret('invented');
+    const attempt = { operation: 'review', model, effort, prompt: 'Review.', credential } as const;
+    assert.equal(
+      (await adapter.attempt({ ...attempt, release: releaseFor('.') })).outcome,
+      outcome,
+    );
+  }
 });
 
 test('openai-agents-api: the deadline and the user end a stream that is still running', async () => {
-  for (const [byUser, cause] of [
-    [false, 'time_limit_exceeded'],
-    [true, 'interrupted'],
+  for (const [byUser, cause, outcome] of [
+    [false, 'time_limit_exceeded', 'limit_exceeded'],
+    [true, 'interrupted', 'interrupted'],
   ] as const) {
     const user = new AbortController();
     let isEnded = false;
@@ -167,6 +186,7 @@ test('openai-agents-api: the deadline and the user end a stream that is still ru
       jobTimeoutMs: byUser ? 10 * MINUTE : 30,
     });
     assert.equal(run.cause, cause);
+    assert.equal(run.attempt.outcome, outcome);
     assert.ok(isEnded);
     assert.equal(run.attempt.usage, null);
   }
@@ -174,7 +194,14 @@ test('openai-agents-api: the deadline and the user end a stream that is still ru
 
 test('openai-agents-api: a stream is read however its pieces are cut, and only to its final event', async () => {
   const umlaut = whole([message('Größe geprüft\nVERDICT: APPROVE')]);
-  const events = [event('response.created'), ': comment', 'data: no json', ALIVE, finished(umlaut)];
+  const events = [
+    ': comment',
+    event('response.in_progress'),
+    event('response.invented'),
+    'data: no json',
+    event('response.output_text.delta', { delta: 'VERDICT: REQUEST_CHANGES' }),
+    finished(umlaut),
+  ];
   const cut = (ending: string, size: number): Reply => {
     const bytes = new TextEncoder().encode(events.map((item) => item + ending).join(''));
     const pieces = Array.from({ length: Math.ceil(bytes.length / size) }, (_, index) =>
@@ -193,15 +220,19 @@ test('openai-agents-api: a stream is read however its pieces are cut, and only t
   };
   for (const [ending, size] of [
     ['\n\n', 1],
+    ['\r\n\r\n', 1],
     ['\r\n\r\n', 7],
     ['\n\n', 100_000],
-  ] as const)
-    assert.equal((await review([cut(ending, size)])).text, 'Größe geprüft\nVERDICT: APPROVE');
-  // A text that already arrived is no answer until the final event does, and one cut in half is none.
+  ] as const) {
+    const run = await review([cut(ending, size)]);
+    assert.equal(run.text, 'Größe geprüft\nVERDICT: APPROVE');
+    assert.deepEqual(run.attempt.usage, { inputTokens: 1000, outputTokens: 200 });
+  }
+  // A text that already arrived is no answer until the final event does, and that needs its empty line.
   const delta = event('response.output_text.delta', { delta: 'VERDICT: APPROVE' });
   for (const [pieces, ending] of [
     [[delta], '\n\n'],
-    [[ALIVE, finished()], '\n'],
+    [[finished()], '\n'],
   ] as const) {
     const run = await review([() => eventStream(pieces, ending)]);
     assert.equal(run.cause, 'unavailable');
@@ -217,6 +248,7 @@ test("openai-agents-api: a failure inside the stream ends by its code, as unavai
     [{ code: 'server_error' }, 'unavailable'],
     [{ code: 'rate_limit_exceeded' }, 'rate_limited'],
     [{ code: 'invalid_prompt' }, 'interrupted'],
+    [{ code: 'invented', message: 'insufficient_quota' }, 'interrupted'],
     [{ message: 'credit_balance_exhausted' }, 'interrupted'],
   ] as const)
     for (const last of [
@@ -248,6 +280,21 @@ test('openai-agents-api: an answer may use the whole output of the model where t
   }
   const none = await review([], { budgetUsd: 0.321 });
   assert.equal(none.cause, 'budget_exceeded');
+  // Each response gets what the rest covers: the first costs 0.003 (1,000 input, 100 output).
+  for (const [budgetUsd, second] of [
+    [1.285, 128_000],
+    [1.284, 32_000],
+  ] as const) {
+    const first = { ...asking, usage: { input_tokens: 1_000, output_tokens: 100 } };
+    const run = await review(
+      [() => eventStream([finished(first)]), () => eventStream([finished()])],
+      { budgetUsd },
+    );
+    assert.deepEqual(
+      run.bodies.map((body) => body.max_output_tokens),
+      [128_000, second],
+    );
+  }
   // More than the model was allowed ends the attempt under either limit.
   for (const [budget, tokens, cause] of [
     [5, 128_000, null],
@@ -268,11 +315,14 @@ test('openai-agents-api: a final event counts only for the status it names, and 
     ['response.completed', answer, null],
     ['response.failed', answer, 'invalid_response'],
     ['response.incomplete', answer, 'invalid_response'],
-    ['response.completed', { ...answer, status: 'in_progress' }, 'invalid_response'],
+    ['response.completed', { ...answer, status: 'incomplete' }, 'invalid_response'],
+    ['response.completed', { ...asking, store: true }, 'invalid_response'],
+    ['response.completed', { ...answer, model: 'example-gpt-small' }, 'model_mismatch'],
     ['response.completed', undefined, 'invalid_response'],
   ] as const) {
     const run = await review([() => eventStream([event(type, { response: body })])]);
     assert.equal(run.cause, cause, type);
+    assert.equal(run.bodies.length, 1);
   }
   assert.equal((await review([() => Response.json(answer)])).text, 'VERDICT: APPROVE');
 });
@@ -285,12 +335,19 @@ test('an answer cut off at its output limit says so, and another limit does not'
         extra: { incomplete_details: { reason } },
       }),
     });
-  const ended = async (reason: string) =>
-    (await review([() => eventStream([incomplete(reason)])])).cause;
-  assert.equal(await ended('max_output_tokens'), 'output_limit_exceeded');
-  assert.equal(await ended('content_filter'), 'content_rejected');
-  const google = await exercise([
-    () => Response.json(googleReply([{ text: 'cut' }], 'MAX_TOKENS')),
-  ]);
-  assert.equal(google.result.status === 'blocked' && google.result.cause, 'output_limit_exceeded');
+  const ended = async (reason: string) => review([() => eventStream([incomplete(reason)])]);
+  const cut = await ended('max_output_tokens');
+  assert.equal(cut.cause, 'output_limit_exceeded');
+  assert.equal(cut.attempt.outcome, 'limit_exceeded');
+  assert.equal((await ended('content_filter')).cause, 'content_rejected');
+  for (const [finish, cause, outcome] of [
+    ['MAX_TOKENS', 'output_limit_exceeded', 'limit_exceeded'],
+    ['SAFETY', 'model_refused', 'model_refused'],
+  ] as const) {
+    const { result } = await exercise([
+      () => Response.json(googleReply([{ text: 'cut' }], finish)),
+    ]);
+    assert.equal(result.status === 'blocked' && result.cause, cause);
+    assert.equal(result.attempts[0]!.outcome, outcome);
+  }
 });
