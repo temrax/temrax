@@ -6,7 +6,15 @@
 import { freshHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -55,6 +63,23 @@ function invented(whileVerifying: (file: string) => void = () => {}) {
 const refused = (code: string): NodeJS.ErrnoException =>
   Object.assign(new Error(code + ': planted refusal'), { code });
 
+const HELD = ['EPERM', 'EACCES', 'EBUSY'];
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+// The real rename of a row whose refusals are planted. A scanner of the host that really holds the
+// new file for a moment must not add a pause to the counts, so such a hold is waited out here; a
+// name that is taken is refused as the system refuses it.
+function renameThroughRealHolds(from: string, to: string): void {
+  for (let tries = 0; ; tries++)
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (tries === 200 || !HELD.includes(code) || existsSync(to)) throw error;
+      Atomics.wait(sleeper, 0, 0, 50);
+    }
+}
+
 /**
  * A host whose rename is refused with `refusals[attempt - 1]` and is the real one where the list
  * names none (`always` refuses every rename with that code). Its clock moves only while it pauses.
@@ -74,9 +99,11 @@ function plantedHost(
         ? (refusals as readonly string[])[seen.renames - 1]
         : (refusals as { always: string }).always;
       if (code !== undefined) throw refused(code);
-      renameSync(from, to);
+      renameThroughRealHolds(from, to);
     },
     pause(milliseconds) {
+      // A wait without an end fails here instead of running on.
+      assert.ok(seen.pauses.length < 60, 'the wait has no end');
       seen.pauses.push(milliseconds);
       clock += milliseconds;
       whilePausing(seen.pauses.length);
@@ -151,6 +178,7 @@ test(
       },
       pause(milliseconds) {
         clock += milliseconds;
+        assert.ok(seen.pauses < 60, 'the wait has no end');
         if (++seen.pauses === 2) {
           closeSync(held!);
           held = undefined;
@@ -160,9 +188,10 @@ test(
     };
     const artifact = provisionHelper(builder, host);
     assertPublished(artifact, builder);
-    assert.equal(seen.pauses, 2);
-    assert.equal(refusals.length, 2);
-    for (const code of refusals) assert.ok(['EPERM', 'EACCES', 'EBUSY'].includes(code ?? ''), code);
+    // Two refusals are the held file's; a scanner of the host may add more of the same kind.
+    assert.ok(seen.pauses >= 2);
+    assert.equal(refusals.length, seen.pauses);
+    for (const code of refusals) assert.ok(HELD.includes(code ?? ''), code);
     assert.deepEqual(counts, { build: 1, verify: 1 });
   },
 );
