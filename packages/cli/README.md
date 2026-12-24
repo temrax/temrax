@@ -126,6 +126,11 @@ Ubuntu 22.04 also brings Git 2.34, with which no delivery can land. A newer one 
 sudo add-apt-repository ppa:git-core/ppa && sudo apt-get install -y git
 ```
 
+For pnpm projects, install `pnpm` outside any `node_modules` folder (for example with
+`corepack enable` or the standalone installer). Temrax deliberately skips `PATH` entries inside
+`node_modules` (such as `pnpm/action-setup` on GitHub Actions) and reports `tool_missing` if `pnpm`
+only lives there.
+
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current

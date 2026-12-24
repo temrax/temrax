@@ -45,8 +45,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   workspaces expanded from `turbo`, `lage`, `pnpm -r` and `npm-run-all`. Yarn Berry Plug'n'Play
   (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators (`nx`, `yarn workspaces`,
   `npm --workspaces`), other runners (such as Mocha, AVA or Cypress) and setups exceeding 32
-  commands are refused with a `--test-command` example. See
-  [JavaScript and TypeScript](../technologies/javascript.md).
+  commands are refused with a `--test-command` example. Package managers such as `pnpm` must be
+  installed outside `node_modules` (for example via `corepack enable` rather than `pnpm/action-setup`
+  placing `pnpm` under `node_modules/.bin`), because Temrax skips `node_modules` directories when
+  resolving tools on `PATH`. See [JavaScript and TypeScript](../technologies/javascript.md) and
+  [real-world project trials](real-projects.md).
 
 ## Qualification
 
