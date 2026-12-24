@@ -112,9 +112,15 @@ Where a project has these files already, setup adds its part, keeps everything e
 under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
 `addByHand` holds the entries. When one of the two instruction files is a link to the other, the
 section goes into the one file and needs no import.
+Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it does setup write a
+`GEMINI.md` with the import `@./AGENTS.md`, or add that line to the one that is there: the project
+has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
+`GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
+`context.fileName`, stay as they are.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
-PATH. Setup writes all thirteen files even when only desktop apps are installed.
+PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
+as the fourteenth where Gemini CLI is used.
 
 | Command         | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
@@ -124,8 +130,11 @@ PATH. Setup writes all thirteen files even when only desktop apps are installed.
 
 In Claude Code and Antigravity type `/temrax-spec`. In the Codex command line and IDE type
 `$temrax-spec`, in the Codex app use `@`. The commands are meant to run only when you call
-them. In Claude Code and Codex a setting in the installed files keeps them from starting by
-themselves. Antigravity has no such setting and reads it in the description of the command. A small, clear order needs no plan.
+them. A setting in the installed files keeps them from starting by themselves: the field
+`disable-model-invocation` in both copies, which Claude Code, GitHub Copilot in VS Code and opencode
+read, and `agents/openai.yaml` for Codex. Antigravity 1.6.3 was seen to follow the field as well: it
+does not offer the commands to the model and starts them when the user calls them. A client that
+reads neither has the rule in the description of the command. A small, clear order needs no plan.
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
@@ -146,13 +155,28 @@ for the other options and the rules.
 
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
-An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
-renewed automatically while keeping every surrounding line. A different configuration, conflicting
-settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
-setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
-of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
-the listed setup files belong in the setup commit.
+renewed automatically while keeping every surrounding line. Blank lines and blanks at the end of a
+line do not count, so the section stays the one of setup after a Markdown formatter ran over it. A
+section whose words were changed stops setup with `init_conflict`: restore it from Git, or delete it
+from the start mark to the end mark, and run setup again. A different configuration, conflicting
+settings or uncommitted changes in a file setup wants to write stop it the same way before any file
+changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
+unrelated files do not stop setup; the output notes that only the listed setup files belong in the
+setup commit.
+
+To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
+and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
+
+Setup writes what the usual formatters accept: a blank line on both sides of the two marks, and a
+`deny` list that would pass 80 characters with one entry per line. A file that cannot be written
+stops setup with `init_unwritten`, the file and the code of the file system; what was written before
+stays, and the next run completes it.
+
+The section in `AGENTS.md` holds for every agent that works in the repository, also for a
+colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
+later commands leave, and how to take it out again.
 
 ## `temrax deliver`
 
@@ -1264,20 +1288,24 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
   version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
-  `--github-pull-request`). Without an answer these times stay unknown.
+  `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
+  every program in the background, so there the procedure `temrax-ship` runs the same collection itself.
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
   that did not land stays without an outcome. So does work before a session's first call that is older
-  than the branch, when the session was elsewhere or made other commits by then. Claude Code, Codex and Antigravity name their session
-  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  than the branch, when the session was elsewhere or made other commits by then, and so do the closing
+  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
+  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
-  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
-  or when one client started the other, a session counts as before, by the worktree it began in.
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
+  client can keep the note from being written. The answer then says `not_marked` and what to do. With
+  another client, or when one client started the other, a session counts as before, by the worktree it began in.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
-  a subscription this is not the price paid. A range stands where a token's rate is not certain.
+  a subscription this is not the price paid. A range stands where a token's rate is not certain, such
+  as a cache write whose lifetime the client did not record.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
   When only the review of a change has a known cost, the sentence says so. A review or a QA run whose
   result is not on this computer counts as usage without a known price.

@@ -69,6 +69,9 @@ The collector reads the marks of each session in time:
 - A mark for a change that has not landed divides, too. The work before it waits for that landing.
 - A mark on a commit that main held before says nothing and is ignored. So does one on a commit that
   reached main without a pull request.
+- A session can name a pull request by mistake. Its number says nothing when three things hold: the first
+  commit of that change was written later, the session then names another number on the same commit, and the
+  change of that number holds the commit. The time alone proves nothing, because a branch can be written anew.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
