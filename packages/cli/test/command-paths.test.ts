@@ -190,7 +190,7 @@ test('deliver explains omissions on a fresh run and when the original still hold
 for (const [label, mode, rewrite] of [
   ['missing required command', 'shared', (arg: string) => arg.split(',')[0]!],
   ['substituted command of the same count', 'scoped', () => '--commands=node-2:junit-xml'],
-  ['extra unrequired command', 'scoped', () => '--commands=node-1:junit-xml,node-2:junit-xml'],
+  ['extra unrequired command', 'scoped', () => '--commands=node:junit-xml,node-2:junit-xml'],
 ] as const) {
   test('the gate refuses a green plan and genuine receipts with a ' + label, async (t) => {
     const { world, service, target, row, hostFor } = await setup(t, mode);
@@ -214,7 +214,10 @@ for (const [label, mode, rewrite] of [
                     expired: false,
                     code: 0,
                     stdout: JSON.stringify({
-                      requestDigest: stackRequestDigest(request.input),
+                      protocol: 'temrax-stack',
+                      version: body.version,
+                      operation: body.operation,
+                      request: stackRequestDigest(request.input),
                       outcome: 'answered',
                       output: {
                         ...(body.input.reportDigest === undefined
@@ -247,7 +250,7 @@ for (const [label, mode, rewrite] of [
                 if (mode === 'scoped' && body.operation === 'steps') {
                   const reply = JSON.parse(result.stdout);
                   for (const entry of reply.output.steps) {
-                    if (entry.group === 'node-2') entry.step.command.tool = commandTool('node-1');
+                    if (entry.group === 'node-2') entry.step.command.tool = commandTool('node');
                   }
                   return { ...result, stdout: JSON.stringify(reply) };
                 }
@@ -259,7 +262,7 @@ for (const [label, mode, rewrite] of [
     );
     const line = JSON.parse(world.world.lines.at(-1)!);
     assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
-    assert.match(line.green, /^[0-9a-f]{64}$/u);
+    assert.match(line.green, /^[0-9a-f]{64}$/u, JSON.stringify(line));
     assert.equal(line.outcome, 'blocked');
     assert.ok(
       line.decision.reasons.some((entry: { code: string }) => entry.code === 'verify_stale'),
@@ -291,8 +294,9 @@ test('scoped delivery does not reuse a green record after main moves', async (t)
   git(world.work, ['merge', '--no-edit', row.base]);
   row.head = git(world.work, ['rev-parse', 'HEAD']);
   const afterMerge = hostFor([row]);
-  assert.equal(
-    await deliverProject(afterMerge, await project(afterMerge, world.work, gitPath())),
-    EXIT.passed,
+  const afterExit = await deliverProject(
+    afterMerge,
+    await project(afterMerge, world.work, gitPath()),
   );
+  assert.equal(afterExit, EXIT.passed, world.world.lines.at(-1));
 });

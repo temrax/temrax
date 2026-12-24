@@ -195,7 +195,7 @@ export async function setup(
       const after = advanced;
       if (after) advanced = false;
       const result = landingAnswer(row.base, row.head, after);
-      if (row.base !== base) {
+      if (row.base !== base && git(work, ['merge-base', row.base, row.head]) !== row.base) {
         const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
         const oid = git(work, [
           'commit-tree',
