@@ -49,14 +49,16 @@ import {
 import {
   DEV_FLAG,
   followScriptHop,
+  hasRunnerPositionals,
   inspectScriptLink,
   isOwnLauncherCommand,
   isBuildOrCheckScript,
   isPureCheckLink,
+  mochaCovers,
   nodePositionalArgs,
-  normalizeMochaArgs,
   resolveScript,
   splitAndChain,
+  stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
@@ -408,6 +410,87 @@ function vitestProjectArgs(args: readonly string[]): string[] {
   return projects;
 }
 
+function isTargetCovered(
+  planned: readonly PlannedTarget[],
+  allCoveredBy: ReadonlySet<TestRunner>,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+  runner: TestRunner,
+  scope: string,
+  args: readonly string[],
+  coverage: boolean,
+): boolean {
+  if (coverage) {
+    const manifest = scope === '.' ? root : (memberMap.get(scope)?.manifest ?? null);
+    if (
+      runner === 'jest' &&
+      isRecord(manifest?.['jest']) &&
+      'coverageThreshold' in manifest['jest']
+    ) {
+      return false;
+    }
+    if (runner === 'vitest' || runner === 'jest') {
+      const file =
+        configArgFrom(args) ??
+        findConfigFile(
+          paths,
+          scope,
+          runner === 'vitest'
+            ? /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u
+            : JEST_CONFIG,
+        );
+      if (
+        file &&
+        hasConfigKey(
+          read(scope === '.' ? file : posix.normalize(`${scope}/${file}`)),
+          runner === 'vitest' ? 'thresholds' : 'coverageThreshold',
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  const cfg = configArgFrom(args);
+  const changesScope = args.some((arg) =>
+    /^-(?:r|-root|-projects?|-selectProjects|-env|-environment|-mode|-rootDir|t|-testNamePattern|-testPathPattern|-testRegex)$/u.test(
+      splitFlag(arg)[0],
+    ),
+  );
+  const projects = runner === 'vitest' ? vitestProjectArgs(args) : [];
+  return planned.some((existing) => {
+    if (existing.runner !== runner) return false;
+    if (existing.scope !== scope && !(scope !== '.' && allCoveredBy.has(runner))) return false;
+    const existingArgs = existing.args ?? [];
+    if (runner === 'mocha') {
+      return mochaCovers(existingArgs, existing.config, args);
+    }
+    if (runner === 'vitest' && projects.length > 0) {
+      const existingProjects = vitestProjectArgs(existingArgs);
+      if (existingProjects.length > 0) {
+        return existingProjects.join('\0') === projects.join('\0');
+      }
+    }
+    if (runner === 'jest' || runner === 'vitest') {
+      const existingRestricts =
+        hasRunnerPositionals(existingArgs) ||
+        existingArgs.some((arg) =>
+          /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
+            splitFlag(arg)[0],
+          ),
+        );
+      if (existingRestricts) {
+        return existingArgs.join('\0') === args.join('\0');
+      }
+    }
+    const existingCfg = existing.config ?? configArgFrom(existingArgs);
+    return cfg
+      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+      : !changesScope && !configArgFrom(existingArgs);
+  });
+}
+
 function scanExtraScripts(
   ctx: ScriptContext,
   planned: PlannedTarget[],
@@ -420,70 +503,30 @@ function scanExtraScripts(
   skippedRootScripts: ReadonlySet<string>,
   rootHasVitestBrowserProject: boolean,
   excludedMembers: ReadonlySet<string>,
+  rootTestRan: boolean,
+  memberOwnScripts: ReadonlyMap<string, PlannedTarget[]>,
   notRun: NotRun[],
 ): boolean | string {
   let added = false;
-
-  const hasCoverageThresholds = (scope: string, runner: TestRunner, args: readonly string[]) => {
-    const manifest = scope === '.' ? root : (memberMap.get(scope)?.manifest ?? null);
-    if (
-      runner === 'jest' &&
-      isRecord(manifest?.['jest']) &&
-      'coverageThreshold' in manifest['jest']
-    ) {
-      return true;
-    }
-    if (runner !== 'vitest' && runner !== 'jest') return false;
-    const file =
-      configArgFrom(args) ??
-      findConfigFile(
-        paths,
-        scope,
-        runner === 'vitest'
-          ? /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u
-          : JEST_CONFIG,
-      );
-    return Boolean(
-      file &&
-      hasConfigKey(
-        read(scope === '.' ? file : posix.normalize(`${scope}/${file}`)),
-        runner === 'vitest' ? 'thresholds' : 'coverageThreshold',
-      ),
-    );
-  };
 
   const isCovered = (
     runner: TestRunner,
     scope: string,
     args: readonly string[],
     coverage: boolean,
-  ) => {
-    if (coverage && hasCoverageThresholds(scope, runner, args)) return false;
-    const cfg = configArgFrom(args);
-    const changesScope = args.some((arg) =>
-      /^-(?:r|-root|-projects|-env|-environment|-mode|-rootDir)$/u.test(splitFlag(arg)[0]),
+  ) =>
+    isTargetCovered(
+      planned,
+      allCoveredBy,
+      paths,
+      read,
+      root,
+      memberMap,
+      runner,
+      scope,
+      args,
+      coverage,
     );
-    const projects = runner === 'vitest' ? vitestProjectArgs(args) : [];
-    const mochaNormalized = runner === 'mocha' ? normalizeMochaArgs(args).join('\0') : null;
-    return planned.some((existing) => {
-      if (existing.runner !== runner) return false;
-      if (existing.scope !== scope && !(scope !== '.' && allCoveredBy.has(runner))) return false;
-      if (runner === 'mocha' && mochaNormalized !== null) {
-        const existingNormalized = normalizeMochaArgs(existing.args ?? []).join('\0');
-        if (existingNormalized === mochaNormalized) return true;
-      }
-      if (runner === 'vitest' && projects.length > 0) {
-        const existingProjects = vitestProjectArgs(existing.args ?? []);
-        if (existingProjects.length > 0) {
-          return existingProjects.join('\0') === projects.join('\0');
-        }
-      }
-      const existingCfg = existing.config ?? configArgFrom(existing.args ?? []);
-      return cfg
-        ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-        : !changesScope && !configArgFrom(existing.args ?? []);
-    });
-  };
 
   const scopes: readonly [string, Manifest | null][] = [
     ['.', root],
@@ -503,6 +546,30 @@ function scanExtraScripts(
       (one, two) =>
         secondaryPriority(one) - secondaryPriority(two) || (one < two ? -1 : one > two ? 1 : 0),
     );
+    // Count how many test:* scripts resolve per runner in packages with no root "test" script.
+    // Where main already ran the whole suite with a config-only command (Jest/Vitest), keep
+    // that whole-suite command unless exactly one unrestricted script of that runner resolves.
+    const testStarCountByRunner = new Map<TestRunner, number>();
+    if (!isRealTestScript(scripts['test'])) {
+      for (const candidateKey of orderedKeys) {
+        if (!/^test[:_-]/u.test(candidateKey) || !isRealTestScript(scripts[candidateKey])) continue;
+        const preview = resolveScript(
+          { ...ctx, notRun: [] },
+          scope,
+          candidateKey,
+          scripts[candidateKey],
+          scripts,
+          0,
+          [],
+          true,
+        );
+        if (!Array.isArray(preview)) continue;
+        const runnersInKey = new Set(preview.filter((t) => t.scope === scope).map((t) => t.runner));
+        for (const r of runnersInKey) {
+          testStarCountByRunner.set(r, (testStarCountByRunner.get(r) ?? 0) + 1);
+        }
+      }
+    }
     for (const key of orderedKeys) {
       if (!/^test[:_-]/u.test(key) || !isRealTestScript(scripts[key])) {
         continue;
@@ -544,18 +611,30 @@ function scanExtraScripts(
         true,
       );
       if (Array.isArray(resolved)) {
+        const rawLinks = splitAndChain(value);
+        const hasBuildLink = Boolean(
+          rawLinks &&
+          rawLinks.length > 1 &&
+          rawLinks
+            .slice(0, -1)
+            .some(
+              (part) => isBuildOrCheckScript(part, key, scripts, 0) || /\bbuild\b/iu.test(part),
+            ),
+        );
+        const selectsBrowserOrOmittedProject =
+          rootHasVitestBrowserProject &&
+          scope === '.' &&
+          resolved.some((target) =>
+            vitestProjectArgs(target.args ?? []).some((project) =>
+              /^(?:e2e|browser)/iu.test(project),
+            ),
+          );
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'vitest') &&
-          (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) ||
-            (rootHasVitestBrowserProject &&
-              scope === '.' &&
-              resolved.some((target) =>
-                vitestProjectArgs(target.args ?? []).some((project) =>
-                  /^(?:e2e|browser)/iu.test(project),
-                ),
-              )));
+          (selectsBrowserOrOmittedProject ||
+            (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) && hasBuildLink));
         if (isSeparateVitestBrowserOrE2e) {
           notRun.push({
             folder: scope,
@@ -577,17 +656,6 @@ function scanExtraScripts(
           if (targetsSkippedMember) {
             continue;
           }
-          if (hasUnitTests && target.runner === 'playwright' && cfg !== null) {
-            const cfgPath = target.scope === '.' ? cfg : posix.normalize(`${target.scope}/${cfg}`);
-            if (hasConfigKey(read(cfgPath), 'webServer')) {
-              notRun.push({
-                folder: scope,
-                file: manifestPath(scope),
-                reason: `runs Playwright with a webServer in its separate "${key}" script, not in "test"`,
-              });
-              continue;
-            }
-          }
           if (!isRealTestScript(scripts['test'])) {
             const syntheticIndex = planned.findIndex(
               (entry) =>
@@ -597,9 +665,23 @@ function scanExtraScripts(
                 !entry.args?.length,
             );
             if (syntheticIndex >= 0) {
-              planned[syntheticIndex] = target;
-              added = true;
-              continue;
+              const targetRestricts =
+                target.runner !== 'mocha' &&
+                (hasRunnerPositionals(target.args ?? []) ||
+                  Boolean(configArgFrom(target.args ?? [])) ||
+                  (target.args ?? []).some((arg) =>
+                    /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
+                      splitFlag(arg)[0],
+                    ),
+                  ));
+              const canReplaceSynthetic =
+                target.runner === 'mocha' ||
+                ((testStarCountByRunner.get(target.runner) ?? 0) === 1 && !targetRestricts);
+              if (canReplaceSynthetic) {
+                planned[syntheticIndex] = target;
+                added = true;
+                continue;
+              }
             }
           }
           if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
@@ -629,12 +711,27 @@ function scanExtraScripts(
         });
         continue;
       }
-      if (
-        hasUnitTests &&
-        /^test[:_-](?:cov(?:erage)?|ci)$/u.test(key) &&
-        /^(?:nyc|c8)\b/u.test(value.trim())
-      ) {
-        continue;
+      if (hasUnitTests && /^test[:_-](?:cov(?:erage)?|ci)$/u.test(key)) {
+        const unwrapped = stripCoverageWrapper(value);
+        if (unwrapped !== null) {
+          const hop = followScriptHop(unwrapped, key, scripts);
+          if (
+            hop &&
+            hop.extra.length === 0 &&
+            (planned.some((entry) => entry.scope === scope && entry.scriptKey === hop.key) ||
+              (hop.key === 'test' && (scope === '.' ? rootTestRan : memberOwnScripts.has(scope))))
+          ) {
+            continue;
+          }
+          const parsedInner = inspectScriptLink(unwrapped);
+          if (
+            parsedInner.kind === 'runner' &&
+            !parsedInner.conflict &&
+            isCovered(parsedInner.runner, scope, parsedInner.args, true)
+          ) {
+            continue;
+          }
+        }
       }
       const links = splitAndChain(value);
       const hasMain = planned.length > 0;
@@ -996,7 +1093,10 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       m.mochaConfig ||
       m.manifest['mocha'] !== undefined ||
       m.deps.has('mocha') ||
-      memberHasRunner(m, 'mocha'),
+      memberHasRunner(m, 'mocha') ||
+      Object.entries(scriptsOf(m.manifest)).some(
+        ([k, v]) => /^test[:_-]/u.test(k) && /\bmocha\b/u.test(v),
+      ),
   );
 
   if (!rootExpanded && rootHasJest && !rootJestProjects) {
@@ -1026,6 +1126,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   if (
     singleRoot?.runner === 'vitest' &&
     rootVitestInfo.hasBrowserProject &&
+    rootVitestInfo.complete &&
+    rootVitestInfo.unitProjects.length > 0 &&
     vitestProjectArgs(singleRoot.args ?? []).length === 0
   ) {
     const unitScriptKey = ['test-unit', 'test:unit'].find((key) =>
@@ -1034,15 +1136,26 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const unitResolved = unitScriptKey
       ? resolveScript(ctx, '.', unitScriptKey, rootScripts[unitScriptKey], rootScripts)
       : null;
+    const unitScriptProjects = Array.isArray(unitResolved)
+      ? unitResolved.flatMap((entry) => vitestProjectArgs(entry.args ?? []))
+      : [];
+    const matchesExactlyUnitProjects =
+      unitScriptProjects.length > 0 &&
+      rootVitestInfo.unitProjects.every((name) =>
+        unitScriptProjects.some((pattern) => globToRegExp(pattern).test(name)),
+      ) &&
+      rootVitestInfo.omittedProjects.every(
+        (name) => !unitScriptProjects.some((pattern) => globToRegExp(pattern).test(name)),
+      );
     if (
       Array.isArray(unitResolved) &&
       unitResolved.length > 0 &&
       unitResolved.every((entry) => entry.runner === 'vitest') &&
-      unitResolved.some((entry) => vitestProjectArgs(entry.args ?? []).length > 0)
+      matchesExactlyUnitProjects
     ) {
       planned.splice(0, planned.length, ...unitResolved);
       vitestBrowserSkipped = true;
-    } else if (rootVitestInfo.unitProjects.length > 0) {
+    } else {
       const projectArgs = rootVitestInfo.unitProjects.flatMap((name) => ['--project', name]);
       planned[0] = {
         ...singleRoot,
@@ -1060,9 +1173,12 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     );
   const rootSelectsScope =
     singleRoot?.runner === 'jest' &&
-    (singleRoot.args ?? []).some((arg) =>
-      /^-(?:c|-config|-projects|-selectProjects)$/u.test(splitFlag(arg)[0]),
-    );
+    (hasRunnerPositionals(singleRoot.args ?? []) ||
+      (singleRoot.args ?? []).some((arg) =>
+        /^-(?:c|-config|-projects|-selectProjects|t|-testNamePattern|-testPathPattern|-testRegex)$/u.test(
+          splitFlag(arg)[0],
+        ),
+      ));
   let jestUsesProjects = false;
 
   if (!rootExpanded) {
@@ -1118,9 +1234,13 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       }
       if (!jestUsesProjects && !rootSelectsScope) allCoveredBy.add('jest');
     }
+    const membersHoldMocha =
+      mochaMembers.length > 0 &&
+      !isRealTestScript(rawTestScript) &&
+      findMainJsTestFile(paths, nestedDirs, memberFolders) === undefined;
     if (
       !hasPlanned('mocha', '.') &&
-      (rootHasMocha ||
+      ((rootHasMocha && !membersHoldMocha) ||
         (rootDeps.has('mocha') &&
           !mochaMembers.length &&
           !memberOwnScripts.size &&
@@ -1405,6 +1525,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       skippedRootScripts,
       rootVitestInfo.hasBrowserProject,
       excludedMembers,
+      rootTargets.length > 0,
+      memberOwnScripts,
       notRun,
     );
     if (typeof extraResult === 'string') return extraResult;
@@ -1413,15 +1535,14 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   if (
     vitestBrowserSkipped &&
     rootVitestConfig &&
-    !notRun.some((entry) => entry.folder === '.' && /browser|end-to-end/iu.test(entry.reason))
+    rootVitestInfo.omittedProjects.length > 0 &&
+    !notRun.some((entry) => entry.folder === '.' && entry.file === rootVitestConfig)
   ) {
-    const names = rootVitestInfo.browserProjects.length
-      ? ` (${rootVitestInfo.browserProjects.join(', ')})`
-      : '';
+    const names = ` (${rootVitestInfo.omittedProjects.join(', ')})`;
     notRun.push({
       folder: '.',
       file: rootVitestConfig,
-      reason: `runs browser tests${names} in a separate Vitest project, not in unit tests`,
+      reason: `runs separate browser or end-to-end Vitest projects${names}, not in unit tests`,
     });
   }
   for (const target of planned) {
@@ -1468,6 +1589,27 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         });
       }
     }
+  }
+  if (planned.length > 0) {
+    accountForTests(
+      ctx,
+      planned,
+      allCoveredBy,
+      paths,
+      read,
+      root,
+      members,
+      memberMap,
+      excludedMembers,
+      skippedMemberPlaywright,
+      skippedRootScripts,
+      rootTargets.length > 0,
+      memberOwnScripts,
+      jestUsesProjects,
+      rootVitestConfig,
+      rootVitestInfo,
+      notRun,
+    );
   }
 
   const result: PresetCommand[] = [];
@@ -1624,6 +1766,352 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     keepAdapter: (pm === 'npm' || pm === 'pnpm') && !disablePnpmVersionManage && fitsLegacy,
     ...(notRun.length ? { notRun } : {}),
   };
+}
+
+const TEST_LIKE_SCRIPT_NAME =
+  /(?:^|[^a-zA-Z])(?:tests?|specs?|e2e|integration|cypress|playwright)(?:$|[^a-zA-Z])|^(?:tests?|specs?|e2e|integration|cypress|playwright)(?=[A-Z])|(?:Tests?|Specs?|E2e|Integration|Cypress|Playwright)(?:$|[^a-z])/u;
+
+const KNOWN_DEV_RUNNERS: readonly (readonly [string, TestRunner])[] = [
+  ['jest', 'jest'],
+  ['vitest', 'vitest'],
+  ['mocha', 'mocha'],
+  ['@playwright/test', 'playwright'],
+];
+
+function scriptStartsRunner(value: string): boolean {
+  const links = splitAndChain(value);
+  if (!links) return RUNNER_MENTION.test(value);
+  return links.some((raw) => {
+    const unwrapped = stripCoverageWrapper(raw) ?? raw;
+    const parsed = inspectScriptLink(unwrapped);
+    return parsed.kind === 'runner' || parsed.kind === 'unsupported';
+  });
+}
+
+function scriptHasDevFlag(
+  value: string,
+  key: string,
+  scripts: Readonly<Record<string, string>>,
+): boolean {
+  const links = splitAndChain(value);
+  if (!links) return false;
+  return links.some((rawLink) => {
+    const hop = followScriptHop(rawLink, key, scripts);
+    const effective = hop?.value ?? rawLink;
+    const parsed = inspectScriptLink(effective);
+    const effectiveWords = commandWords(effective);
+    const isCypressOpen = Boolean(
+      effectiveWords &&
+      ((effectiveWords[0] === 'cypress' && effectiveWords[1] === 'open') ||
+        (effectiveWords[1] === 'cypress' && effectiveWords[2] === 'open')),
+    );
+    return (
+      isCypressOpen ||
+      (parsed.kind === 'runner' && Boolean(parsed.conflict && DEV_FLAG.test(parsed.conflict))) ||
+      Boolean(hop?.extra.some((arg) => DEV_FLAG.test(arg))) ||
+      Boolean(commandWords(rawLink)?.some((arg) => arg !== 'watch' && DEV_FLAG.test(arg)))
+    );
+  });
+}
+
+/**
+ * End-of-preset audit: lists every test-like script, every project of a parsed Vitest config,
+ * and every declared test runner in active manifests. Anything neither run by a planned command
+ * nor already named under `notRun` receives an explicit `notRun` entry so nothing vanishes silently.
+ */
+function accountForTests(
+  ctx: ScriptContext,
+  planned: readonly PlannedTarget[],
+  allCoveredBy: ReadonlySet<TestRunner>,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  members: readonly WorkspaceMember[],
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+  excludedMembers: ReadonlySet<string>,
+  skippedMemberPlaywright: ReadonlySet<string>,
+  skippedRootScripts: ReadonlySet<string>,
+  rootTestRan: boolean,
+  memberOwnScripts: ReadonlyMap<string, PlannedTarget[]>,
+  jestUsesProjects: boolean,
+  rootVitestConfig: string | undefined,
+  rootVitestInfo: ReturnType<typeof vitestProjectInfo>,
+  notRun: NotRun[],
+): void {
+  const scopes: readonly [string, Manifest | null][] = [
+    ['.', root],
+    ...members
+      .filter((member) => !excludedMembers.has(member.folder))
+      .map((member) => [member.folder, member.manifest] as [string, Manifest]),
+  ];
+
+  // 1. Account for every test-like script (by name or by runner in body).
+  for (const [scope, manifest] of scopes) {
+    const scripts = scriptsOf(manifest);
+    const scopeTestRan = scope === '.' ? rootTestRan : memberOwnScripts.has(scope);
+    for (const key of Object.keys(scripts).sort()) {
+      const value = scripts[key];
+      if (!isRealTestScript(value)) continue;
+      // npm/pnpm/yarn/bun lifecycle hooks run automatically with their target script.
+      const hookTarget = /^(?:pre|post)(.+)$/u.exec(key)?.[1];
+      if (
+        hookTarget &&
+        ((hookTarget === 'test' && scopeTestRan) ||
+          planned.some((entry) => entry.scope === scope && entry.scriptKey === hookTarget))
+      ) {
+        continue;
+      }
+      if (!TEST_LIKE_SCRIPT_NAME.test(key) && !scriptStartsRunner(value)) continue;
+
+      if (key === 'test' && scopeTestRan) continue;
+      if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
+      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+        continue;
+      }
+      if (scope === '.' && skippedRootScripts.has(key)) continue;
+      if (
+        scope !== '.' &&
+        skippedMemberPlaywright.has(scope) &&
+        SEPARATE_PLAYWRIGHT_KEYS.includes(key as (typeof SEPARATE_PLAYWRIGHT_KEYS)[number])
+      ) {
+        continue;
+      }
+      if (scriptHasDevFlag(value, key, scripts)) continue;
+
+      const links = splitAndChain(value);
+      if (
+        links &&
+        !RUNNER_MENTION.test(value) &&
+        links.every((part) => isPureCheckLink(part, key, scripts, 0))
+      ) {
+        continue;
+      }
+
+      const baseKey = /^(.+)[:_-]local$/u.exec(key)?.[1];
+      if (
+        baseKey &&
+        planned.some(
+          (entry) =>
+            entry.scope === scope &&
+            (entry.scriptKey === baseKey ||
+              (baseKey === 'test:e2e' && entry.runner === 'playwright')),
+        )
+      ) {
+        continue;
+      }
+
+      // Root task-runner script delegating solely to member scripts that are all already accounted for.
+      if (scope === '.' && links && links.length === 1) {
+        const parsed = inspectScriptLink(links[0]!);
+        if (
+          parsed.kind === 'task' &&
+          !parsed.taskRunner.unsupportedFlag &&
+          parsed.taskRunner.tasks.length > 0
+        ) {
+          const matchedMembers = members.filter((member) =>
+            parsed.taskRunner.tasks.some((task) =>
+              isRealTestScript(scriptsOf(member.manifest)[task]),
+            ),
+          );
+          if (
+            matchedMembers.length > 0 &&
+            matchedMembers.every((member) =>
+              parsed.taskRunner.tasks.every((task) => {
+                if (!isRealTestScript(scriptsOf(member.manifest)[task])) return true;
+                return (
+                  excludedMembers.has(member.folder) ||
+                  planned.some(
+                    (entry) => entry.scope === member.folder && entry.scriptKey === task,
+                  ) ||
+                  notRun.some(
+                    (entry) => entry.folder === member.folder && entry.reason.includes(`"${task}"`),
+                  )
+                );
+              }),
+            )
+          ) {
+            continue;
+          }
+        }
+      }
+
+      // Direct or coverage-wrapped hop to a planned script (with no extra scope arguments).
+      const unwrapped = stripCoverageWrapper(value) ?? value;
+      const hop = followScriptHop(unwrapped, key, scripts);
+      if (
+        hop &&
+        hop.extra.length === 0 &&
+        (planned.some((entry) => entry.scope === scope && entry.scriptKey === hop.key) ||
+          (hop.key === 'test' && scopeTestRan))
+      ) {
+        continue;
+      }
+
+      // Check strict coverage when the script resolves to known runner target(s).
+      const resolved = resolveScript(
+        { ...ctx, notRun: [] },
+        scope,
+        key,
+        value,
+        scripts,
+        0,
+        [],
+        true,
+      );
+      if (
+        Array.isArray(resolved) &&
+        resolved.length > 0 &&
+        resolved.every((target) =>
+          isTargetCovered(
+            planned,
+            allCoveredBy,
+            paths,
+            read,
+            root,
+            memberMap,
+            target.runner,
+            target.scope,
+            target.args ?? [],
+            Boolean(target.coverage),
+          ),
+        )
+      ) {
+        continue;
+      }
+
+      // Multi-link chain where every link is either a pure check, already named in notRun, or covered.
+      if (
+        links &&
+        links.length > 1 &&
+        links.every((part) => {
+          if (isPureCheckLink(part, key, scripts, 0)) return true;
+          const partHop = followScriptHop(part, key, scripts);
+          if (
+            partHop &&
+            notRun.some(
+              (entry) => entry.folder === scope && entry.reason.includes(`"${partHop.key}"`),
+            )
+          ) {
+            return true;
+          }
+          const partResolved = resolveScript(
+            { ...ctx, notRun: [] },
+            scope,
+            partHop?.key ?? key,
+            part,
+            scripts,
+            1,
+            [],
+            true,
+          );
+          return (
+            Array.isArray(partResolved) &&
+            partResolved.length > 0 &&
+            partResolved.every((target) =>
+              isTargetCovered(
+                planned,
+                allCoveredBy,
+                paths,
+                read,
+                root,
+                memberMap,
+                target.runner,
+                target.scope,
+                target.args ?? [],
+                Boolean(target.coverage),
+              ),
+            )
+          );
+        })
+      ) {
+        continue;
+      }
+
+      notRun.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `has a separate "${key}" script that Temrax does not run automatically`,
+      });
+    }
+  }
+
+  // 2. Account for every project of a completely parsed Vitest configuration.
+  if (rootVitestConfig && rootVitestInfo.complete) {
+    const allProjects = [...rootVitestInfo.unitProjects, ...rootVitestInfo.omittedProjects];
+    const rootVitestTargets = planned.filter(
+      (target) => target.runner === 'vitest' && target.scope === '.',
+    );
+    if (
+      allProjects.length > 0 &&
+      rootVitestTargets.length > 0 &&
+      rootVitestTargets.every((target) => vitestProjectArgs(target.args ?? []).length > 0)
+    ) {
+      const selectedPatterns = rootVitestTargets.flatMap((target) =>
+        vitestProjectArgs(target.args ?? []),
+      );
+      const unrunProjects = allProjects.filter(
+        (name) =>
+          !selectedPatterns.some((pattern) => globToRegExp(pattern).test(name)) &&
+          !notRun.some(
+            (entry) =>
+              entry.folder === '.' &&
+              entry.file === rootVitestConfig &&
+              entry.reason.includes(name),
+          ),
+      );
+      if (unrunProjects.length > 0) {
+        notRun.push({
+          folder: '.',
+          file: rootVitestConfig,
+          reason: `has Vitest projects (${unrunProjects.join(', ')}) not run by the configured test commands`,
+        });
+      }
+    }
+  }
+
+  // 3. Account for every declared test runner in dependencies / devDependencies.
+  for (const [scope, manifest] of scopes) {
+    const deps = dependenciesOf(manifest);
+    for (const [pkg, runner] of KNOWN_DEV_RUNNERS) {
+      if (!deps.has(pkg)) continue;
+      const isRun = planned.some(
+        (target) =>
+          target.runner === runner &&
+          (target.scope === scope ||
+            (scope === '.' && members.length > 0) ||
+            (scope !== '.' && allCoveredBy.has(runner)) ||
+            (scope !== '.' && runner === 'jest' && jestUsesProjects)),
+      );
+      if (isRun) continue;
+      const isNamed = notRun.some(
+        (entry) =>
+          (entry.folder === scope || (scope === '.' && members.length > 0)) &&
+          (entry.reason.toLowerCase().includes(runner) ||
+            entry.reason.includes(pkg) ||
+            (runner === 'playwright' && skippedMemberPlaywright.size > 0)),
+      );
+      if (isNamed) continue;
+      notRun.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `declares ${pkg}, but no test script that Temrax runs starts it`,
+      });
+    }
+    for (const unsupported of UNSUPPORTED_RUNNERS) {
+      if (!deps.has(unsupported)) continue;
+      const isNamed = notRun.some(
+        (entry) =>
+          (entry.folder === scope || (scope === '.' && members.length > 0)) &&
+          entry.reason.includes(unsupported),
+      );
+      if (isNamed) continue;
+      notRun.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `declares ${unsupported}, which Temrax has no preset for yet`,
+      });
+    }
+  }
 }
 
 function findMainJsTestFile(

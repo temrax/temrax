@@ -445,6 +445,11 @@ function stripJsonComments(text: string): string {
 }
 
 function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {
+  if (config['extends'] !== undefined) {
+    return refuse(
+      `Mocha configuration in "${source}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
   if (config['watch'] === true) {
     return refuse(`Mocha configuration in "${source}" enables watch mode.`);
   }
@@ -491,9 +496,25 @@ export function mochaConfigProblem(
     const problem = checkMochaRecord(pkgMocha, manifestPath(scope));
     if (problem) return problem;
   }
-  const found = explicitConfig ?? findConfigFile(paths, scope, MOCHA_CONFIG);
-  if (!found) return null;
-  const fullPath = scope === '.' ? found : posix.normalize(`${scope}/${found}`);
+  let fullPath: string | null = null;
+  if (explicitConfig) {
+    fullPath = scope === '.' ? explicitConfig : posix.normalize(`${scope}/${explicitConfig}`);
+  } else {
+    // Mocha walks upwards from a workspace member to find the nearest .mocharc.* file.
+    let dir = scope;
+    while (true) {
+      const local = findConfigFile(paths, dir, MOCHA_CONFIG);
+      if (local) {
+        fullPath = dir === '.' ? local : posix.normalize(`${dir}/${local}`);
+        break;
+      }
+      if (dir === '.' || dir === '/') break;
+      const parent = posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (!fullPath) return null;
   const text = read(fullPath);
   if (text === null) {
     return explicitConfig ? refuse(`Mocha configuration "${fullPath}" cannot be read.`) : null;
@@ -511,11 +532,16 @@ export function mochaConfigProblem(
     for (const rawLine of text.split(/\r?\n/u)) {
       const line = rawLine.replace(/\s+#.*$/u, '').trim();
       if (!line || line.startsWith('#')) continue;
-      if (/^watch\s*:\s*true$/iu.test(line)) {
+      if (/^['"]?extends['"]?\s*:/iu.test(line)) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+        );
+      }
+      if (/^['"]?watch['"]?\s*:\s*true$/iu.test(line)) {
         return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
       }
       if (
-        /^(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)\s*:\s*true$/iu.test(
+        /^['"]?(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)['"]?\s*:\s*true$/iu.test(
           line,
         )
       ) {
@@ -523,23 +549,43 @@ export function mochaConfigProblem(
           `Mocha configuration in "${fullPath}" sets a flag that contradicts a single run.`,
         );
       }
-      if (/^(?:reporter-options?|reporterOptions?)\s*:/u.test(line)) {
+      if (/^['"]?(?:reporter-options?|reporterOptions?)['"]?\s*:/u.test(line)) {
         return refuse(
           `Mocha configuration in "${fullPath}" sets reporter options that can conflict with Temrax's xunit report.`,
         );
       }
-      const reporterMatch = /^reporter\s*:\s*(.*)$/u.exec(line);
+      const reporterMatch = /^['"]?reporter['"]?\s*:\s*(.*)$/u.exec(line);
       if (reporterMatch) {
         const value = reporterMatch[1]!.trim().replace(/^(['"])(.*)\1$/u, '$2');
-        if (!value || !MOCHA_BUILTIN_REPORTERS.has(value.toLowerCase())) {
+        if (!value) {
+          return refuse(
+            `Mocha configuration in "${fullPath}" sets reporter to a list or non-string value.`,
+          );
+        }
+        if (!MOCHA_BUILTIN_REPORTERS.has(value.toLowerCase())) {
           return refuse(`Mocha configuration in "${fullPath}" sets custom reporter "${value}".`);
         }
       }
     }
     return null;
   }
-  // JS / CJS / MJS config: statically reject watch, contradicting flags, reporter options, or
-  // non-builtin / dynamic reporter settings.
+  // JS / CJS / MJS config: statically reject extends, dynamic composition (spread/require/import),
+  // watch, contradicting flags, reporter options, or non-builtin / dynamic reporter settings.
+  if (/(?:^|[{,\s])['"]?extends['"]?\s*:/mu.test(text)) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
+  if (
+    /\.\.\./u.test(text) ||
+    /\brequire\s*\(/u.test(text) ||
+    /^\s*import\b/mu.test(text) ||
+    /\bimport\s*\(/u.test(text)
+  ) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" loads or spreads external settings that Temrax cannot read statically.`,
+    );
+  }
   if (/(?:^|[{,\s])['"]?watch['"]?\s*:\s*true\b/mu.test(text)) {
     return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
   }
@@ -571,83 +617,193 @@ export function mochaConfigProblem(
 
 export interface VitestProjectInfo {
   readonly hasBrowserProject: boolean;
+  readonly complete: boolean;
   readonly unitProjects: readonly string[];
-  readonly browserProjects: readonly string[];
+  readonly omittedProjects: readonly string[];
 }
 
-/** Extracts top-level named projects and browser-enabled projects from a Vitest config. */
-export function vitestProjectInfo(configText: string | null): VitestProjectInfo {
-  if (!configText) {
-    return { hasBrowserProject: false, unitProjects: [], browserProjects: [] };
-  }
-  const hasBrowser =
-    /\bbrowser\s*:\s*\{[\s\S]*?\benabled\s*:\s*true\b/u.test(configText) ||
-    /\bprovider\s*:\s*playwright\s*\(/u.test(configText);
-  if (!hasBrowser) {
-    return { hasBrowserProject: false, unitProjects: [], browserProjects: [] };
-  }
-  const projectsStart = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(configText);
-  if (!projectsStart) {
-    return { hasBrowserProject: true, unitProjects: [], browserProjects: [] };
-  }
-  // Walk top-level `{ ... }` blocks inside `projects: [ ... ]` to classify each named project.
-  const unitProjects: string[] = [];
-  const browserProjects: string[] = [];
-  let index = projectsStart.index + projectsStart[0].length;
-  let bracketDepth = 1;
-  let braceDepth = 0;
-  let blockStart = -1;
+function stripJsComments(text: string): string {
+  let out = '';
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;
-  for (; index < configText.length && bracketDepth > 0; index += 1) {
-    const ch = configText[index]!;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const next = text[index + 1];
+    if (quote) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      if (index < text.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+function splitTopLevelItems(body: string): string[] | null {
+  const items: string[] = [];
+  let start = 0;
+  let brace = 0;
+  let bracket = 0;
+  let paren = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = 0; index < body.length; index += 1) {
+    const ch = body[index]!;
     if (quote) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
       else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '/' && configText[index + 1] === '/') {
-      while (index < configText.length && configText[index] !== '\n') index += 1;
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
       continue;
     }
-    if (ch === '/' && configText[index + 1] === '*') {
-      index += 2;
-      while (
-        index < configText.length &&
-        !(configText[index] === '*' && configText[index + 1] === '/')
-      ) {
-        index += 1;
-      }
-      index += 1;
+    if (ch === '{') brace += 1;
+    else if (ch === '}') brace -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket -= 1;
+    else if (ch === '(') paren += 1;
+    else if (ch === ')') paren -= 1;
+    else if (ch === ',' && brace === 0 && bracket === 0 && paren === 0) {
+      items.push(body.slice(start, index).trim());
+      start = index + 1;
+    }
+    if (brace < 0 || bracket < 0 || paren < 0) return null;
+  }
+  if (quote !== null || brace !== 0 || bracket !== 0 || paren !== 0) return null;
+  const last = body.slice(start).trim();
+  if (last) items.push(last);
+  return items.filter((item) => item.length > 0);
+}
+
+function extractTopLevelProps(objectLiteral: string): Map<string, string> | null {
+  const trimmed = objectLiteral.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  const entries = splitTopLevelItems(trimmed.slice(1, -1));
+  if (!entries) return null;
+  const props = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.startsWith('...')) return null;
+    const colon = /^(['"]?)([A-Za-z_$][\w$-]*)\1\s*:\s*([\s\S]+)$/u.exec(entry);
+    if (!colon) continue;
+    props.set(colon[2]!, colon[3]!.trim());
+  }
+  return props;
+}
+
+function extractBalancedBracket(text: string, openIndex: number): string | null {
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = openIndex; index < text.length; index += 1) {
+    const ch = text[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
       continue;
     }
-    if (ch === '[') bracketDepth += 1;
-    else if (ch === ']') bracketDepth -= 1;
-    else if (ch === '{') {
-      if (bracketDepth === 1 && braceDepth === 0) blockStart = index;
-      braceDepth += 1;
-    } else if (ch === '}') {
-      braceDepth -= 1;
-      if (bracketDepth === 1 && braceDepth === 0 && blockStart !== -1) {
-        const block = configText.slice(blockStart, index + 1);
-        const name = /(?:^|[{,\s])['"]?name['"]?\s*:\s*['"]([^'"]+)['"]/mu.exec(block)?.[1];
-        if (name) {
-          const isBrowser =
-            /\bbrowser\s*:\s*\{[\s\S]*?\benabled\s*:\s*true\b/u.test(block) ||
-            /\bprovider\s*:\s*playwright\s*\(/u.test(block);
-          if (isBrowser) browserProjects.push(name);
-          else if (!/^e2e(?:[-_]|$)/iu.test(name)) unitProjects.push(name);
-        }
-        blockStart = -1;
-      }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return text.slice(openIndex + 1, index);
     }
   }
-  return { hasBrowserProject: true, unitProjects, browserProjects };
+  return null;
+}
+
+/**
+ * Classifies top-level inline Vitest `projects` entries. Marks `complete: false` whenever any
+ * entry is dynamic, a string glob, unnamed, or unreadable so callers never drop projects silently.
+ */
+export function vitestProjectInfo(configText: string | null): VitestProjectInfo {
+  const empty: VitestProjectInfo = {
+    hasBrowserProject: false,
+    complete: false,
+    unitProjects: [],
+    omittedProjects: [],
+  };
+  if (!configText) return empty;
+  const stripped = stripJsComments(configText);
+  const projectsMatch = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(stripped);
+  if (!projectsMatch) return empty;
+  const openBracket = projectsMatch.index + projectsMatch[0].length - 1;
+  const arrayBody = extractBalancedBracket(stripped, openBracket);
+  if (arrayBody === null) return empty;
+  const elements = splitTopLevelItems(arrayBody);
+  if (!elements || elements.length === 0) return empty;
+
+  const unitProjects: string[] = [];
+  const omittedProjects: string[] = [];
+  let hasBrowserProject = false;
+  let complete = true;
+
+  for (const element of elements) {
+    if (!element.startsWith('{') || !element.endsWith('}')) {
+      complete = false;
+      continue;
+    }
+    const outerProps = extractTopLevelProps(element);
+    if (!outerProps) {
+      complete = false;
+      continue;
+    }
+    const rawTest = outerProps.get('test');
+    const testProps = rawTest !== undefined ? extractTopLevelProps(rawTest) : outerProps;
+    if (!testProps) {
+      complete = false;
+      continue;
+    }
+    const rawName = testProps.get('name');
+    const nameMatch = rawName ? /^(['"])([^'"]+)\1$/u.exec(rawName) : null;
+    if (!nameMatch) {
+      complete = false;
+      continue;
+    }
+    const name = nameMatch[2]!;
+    let isBrowser = false;
+    const rawBrowser = testProps.get('browser');
+    if (rawBrowser !== undefined) {
+      const browserProps = extractTopLevelProps(rawBrowser);
+      if (browserProps) {
+        const enabled = browserProps.get('enabled');
+        const provider = browserProps.get('provider') ?? '';
+        isBrowser =
+          enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
+      } else {
+        complete = false;
+      }
+    }
+    if (isBrowser) {
+      hasBrowserProject = true;
+      omittedProjects.push(name);
+    } else if (/^e2e(?:[-_]|$)/iu.test(name)) {
+      omittedProjects.push(name);
+    } else {
+      unitProjects.push(name);
+    }
+  }
+  return { hasBrowserProject, complete, unitProjects, omittedProjects };
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {

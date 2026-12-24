@@ -126,6 +126,53 @@ function stripExecutor(words: readonly string[]): readonly string[] {
   return words.slice(index);
 }
 
+function stripCoverageTokens(inner: readonly string[]): readonly string[] | null {
+  if (inner[0] !== 'nyc' && inner[0] !== 'c8') return null;
+  let index = 1;
+  while (index < inner.length) {
+    const token = inner[index]!;
+    if (token === '--') {
+      index += 1;
+      break;
+    }
+    if (!token.startsWith('-')) break;
+    const [flag, inline] = splitFlag(token);
+    if (
+      inline === undefined &&
+      /^-(?:r|-reporter|o|-report-dir|-reports-dir|t|-temp-dir|-temp-directory|n|-include|x|-exclude|e|-extension|i|-require|-cwd|-config|-nycrc-path|-src|-lines|-branches|-functions|-statements|-watermarks|-wrapper-length)$/u.test(
+        flag,
+      )
+    ) {
+      index += 2;
+    } else {
+      index += 1;
+    }
+  }
+  const remainder = inner.slice(index);
+  return remainder.length > 0 ? remainder : null;
+}
+
+function isDirectOrEnvRunner(tokens: readonly string[]): boolean {
+  let index = 0;
+  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index]!)) index += 1;
+  let current = stripExecutor(tokens.slice(index));
+  if (current[0] === 'cross-env') {
+    let arg = 1;
+    while (arg < current.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(current[arg]!)) arg += 1;
+    current = stripExecutor(current.slice(current[arg] === '--' ? arg + 1 : arg));
+  }
+  const tool = current[0] ?? '';
+  return (
+    tool === 'mocha' ||
+    tool === 'jest' ||
+    tool === 'vitest' ||
+    tool === 'playwright' ||
+    (tool === 'vp' && current[1] === 'test') ||
+    (tool === 'bun' && current[1] === 'test') ||
+    (tool === 'node' && current.includes('--test'))
+  );
+}
+
 function unwrapCommand(words: readonly string[]) {
   let index = 0;
   while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
@@ -143,6 +190,11 @@ function unwrapCommand(words: readonly string[]) {
       const separator = inner.indexOf('--');
       if (separator === -1) return { rest: [] as string[], wrapped: true, shell: false };
       rest = inner.slice(separator + 1);
+      wrapped = true;
+    } else if (inner[0] === 'nyc' || inner[0] === 'c8') {
+      const after = stripCoverageTokens(inner);
+      if (!after || !isDirectOrEnvRunner(after)) break;
+      rest = [...after];
       wrapped = true;
     } else {
       break;
@@ -414,15 +466,10 @@ function expandPnpmScriptRegex(
   if (rest[index] === 'run') index += 1;
   const token = rest[index];
   if (!token) return null;
-  const match = /^\/(.+)\/([a-z]*)$/u.exec(token);
+  const match = /^\/(.+)\/$/u.exec(token);
   if (!match) return null;
-  const [, body, flags] = match;
-  if (
-    !body ||
-    body.length > 128 ||
-    /[^iuv]/u.test(flags!) ||
-    /(?:[+*]|\{\d+,?\d*\})\s*\)\s*[+*{]/u.test(body)
-  ) {
+  const [, body] = match;
+  if (!body || body.length > 128 || /(?:[+*]|\{\d+,?\d*\})\s*\)\s*[+*{]/u.test(body)) {
     return null;
   }
   const restArgs = rest.slice(index + 1);
@@ -431,7 +478,7 @@ function expandPnpmScriptRegex(
   }
   let regex: RegExp;
   try {
-    regex = new RegExp(body, flags);
+    regex = new RegExp(body);
   } catch {
     return null;
   }
@@ -472,6 +519,55 @@ export function normalizeMochaArgs(args: readonly string[]): string[] {
     out.push(arg);
   }
   return out;
+}
+
+const MOCHA_VALUE_FLAG =
+  /^-(?:r|-require|R|-reporter|O|-reporter-option|-reporter-options|t|-timeout|s|-slow|g|-grep|f|-fgrep|u|-ui|j|-jobs|-config|-spec|-file|-extension|-node-option|-retries|-globals|-ignore|-exclude|-loader|-import|-package)$/u;
+
+function parseMochaSpecInfo(args: readonly string[]) {
+  const positionals: string[] = [];
+  let hasFilterOrSpecFlag = false;
+  let recursive = false;
+  let config: string | null = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg.startsWith('-')) {
+      const [flag, inline] = splitFlag(arg);
+      if (flag === '--recursive') recursive = true;
+      if (flag === '--config') config = inline ?? args[index + 1] ?? null;
+      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore|-spec|-file)$/u.test(flag)) {
+        hasFilterOrSpecFlag = true;
+      }
+      if (inline === undefined && MOCHA_VALUE_FLAG.test(flag)) index += 1;
+      continue;
+    }
+    positionals.push(arg.replace(/^\.\//u, '').replace(/\/+$/u, ''));
+  }
+  return { positionals, hasFilterOrSpecFlag, recursive, config };
+}
+
+/**
+ * Whether an already-planned Mocha command runs every test file that a candidate Mocha command runs.
+ * Exact normalized-argument matches always count; otherwise only when both pass explicit spec paths,
+ * neither filters/reconfigures differently, and every candidate path is among the existing paths.
+ */
+export function mochaCovers(
+  existingArgs: readonly string[],
+  existingConfig: string | undefined,
+  candidateArgs: readonly string[],
+): boolean {
+  const existNorm = normalizeMochaArgs(existingArgs).join('\0');
+  const candNorm = normalizeMochaArgs(candidateArgs).join('\0');
+  if (existNorm === candNorm) return true;
+  const exist = parseMochaSpecInfo(existingArgs);
+  const cand = parseMochaSpecInfo(candidateArgs);
+  if (exist.hasFilterOrSpecFlag || cand.hasFilterOrSpecFlag) return false;
+  if (cand.recursive && !exist.recursive) return false;
+  const existCfg = exist.config ?? existingConfig ?? null;
+  if (cand.config !== null && cand.config !== existCfg) return false;
+  if (cand.config === null && exist.config !== null) return false;
+  if (exist.positionals.length === 0 || cand.positionals.length === 0) return false;
+  return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
@@ -973,10 +1069,41 @@ function lifecycleHooksOf(
   return hooks;
 }
 
+/** Strips a leading `nyc` or `c8` coverage wrapper and its flags to inspect the inner command. */
+export function stripCoverageWrapper(value: string): string | null {
+  const words = commandWords(value);
+  if (!words || !words.length) return null;
+  // Unwrap env/cross-env/dotenv without unwrapping nyc/c8 itself.
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+  const inner = stripExecutor(words.slice(index));
+  const remainder = stripCoverageTokens(inner);
+  return remainder ? remainder.join(' ') : null;
+}
+
+/** Whether Jest or Vitest arguments pass at least one positional file/folder/pattern argument. */
+export function hasRunnerPositionals(args: readonly string[]): boolean {
+  const flagWithValue =
+    /^-(?:c|-config|r|-root|-rootDir|-project|-projects|-selectProjects|-reporter|-reporters|-outputFile|-env|-environment|-mode|t|-testNamePattern|-testPathPattern|-testPathIgnorePatterns|-testRegex|-maxWorkers|w|-timeout|-bail|-dir|-pool|-sequence|-shard|-coverageDirectory|-coverageReporters|-testTimeout|-setupFiles|-setupFilesAfterEnv)$/u;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--') return index + 1 < args.length;
+    if (arg.startsWith('-')) {
+      const [flag, inline] = splitFlag(arg);
+      if (inline === undefined && flagWithValue.test(flag)) index += 1;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
   if (
     hopKey &&
-    /(?:^|[:_-])(?:tests?|specs?)(?:$|[:_-])/iu.test(hopKey) &&
+    /(?:^|[:_-])(?:tests?|specs?|e2e|integration|functional|smoke|acceptance|harness)(?:$|[:_-])/iu.test(
+      hopKey,
+    ) &&
     !/(?:build|compile|prep|prepare|setup|clean|check|lint|type|dts|fixture|gen|generate|init)/iu.test(
       hopKey,
     )
@@ -989,8 +1116,9 @@ function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
   const inner = stripExecutor(rest);
   const head = inner[0] ?? '';
   const target = head === 'bun' && inner[1] === 'run' ? (inner[2] ?? '') : (inner[1] ?? '');
-  const testFilePattern = /(?:^|[\\/._-])(?:tests?|specs?|runtest|run-tests?)(?:$|[\\/._-])/iu;
-  if (/^(?:\.\/|scripts\/|bin\/|tools\/|test\/|tests\/)/u.test(head)) {
+  const testFilePattern =
+    /(?:^|[\\/._-])(?:tests?|specs?|runtest|run-tests?|e2e|integration|functional|smoke|acceptance|harness)(?:$|[\\/._-])/iu;
+  if (/^(?:\.\/|scripts\/|bin\/|tools\/|test\/|tests\/|e2e\/)/u.test(head)) {
     return testFilePattern.test(head);
   }
   if (
@@ -1009,10 +1137,14 @@ function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
   return false;
 }
 
+const WORKSPACE_BUILD_TASK_NAME =
+  /^(?:build|compile|dist|bundle|prepare|prebuild|codegen|gen|generate|typecheck|types|lint|check)(?:[:_-]|$)/iu;
+
 function isWorkspaceBuildLink(
   raw: string,
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
+  members: readonly ScriptContext['members'][number][],
   depth = 0,
   visited: ReadonlySet<string> = new Set(),
 ): string | null {
@@ -1022,7 +1154,7 @@ function isWorkspaceBuildLink(
     if (visited.has(hop.key)) return null;
     const nextVisited = new Set(visited);
     nextVisited.add(hop.key);
-    return isWorkspaceBuildLink(hop.value, hop.key, scripts, depth + 1, nextVisited)
+    return isWorkspaceBuildLink(hop.value, hop.key, scripts, members, depth + 1, nextVisited)
       ? raw.trim()
       : null;
   }
@@ -1031,15 +1163,26 @@ function isWorkspaceBuildLink(
   const { rest, shell } = unwrapCommand(words);
   if (shell || !rest.length) return null;
   const taskRunner = parseTaskRunner(rest);
-  if (
-    taskRunner &&
-    !taskRunner.unsupportedFlag &&
-    taskRunner.tasks.length > 0 &&
-    taskRunner.tasks.every((task) => !/(?:^|[:_-])(?:tests?|specs?|e2e)(?:$|[:_-])/iu.test(task))
-  ) {
-    return raw.trim();
+  if (!taskRunner || taskRunner.unsupportedFlag || taskRunner.tasks.length === 0) return null;
+  for (const task of taskRunner.tasks) {
+    if (/(?:^|[:_-])(?:tests?|specs?|e2e|integration)(?:$|[:_-])/iu.test(task)) return null;
+    let sawMemberScript = false;
+    for (const member of members) {
+      const memberScripts = scriptsOf(member.manifest);
+      const memberTask = memberScripts[task];
+      if (!memberTask) continue;
+      sawMemberScript = true;
+      if (
+        scriptMentionsRunner(memberTask, task, memberScripts, new Set([task])) ||
+        looksLikeTestLauncher(memberTask, task) ||
+        !isBuildOrCheckScript(memberTask, task, memberScripts, 0)
+      ) {
+        return null;
+      }
+    }
+    if (!sawMemberScript && !WORKSPACE_BUILD_TASK_NAME.test(task)) return null;
   }
-  return null;
+  return raw.trim();
 }
 
 function isPrepOrCheckLink(
@@ -1668,7 +1811,7 @@ export function resolveScript(
         prefixSkipped.push(entry.linkHop?.key ?? entry.raw);
         continue;
       }
-      const buildCmd = isWorkspaceBuildLink(entry.raw, key, scripts, 0, localVisited);
+      const buildCmd = isWorkspaceBuildLink(entry.raw, key, scripts, ctx.members, 0, localVisited);
       if (buildCmd) {
         buildCommands.push(buildCmd);
         continue;

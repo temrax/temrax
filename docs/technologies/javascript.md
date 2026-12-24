@@ -14,13 +14,13 @@ package manager and appends only the report flags for its test runner. The packa
 handles environment assignments (`TZ=UTC`, `cross-env`, `NODE_OPTIONS`), loaders (`dotenv -e`), and
 each workspace member's working directory.
 
-| Package manager                             | Root script invocation                 | Workspace member invocation                              | Notes                                                                                                                                                                                                         |
-| ------------------------------------------- | -------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **npm**                                     | `npm --silent run <script> -- <flags>` | `npm --silent --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags                                                                                                                                                                 |
-| **pnpm**                                    | `pnpm --silent run <script> <flags>`   | `pnpm --silent --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; prepends `--config.manage-package-manager-versions=false` when `packageManager` declares pnpm 10 or newer so offline runs never try to download pnpm |
-| **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                             |
-| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                              |
-| **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                                                                                                                           |
+| Package manager                             | Root script invocation                 | Workspace member invocation                              | Notes                                                                                                                                                                                                           |
+| ------------------------------------------- | -------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **npm**                                     | `npm --silent run <script> -- <flags>` | `npm --silent --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags                                                                                                                                                                   |
+| **pnpm**                                    | `pnpm --silent run <script> <flags>`   | `pnpm --silent --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; prepends `--config.manage-package-manager-versions=false` when `packageManager` declares pnpm 10 or newer so offline pnpm 10 runs do not download pnpm |
+| **Yarn Classic (v1)**                       | `yarn --silent run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`              | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                               |
+| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`            | `yarn workspace <pkg> run <script> <flags>`              | Omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                                |
+| **Bun**                                     | `bun --silent run <script> <flags>`    | `bun --silent --cwd <dir> run <script> <flags>`          | Runs `bun test`, Jest, Vitest or Playwright scripts                                                                                                                                                             |
 
 **pnpm 11 offline note:** `--config.manage-package-manager-versions=false` stops standalone pnpm 10
 from downloading a different `packageManager` version offline; pnpm 11 ignores that option without
@@ -51,9 +51,11 @@ local database or services still set up cleanly and fail loudly until those prer
 - **Bun (`junit-xml`):** appends `--reporter=junit --reporter-outfile={reports}/<name>.xml`.
 - **Mocha (`junit-xml`):** appends `--reporter xunit --reporter-options output={reports}/<name>.xml`.
   Mocha loads `.mocharc.*` and `package.json#mocha` (including TypeScript loaders such as
-  `node-option: ["import=tsx"]` or `--require ts-node/register`) and multiple spec folders. Built-in
-  terminal reporters (`spec`, `dot`, `tap`, ...) are overridden cleanly by `--reporter xunit`; custom
-  or third-party reporters, `--reporter-options` / `reporter-option`, `--watch`, `--dry-run`,
+  `node-option: ["import=tsx"]` or `--require ts-node/register`) and multiple spec folders, and
+  unwraps `nyc` and `c8` coverage wrappers around known runners. Built-in terminal reporters
+  (`spec`, `dot`, `tap`, ...) are overridden cleanly by `--reporter xunit`; custom or third-party
+  reporters, `extends` / dynamic `require` / `import` / object spreads in `.mocharc.*`,
+  `--reporter-options` / `reporter-option`, `--watch`, `--dry-run`,
   `--pass-on-failing-test-suite`, or a bare `--` separator refuse with a copyable Mocha example.
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
@@ -106,14 +108,16 @@ precedence) support:
 - **Secondary `test:*` scripts, side runners, and Vitest browser projects:** dev-only scripts
   (`--watch`, `--ui`, `-u`), `:local` duplicates, and pure-check scripts (`eslint`, `tsc --noEmit`)
   are skipped when the main suite covers them; secondary type/build scripts (`test-dts`), separate
-  Vitest browser/E2E scripts (`test-e2e`), separate Playwright scripts whose `--config` declares
-  `webServer`, unhandled secondary `test:*` scripts, and unused unsupported runners in
-  `devDependencies` are named under `notRun` rather than blocking a working main suite; where a
-  Vitest configuration defines a separate browser project, `temrax init` selects the unit project
-  script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project under
-  `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
-  thresholds; uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as additional
-  commands; packages with only `test:*` scripts (and no `test` script) are discovered directly.
+  Vitest scripts selecting browser/E2E projects or chaining a build (`test-e2e`), unhandled
+  secondary test scripts, and declared runners that no planned script starts (including unused
+  unsupported runners or an unstarted `mocha` dependency) are named under `notRun` rather than
+  blocking a working main suite;
+  where a Vitest configuration defines all inline projects statically with a separate browser
+  project, `temrax init` selects the unit project script (`test-unit` / `test:unit`, when it covers
+  every unit project) or unit `--project` flags and names every omitted project under `notRun`;
+  `test:coverage` replaces the base command when the runner config sets coverage thresholds;
+  uncovered runnable suites (`test:integration`, `test:e2e`, or sibling `test:*` scripts in
+  packages without a root `test` script) are emitted as additional commands.
 - **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
   `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
   switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.
