@@ -30,6 +30,7 @@ import { headTree, main, mergeLock, requireTarget, serializeMerges } from './tar
 
 const queueKey = 'temrax.mergeQueue';
 export { REPORT_BYTES };
+export { usualGitPlaces } from './git-program.ts';
 // How often a report is added again after another writer moved the reports ref first.
 const REPORT_ATTEMPTS = 3;
 
