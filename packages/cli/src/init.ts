@@ -790,6 +790,11 @@ export async function init(
   const notes = [
     ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...presetNotes,
+    ...(commands.length > 1
+      ? [
+          'To limit a test command to changes in its folders, add "paths" to it in temrax.config.json, including shared folders.',
+        ]
+      : []),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0

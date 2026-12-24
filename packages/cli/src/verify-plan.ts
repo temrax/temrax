@@ -18,7 +18,9 @@ import { bindLaunchers, type CheckKind, type LauncherOutcome } from '@temrax/sta
 import {
   baseConfiguration,
   canonicalJson,
-  changedPaths,
+  commandTool,
+  readCommandChange,
+  type CommandSelection,
   versionChange,
   checkContract,
   gitlinkPaths,
@@ -36,7 +38,6 @@ import {
   type Obligation,
   type ToolCommand,
 } from '@temrax/verify';
-import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import { isGitFailure } from './git-version.ts';
@@ -194,6 +195,7 @@ type StackStepEntry = Extract<
 >['output']['steps'][number];
 
 export interface PlannedChange {
+  readonly commands: CommandSelection;
   readonly reportRoot?: string;
   readonly candidate: GitRepository;
   readonly head: string;
@@ -248,6 +250,7 @@ export function installedAdapter(
   tree: string,
   input: {
     readonly profile: Pick<Profile, 'environment'>;
+    readonly commands?: CommandSelection;
     readonly places: OwnedPlaces;
     readonly reportRoot?: string;
   },
@@ -260,7 +263,7 @@ export function installedAdapter(
       node: host.node,
       adapter,
       checks: [...(configuration.settings.stack.checks ?? [])],
-      commands: commandsOf(configuration.settings.stack),
+      commands: input.commands?.run ?? commandsOf(configuration.settings.stack),
       cwd: candidate.repository,
       environment: input.profile.environment,
       reportRoot: input.reportRoot,
@@ -366,19 +369,23 @@ function releaseAdapter(adapter: StackAdapter): StackAdapter {
 export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
   const configuration = input.configuration ?? (await checkedBase(candidate, base));
-  // A caller without the commands of the base, such as a merge queue, cannot run them.
-  const absent = commandsOf(configuration.settings.stack).find(
-    ({ name }) => !input.profile.tools.has(commandTool(name)),
+  await checkBoundContract(candidate, configuration, input.contract);
+  const head = await resolveCommit(candidate, input.head ?? 'HEAD');
+  if (head === null || (input.head !== undefined && head !== input.head))
+    throw new PlanStopped('head_unresolved');
+  const { changed, commands } = await readCommandChange(
+    candidate,
+    base,
+    head,
+    configuration.settings.stack,
   );
+  // A caller without the commands of the base, such as a merge queue, cannot run them.
+  const absent = commands.run.find(({ name }) => !input.profile.tools.has(commandTool(name)));
   if (absent)
     throw new PlanStopped('tool_missing', {
       command: absent.name,
       hint: 'This operation does not run project test commands yet.',
     });
-  await checkBoundContract(candidate, configuration, input.contract);
-  const head = await resolveCommit(candidate, input.head ?? 'HEAD');
-  if (head === null || (input.head !== undefined && head !== input.head))
-    throw new PlanStopped('head_unresolved');
   const submodules = await gitlinkPaths(candidate, head);
   if (submodules.length > 0)
     throw new PlanStopped('unsupported_submodule', {
@@ -390,7 +397,6 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const tree = await treeOf(candidate, head);
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
-  const changed = await changedPaths(candidate, base, head);
   if (changed.length === 0) throw new PlanStopped('no_change', { hint: cures.noChange });
   const release =
     input.queueRepository === 'temrax/temrax' &&
@@ -398,7 +404,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     usesRepositoryHead(configuration.config, recordDigest(input.contract)) &&
     changed.includes('packages/cli/package.json') &&
     (await versionChange(candidate, base, head));
-  const installed = installedAdapter(host, reader, configuration, tree, input);
+  const installed = installedAdapter(host, reader, configuration, tree, { ...input, commands });
   const adapter = release ? releaseAdapter(installed) : installed;
   const planned = await planChange({
     adapter,
@@ -432,6 +438,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   }
   const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
   return {
+    commands,
     candidate,
     head,
     tree,

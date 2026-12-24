@@ -1,0 +1,105 @@
+import { posix } from 'node:path';
+import type { PathScope } from '@temrax/schema/verify';
+import { blobContents, changedPaths, trackedEntries, type GitRepository } from '@temrax/verify';
+import { foldPath, isJudgedAffected, type ReferenceSide } from './qa-references.ts';
+import { coveredPaths } from './required.ts';
+
+function collectJsPackages(manifests: readonly [string, string][]) {
+  const knownJsPackages = new Set<string>();
+  const workspaceRoots = new Map<string, string>();
+  for (const [path, raw] of manifests) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record['name'] === 'string' && record['name']) {
+      const name = record['name'].toLowerCase();
+      knownJsPackages.add(name);
+      const dir = posix.dirname(foldPath(path));
+      workspaceRoots.set(name, dir === '.' ? '' : dir);
+    }
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'peerDependencies',
+      'optionalDependencies',
+    ]) {
+      const section = record[field];
+      if (!section || typeof section !== 'object' || Array.isArray(section)) continue;
+      for (const dep of Object.keys(section)) knownJsPackages.add(dep.toLowerCase());
+    }
+  }
+  return { knownJsPackages, workspaceRoots };
+}
+
+async function sources(
+  git: GitRepository,
+  commit: string,
+  judged: ReadonlySet<string>,
+): Promise<ReferenceSide> {
+  const tracked = await trackedEntries(git, commit);
+  const links = new Set<string>();
+  const toRead: { path: string; object: string; isManifest: boolean }[] = [];
+  for (const entry of tracked) {
+    if (entry.mode === '120000') {
+      links.add(foldPath(entry.path));
+      continue;
+    }
+    if (entry.mode !== '100644' && entry.mode !== '100755') continue;
+    const isManifest = /(?:^|\/)package\.json$/u.test(entry.path);
+    if (judged.has(entry.path) || isManifest) {
+      toRead.push({ path: entry.path, object: entry.object, isManifest });
+    }
+  }
+  const blobs = await blobContents(
+    git,
+    toRead.map((entry) => entry.object),
+  );
+  const files = new Map<string, string>();
+  const manifests: [string, string][] = [];
+  for (const entry of toRead) {
+    const text = blobs.get(entry.object)!.toString('utf8');
+    if (judged.has(entry.path)) files.set(entry.path, text);
+    if (entry.isManifest) manifests.push([entry.path, text]);
+  }
+  const { knownJsPackages, workspaceRoots } = collectJsPackages(manifests);
+  return { files, links, knownJsPackages, workspaceRoots };
+}
+
+/** QA may predate the first edit. Take the subject from the pull request now. */
+export async function qaInputs(git: GitRepository, base: string, head: string, paths: PathScope) {
+  const judged = new Set(coveredPaths(paths, await changedPaths(git, base, head)));
+  let sides: Promise<ReferenceSide[]> | undefined;
+  return async (moved: readonly string[]) => {
+    if (!judged.size || !moved.length) return false;
+    if (coveredPaths([...judged], moved).length) return true;
+    const inRole = (path: string) => coveredPaths(paths, [path]).length > 0;
+    const planMoved = coveredPaths(paths, moved).length > 0;
+    sides ??= Promise.allSettled([sources(git, base, judged), sources(git, head, judged)]).then(
+      (settled) => {
+        const list: ReferenceSide[] = [];
+        for (const item of settled) {
+          if (item.status === 'rejected') throw item.reason;
+          list.push(item.value);
+        }
+        return list;
+      },
+    );
+    const resolvedSides = await sides;
+    for (const path of judged) {
+      let readable = false;
+      for (const side of resolvedSides) {
+        const text = side.files.get(path);
+        if (text === undefined) continue;
+        readable = true;
+        if (isJudgedAffected(path, text, side, moved, inRole, planMoved)) return true;
+      }
+      if (!readable && planMoved) return true;
+    }
+    return false;
+  };
+}

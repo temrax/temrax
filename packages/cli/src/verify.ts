@@ -1249,6 +1249,8 @@ async function operateIn(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    const skipped = planned.commands.skipped;
+    const omissions = skipped.length ? { skippedCommands: skipped } : {};
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
       layout = await layoutOf(planned);
@@ -1268,6 +1270,7 @@ async function operateIn(
       );
       if (digest) {
         onOriginal(digest);
+        if (skipped.length) host.write(JSON.stringify(omissions));
         return EXIT.passed;
       }
     }
@@ -1403,7 +1406,7 @@ async function operateIn(
     };
     using commands = watchCommands(
       planned.reportRoot!,
-      commandsOf(planned.configuration.settings.stack),
+      planned.commands.run,
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
@@ -1449,6 +1452,7 @@ async function operateIn(
         ...runView(verification, planned),
         ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(retried.length === 0 ? {} : { retried }),
+        ...omissions,
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
@@ -1526,6 +1530,12 @@ function verificationWork(
 }
 
 async function layoutOf(planned: PlannedChange) {
+  // Scoped commands run in full on an empty diff. The layout protocol needs at least one path.
+  if (
+    planned.basePlan.changed.length === 0 &&
+    planned.commands?.run.some((command) => command.paths !== undefined)
+  )
+    return [];
   const layout = await planned.adapter.layout(planned.basePlan.changed);
   return layout.outcome === 'answered' ? layout.output.classes : [];
 }

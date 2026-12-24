@@ -15,8 +15,8 @@ import { checkApproval, type ApprovalVerdict } from './approval.ts';
 import { readApproval, type ApprovalStore } from './approval-store.ts';
 import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
+import { readCommandChange } from './command-selection.ts';
 import {
-  changedPaths,
   hasGitlink,
   hasLine,
   isAncestor,
@@ -139,7 +139,7 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   )
     return { outcome: 'refused', reason: 'untrusted_configuration' };
   // The plan must describe exactly this change, as Git reports it.
-  const changed = await changedPaths(candidate, base, head);
+  const { changed } = await readCommandChange(candidate, base, head, configuration.settings.stack);
   if (
     changed.length !== basePlan.changed.length ||
     changed.some((path, index) => path !== basePlan.changed[index])

@@ -84,6 +84,16 @@ test('an observing gate would merge or would block, always with the disclosure',
   assert.doesNotMatch(renderGateReport(required, digestOf('x')), /Observing/u);
 });
 
+test('the pull request report explains each command omitted by path', () => {
+  const decision = decide({}, 'required').decision;
+  const report = renderGateReport(decision, governanceRecordDigest(decision), [
+    { name: 'backend', reason: 'No changed path matched this command.' },
+    { name: 'docs', reason: 'No changed path matched this command.' },
+  ]);
+  for (const name of ['backend', 'docs'])
+    assert.ok(report.includes('Skipped `' + name + '`. No changed path matched this command.'));
+});
+
 test('a same-family review is disclosed in result, record and report; cross-family is not', () => {
   const sameFamily = received(verdict({ used: 'fable' }));
   const single = { familyMode: 'single-family' } as const;
