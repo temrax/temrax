@@ -64,10 +64,15 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       'red_evidence',
       [],
       undefined,
-      /only to a test command .* --test-command and --test-environment\.$/u,
+      /only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
       [tests],
     ],
-    ['red_evidence', [], [command(['adds'])], /"evidence\.stack\.environment" .* names\.$/u],
+    [
+      'red_evidence',
+      [],
+      [command(['adds'])],
+      /"evidence\.stack\.environment" .* on the default branch\.$/u,
+    ],
     [null, [], undefined, null],
   ];
   for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
@@ -88,7 +93,7 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     [
       'unsafe_git_configuration',
       { keys: ['core.pager', 'pull.twohead'] },
-      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset"/u,
+      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset-all"/u,
     ],
   ] as const)
     assert.match(baseCure(stop, detail) ?? '', expected, stop);

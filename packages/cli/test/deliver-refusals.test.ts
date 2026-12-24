@@ -56,6 +56,7 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
 
 test('a protected main without a merge queue is named before the tests, with what to do', async (t) => {
   const [{ world, service, target, row, hostFor }, twin] = [await setup(t), await setup(t)];
+  const snake = await setup(t, 'python');
   const open = '"branchProtectionRule":null';
   const closed = '"branchProtectionRule":{"id":"rule"}';
   /** GitHub with a main that is protected at the first look or right before the landing. */
@@ -93,6 +94,14 @@ test('a protected main without a merge queue is named before the tests, with wha
   const verify = ['verify', 'run', '--repository', repository!, '--base', base!];
   assert.equal(await run(verify, world.host), EXIT.passed);
   assert.equal(world.last().outcome, 'passed');
+
+  // A Python project is verified with the interpreter that the delivery would take.
+  const environment = { ...world.host.environment, TEMRAX_PYTHON: process.execPath };
+  await assert.rejects(
+    deliverProject({ ...github(closed, open, snake), environment }, snake.target),
+    ({ code, message }: CliRefusal) =>
+      code === 'queue_required' && message.endsWith(` --python "${process.execPath}"`),
+  );
 
   // Protected only while the tests ran: the landing asks again and says the same.
   assert.equal(await deliverProject(github(open, closed), target), EXIT.jobBlocked);

@@ -208,7 +208,12 @@ export async function deliverProject(host: Host, target: Project) {
  * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
  * again. Whatever else this first look finds, or does not find, is left to that one.
  */
-async function checkLanding(host: Host, { name, gh, repo }: Project, base: string) {
+async function checkLanding(
+  host: Host,
+  { name, gh, repo }: Project,
+  base: string,
+  python?: string,
+) {
   try {
     const runner = host.github?.(gh) ?? ghCommand({ program: gh });
     await readPersonalTarget({ repository: name, runner });
@@ -216,7 +221,7 @@ async function checkLanding(host: Host, { name, gh, repo }: Project, base: strin
     if (error instanceof AdapterRefusal && error.reason === 'queue_required')
       throw new CliRefusal(
         error.reason,
-        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}`,
+        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
       );
   }
 }
@@ -294,12 +299,12 @@ async function decide(
         'Include overlapping changes from main before delivery.',
       );
   }
-  await checkLanding(host, target, base);
-  configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
+  await checkLanding(host, target, base, python);
+  configured(configuration.config, pull.number);
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
