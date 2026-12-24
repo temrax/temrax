@@ -83,6 +83,31 @@ export const completed = (model: string, effort = 'high') =>
 export const counted = (tokens: number) =>
   json({ object: 'response.input_tokens', input_tokens: tokens });
 
+// The answer as the API streams it when the request asks for that: events that show life, then the whole
+// response in the final event. An error status and an unreadable body stay as they are.
+export async function streamed(answer: Response): Promise<Response> {
+  const raw = await answer.text();
+  let status: unknown;
+  try {
+    status = (JSON.parse(raw) as { status?: unknown }).status;
+  } catch {
+    // stays unreadable
+  }
+  if (!answer.ok || typeof status !== 'string') return new Response(raw, { status: answer.status });
+  const type = ['incomplete', 'failed'].includes(status) ? status : 'completed';
+  return eventStream([
+    'event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}',
+    ': comment',
+    'event: keepalive\ndata: {"type":"keepalive","sequence_number":1}',
+    `event: response.${type}\ndata: {"type":"response.${type}","response":${raw}}`,
+  ]);
+}
+
+export const eventStream = (events: readonly string[], ending = '\n\n') =>
+  new Response(events.map((event) => event + ending).join(''), {
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+
 export function transport(
   answer: (body: Record<string, unknown>) => Response,
   count: (body: Record<string, unknown>) => Response = () => counted(1000),
@@ -94,7 +119,8 @@ export function transport(
     requests.push({ method: init.method ?? 'GET', url, headers, body });
     const route = url.replace(/^https:\/\/[^/]+\/v1/u, '');
     if (init.method === 'POST' && route === '/responses/input_tokens') return count(body);
-    if (init.method === 'POST' && route === '/responses') return answer(body);
+    if (init.method === 'POST' && route === '/responses')
+      return body.stream === true ? streamed(answer(body)) : answer(body);
     return json({ error: { code: 'not_found' } }, 404);
   };
   return { requests, handler };

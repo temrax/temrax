@@ -597,7 +597,7 @@ test('openai-agents-api: a completed answer, the key only in the Authorization h
     'truncation',
   ]);
   assert.equal(body.store, false);
-  assert.equal(body.stream, false);
+  assert.equal(body.stream, true);
   assert.equal(body.max_output_tokens, MAX_OUTPUT_TOKENS);
   assert.deepEqual(body.include, ['reasoning.encrypted_content']);
   assert.deepEqual(body.reasoning, { effort: 'high' });
@@ -733,7 +733,8 @@ test('openai-agents-api: failed, incomplete, unknown and unreadable responses, a
     json(response('example-gpt-large', [], { status: 'failed', extra: { error: { code } } }));
   assert.equal(await ended(failedWith('credit_balance_exhausted')), 'credit_exhausted');
   assert.equal(await ended(failedWith('project_spend_limit_exceeded')), 'spending_limit');
-  assert.equal(await ended(failedWith('server_error')), 'interrupted');
+  assert.equal(await ended(failedWith('server_error')), 'unavailable');
+  assert.equal(await ended(failedWith('invalid_prompt')), 'interrupted');
   const incomplete = (reason: string) => () =>
     json(
       response('example-gpt-large', [reasoning], {

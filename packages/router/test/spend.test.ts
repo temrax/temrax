@@ -9,7 +9,6 @@ import { bundledCatalog, parseCatalog, readGoogleUsage } from '@temrax/pricing';
 import type { PriceEntry } from '@temrax/pricing';
 import {
   claudeCliProvider,
-  MAX_OUTPUT_TOKENS,
   ProviderRegistry,
   routerLimits,
   responsesApiProvider,
@@ -19,6 +18,7 @@ import {
 import type { AttemptReport, AttemptRequest, SpendLimit } from '../src/index.ts';
 import { googleSpendUsd, responseBoundUsd, responseUsd, spendLimit } from '../src/spend.ts';
 import { report } from '../src/types.ts';
+import { REDUCED_OUTPUT_TOKENS } from '../src/providers/openai-responses-api.ts';
 import { call, counted, json, message, reasoning, response, transport } from './support/openai.ts';
 import {
   ANTHROPIC_KEY,
@@ -333,16 +333,16 @@ test('response cost: a request above the long-context threshold is priced whole 
   // The worst case of a response: counted input at the highest input-side rate of its tier (the
   // 12-hour write: 5, above the threshold 10) and the output limit at the highest output-side
   // rate. 199,999 x 5 + 32,000 x 10 = 1,319,995; 250,000 x 10 + 32,000 x 15 = 2,980,000.
-  assert.equal(MAX_OUTPUT_TOKENS, 32_000);
-  near(responseBoundUsd(spend, 199_999, MAX_OUTPUT_TOKENS), 1.319995, 'worst below');
-  near(responseBoundUsd(spend, 250_000, MAX_OUTPUT_TOKENS), 2.98, 'worst above');
+  assert.equal(REDUCED_OUTPUT_TOKENS, 32_000);
+  near(responseBoundUsd(spend, 199_999, REDUCED_OUTPUT_TOKENS), 1.319995, 'worst below');
+  near(responseBoundUsd(spend, 250_000, REDUCED_OUTPUT_TOKENS), 2.98, 'worst above');
   // A response that writes its whole input with 12-hour retention and uses its whole output
   // costs exactly its worst case in either tier: 10,000 x 5 + 320,000 = 370,000, and
   // 250,000 x 10 + 32,000 x 15 = 2,980,000. With the 30-minute rate as the input side (2.5 and 5)
   // the worst cases would be 0.345 and 1.73, below these costs.
   const twelveHours = (input: number) => ({
     input_tokens: input,
-    output_tokens: MAX_OUTPUT_TOKENS,
+    output_tokens: REDUCED_OUTPUT_TOKENS,
     input_tokens_details: {
       cached_tokens: 0,
       cache_write_tokens: input,
@@ -350,7 +350,7 @@ test('response cost: a request above the long-context threshold is priced whole 
     },
   });
   near(responseUsd(spend, twelveHours(10_000)), 0.37, '12-hour writes below');
-  near(responseBoundUsd(spend, 10_000, MAX_OUTPUT_TOKENS), 0.37, 'worst of 10,000');
+  near(responseBoundUsd(spend, 10_000, REDUCED_OUTPUT_TOKENS), 0.37, 'worst of 10,000');
   near(responseUsd(spend, twelveHours(250_000)), 2.98, '12-hour writes above');
 });
 
@@ -390,7 +390,7 @@ test('openai-agents-api: a run inside the budget completes; its twin stops befor
   >;
   assert.deepEqual(
     [max_output_tokens, store, include, stream],
-    [MAX_OUTPUT_TOKENS, false, ['reasoning.encrypted_content'], false],
+    [REDUCED_OUTPUT_TOKENS, false, ['reasoning.encrypted_content'], true],
   );
   assert.deepEqual(count!.body, shared);
 });
@@ -506,16 +506,16 @@ test('openai-agents-api: a response that used more than its worst case allowed s
   for (const [usage, outcome, spent] of [
     [used(1_000, 0, 0, 100), 'completed', 0.003],
     [used(1_001, 0, 0, 100), 'invalid_response', 0.325005],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS), 'completed', 0.322],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS + 1), 'invalid_response', 0.32501],
-    [only({ output_tokens: MAX_OUTPUT_TOKENS + 1 }), 'invalid_response', 0.32501],
-    [only({ output_tokens: MAX_OUTPUT_TOKENS }), 'completed', 0.325],
+    [used(1_000, 0, 0, REDUCED_OUTPUT_TOKENS), 'completed', 0.322],
+    [used(1_000, 0, 0, REDUCED_OUTPUT_TOKENS + 1), 'invalid_response', 0.32501],
+    [only({ output_tokens: REDUCED_OUTPUT_TOKENS + 1 }), 'invalid_response', 0.32501],
+    [only({ output_tokens: REDUCED_OUTPUT_TOKENS }), 'completed', 0.325],
     [only({ input_tokens: 1_001 }), 'invalid_response', 0.325005],
     [only({ input_tokens: 1_000 }), 'completed', 0.325],
     [only({ input_tokens: 1_000, output_tokens: -1 }), 'invalid_response', 0.325],
     [only({ input_tokens: '1000', output_tokens: 100 }), 'invalid_response', 0.325],
   ] as const) {
-    const run = await attempt([1_000], [answering(usage)], limit(5));
+    const run = await attempt([1_000], [answering(usage)], limit(1));
     assert.equal(run.result.outcome, outcome, JSON.stringify(usage));
     near(run.result.spentUsd, spent, JSON.stringify(usage));
   }
@@ -534,14 +534,14 @@ test('openai-agents-api: a failed or incomplete response counts at its worst cas
       }),
     );
   for (const [answer, outcome] of [
-    [ended('failed', { error: { code: 'server_error' } }), 'interrupted'],
+    [ended('failed', { error: { code: 'server_error' } }), 'unavailable'],
     [ended('failed', { error: { code: 'credit_balance_exhausted' } }), 'credit_exhausted'],
     [
       ended('incomplete', { incomplete_details: { reason: 'max_output_tokens' } }),
       'limit_exceeded',
     ],
   ] as const) {
-    const run = await attempt([1_000], [answer], limit(5));
+    const run = await attempt([1_000], [answer], limit(1));
     assert.equal(run.result.outcome, outcome);
     near(run.result.spentUsd, 0.325, outcome);
   }
