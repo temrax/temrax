@@ -184,9 +184,12 @@ function readVersion(
  * is recorded beside the versions and answers every later provision of that key; it is never
  * rebuilt behind the caller's back.
  */
-export function provisionHelper(builder: HelperBuilder): HelperArtifact {
+export function provisionHelper(
+  builder: HelperBuilder,
+  host: PublishHost = publishHost,
+): HelperArtifact {
   try {
-    return provisionChecked(builder);
+    return provisionChecked(builder, host);
   } catch (error) {
     throw provisionRefusal(error);
   }
@@ -209,7 +212,7 @@ export function provisionRefusal(error: unknown): HelperFailure {
   return classifyHelper(callCause('provision', store, {}, message), Date.now());
 }
 
-function provisionChecked(builder: HelperBuilder): HelperArtifact {
+function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
@@ -224,7 +227,7 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
     found = readVersion(version, key, builder);
   if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
   const temporary = mkdtempSync(join(variant, 'build-'));
-  let published = false;
+  let outcome: PublishOutcome;
   try {
     // The build folder becomes the version folder: the user owns it, as the store's check requires.
     builder.ownFolder(temporary);
@@ -234,21 +237,17 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
       mode: 0o600,
     });
     builder.verify(file);
-    try {
-      renameSync(temporary, version);
-      published = true;
-    } catch (error) {
-      // Another provision published this version first; its version is the answer.
-      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(code(error) ?? '')) throw error;
-    }
+    outcome = publishVersion(temporary, version, host);
   } catch (error) {
     if (error instanceof HelperFailure) recordFailedBuild(temporary, failed, error);
     else removeQuietly(temporary);
     throw error;
   }
+  const published = outcome === 'published';
   if (!published) removeQuietly(temporary);
   // A rename refused while no version exists published nothing (no build failed; nothing recorded).
-  const artifact = readVersion(version, key, builder) ?? unpublished();
+  const artifact =
+    readVersion(version, key, builder) ?? unpublished(outcome === 'held' ? variant : null);
   checkedHelper(artifact, builder);
   // A new version makes older ones removable once no live job references them.
   if (published)
@@ -260,9 +259,71 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
   return artifact;
 }
 
-const unpublished = (): never => {
-  throw new Error('helper-publish-failed');
+// The refusal of a provision that published nothing, as the cause's detail begins.
+const PUBLISH_FAILED = 'helper-publish-failed';
+
+// A rename Windows kept refusing names the folder and what a person can do, in the same line.
+const unpublished = (heldIn: string | null): never => {
+  throw new Error(
+    heldIn === null
+      ? PUBLISH_FAILED
+      : `${PUBLISH_FAILED}: another program, probably a virus scanner, holds the new files in ${heldIn}; start again`,
+  );
 };
+
+/** What publishing a version asks of the host; a test plants a refused rename and a clock here. */
+export interface PublishHost {
+  readonly platform: NodeJS.Platform;
+  /** Renames a folder as `renameSync` does. */
+  rename(from: string, to: string): void;
+  /** Blocks this thread for the given milliseconds. */
+  pause(milliseconds: number): void;
+  /** Milliseconds of a clock that only moves forward. */
+  now(): number;
+}
+
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+const publishHost: PublishHost = {
+  platform: process.platform,
+  rename: renameSync,
+  pause: (milliseconds) => void Atomics.wait(sleeper, 0, 0, milliseconds),
+  now: () => performance.now(),
+};
+
+/** How long a publish waits on Windows for another program to let go of the new files. */
+export const PUBLISH_WAIT_MS = 5000;
+/** The pause between two renames while it waits. */
+export const PUBLISH_PAUSE_MS = 100;
+
+// `published`: this build is the version. `taken`: the name was refused, and what stands there
+// now (another provision's version, or nothing) is the answer. `held`: Windows refused the rename
+// for the whole wait while no version stood there.
+type PublishOutcome = 'published' | 'taken' | 'held';
+
+// Windows refuses to rename a folder while any program has one of its files open, and a virus
+// scanner opens every new program for a moment. The refusal looks like the one for a name another
+// provision took, so each round first looks for that version; only on Windows, and only while
+// there is none, the rename is tried again.
+function publishVersion(temporary: string, version: string, host: PublishHost): PublishOutcome {
+  const waiting = host.platform === 'win32';
+  const refusals = waiting ? ['EPERM', 'EACCES', 'EBUSY'] : ['EPERM', 'EACCES'];
+  const giveUpAt = host.now() + PUBLISH_WAIT_MS;
+  for (;;) {
+    try {
+      host.rename(temporary, version);
+      return 'published';
+    } catch (error) {
+      const refusal = code(error) ?? '';
+      // Another provision published this version first; its version is the answer.
+      if (refusal === 'EEXIST' || refusal === 'ENOTEMPTY') return 'taken';
+      if (!refusals.includes(refusal)) throw error;
+    }
+    if (!waiting || exists(version)) return 'taken';
+    if (host.now() >= giveUpAt) return 'held';
+    host.pause(PUBLISH_PAUSE_MS);
+    if (exists(version)) return 'taken';
+  }
+}
 
 function exists(path: string): boolean {
   try {
