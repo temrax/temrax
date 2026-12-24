@@ -7,9 +7,6 @@ It verifies that tests, independent code reviews and required approvals still ap
 Works with Codex, Claude Code and Antigravity.
 
 [Installation and first pull request](https://github.com/temrax/temrax#readme) in the main README.
-Requires Node.js 24.12 or newer (installer from nodejs.org on Windows and macOS; NodeSource or
-`nvm install 24` on Ubuntu/Debian; `nvm install 24` on Fedora; `apk add nodejs npm` on Alpine),
-Git 2.38 or newer, and a signed-in GitHub CLI (`gh auth login`).
 
 # The `temrax` command
 
@@ -103,6 +100,32 @@ The file is read only when a key is needed (`api-first`), in dotenv form, and is
 `result.json` or in the answer file; the CLI child under API billing receives its one key as its
 provider's variable. The key file is a denied path of every CLI reviewer.
 
+## What the computer needs
+
+- Node.js 24.12 or newer 24.x, or 26.x, with npm.
+- Git 2.38 or newer at its usual place. A project with other line ends in its checkout than in its commits needs 2.41.
+- GitHub CLI in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`, signed in with `gh auth login`. On Windows it is the
+  installer's folder.
+
+Many Linux systems install an older Node.js by themselves:
+
+- **Ubuntu 22.04, 24.04 and Debian 12:**
+
+  ```sh
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs
+  ```
+
+- **Fedora 45:** install [nvm](https://github.com/nvm-sh/nvm#installing-and-updating) and run `nvm install 24`. The package
+  `nodejs24` leaves the command `node` at version 22.
+- **Alpine 3.25:** `apk add nodejs npm` is new enough.
+- **macOS and Windows:** use the installer from [nodejs.org](https://nodejs.org).
+
+Ubuntu 22.04 also brings Git 2.34, with which no delivery can land. A newer one comes from the "Ubuntu Git Maintainers":
+
+```sh
+sudo add-apt-repository ppa:git-core/ppa && sudo apt-get install -y git
+```
+
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
@@ -168,13 +191,28 @@ a command that is not on PATH.
 
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
-An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
-renewed automatically while keeping every surrounding line. A different configuration, conflicting
-settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
-setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
-of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
-the listed setup files belong in the setup commit.
+renewed automatically while keeping every surrounding line. Blank lines and blanks at the end of a
+line do not count, so the section stays the one of setup after a Markdown formatter ran over it. A
+section whose words were changed stops setup with `init_conflict`: restore it from Git, or delete it
+from the start mark to the end mark, and run setup again. A different configuration, conflicting
+settings or uncommitted changes in a file setup wants to write stop it the same way before any file
+changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
+unrelated files do not stop setup; the output notes that only the listed setup files belong in the
+setup commit.
+
+To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
+and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
+
+Setup writes what the usual formatters accept: a blank line on both sides of the two marks, and a
+`deny` list that would pass 80 characters with one entry per line. A file that cannot be written
+stops setup with `init_unwritten`, the file and the code of the file system; what was written before
+stays, and the next run completes it.
+
+The section in `AGENTS.md` holds for every agent that works in the repository, also for a
+colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
+later commands leave, and how to take it out again.
 
 ## `temrax deliver`
 
