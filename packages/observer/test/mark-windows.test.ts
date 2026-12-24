@@ -38,9 +38,13 @@ test('a session keeps its time before the branch only when nothing else is known
     ...{ session: stored, hook: HOOK, worktree, since: at(since) },
     ...(until ? { until: at(until) } : {}),
   });
-  const begins = async (visits: readonly SessionPlace[], marks: readonly PlacedMark[] = [mark]) => {
+  const begins = async (
+    visits: readonly SessionPlace[],
+    marks: readonly PlacedMark[] = [mark],
+    heads: readonly LandedHead[] = [],
+  ) => {
     const sessions = await readMarkedSessions(repo.repository, {
-      ...{ marks, merges, main: MAIN, roots: new Map([[HERE, branch]]) },
+      ...{ marks, merges, main: MAIN, heads, roots: new Map([[HERE, branch]]) },
     });
     const first = { ...usage(), occurredAt: at('09:00'), context: { session: stored } };
     const { lines, since } = markWindows(sessions, {
@@ -68,7 +72,12 @@ test('a session keeps its time before the branch only when nothing else is known
   assert.equal(await begins([until]), '10:00');
 
   // It had left a mark for a change that main held by then.
-  assert.equal(await begins([file], [{ ...mark, head: old, at: at('10:15') }, mark]), '10:00');
+  const earlier = [{ ...mark, head: old, at: at('10:15') }, mark];
+  const other = git(elsewhere, null, 'rev-parse', 'HEAD').trim();
+  const landed = { head: other, pullRequest: 1, landing: old };
+  assert.equal(await begins([file], earlier, [landed]), '10:00');
+  // Only the words of that commit name a pull request, so the session can have put it there itself.
+  assert.equal(await begins([file], earlier), '10:15');
 
   // Who names the pull request steers it, and that begins before the branch.
   assert.equal(await begins([], [{ ...mark, pullRequest: 2 }]), '09:00');
