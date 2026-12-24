@@ -439,6 +439,12 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
   for (const [argv, code] of refusals) {
     assert.equal(await run(argv, world.host), EXIT.refused, argv.join(' '));
     assert.equal(last(world).refusal, code, argv.join(' '));
+    if (argv.includes('--config-dir')) {
+      assert.match(
+        String(last(world).message),
+        /^Could not find temrax\.config\.json on the default branch \(source_unavailable(?:, project)?\)\. /u,
+      );
+    }
     assert.ok(!existsSync(join(project.repository, '.temrax')), argv.join(' '));
   }
   const configs: [unknown, string][] = [
@@ -456,6 +462,12 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
       EXIT.refused,
     );
     assert.equal(last(world).refusal, code, JSON.stringify(config));
+    if (code === 'config_refused') {
+      assert.match(
+        String(last(world).message),
+        /^Could not read temrax\.config\.json \([^)]+\)\. Check the file syntax and settings/u,
+      );
+    }
     assert.ok(!existsSync(join(project.repository, '.temrax')));
   }
   // The valid twin of the same command line runs.

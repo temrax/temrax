@@ -568,10 +568,12 @@ async function observeSettings(
       throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
-      throw new Refusal(
-        'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
-      );
+      const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
+      const message =
+        error.code === 'source_unavailable'
+          ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
+          : `Could not read temrax.config.json (${detail}). Check the file syntax and settings on the default branch, or pass --config-dir with a valid configuration folder.`;
+      throw new Refusal('config_refused', message);
     }
     throw error;
   }
