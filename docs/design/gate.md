@@ -146,15 +146,19 @@ The latest write with the [current order](review-command.md#planning-qa) and a v
 decides, including after restoring a previous order. QA can start on an empty draft.
 Find the files the pull request changes from its current merge base and keep the ones
 covered by the QA role. Compare the plan's bound base with the protected branch tip.
-An upstream change to `.temrax/test-concept.md`, to one of those files, or to a direct
-import on either side of the change (matched case-insensitively with trailing dots and
-spaces removed per segment on QA imports) invalidates
-the plan. Include deleted imports and targets outside the role's paths. Use the
-[review import rules](verdict-record.md#validity). When any judged file uses a language or
-import form whose direct imports cannot all be resolved (such as Java, Rust, TypeScript
-path aliases, external packages, or dynamic imports), fall back to comparing every path
-under the role's required paths on the base. An unrelated protected file or a transitive
-dependency can move without another QA job when every direct import was resolved.
+An upstream change to `.temrax/test-concept.md`, to one of those files, or to a file
+referenced by one of them on either side of the change invalidates the plan. References
+are matched case-insensitively (ignoring `_` and `-` in names and stripping trailing
+dots and spaces per path segment): relative paths and path/module suffixes match both
+inside and outside the role's paths; within the role's paths, referenced file or folder
+names (with `index`, `__init__`, `mod`, `package`, and `main` standing for their folder)
+and place rules (`conftest.py` for Python files below it, plus same-extension files in
+the same or ancestor folder for languages outside the explicit-import list) also count.
+When a judged file uses dynamic loaders or computed import names, an unknown bare
+JavaScript specifier not declared in any tracked `package.json` and not a Node built-in,
+a reference hitting a tracked symlink, or unreadable text, fall back to comparing every
+path under the role's required paths on the base. A QA plan stays valid when the default
+branch moves files that the judged files do not refer to.
 
 The role's required paths and first assigned profile must still match the bound
 configuration. The candidate cannot supply either setting. If the tip had a different

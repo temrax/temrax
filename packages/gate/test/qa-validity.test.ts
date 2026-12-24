@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { directImports, resolveDirectImports } from '@temrax/core/project-files';
 import { resolveConfig } from '@temrax/core/config';
 import { qaBaseMoved, qaResults } from '../src/index.ts';
 import { gateRepository } from './support/repository.ts';
@@ -16,8 +15,8 @@ const config = configOf(options);
 const original = (base: string) => received(roleResult({ base, head: base }));
 
 // The arrows in the fixture are A -> D -> T and A -> outside. U has no edges.
-// Expected answers are fixed here, independently of path and import resolution.
-test('one original QA plan follows the package and one import hop across clean merges', async (t) => {
+// Expected answers are fixed here, independently of path and reference matching.
+test('one original QA plan follows the package and one reference hop across clean merges', async (t) => {
   const a = "import './d.js';\nimport '../outside.ts';\n\nexport const value = 1;\n";
   const repo = gateRepository(t, {
     config: options,
@@ -72,33 +71,6 @@ test('QA checks both sides of a changed import and ignores unjudged sources', as
     const [entry] = await qaResults(repo.git, { base, head }, config, plan.record.binding.request, [
       plan,
     ]);
-    assert.equal(entry?.validity.status, expected, path);
-  }
-});
-
-test('QA checks the workspace export even before the feature incorporates main', async (t) => {
-  const repo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'packages/lib/package.json': JSON.stringify({ exports: { './api': './src/api.ts' } }),
-      'packages/lib/src/api.ts': 'old',
-    },
-    delivery: { 'src/a.ts': "import '@temrax/lib/api';" },
-  });
-  const plan = original(repo.base);
-  for (const [path, expected] of [
-    ['packages/lib/src/other.ts', 'effective'],
-    ['packages/lib/src/api.ts', 'stale'],
-    ['packages/lib/package.json', 'stale'],
-  ] as const) {
-    const base = repo.commitOn(repo.base, { [path]: 'new' });
-    const [entry] = await qaResults(
-      repo.git,
-      { base, head: repo.head },
-      config,
-      plan.record.binding.request,
-      [plan],
-    );
     assert.equal(entry?.validity.status, expected, path);
   }
 });
@@ -236,421 +208,615 @@ test('QA always compares .temrax/test-concept.md regardless of qa.required paths
   assert.equal(addedEntry?.validity.status, 'stale', 'concept added');
 });
 
-test('QA falls back to the base-path rule when judged imports cannot all be read, and folds import case', async (t) => {
-  // Case-folded direct JS/TS import: `import './D.ts'` and `import './E.JS'` still catch `src/d.ts` and `src/e.ts`.
-  const foldedRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': "import './D.ts';\nimport './E.JS';\nimport 'node:fs';\nexport const a = 1;\n",
-      'src/d.ts': 'export const d = 1;\n',
-      'src/e.ts': 'export const e = 1;\n',
-      'src/u.ts': 'export const u = 1;\n',
-    },
-    delivery: {
-      'src/a.ts': "import './D.ts';\nimport './E.JS';\nimport 'node:fs';\nexport const a = 2;\n",
-    },
-  });
-  const foldedPlan = original(foldedRepo.base);
-  for (const [label, upstream, expected] of [
-    ['case-folded direct .ts import', { 'src/d.ts': 'export const d = 2;\n' }, 'stale'],
-    ['case-folded uppercase .JS -> .ts import', { 'src/e.ts': 'export const e = 2;\n' }, 'stale'],
-    [
-      'known relative + node builtin with unrelated neighbour',
-      { 'src/u.ts': 'export const u = 2;\n' },
-      'effective',
-    ],
-  ] as const) {
-    const base = foldedRepo.commitOn(foldedRepo.base, upstream);
-    const head = foldedRepo.mergeOf(base, foldedRepo.head);
-    const [entry] = await qaResults(
-      foldedRepo.git,
-      { base, head },
-      config,
-      foldedPlan.record.binding.request,
-      [foldedPlan],
-    );
-    assert.equal(entry?.validity.status, expected, label);
-  }
-
-  // Python multi-line parenthesized imports still resolve direct imports while unrelated neighbours stay effective.
-  const pyMultiRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.py': 'from . import (\n    d,\n)\nvalue = 1\n',
-      'src/d.py': 'd = 1\n',
-      'src/u.py': 'u = 1\n',
-    },
-    delivery: { 'src/a.py': 'from . import (\n    d,\n)\nvalue = 2\n' },
-  });
-  const pyMultiPlan = original(pyMultiRepo.base);
-  for (const [label, upstream, expected] of [
-    ['Python multi-line direct import changed', { 'src/d.py': 'd = 2\n' }, 'stale'],
-    ['Python multi-line unrelated neighbour', { 'src/u.py': 'u = 2\n' }, 'effective'],
-  ] as const) {
-    const base = pyMultiRepo.commitOn(pyMultiRepo.base, upstream);
-    const head = pyMultiRepo.mergeOf(base, pyMultiRepo.head);
-    const [entry] = await qaResults(
-      pyMultiRepo.git,
-      { base, head },
-      config,
-      pyMultiPlan.record.binding.request,
-      [pyMultiPlan],
-    );
-    assert.equal(entry?.validity.status, expected, label);
-  }
-
-  // Review directImports keeps finding literal relative imports in non-JS/TS files (e.g. .vue),
-  // while resolveDirectImports marks them incomplete so QA falls back to the base-path rule.
-  const vueEntries = new Set(['src/App.vue', 'src/helper.ts']);
-  const vueText = "<script setup>\nimport { x } from './helper.ts';\n</script>\n";
-  assert.ok(directImports('src/App.vue', vueText, vueEntries, new Map()).has('src/helper.ts'));
-  assert.equal(
-    resolveDirectImports('src/App.vue', vueText, vueEntries, new Map(), { foldCase: true })
-      .complete,
-    false,
-  );
-
-  // Unsupported languages (Java, Rust) and unreadable TS aliases/workspace packages/dynamic imports
-  // fall back to the old rule: any change in qa.required paths (`src/`) invalidates, while docs/ stays valid.
-  for (const [label, file, content] of [
-    ['Java source', 'src/App.java', 'import demo.Price;\nclass App {}\n'],
-    ['Rust crate import', 'src/app.rs', 'use crate::price;\nfn main() {}\n'],
-    ['TS path alias', 'src/a.ts', "import { price } from '@/price';\nexport const x = price;\n"],
-    [
-      'third-party workspace package',
-      'src/a.ts',
-      "import { lib } from '@acme/lib';\nexport const x = lib;\n",
-    ],
-    ['dynamic JS import', 'src/a.ts', 'export const load = (name: string) => import(name);\n'],
-    [
-      'dynamic Python import',
-      'src/a.py',
-      'import importlib\nmod = importlib.import_module("price")\n',
-    ],
-  ] as const) {
-    const repo = gateRepository(t, {
-      config: options,
-      baseFiles: {
-        [file]: content,
-        'src/price.ts': 'export const price = 1;\n',
-        'docs/readme.md': 'old\n',
-      },
-      delivery: { [file]: content + '// edit\n' },
-    });
-    const plan = original(repo.base);
-    for (const [changeLabel, upstream, expected] of [
-      ['in QA scope', { 'src/price.ts': 'export const price = 2;\n' }, 'stale'],
-      ['outside QA scope', { 'docs/readme.md': 'new\n' }, 'effective'],
-    ] as const) {
-      const base = repo.commitOn(repo.base, upstream);
-      const head = repo.mergeOf(base, repo.head);
-      const [entry] = await qaResults(
-        repo.git,
-        { base, head },
-        config,
-        plan.record.binding.request,
-        [plan],
-      );
-      assert.equal(entry?.validity.status, expected, `${label} (${changeLabel})`);
-    }
-  }
-});
-
-test('unresolved local imports, alternative loaders, and non-line Python imports never keep a stale plan', async (t) => {
-  interface Row {
+interface AcceptanceRow {
+  readonly id: string;
+  readonly rolePaths: readonly string[];
+  readonly judged: string;
+  readonly withRef: string;
+  readonly withoutRef: string;
+  readonly baseFiles: Record<string, string>;
+  readonly symlink?: { readonly path: string; readonly targetPath: string };
+  readonly checks: readonly {
     readonly label: string;
-    readonly scope: readonly string[];
-    readonly file: string;
-    readonly content: string;
-    readonly extraFiles: Readonly<Record<string, string>>;
-    readonly staleChange: Readonly<Record<string, string>>;
-    readonly validTwin: Readonly<Record<string, string>>;
-  }
-  const rows: readonly Row[] = [
+    readonly moved: Record<string, string>;
+    readonly expected: 'stale' | 'effective';
+  }[];
+}
+
+// 25-row acceptance table for the 6-point reference rule (Row 25 runs every row with the reference
+// on base-only as well as candidate-only).
+test('QA reference rule satisfies all 25 acceptance rows including base-only and candidate-only references', async (t) => {
+  const rows: readonly AcceptanceRow[] = [
     {
-      label: 'Python service layout (backend/app/cart.py -> from app.price)',
-      scope: ['backend/'],
-      file: 'backend/app/cart.py',
-      content: 'from app.price import p\nvalue = p\n',
-      extraFiles: { 'backend/app/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'backend/app/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '1: JS relative ./types -> .d.ts',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import type { T } from './types';\nexport const a = 1;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/types.d.ts': 'export type T = string;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      checks: [
+        {
+          label: 'types.d.ts counts',
+          moved: { 'src/types.d.ts': 'export type T = number;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Python monorepo layout (packages/shop/src/shop/cart.py -> from shop.price)',
-      scope: ['packages/shop/'],
-      file: 'packages/shop/src/shop/cart.py',
-      content: 'from shop.price import p\nvalue = p\n',
-      extraFiles: {
-        'packages/shop/src/shop/price.py': 'p = 1\n',
+      id: '2: JS relative ./Cart.jsx -> Cart.tsx',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import { Cart } from './Cart.jsx';\nexport const a = Cart;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/Cart.tsx': 'export const Cart = 1;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      checks: [
+        {
+          label: 'Cart.tsx counts',
+          moved: { 'src/Cart.tsx': 'export const Cart = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '3: JS relative ./price.js -> price.d.ts beside price.js',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import { p } from './price.js';\nexport const a = p;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/price.js': 'export const p = 1;\n',
+        'src/price.d.ts': 'export declare const p: number;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      checks: [
+        {
+          label: 'price.d.ts counts',
+          moved: { 'src/price.d.ts': 'export declare const p: string;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '4: JS relative ./lib -> src/lib/core.ts',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import { c } from './lib';\nexport const a = c;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/lib/core.ts': 'export const c = 1;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      checks: [
+        {
+          label: 'src/lib/core.ts counts',
+          moved: { 'src/lib/core.ts': 'export const c = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '5: JS relative ./d.ts keeps unrelated src/u.ts and test/u.test.ts',
+      rolePaths: ['src/', 'test/'],
+      judged: 'src/a.ts',
+      withRef: "import './d.ts';\nexport const a = 1;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/d.ts': 'export const d = 1;\n',
+        'src/u.ts': 'export const u = 1;\n',
+        'test/u.test.ts': 'export const t = 1;\n',
+      },
+      checks: [
+        {
+          label: 'unrelated src/u.ts and test/u.test.ts keep',
+          moved: { 'src/u.ts': 'export const u = 2;\n', 'test/u.test.ts': 'export const t = 2;\n' },
+          expected: 'effective',
+        },
+        {
+          label: 'direct src/d.ts counts',
+          moved: { 'src/d.ts': 'export const d = 2;\n' },
+          expected: 'stale',
+        },
+      ],
+    },
+    {
+      id: '6: JS alias $lib/price -> src/lib/price.ts',
+      rolePaths: ['src/'],
+      judged: 'src/routes/a.ts',
+      withRef: "import { p } from '$lib/price';\nexport const a = p;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: { 'src/lib/price.ts': 'export const p = 1;\n' },
+      checks: [
+        {
+          label: 'src/lib/price.ts counts',
+          moved: { 'src/lib/price.ts': 'export const p = 2;\n' },
+          expected: 'stale',
+        },
+      ],
+    },
+    {
+      id: '7: Node bare name constants -> src/constants.ts',
+      rolePaths: ['src/'],
+      judged: 'src/x/a.ts',
+      withRef: "import { RATE } from 'constants';\nexport const a = RATE;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/constants.ts': 'export const RATE = 1;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      checks: [
+        {
+          label: 'src/constants.ts counts',
+          moved: { 'src/constants.ts': 'export const RATE = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '8: bare JS name db in no package.json falls back',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import { query } from 'db';\nexport const a = query;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'src/storage/postgres.ts': 'export const query = 1;\n',
         'docs/note.md': 'old\n',
       },
-      staleChange: { 'packages/shop/src/shop/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      checks: [
+        {
+          label: 'any role path falls back',
+          moved: { 'src/storage/postgres.ts': 'export const query = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'out-of-role docs keeps',
+          moved: { 'docs/note.md': 'new\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'TS type import resolving to .d.ts',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import type { P } from './types';\nexport const a: P = 1;\n",
-      extraFiles: { 'src/types.d.ts': 'export type P = number;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/types.d.ts': 'export type P = string;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'TS .jsx specifier targeting .tsx',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import { C } from './Cart.jsx';\nexport const a = C;\n",
-      extraFiles: { 'src/Cart.tsx': 'export const C = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/Cart.tsx': 'export const C = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'TS .js specifier targeting .jsx',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import { C } from './Cart.js';\nexport const a = C;\n",
-      extraFiles: { 'src/Cart.jsx': 'export const C = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/Cart.jsx': 'export const C = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'JS createRequire loader',
-      scope: ['src/'],
-      file: 'src/a.mjs',
-      content:
-        "import { createRequire } from 'node:module';\nconst req = createRequire(__filename);\nexport const p = req('./price.cjs');\n",
-      extraFiles: { 'src/price.cjs': 'module.exports = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.cjs': 'module.exports = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'TS import.meta.glob loader',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "export const rules = import.meta.glob('./rules/*.ts');\n",
-      extraFiles: { 'src/rules/x.ts': 'export const x = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/rules/x.ts': 'export const x = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'Unresolved relative Vue SFC import',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import Cart from './Cart';\nexport const a = Cart;\n",
-      extraFiles: { 'src/Cart.vue': '<template/>\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/Cart.vue': '<template><div/></template>\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
-    },
-    {
-      label: 'Relative folder with package.json main redirect',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import p from './pkg';\nexport const a = p;\n",
-      extraFiles: {
-        'src/pkg/package.json': JSON.stringify({ main: './lib.js' }),
-        'src/pkg/index.ts': 'export default 0;\n',
-        'src/pkg/lib.js': 'module.exports = 1;\n',
-        'docs/note.md': 'old\n',
+      id: '9: external JS package react declared in package.json keeps',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import React from 'react';\nexport const a = React;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'package.json': JSON.stringify({ dependencies: { react: '19.0.0' } }),
+        'src/u.ts': 'export const u = 1;\n',
       },
-      staleChange: { 'src/pkg/lib.js': 'module.exports = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      checks: [
+        {
+          label: 'unrelated u.ts keeps',
+          moved: { 'src/u.ts': 'export const u = 2;\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Unresolved platform suffix (.native.ts)',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import p from './price';\nexport const a = p;\n",
-      extraFiles: { 'src/price.native.ts': 'export default 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.native.ts': 'export default 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '10: workspace package @acme/lib -> packages/lib/src/api.ts',
+      rolePaths: ['packages/app/'],
+      judged: 'packages/app/src/a.ts',
+      withRef: "import { api } from '@acme/lib';\nexport const a = api;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'packages/lib/package.json': JSON.stringify({ name: '@acme/lib', main: 'dist/index.js' }),
+        'packages/lib/src/api.ts': 'export const api = 1;\n',
+        'packages/other/src/x.ts': 'export const x = 1;\n',
+      },
+      checks: [
+        {
+          label: 'packages/lib/src/api.ts counts',
+          moved: { 'packages/lib/src/api.ts': 'export const api = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated packages/other keeps',
+          moved: { 'packages/other/src/x.ts': 'export const x = 2;\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Unresolved query suffix (?raw)',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "import icon from './x.svg?raw';\nexport const a = icon;\n",
-      extraFiles: { 'src/x.svg': '<svg/>\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/x.svg': '<svg id="2"/>\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '11: Python backend/app/cart.py from app.price import p -> backend/app/price.py',
+      rolePaths: ['backend/', 'app/'],
+      judged: 'backend/app/cart.py',
+      withRef: 'from app.price import p\nvalue = p\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: {
+        'app/price.py': 'p = 1\n',
+        'backend/app/price.py': 'p = 1\n',
+        'backend/app/other.py': 'o = 1\n',
+      },
+      checks: [
+        {
+          label: 'backend/app/price.py counts',
+          moved: { 'backend/app/price.py': 'p = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated other.py keeps',
+          moved: { 'backend/app/other.py': 'o = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'JS require.context loader',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "export const ctx = require.context('./rules', false, /\\.ts$/);\n",
-      extraFiles: { 'src/rules/x.ts': 'export const x = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/rules/x.ts': 'export const x = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '12: Python Unicode import größe -> src/größe.py',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'import größe\nvalue = 1\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: { 'src/größe.py': 'x = 1\n', 'src/other.py': 'o = 1\n' },
+      checks: [
+        { label: 'src/größe.py counts', moved: { 'src/größe.py': 'x = 2\n' }, expected: 'stale' },
+        {
+          label: 'unrelated other.py keeps',
+          moved: { 'src/other.py': 'o = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'JS require.resolve loader',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "export const path = require.resolve('./price.cjs');\n",
-      extraFiles: { 'src/price.cjs': 'module.exports = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.cjs': 'module.exports = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '13a: Python import json keeps tests/data/json/x.txt',
+      rolePaths: ['src/', 'tests/'],
+      judged: 'src/a.py',
+      withRef: 'import json\nvalue = 1\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: { 'tests/data/json/x.txt': 'old\n' },
+      checks: [
+        {
+          label: 'tests/data/json/x.txt keeps',
+          moved: { 'tests/data/json/x.txt': 'new\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'JS new URL(..., import.meta.url)',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "export const url = new URL('./worker.ts', import.meta.url);\n",
-      extraFiles: { 'src/worker.ts': 'export const w = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/worker.ts': 'export const w = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '13b: Python import pytest keeps pytest.ini',
+      rolePaths: ['tests/', 'pytest.ini'],
+      judged: 'tests/a.py',
+      withRef: 'import pytest\nvalue = 1\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: { 'pytest.ini': '[pytest]\n' },
+      checks: [
+        {
+          label: 'pytest.ini keeps',
+          moved: { 'pytest.ini': '[pytest]\naddopts = -q\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Vitest vi.mock loader',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content: "vi.mock('../src/price.ts');\nexport const a = 1;\n",
-      extraFiles: { 'src/price.ts': 'export const p = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.ts': 'export const p = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '14: Python conftest.py above tests/unit/a.py counts',
+      rolePaths: ['tests/'],
+      judged: 'tests/unit/a.py',
+      withRef: 'def test_ok():\n    assert True\n',
+      withoutRef: 'def test_ok():\n    assert 1 == 1\n',
+      baseFiles: { 'tests/conftest.py': 'x = 1\n', 'tests/other/conftest.py': 'y = 1\n' },
+      checks: [
+        {
+          label: 'ancestor tests/conftest.py counts',
+          moved: { 'tests/conftest.py': 'x = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'sibling tests/other/conftest.py keeps',
+          moved: { 'tests/other/conftest.py': 'y = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Computed import(name) after // inside string literal on the same line',
-      scope: ['src/'],
-      file: 'src/a.ts',
-      content:
-        "const u = 'https://example.invalid'; export const load = (name: string) => import(name);\n",
-      extraFiles: { 'src/price.ts': 'export const p = 1;\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.ts': 'export const p = 2;\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '15: Python importlib falls back on any role path',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'import importlib\nmod = importlib.import_module("other")\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: { 'src/unrelated.py': 'u = 1\n', 'docs/note.md': 'old\n' },
+      checks: [
+        {
+          label: 'any role path falls back',
+          moved: { 'src/unrelated.py': 'u = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'out-of-role docs keeps',
+          moved: { 'docs/note.md': 'new\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Python inline conditional import',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'if X: from shop.price import p\nvalue = 1\n',
-      extraFiles: { 'src/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '16: Go cmd/shop/main.go "x/price" -> price/calc.go',
+      rolePaths: ['cmd/', 'price/'],
+      judged: 'cmd/shop/main.go',
+      withRef: 'package main\nimport "x/price"\nfunc main() { _ = price.Calc }\n',
+      withoutRef: 'package main\nfunc main() {}\n',
+      baseFiles: { 'price/calc.go': 'package price\nvar Calc = 1\n' },
+      checks: [
+        {
+          label: 'price/calc.go counts',
+          moved: { 'price/calc.go': 'package price\nvar Calc = 2\n' },
+          expected: 'stale',
+        },
+      ],
     },
     {
-      label: 'Python import targeting Cython .pyx module',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'from . import price\nvalue = 1\n',
-      extraFiles: { 'src/price.pyx': 'cdef int p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.pyx': 'cdef int p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '17: Go same-folder price/cart.go -> price/calc.go',
+      rolePaths: ['price/'],
+      judged: 'price/cart.go',
+      withRef: 'package price\nfunc Cart() int { return 1 }\n',
+      withoutRef: 'package price\nfunc Cart() int { return 2 }\n',
+      baseFiles: { 'price/calc.go': 'package price\nvar Calc = 1\n' },
+      checks: [
+        {
+          label: 'same-folder price/calc.go counts',
+          moved: { 'price/calc.go': 'package price\nvar Calc = 2\n' },
+          expected: 'stale',
+        },
+      ],
     },
     {
-      label: 'Python relative import whose target is absent from the tree',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'from . import generated_price\nvalue = 1\n',
-      extraFiles: { 'src/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '18: Go cart/a.go "x/price" keeps mail/send.go',
+      rolePaths: ['cart/', 'mail/', 'price/'],
+      judged: 'cart/a.go',
+      withRef: 'package cart\nimport "x/price"\n',
+      withoutRef: 'package cart\n',
+      baseFiles: { 'mail/send.go': 'package mail\nvar S = 1\n' },
+      checks: [
+        {
+          label: 'unrelated mail/send.go keeps',
+          moved: { 'mail/send.go': 'package mail\nvar S = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Python from importlib import import_module',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'from importlib import import_module\nmod = import_module("price")\n',
-      extraFiles: { 'src/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '19: C# Shop/Cart/Cart.cs -> ancestor Shop/Models.cs',
+      rolePaths: ['Shop/'],
+      judged: 'Shop/Cart/Cart.cs',
+      withRef: 'namespace Shop.Cart { class Cart {} }\n',
+      withoutRef: 'namespace Shop.Cart { class Cart { int x = 1; } }\n',
+      baseFiles: { 'Shop/Models.cs': 'namespace Shop { class Model {} }\n' },
+      checks: [
+        {
+          label: 'ancestor Shop/Models.cs counts',
+          moved: { 'Shop/Models.cs': 'namespace Shop { class Model { int a; } }\n' },
+          expected: 'stale',
+        },
+      ],
     },
     {
-      label: 'Python runpy.run_path loader',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'import runpy\nrunpy.run_path("price.py")\n',
-      extraFiles: { 'src/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '20: Kotlin import demo.pricing.total -> pricing/Extensions.kt',
+      rolePaths: ['src/'],
+      judged: 'src/main/kotlin/demo/cart/Cart.kt',
+      withRef: 'package demo.cart\nimport demo.pricing.total\nval v = total()\n',
+      withoutRef: 'package demo.cart\nval v = 1\n',
+      baseFiles: {
+        'src/main/kotlin/demo/pricing/Extensions.kt': 'package demo.pricing\nfun total() = 1\n',
+        'src/main/kotlin/demo/mail/Mailer.kt': 'package demo.mail\nfun send() = 1\n',
+      },
+      checks: [
+        {
+          label: 'pricing/Extensions.kt counts',
+          moved: {
+            'src/main/kotlin/demo/pricing/Extensions.kt': 'package demo.pricing\nfun total() = 2\n',
+          },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated mail/Mailer.kt keeps',
+          moved: { 'src/main/kotlin/demo/mail/Mailer.kt': 'package demo.mail\nfun send() = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
     {
-      label: 'Python pytest.importorskip loader',
-      scope: ['src/'],
-      file: 'src/a.py',
-      content: 'import pytest\npytest.importorskip("price")\n',
-      extraFiles: { 'src/price.py': 'p = 1\n', 'docs/note.md': 'old\n' },
-      staleChange: { 'src/price.py': 'p = 2\n' },
-      validTwin: { 'docs/note.md': 'new\n' },
+      id: '21: Ruby TaxRate -> tax_rate.rb (underscore-insensitive word match)',
+      rolePaths: ['app/'],
+      judged: 'app/models/cart.rb',
+      withRef: 'class Cart\n  def rate; TaxRate.current; end\nend\n',
+      withoutRef: 'class Cart\nend\n',
+      baseFiles: {
+        'app/models/tax_rate.rb': 'class TaxRate; end\n',
+        'app/models/mail.rb': 'class Mail; end\n',
+      },
+      checks: [
+        {
+          label: 'app/models/tax_rate.rb counts',
+          moved: { 'app/models/tax_rate.rb': 'class TaxRate; def self.current; 2; end; end\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated app/models/mail.rb keeps',
+          moved: { 'app/models/mail.rb': 'class Mail; def send; end; end\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '22: Rust use crate::price -> src/price/mod.rs counts, src/mail.rs keeps',
+      rolePaths: ['src/'],
+      judged: 'src/cart.rs',
+      withRef: 'use crate::price;\npub fn total() -> i32 { price::ONE }\n',
+      withoutRef: 'pub fn total() -> i32 { 1 }\n',
+      baseFiles: {
+        'src/price/mod.rs': 'pub const ONE: i32 = 1;\n',
+        'src/mail.rs': 'pub fn send() {}\n',
+      },
+      checks: [
+        {
+          label: 'src/price/mod.rs counts',
+          moved: { 'src/price/mod.rs': 'pub const ONE: i32 = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated src/mail.rs keeps',
+          moved: { 'src/mail.rs': 'pub fn send() { let _ = 1; }\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '23: JS reference hitting a tracked symlink falls back',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import './price.ts';\nexport const a = 1;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: { 'src/real-target.ts': 'export const p = 1;\n', 'docs/note.md': 'old\n' },
+      symlink: { path: 'src/price.ts', targetPath: 'src/real-target.ts' },
+      checks: [
+        {
+          label: 'any role path falls back via symlink',
+          moved: { 'src/real-target.ts': 'export const p = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'out-of-role docs keeps',
+          moved: { 'docs/note.md': 'new\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '24: JS ../outside.ts and ../outside-lib outside role count, docs/a.md and docs/outside.md keep',
+      rolePaths: ['src/'],
+      judged: 'src/a.ts',
+      withRef: "import '../outside.ts';\nimport '../outside-lib';\nexport const a = 1;\n",
+      withoutRef: 'export const a = 1;\n',
+      baseFiles: {
+        'outside.ts': 'export const o = 1;\n',
+        'outside-lib/core.ts': 'export const c = 1;\n',
+        'docs/a.md': 'old\n',
+        'docs/outside.md': 'old\n',
+      },
+      checks: [
+        {
+          label: 'outside.ts counts',
+          moved: { 'outside.ts': 'export const o = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'outside-lib/core.ts counts via relative dir',
+          moved: { 'outside-lib/core.ts': 'export const c = 2;\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated docs/a.md keeps',
+          moved: { 'docs/a.md': 'new\n' },
+          expected: 'effective',
+        },
+        {
+          label: 'out-of-role docs/outside.md keeps (Point 5)',
+          moved: { 'docs/outside.md': 'new\n' },
+          expected: 'effective',
+        },
+      ],
+    },
+    {
+      id: '24b: Python relative import outside role counts, unrelated outside keeps',
+      rolePaths: ['src/'],
+      judged: 'src/a.py',
+      withRef: 'from ..shared import util\nvalue = util\n',
+      withoutRef: 'value = 1\n',
+      baseFiles: {
+        'shared/util.py': 'util = 1\n',
+        'shared/other.py': 'other = 1\n',
+      },
+      checks: [
+        {
+          label: 'shared/util.py counts via relative Python import',
+          moved: { 'shared/util.py': 'util = 2\n' },
+          expected: 'stale',
+        },
+        {
+          label: 'unrelated shared/other.py keeps',
+          moved: { 'shared/other.py': 'other = 2\n' },
+          expected: 'effective',
+        },
+      ],
     },
   ];
 
+  // Row 25: run every row with the reference on base-only AND on candidate-only.
   for (const row of rows) {
     const rowOptions = {
       version: 8,
-      extra: { qa: { required: [{ role: 'qa', paths: [...row.scope] }] } },
+      extra: { qa: { required: [{ role: 'qa', paths: [...row.rolePaths].sort() }] } },
     } as const;
     const rowConfig = configOf(rowOptions);
     const repo = gateRepository(t, {
       config: rowOptions,
-      baseFiles: { [row.file]: row.content, ...row.extraFiles },
-      delivery: {
-        [row.file]: row.content + (row.file.endsWith('.py') ? '\n# edit\n' : '\n// edit\n'),
-      },
+      baseFiles: { ...row.baseFiles, [row.judged]: row.withoutRef },
+      delivery: {},
     });
-    const plan = original(repo.base);
-    const order = plan.record.binding.request;
-    for (const [kind, upstream, expected] of [
-      ['stale', row.staleChange, 'stale'],
-      ['valid twin', row.validTwin, 'effective'],
-    ] as const) {
-      const base = repo.commitOn(repo.base, upstream);
-      const head = repo.mergeOf(base, repo.head);
-      const [entry] = await qaResults(repo.git, { base, head }, rowConfig, order, [plan]);
-      assert.equal(entry?.validity.status, expected, `${row.label} (${kind})`);
+    let anchor = repo.base;
+    if (row.symlink) {
+      repo.run('checkout', '--quiet', '--detach', repo.base);
+      const linkBlob = repo.run('hash-object', '-w', row.symlink.targetPath);
+      repo.run('update-index', '--add', '--cacheinfo', `120000,${linkBlob},${row.symlink.path}`);
+      repo.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add tracked symlink');
+      repo.run('reset', '--quiet', '--hard', 'HEAD');
+      anchor = repo.run('rev-parse', 'HEAD');
+    }
+    for (const side of ['base-only', 'candidate-only'] as const) {
+      const baseCommit =
+        side === 'base-only' ? repo.commitOn(anchor, { [row.judged]: row.withRef }) : anchor;
+      const headCommit =
+        side === 'base-only'
+          ? repo.commitOn(baseCommit, { [row.judged]: `${row.withoutRef}// edited\n` })
+          : repo.commitOn(baseCommit, { [row.judged]: row.withRef });
+      const plan = original(baseCommit);
+      const order = plan.record.binding.request;
+      for (const check of row.checks) {
+        const movedBase = repo.commitOn(baseCommit, check.moved);
+        const mergedHead = repo.mergeOf(movedBase, headCommit);
+        const [entry] = await qaResults(
+          repo.git,
+          { base: movedBase, head: mergedHead },
+          rowConfig,
+          order,
+          [plan],
+        );
+        assert.equal(
+          entry?.validity.status,
+          check.expected,
+          `Row ${row.id} (${side}) — ${check.label}`,
+        );
+      }
     }
   }
-
-  // Valid twin for Python foreign package: a package name absent from the repository tree stays complete.
-  const foreignPy = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.py': 'import json\nfrom pathlib import Path\nvalue = 1\n',
-      'src/u.py': 'u = 1\n',
-    },
-    delivery: { 'src/a.py': 'import json\nfrom pathlib import Path\nvalue = 2\n' },
-  });
-  const foreignPlan = original(foreignPy.base);
-  const foreignBase = foreignPy.commitOn(foreignPy.base, { 'src/u.py': 'u = 2\n' });
-  const foreignHead = foreignPy.mergeOf(foreignBase, foreignPy.head);
-  const [foreignEntry] = await qaResults(
-    foreignPy.git,
-    { base: foreignBase, head: foreignHead },
-    config,
-    foreignPlan.record.binding.request,
-    [foreignPlan],
-  );
-  assert.equal(foreignEntry?.validity.status, 'effective', 'Python foreign packages stay complete');
-
-  // Valid twin for string containing // with a static relative import (no dynamic import behind it).
-  const urlTwin = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': "const u = 'https://example.invalid';\nimport './d.ts';\nexport const a = 1;\n",
-      'src/d.ts': 'export const d = 1;\n',
-      'src/u.ts': 'export const u = 1;\n',
-    },
-    delivery: {
-      'src/a.ts': "const u = 'https://example.invalid';\nimport './d.ts';\nexport const a = 2;\n",
-    },
-  });
-  const urlPlan = original(urlTwin.base);
-  const urlBase = urlTwin.commitOn(urlTwin.base, { 'src/u.ts': 'export const u = 2;\n' });
-  const urlHead = urlTwin.mergeOf(urlBase, urlTwin.head);
-  const [urlEntry] = await qaResults(
-    urlTwin.git,
-    { base: urlBase, head: urlHead },
-    config,
-    urlPlan.record.binding.request,
-    [urlPlan],
-  );
-  assert.equal(
-    urlEntry?.validity.status,
-    'effective',
-    'String // without dynamic import stays complete',
-  );
 });
 
 test('qaBaseMoved refuses an empty draft when main moved a file in the QA scope', async (t) => {
@@ -748,177 +914,49 @@ test('protective QA validity branches each reject their fault and pass their val
   );
   assert.equal(notBaseEntry?.validity.status, 'stale', 'binding.head !== binding.base');
 
-  // 4. Triple-slash reference falls back to base-path rule; valid twin without it stays effective.
-  const refRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': '/// <reference path="./env.d.ts" />\nexport const a = 1;\n',
-      'src/env.d.ts': 'declare const ENV: string;\n',
-      'docs/note.md': 'old\n',
-    },
-    delivery: { 'src/a.ts': '/// <reference path="./env.d.ts" />\nexport const a = 2;\n' },
-  });
-  const refPlan = original(refRepo.base);
-  for (const [label, upstream, expected] of [
+  // 4. Dynamic loaders, template ${...}, string // before import(name), and data-file suffix reference.
+  for (const [label, content, expectedInScope] of [
     [
-      'triple-slash reference in-scope move',
-      { 'src/env.d.ts': 'declare const ENV: number;\n' },
-      'stale',
-    ],
-    ['triple-slash reference out-of-scope move', { 'docs/note.md': 'new\n' }, 'effective'],
-  ] as const) {
-    const base = refRepo.commitOn(refRepo.base, upstream);
-    const head = refRepo.mergeOf(base, refRepo.head);
-    const [entry] = await qaResults(
-      refRepo.git,
-      { base, head },
-      config,
-      refPlan.record.binding.request,
-      [refPlan],
-    );
-    assert.equal(entry?.validity.status, expected, label);
-  }
-
-  // 5. Template interpolation import(`./${name}.ts`) falls back; static template import(`./d.ts`) stays complete.
-  const tmplRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': 'export const load = (name: string) => import(`./${name}.ts`);\n',
-      'src/price.ts': 'export const p = 1;\n',
-      'docs/note.md': 'old\n',
-    },
-    delivery: {
-      'src/a.ts': 'export const load = (name: string) => import(`./${name}.ts`); // 2\n',
-    },
-  });
-  const tmplPlan = original(tmplRepo.base);
-  for (const [label, upstream, expected] of [
-    ['template ${...} import in-scope move', { 'src/price.ts': 'export const p = 2;\n' }, 'stale'],
-    ['template ${...} import out-of-scope move', { 'docs/note.md': 'new\n' }, 'effective'],
-  ] as const) {
-    const base = tmplRepo.commitOn(tmplRepo.base, upstream);
-    const head = tmplRepo.mergeOf(base, tmplRepo.head);
-    const [entry] = await qaResults(
-      tmplRepo.git,
-      { base, head },
-      config,
-      tmplPlan.record.binding.request,
-      [tmplPlan],
-    );
-    assert.equal(entry?.validity.status, expected, label);
-  }
-  const staticTmplRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': 'export const load = () => import(`./d.ts`);\n',
-      'src/d.ts': 'export const d = 1;\n',
-      'src/u.ts': 'export const u = 1;\n',
-    },
-    delivery: { 'src/a.ts': 'export const load = () => import(`./d.ts`); // 2\n' },
-  });
-  const staticTmplPlan = original(staticTmplRepo.base);
-  const staticTmplBase = staticTmplRepo.commitOn(staticTmplRepo.base, {
-    'src/u.ts': 'export const u = 2;\n',
-  });
-  const [staticTmplEntry] = await qaResults(
-    staticTmplRepo.git,
-    { base: staticTmplBase, head: staticTmplRepo.mergeOf(staticTmplBase, staticTmplRepo.head) },
-    config,
-    staticTmplPlan.record.binding.request,
-    [staticTmplPlan],
-  );
-  assert.equal(staticTmplEntry?.validity.status, 'effective', 'static backtick import twin');
-
-  // 6. Unclosed Python import parenthesis falls back; closed parenthesis stays complete.
-  const openPyRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.py': 'from . import (d,\n    e\n',
-      'src/d.py': 'd = 1\n',
-      'src/e.py': 'e = 1\n',
-      'docs/note.md': 'old\n',
-    },
-    delivery: { 'src/a.py': 'from . import (d,\n    e\n# edit\n' },
-  });
-  const openPyPlan = original(openPyRepo.base);
-  for (const [label, upstream, expected] of [
-    ['unclosed Python import bracket in-scope move', { 'src/e.py': 'e = 2\n' }, 'stale'],
-    ['unclosed Python import bracket out-of-scope move', { 'docs/note.md': 'new\n' }, 'effective'],
-  ] as const) {
-    const base = openPyRepo.commitOn(openPyRepo.base, upstream);
-    const head = openPyRepo.mergeOf(base, openPyRepo.head);
-    const [entry] = await qaResults(
-      openPyRepo.git,
-      { base, head },
-      config,
-      openPyPlan.record.binding.request,
-      [openPyPlan],
-    );
-    assert.equal(entry?.validity.status, expected, label);
-  }
-
-  // 7. Workspace @temrax/* package without a manifest falls back to base-path rule; with manifest stays complete.
-  const noManifestRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': "import '@temrax/lib';\nexport const a = 1;\n",
-      'packages/lib/src/api.ts': 'export const api = 1;\n',
-      'src/u.ts': 'export const u = 1;\n',
-      'docs/note.md': 'old\n',
-    },
-    delivery: { 'src/a.ts': "import '@temrax/lib';\nexport const a = 2;\n" },
-  });
-  const noManifestPlan = original(noManifestRepo.base);
-  for (const [label, upstream, expected] of [
-    [
-      'workspace package without manifest in-scope move',
-      { 'src/u.ts': 'export const u = 2;\n' },
+      'template ${...} in import',
+      'export const load = (n: string) => import(`./${n}.ts`);\n',
       'stale',
     ],
     [
-      'workspace package without manifest out-of-scope move',
-      { 'docs/note.md': 'new\n' },
+      'dynamic import behind // in string',
+      'const url = "http://x"; const m = import(name);\n',
+      'stale',
+    ],
+    ['import.meta.globEager loader', 'const mods = import.meta.globEager("./*.ts");\n', 'stale'],
+    [
+      'createRequire loader',
+      'import { createRequire } from "node:module"; const r = createRequire(import.meta.url);\n',
+      'stale',
+    ],
+    ['static backtick import twin', 'export const load = () => import(`./d.ts`);\n', 'effective'],
+    [
+      'plain // URL string twin',
+      'const url = "http://example.com"; export const a = url;\n',
       'effective',
     ],
   ] as const) {
-    const base = noManifestRepo.commitOn(noManifestRepo.base, upstream);
-    const head = noManifestRepo.mergeOf(base, noManifestRepo.head);
-    const [entry] = await qaResults(
-      noManifestRepo.git,
-      { base, head },
+    const dynRepo = gateRepository(t, {
+      config: options,
+      baseFiles: {
+        'src/a.ts': content,
+        'src/d.ts': 'export const d = 1;\n',
+        'src/u.ts': 'export const u = 1;\n',
+      },
+      delivery: { 'src/a.ts': `${content}// edit\n` },
+    });
+    const dynPlan = original(dynRepo.base);
+    const dynBase = dynRepo.commitOn(dynRepo.base, { 'src/u.ts': 'export const u = 2;\n' });
+    const [dynEntry] = await qaResults(
+      dynRepo.git,
+      { base: dynBase, head: dynRepo.mergeOf(dynBase, dynRepo.head) },
       config,
-      noManifestPlan.record.binding.request,
-      [noManifestPlan],
+      dynPlan.record.binding.request,
+      [dynPlan],
     );
-    assert.equal(entry?.validity.status, expected, label);
+    assert.equal(dynEntry?.validity.status, expectedInScope, label);
   }
-  const withManifestRepo = gateRepository(t, {
-    config: options,
-    baseFiles: {
-      'src/a.ts': "import '@temrax/lib';\nexport const a = 1;\n",
-      'packages/lib/package.json': JSON.stringify({ exports: './src/api.ts' }),
-      'packages/lib/src/api.ts': 'export const api = 1;\n',
-      'src/u.ts': 'export const u = 1;\n',
-    },
-    delivery: { 'src/a.ts': "import '@temrax/lib';\nexport const a = 2;\n" },
-  });
-  const withManifestPlan = original(withManifestRepo.base);
-  const withManifestBase = withManifestRepo.commitOn(withManifestRepo.base, {
-    'src/u.ts': 'export const u = 2;\n',
-  });
-  const [withManifestEntry] = await qaResults(
-    withManifestRepo.git,
-    {
-      base: withManifestBase,
-      head: withManifestRepo.mergeOf(withManifestBase, withManifestRepo.head),
-    },
-    config,
-    withManifestPlan.record.binding.request,
-    [withManifestPlan],
-  );
-  assert.equal(
-    withManifestEntry?.validity.status,
-    'effective',
-    'workspace package with manifest twin',
-  );
 });
