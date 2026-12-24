@@ -551,8 +551,9 @@ test('T1.2: Python adapter sets venv --copies + VIRTUAL_ENV, command-adapter Pyt
   const pyWf = pyRepo.read(TEAM_WORKFLOW_PATH);
   assert.match(pyWf, /actions\/setup-python@[0-9a-f]{40}/u);
   assert.ok(pyWf.includes('python -m venv --copies "$RUNNER_TEMP/venv"'));
-  // pyproject.toml-only repo uses `pip install . pytest` instead of missing requirements.txt.
-  assert.ok(pyWf.includes('"$RUNNER_TEMP/venv/bin/python" -m pip install . pytest'));
+  // pyproject.toml-only repo uses `pip install .` instead of missing requirements.txt.
+  assert.ok(pyWf.includes('"$RUNNER_TEMP/venv/bin/python" -m pip install .'));
+  assert.ok(!pyWf.includes('-r requirements.txt'));
   assert.ok(pyWf.includes('echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"'));
 
   // requirements.txt repo keeps `pip install -r requirements.txt`.
@@ -598,7 +599,7 @@ test('T1.2: Python adapter sets venv --copies + VIRTUAL_ENV, command-adapter Pyt
   assert.ok(uvWf.includes('UV_PYTHON_INSTALL_DIR=$RUNNER_TEMP/uv-python'));
   assert.ok(uvWf.includes('uv sync --frozen'));
 
-  // Command-adapter Python with `poetry` installs poetry and keeps venvs under $RUNNER_TEMP.
+  // Command-adapter Python with `poetry` gets the empty block with its one line.
   const poetryRepo = makeTeamRepo(
     t,
     {
@@ -619,8 +620,10 @@ test('T1.2: Python adapter sets venv --copies + VIRTUAL_ENV, command-adapter Pyt
     EXIT.passed,
   );
   const poetryWf = poetryRepo.read(TEAM_WORKFLOW_PATH);
-  assert.ok(poetryWf.includes('python -m pip install poetry'));
-  assert.ok(poetryWf.includes('POETRY_VIRTUALENVS_PATH=$RUNNER_TEMP/poetry-venvs'));
+  assert.ok(
+    poetryWf.includes('# Install runtimes, tools, services and dependencies your tests need here.'),
+  );
+  assert.ok(!poetryWf.includes('pip install'));
 
   // Command-adapter Python with plain pytest keeps the simpler pip install block.
   const pyCmdRepo = makeTeamRepo(

@@ -88,15 +88,21 @@ pull request (for example `git switch -c temrax-team-setup`).
    never be cached. A `.NET Framework` project needs a Windows runner (`runs-on: windows-latest`),
    where GitHub Actions `services:` containers cannot run.
 
+   The Temrax steps install Node 24 first. A project that needs another Node version sets it up in
+   its own block and keeps in mind that `temrax team check` then runs on that Node too (Node 24.12
+   is the lowest version Temrax supports). A red run can take twice as long as a green one, because
+   a failing command runs once more to tell a flaky test from a real failure; leave room in
+   `timeout-minutes`.
+
 3. **Open the setup pull request.** Push the branch you created in step 1 and open a pull request to
    `main`. Because `main` does not yet set `teamCheck`, this first run executes the pull request's
    new configuration as a setup trial so you see immediately whether the workflow runs cleanly on
    the runner.
 
-4. **Merge the setup pull request** under your repository's existing rules and proceed directly to
-   step 5. Nothing is enforced on GitHub yet, and once `main` sets `teamCheck`, ordinary pull
-   requests are blocked with `source_not_main` until the organization ruleset in step 5 invokes the
-   workflow from `refs/heads/main`.
+4. **Merge the setup pull request** under your repository's existing rules. Between step 4 and
+   step 5 every pull request shows this check red (`source_not_main`), because `main` has the switch
+   and no rule starts the file from `main` yet; nothing requires the check in that time. Do step 5
+   right after step 4 and tell the team.
 
 5. **Import the two rulesets on GitHub** (performed by an organization owner using the two ruleset
    files printed in step 1).
@@ -192,7 +198,7 @@ private repositories require Enterprise Cloud.
   the workflow file from `main` on pull requests, changes to the workflow do not run on the pull
   request itself. Before merging, trigger the workflow manually from GitHub's Actions tab
   (**Run workflow** on your branch, `workflow_dispatch`): Temrax runs the full check and marks the
-  summary `"Trial run, no verdict."` so you can verify the new workflow or Temrax version before it
+  summary `"Run by hand: this run does not count for any merge."` so you can verify the new workflow or Temrax version before it
   lands. To roll back a broken Temrax version, revert the version line in a pull request.
 - **Turning off a merge queue:** switch `teamCheck` from `"workflow-queue"` to `"workflow-pr"` and
   merge that change first; only then disable the merge queue on GitHub and switch the repository

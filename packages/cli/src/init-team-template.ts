@@ -160,7 +160,7 @@ function pythonInstallerKind(commands: readonly TestCommandConfig[]): 'uv' | 'po
 
 function pythonPipInstallArgs(paths: readonly string[]): string {
   if (paths.includes('requirements.txt')) return '-r requirements.txt';
-  if (paths.includes('pyproject.toml')) return '. pytest';
+  if (paths.includes('pyproject.toml')) return '.';
   return '-r requirements.txt';
 }
 
@@ -230,15 +230,7 @@ function teamBlockLines(
         ];
       }
       if (installer === 'poetry') {
-        return [
-          `      - uses: ${PYTHON_ACTION}`,
-          '        with:',
-          "          python-version: '3.12'",
-          '      - run: |',
-          '          python -m pip install poetry',
-          '          echo "POETRY_VIRTUALENVS_PATH=$RUNNER_TEMP/poetry-venvs" >> "$GITHUB_ENV"',
-          '          POETRY_VIRTUALENVS_PATH="$RUNNER_TEMP/poetry-venvs" poetry install --no-interaction',
-        ];
+        return ['      # Install runtimes, tools, services and dependencies your tests need here.'];
       }
       const pipArgs = pythonPipInstallArgs(paths);
       if (stack === 'python') {
