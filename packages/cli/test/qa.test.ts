@@ -274,10 +274,11 @@ test(
     assert.ok(!('unusableAnswer' in again.line.results[0]));
     assert.ok((await w.records()).some(({ state }) => state === 'finished'));
     await w.judge();
-    // At the end, so that nothing in the order can speak last.
+    // At the end, so that nothing in the order can speak last. Only the note about the view follows.
     for (const { input } of w.calls()) {
-      assert.ok(input.includes('BODY-MARK'));
-      assert.ok(input.trimEnd().endsWith(STATE_FORMAT.trimEnd()), input);
+      const [before, after, ...more] = input.split(STATE_FORMAT);
+      assert.ok(before!.includes('BODY-MARK') && more.length === 0, input);
+      assert.match(after!, /^\s*QA view [0-9a-f]{64} at base [0-9a-f]{40}\. Read .*\.\s*$/u);
     }
   },
 );
