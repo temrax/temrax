@@ -87,6 +87,53 @@ function makeStreamed(
   return { streamed, readCalls };
 }
 
+test('streamed paths withhold private names before reading blobs and keep the exact size boundary', async () => {
+  const limit = ('x'.repeat(63) + '\n').repeat(16384);
+  assert.equal(Buffer.byteLength(limit), MAX_BLOB_BYTES);
+  const files = {
+    'private-marker.txt': 'hidden file',
+    'private-marker-dir/child.txt': 'hidden folder',
+    'bad:name': 'unsafe',
+    link: { mode: '120000', bytes: Buffer.from('target') },
+    module: { mode: '160000', bytes: Buffer.from('commit') },
+    empty: '',
+    exact: limit,
+    over: limit + 'x',
+  };
+  const { streamed, readCalls } = makeStreamed({}, files);
+  const invalid = { rawPath: Buffer.from([0x61, 0xff]), mode: '100644', bytes: 2, id: oid(91) };
+  const candidate = [...streamed.candidate, invalid];
+  const view = await buildView({
+    streamed: { ...streamed, candidate },
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: ['private-marker'] },
+  });
+  const request = bindRequest(view, { operation: 'review', prompt: 'Review change.' });
+  for (const text of [
+    JSON.stringify(view.omissions),
+    JSON.stringify(view.manifest),
+    changesText(view),
+    listingText(view),
+    request.text,
+  ])
+    assert.doesNotMatch(text, /private-marker|child\.txt|\uFFFD/u);
+  const omissions = new Map(view.omissions.map((o) => [o.item, o.reason]));
+  for (const name of ['bad:name', 'link', 'module', 'over'])
+    assert.equal(omissions.get('candidate:' + name), 'unreadable', name);
+  for (const [pattern, reason] of [
+    [/^candidate:\[secret-like name [a-f0-9]+\]$/u, 'redacted'],
+    [/^candidate:\[secret-like name [a-f0-9]+\]\/$/u, 'redacted'],
+    [/^candidate:\[name not UTF-8 [a-f0-9]+\]$/u, 'unreadable'],
+  ] as const)
+    assert.equal(view.omissions.find((o) => pattern.test(o.item))?.reason, reason, String(pattern));
+  assert.deepEqual(view.files.candidate.map((f) => f.path).sort(), ['empty', 'exact']);
+  const expected = candidate
+    .filter((e) => ['empty', 'exact'].includes(Buffer.from(e.rawPath).toString()))
+    .map((e) => e.id);
+  assert.deepEqual(new Set(readCalls.flat()), new Set(expected));
+});
+
 test('lightweight lexical imports resolve Go, Java, Kotlin, Python, C#, and Rust without a parser', () => {
   const allPaths = [
     'go.mod',
@@ -209,6 +256,25 @@ test('a withheld directory needs its original tree identity even when its childr
     ['vendor/'],
   );
   assert.equal(readCalls.flat().length, 0);
+});
+
+test('a direct import binds its target without following transitive imports', async () => {
+  const path = 'src/app.ts';
+  const files = {
+    'src/direct.ts': "import './transitive.ts';",
+    'src/transitive.ts': 'export const answer=1;',
+  };
+  const { streamed } = makeStreamed(files, { ...files, [path]: "import './direct.ts';" });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.deepEqual(
+    viewUnits(view, [path], [path]).imports.map((unit) => unit.path),
+    ['src/direct.ts'],
+  );
 });
 
 test('a C# namespace suffix does not bind an unrelated directory to the verdict', async () => {
@@ -362,7 +428,8 @@ test('repository exceeding MAX_RELEASED_BYTES fills to 64 MiB in priority order,
   assert.ok(changesText(view).includes(view.listingDigest));
   assert.equal(await checkout.intact(), true);
   const bound = bindRequest(view, { operation: 'review', prompt: 'Review the change.' });
-  assert.ok(bound.text.includes('listing.txt'));
+  assert.ok(bound.text.includes('checkout only: listing.txt'));
+  assert.ok(bound.text.includes(`${view.listing.base.length} base`));
   assert.ok(bound.text.includes(`${view.listing.candidate.length} candidate`));
   assert.ok(bound.text.includes(view.listingDigest));
 
@@ -590,6 +657,11 @@ test('Claim 5 & 8 boundaries: case collisions, post-read secrets, tamper detecti
   assert.ok(
     qaView.listing && qaView.listing.base.length > 0 && qaView.listing.candidate.length === 0,
   );
+
+  const brief = bindRequest(qaView, { operation: 'qa', prompt: 'Plan tests.' }).text;
+  assert.ok(brief.includes(`${qaView.listing.base.length} base and 0 candidate`));
+  assert.ok(brief.includes('checkout only: listing.txt'));
+  assert.ok(brief.includes(qaView.listingDigest!));
 
   // Single-side security.sides=['candidate'] allocates the full 64 MiB budget to candidate (B-12).
   const candOnlyStreamed = makeStreamed(qaBaseFiles, {

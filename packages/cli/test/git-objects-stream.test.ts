@@ -472,6 +472,7 @@ test('raw metadata keeps added, moved and deleted gitlinks despite submodule ign
   const moved = save('move');
   for (const [base, candidate, status, id] of [
     [start, added, 'A', start],
+    [moved, save('same tree'), null, added],
     [added, moved, 'M', added],
     [moved, start, 'D', null],
   ] as const) {
@@ -488,7 +489,7 @@ test('raw metadata keeps added, moved and deleted gitlinks despite submodule ign
     });
     assert.deepEqual(
       meta.diff.map((d) => [Buffer.from(d.rawPath).toString(), d.status, d.candidateId]),
-      [['dep', status, id]],
+      status === null ? [] : [['dep', status, id]],
     );
     assert.equal(meta.candidate.find((e) => e.mode === '160000')?.id ?? null, id);
     assert.equal(meta.diffSha256, referenceRead(repo.folder, base, candidate).diffSha256);
