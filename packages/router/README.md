@@ -491,11 +491,12 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   location are not counted.
 - **Report state.** The first line of a QA or role answer, with an optional `State:` or `Status:`
   label. Below an opening heading the next line that is not blank counts as well, there only with the
-  label and at the end of a line or a sentence. A list of the possible states is none. Neither is an
-  answer with two different states: every line that begins with a labelled state counts as one, also in
-  a heading, a list, a task or a quotation, in any capitals and however it goes on, and so does each
-  further one on the same line. A code block and a table count for nothing. After `Status:` a word right
-  behind makes it a property, such as in `Status: blocked jobs`, and no state. Otherwise `state_missing`.
+  label and at the end of a line or a sentence. A list of the possible states is none, and neither is a
+  state with another one right behind it. An answer with two different states has none: every line that
+  begins with a labelled state counts as one, also in a heading, a list, a task or a quotation, in any
+  capitals and however it goes on, and so does each further one on the same line. A code block and a
+  table count for nothing. After `Status:` a word right behind makes it a property, such as in
+  `Status: blocked jobs`, and no state. Otherwise `state_missing`.
 
 ## The `qa` writing job
 

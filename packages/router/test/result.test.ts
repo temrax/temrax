@@ -285,7 +285,20 @@ test('the report state stands first or with its label directly below an opening 
     ['a second one with a capital', '# P\n\nState: finished\n\nState: Blocked', null],
     ['the same state in a list', '# P\n\nState: finished\n\n- State: finished', 'finished'],
     ['the choices further down', 'State: finished\n\nState: finished | blocked', 'finished'],
-    ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
+    ['another state right behind it', 'State: finished, blocked jobs are listed below.', null],
+    ['another state with a reason', 'State: finished, owner_needed for the licence.', null],
+    ['its word in the next sentence', 'State: finished. Nothing is blocked.', 'finished'],
+    ['the choices line by line', 'State: finished\nowner_needed\nblocked', null],
+    [
+      'the choices with their meaning',
+      'State: finished (all goals), owner_needed (a question) or blocked (no base)',
+      null,
+    ],
+    [
+      'the choices below another state',
+      'blocked\n\nState: finished, owner_needed or blocked',
+      'blocked',
+    ],
     // On the first line a word can follow, below a heading only the end of a line or a sentence.
     ['a word after it', 'State: blocked jobs', 'blocked'],
     ['a word after the other label', 'Status: blocked jobs', 'blocked'],
@@ -327,6 +340,25 @@ test('the report state stands first or with its label directly below an opening 
     ['a line separator', 'Text\u2028State: blocked'],
     ['code on one line before it', '```example```\n\nState: blocked'],
     ['a language inside a code block', '```\na\n```text\nb\n```\n\nState: blocked'],
+    ['a list three levels deep', '- a\n    - b\n        - State: blocked'],
+    ['a list by tabs', '- a\n\t- b\n\t\t- State: blocked'],
+    ['emphasis by underscores', '_State: blocked_'],
+    ['a state in underscores', 'State: __blocked__'],
+    ['a state with its reason', 'State: blocked (owner needed)'],
+    ['a state in bold before a word', '**Status: blocked** by A3'],
+    ['a numbered heading', '## 1.2 State: blocked'],
+    ['a list by letters', 'a) State: blocked'],
+    ['a final state', 'Final state: blocked'],
+    ['a text of a list', '1. A3\n\n    State: blocked'],
+    ['a paragraph that goes on', 'The result:\n    State: blocked'],
+    ['tags', '<b>State:</b> blocked'],
+    ['a link', '[State](#state): blocked'],
+    ['a footnote', 'State: blocked\u00b9'],
+    ['code in a list before it', '- ```text\n  a\n  ```\n\nState: blocked'],
+    ['code that its list ends', '- ```\n  a\n\nState: blocked\n\n```\nb\n```'],
+    ['code with a text at its end', '```\na\n``` b\n\nState: blocked\n\n```\nc\n```'],
+    ['code with marks far in', '```\na\n    ```\n```\n\nState: blocked\n\n```\nb\n```'],
+    ['code that nothing closes', '```text\na\n\nState: blocked'],
   ] as const)
     for (const [first, spoken] of [
       ['State: finished\n\n', line],
@@ -336,7 +368,8 @@ test('the report state stands first or with its label directly below an opening 
       const same = spoken.replace(/blocked(?![^]*blocked)/iu, 'finished');
       assert.equal(parseReportState(first + same), 'finished', what);
     }
-  assert.equal(parseReportState('State: finished\n\nState: owner needed'), null);
+  for (const owner of ['owner needed', 'owner\\_needed', 'owner\u2011needed', '_owner_needed_'])
+    assert.equal(parseReportState('State: finished\n\nState: ' + owner), null, owner);
   assert.equal(parseReportState('State: finished\n\nState: blo\u00adcked'), null);
   assert.equal(parseReportState('finished. Report_state：Blocked'), null);
   // What is no further statement: code, a table, running text and a property.
@@ -344,6 +377,10 @@ test('the report state stands first or with its label directly below an opening 
     '    State: blocked',
     '```text\nState: blocked\n```',
     '~~~\nState: blocked\n~~~',
+    '- ```text\n  State: blocked\n  ```',
+    '1. a\n\n    ```yaml\n    - state: blocked\n    ```',
+    '> ```\n> State: blocked\n> ```',
+    '```State: blocked\na\n```',
     '| State: blocked |',
     'The state of A3 is blocked.',
     '- **Status:** blocked jobs keep their cost.',
