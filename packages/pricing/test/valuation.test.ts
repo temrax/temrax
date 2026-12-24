@@ -253,6 +253,32 @@ test('an Anthropic response maps 5-minute and 1-hour writes onto the write inter
   );
 });
 
+test('cache writes whose lifetime the source names are exact, a split that does not add up is a gap', () => {
+  const writes = (fiveMinutes: number, oneHour: number) =>
+    valueResponse(catalog, {
+      ...of('invented-claude', 'anthropic', {
+        input: 10_000,
+        cachedInput: 6_000,
+        cacheWrite: 2_000,
+        output: 1_000,
+      }),
+      cacheWriteTiers: { fiveMinutes, oneHour },
+    });
+  // 6,000 + 1,800 + 500 × 3.75 + 1,500 × 6 + 15,000 = 33,675 micro-USD
+  const result = response(writes(500, 1_500));
+  assert.deepEqual(
+    [result.method, result.minNano, result.maxNano],
+    ['exact', 33_675_000n, 33_675_000n],
+  );
+  // All of them for one hour is the upper end of the interval that stands without the split.
+  assert.equal(response(writes(0, 2_000)).maxNano, 34_800_000n);
+  assert.deepEqual(writes(500, 1_499), { status: 'gap', reason: 'invalid_usage' });
+  // Another provider's rates know no such lifetimes, so its interval stays.
+  const other = open({ input: 900, cachedInput: 300, cacheWrite: 100, output: 200, reasoning: 50 });
+  const split = { cacheWriteTiers: { fiveMinutes: 100, oneHour: 0 } };
+  assert.deepEqual(valueResponse(catalog, { ...other, ...split }), valueResponse(catalog, other));
+});
+
 test('a prompt above the prompt threshold takes its rates and needs rates for every part it holds', () => {
   // 1,200 input × 2 + 100 output × 8 = 2,400 + 800 = 3,200 micro-USD
   const result = response(
