@@ -734,7 +734,10 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
   const client: Host = {
     ...host,
     github: () => ({
-      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
+      run: async () => ({
+        exit: 0,
+        stdout: Buffer.from(defaultBranchAnswer('main', '0'.repeat(40))),
+      }),
     }),
   };
   try {

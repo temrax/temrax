@@ -34,7 +34,7 @@ test('a decided delivery starts one collection in the background and does not de
   const exit = await deliverProject(host(note), target);
   const line = JSON.parse(world.world.lines.at(-1)!);
   const { git: program } = target.repo;
-  const command = `observe --repository ${world.work} --fetch --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
+  const command = `observe --repository ${world.work} --fetch --main refs/remotes/origin/main --github-repository ${NAME} --github-pull-request ${row.number} --git ${program} --gh ${target.gh}`;
   // The decision was written before. What the run inherits has tests of its own (collection.test.ts).
   assert.deepEqual([exit, started], [EXIT.passed, [{ written: 'merged', command }]]);
   const failing = host(() => {
