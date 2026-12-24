@@ -88,7 +88,9 @@ test('a test that passed only on its second attempt is named, and its delivery l
   assert.equal(existsSync(signed), false);
   // The user's own commit would have started it.
   if (WINDOWS) return;
-  const own = ['-C', world.work, 'commit', '--allow-empty', '--message', 'Signed'];
+  git(world.work, ['config', '--unset', 'commit.template']);
+  const author = ['-c', 'user.name=Example', '-c', 'user.email=author@example.invalid'];
+  const own = ['-C', world.work, ...author, 'commit', '--allow-empty', '--message', 'Signed'];
   assert.throws(() => execFileSync(gitPath(), own, { env: process.env, stdio: 'ignore' }));
   assert.ok(existsSync(signed));
 });
