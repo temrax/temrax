@@ -2,41 +2,54 @@
 // object ID nor a new field enters the manifest, checkout or prompt.
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import {
+  buildPathIndex,
+  directImportTargets,
+  parseGoModules,
+  type GoModuleRoot,
+  type PathIndex,
+} from './imports.ts';
 import type { ReviewView, Side } from './view.ts';
 
-interface Entry {
+export interface RetainedEntry {
   readonly state: string;
   readonly text: string | null;
   readonly id: string;
   readonly mode: string;
 }
-type Index = ReadonlyMap<string, string>;
-const retained = new WeakMap<
-  ReviewView,
-  Record<Side, { entries: Index; manifests: ReadonlyMap<string, string> }>
->();
 
-export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<string, Entry>>) {
-  const index = (entries: ReadonlyMap<string, Entry>) => {
+type Index = ReadonlyMap<string, string>;
+interface RetainedSide {
+  readonly entries: Index;
+  readonly manifests: ReadonlyMap<string, string>;
+  readonly goModules: readonly GoModuleRoot[];
+  pathIndex?: PathIndex;
+}
+const retained = new WeakMap<ReviewView, Record<Side, RetainedSide>>();
+
+const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|cs|csproj|rs)$/u;
+
+export function retainEntries(
+  view: ReviewView,
+  sides: Record<Side, ReadonlyMap<string, RetainedEntry>>,
+) {
+  const index = (entries: ReadonlyMap<string, RetainedEntry>): RetainedSide => {
     const result = new Map<string, string>();
-    for (const [path, entry] of entries)
+    const manifests = new Map<string, string>();
+    const goModTexts = new Map<string, string>();
+    for (const [path, entry] of entries) {
       result.set(
         path,
         createHash('sha256')
           .update(JSON.stringify([path, entry.mode, entry.id]))
           .digest('hex'),
       );
-    // Keep only released manifests. Incidental context selection can vary when
-    // another path changes, but module resolution must stay the same.
-    const manifests = new Map<string, string>();
-    for (const [path, entry] of entries)
-      if (
-        entry.state === 'released' &&
-        entry.text !== null &&
-        /^packages\/[^/]+\/package\.json$/u.test(path)
-      )
-        manifests.set(path, entry.text);
-    return { entries: result, manifests };
+      if (entry.state === 'released' && entry.text !== null) {
+        if (/^packages\/[^/]+\/package\.json$/u.test(path)) manifests.set(path, entry.text);
+        if (path === 'go.mod' || path.endsWith('/go.mod')) goModTexts.set(path, entry.text);
+      }
+    }
+    return { entries: result, manifests, goModules: parseGoModules(goModTexts) };
   };
   retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
@@ -65,7 +78,8 @@ function* pythonModules(path: string, text: string) {
 
 // A workspace import without a file entry point selects the imported package's source.
 // Resolve explicit relative paths at file granularity, without following transitive imports.
-function targets(path: string, text: string, entries: Index, files: ReadonlyMap<string, string>) {
+function targets(path: string, text: string, side: RetainedSide) {
+  const { entries, manifests: files } = side;
   const paths = new Set<string>();
   function include(target: string) {
     const name = posix.normalize(target);
@@ -86,6 +100,22 @@ function targets(path: string, text: string, entries: Index, files: ReadonlyMap<
     for (const name of pythonModules(path, text)) {
       include(name + '.py');
       include(name + '/__init__.py');
+    }
+    return paths;
+  }
+  if (MULTI_LANG_EXT.test(path)) {
+    const pathIndex = (side.pathIndex ??= buildPathIndex(entries.keys()));
+    for (const dependency of directImportTargets(path, text, pathIndex, {
+      manifests: files,
+      goModules: side.goModules,
+    })) {
+      paths.add(dependency);
+      for (
+        let dir = posix.dirname(dependency);
+        dir !== '.' && dir !== '/';
+        dir = posix.dirname(dir)
+      )
+        if (entries.has(dir + '/')) paths.add(dir + '/');
     }
     return paths;
   }
@@ -144,7 +174,7 @@ export function viewUnits(
     for (const path of selected) {
       const text = files.get(path);
       if (text === undefined) continue;
-      for (const dependency of targets(path, text, sides[side].entries, sides[side].manifests))
+      for (const dependency of targets(path, text, sides[side]))
         if (!selected.has(dependency)) imports.add(dependency);
     }
   }

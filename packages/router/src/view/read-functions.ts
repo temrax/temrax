@@ -134,7 +134,19 @@ export function changeListLines(view: ReviewView): string[] {
     '',
     'omissions:',
     ...view.omissions.map((omission) => `${omission.item} (${omission.reason})`),
+    ...(view.listingDigest === undefined || view.listing === undefined
+      ? []
+      : [
+          '',
+          `listing: ${view.listingDigest} (base ${view.listing.base.length}, candidate ${view.listing.candidate.length} unloaded paths; see listing.txt)`,
+        ]),
   ];
+}
+
+/** The checkout's `listing.txt`: canonical filtered paths whose SHA-256 equals `listingDigest`. */
+export function listingText(view: ReviewView): string {
+  if (view.listing === undefined || view.listingDigest === undefined) return '';
+  return SIDES.flatMap((side) => view.listing![side].map((path) => `${side}:${path}`)).join('\n');
 }
 
 // The checkout's `changes.txt`: the change list, then every released diff.
