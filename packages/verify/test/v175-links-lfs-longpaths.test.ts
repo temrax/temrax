@@ -377,7 +377,7 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
 });
 
 /** The user's own Git settings in a file, and none of the system. */
-function userSettings(t: test.TestContext, text: string): void {
+function userSettings(t: test.TestContext, text: string): string {
   const file = join(temporaryFolder(t, 'user-settings'), 'gitconfig');
   writeFileSync(file, text);
   const own = { GIT_CONFIG_GLOBAL: file, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: undefined };
@@ -388,6 +388,7 @@ function userSettings(t: test.TestContext, text: string): void {
   };
   t.after(() => previous.forEach(([key, value]) => set(key, value)));
   for (const [key, value] of Object.entries(own)) set(key, value);
+  return file;
 }
 
 /**
@@ -437,6 +438,38 @@ test('a real clone without links is admitted as Git wrote it, and its status agr
     writeFileSync(clone.path(path), target);
   }
   await clone.check('admitted', 'restored');
+});
+
+test('the setting for links comes from the system, then the user, then the repository', async (t) => {
+  const user = userSettings(t, '');
+  const system = join(temporaryFolder(t, 'system-settings'), 'gitconfig');
+  // `userSettings` puts these back at the end.
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_SYSTEM = system;
+  const world = await toyWorld(t);
+  commitSymlink(world, 'docs/link.txt', 'target.txt');
+  const head = world.toy.run('rev-parse', 'HEAD');
+  // On Windows `git init` may have written one.
+  world.toy.run('config', 'core.symlinks', 'false');
+  world.toy.run('config', '--unset', 'core.symlinks');
+  const text = (value: string) => (value === '' ? '' : `[core]\n\tsymlinks = ${value}\n`);
+  for (const [inSystem, inUser, inRepository, expected] of [
+    ['false', '', '', null],
+    ['true', '', '', 'dirty_tree'],
+    ['true', 'false', '', null],
+    ['false', 'true', '', 'dirty_tree'],
+    ['true', 'true', 'false', null],
+    ['false', 'false', 'true', 'dirty_tree'],
+  ] as const) {
+    writeFileSync(system, text(inSystem));
+    writeFileSync(user, text(inUser));
+    if (inRepository !== '') world.toy.run('config', 'core.symlinks', inRepository);
+    assert.equal(
+      await workingTreeDifference(world.toy, head),
+      expected,
+      [inSystem, inUser, inRepository].join(),
+    );
+  }
 });
 
 test('a path of 298 characters is admitted when only the user has set long paths and line endings', async (t) => {
