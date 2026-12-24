@@ -17,11 +17,16 @@ export const markers = [
   'Directory.Build.props',
 ];
 
-// Use the same exclusions for project markers and for a solution's children.
-export const projectPath = (path: string) =>
-  !/(?:^|\/)(?:bin|obj|vendor|fixtures|examples?|samples?|node_modules|third_party|testdata|__tests__|docs)\//iu.test(
+const templatePath = (path: string) => /(?:^|\/)templates\//iu.test(path);
+
+const nonTemplateProjectPath = (path: string) =>
+  !/(?:^|\/)(?:\.github|bin|obj|vendor|fixtures|examples?|samples?|node_modules|third_party|testdata|__tests__|docs)\//iu.test(
     path,
   );
+
+// Use the same exclusions for project markers and for a solution's children.
+// `templates/` holds template skeletons rather than projects unless a solution lists them.
+export const projectPath = (path: string) => nonTemplateProjectPath(path) && !templatePath(path);
 
 const environment = [
   'DOTNET_ROOT',
@@ -346,6 +351,17 @@ function isTestProjectCandidate(
   }
 }
 
+function solutionListedProjects(project: PresetProject): ReadonlySet<string> {
+  const listed = new Set<string>();
+  for (const file of project.paths) {
+    if (!/\.slnx?$/iu.test(file) || !projectPath(file)) continue;
+    const text = project.read(file);
+    if (!text) continue;
+    for (const member of solutionProjects(file, text) ?? []) listed.add(member);
+  }
+  return listed;
+}
+
 function solutionMembership(
   project: PresetProject,
   index: ProjectIndex,
@@ -363,7 +379,7 @@ function solutionMembership(
   const hasTestMember = project.paths.some(
     (entry) =>
       /\.(?:cs|fs|vb)proj$/iu.test(entry) &&
-      projectPath(entry) &&
+      nonTemplateProjectPath(entry) &&
       members.has(entry.toLowerCase()) &&
       isTestProjectCandidate(project, entry, index),
   );
@@ -684,11 +700,17 @@ export function commands(project: PresetProject): PresetAnswer {
     pathSet: new Set(project.paths),
     declarationsCache: new Map(),
   };
+  const listed = solutionListedProjects(project);
   const solution = solutionMembership(project, index);
   const commands: PresetCommand[] = [];
   const notRun: NotRun[] = [];
   for (const file of project.paths) {
-    if (!/\.(?:cs|fs|vb)proj$/iu.test(file) || !projectPath(file)) continue;
+    if (
+      !/\.(?:cs|fs|vb)proj$/iu.test(file) ||
+      !nonTemplateProjectPath(file) ||
+      (templatePath(file) && !listed.has(file.toLowerCase()))
+    )
+      continue;
     if (solution !== null && !solution.members.has(file.toLowerCase())) {
       if (isTestProjectCandidate(project, file, index)) {
         notRun.push({
