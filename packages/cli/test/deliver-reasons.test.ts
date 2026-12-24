@@ -1,6 +1,13 @@
 // What a delivery that stops says: where, why and what to do next.
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ownCheckout } from '../src/checkout-owner.ts';
@@ -64,7 +71,7 @@ test('a test that passed only on its second attempt is named, and its delivery l
 });
 
 test('a delivery that cannot start its tests names the stage and the exact reason', async (t) => {
-  const stopped = async (mode: 'pass' | 'counted', change: (work: string) => void) => {
+  const stopped = async (mode: 'reviewed' | 'counted', change: (work: string) => void) => {
     const { world, service, target, row, hostFor } = await setup(t, mode);
     change(world.work);
     git(world.work, ['add', '--all']);
@@ -79,9 +86,10 @@ test('a delivery that cannot start its tests names the stage and the exact reaso
     return { stage, reason, hint };
   };
   // Rules and product in one change. A run says 'unbound_plan' there and has this one below it.
-  const mixed = await stopped('pass', (work) =>
-    appendFileSync(join(work, 'temrax.config.json'), '\n'),
-  );
+  const mixed = await stopped('reviewed', (work) => {
+    appendFileSync(join(work, 'temrax.config.json'), '\n');
+    writeFileSync(join(work, 'src/b.ts'), 'export const b = 1;\n');
+  });
   assert.deepEqual([mixed.stage, mixed.reason], ['admission', 'mixed_change']);
   // The tests cannot be listed.
   assert.deepEqual(await stopped('counted', (work) => rmSync(join(work, 'list.mjs'))), {

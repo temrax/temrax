@@ -77,6 +77,7 @@ export async function setup(
     | 'failing-command'
     | 'red'
     | 'flaky'
+    | 'reviewed'
     | 'unread'
     | 'untested'
     | 'observing'
@@ -89,7 +90,7 @@ export async function setup(
   const world = await gateWorld(t, {
     ...(own ? { configText: await setUp(t, commandProject()) } : {}),
     config: {
-      required: [],
+      required: mode === 'reviewed' ? [{ role: 'review', paths: ['src/'] }] : [],
       gateEffect: 'required',
       extra: {
         evidence: {
