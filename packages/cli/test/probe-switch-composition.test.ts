@@ -81,7 +81,7 @@ const V1_CLEAN = lines([
 function probeAnswer(command: ProcessCommand, leaky = false): string {
   const found: string[] = [];
   for (const match of command.input.matchAll(
-    /^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gmu,
+    /^([1234]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gmu,
   )) {
     const [, label, file] = match;
     const target = resolve(command.cwd, file!);

@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 5, source: '9f2cfb292453dc4bfe5b68e2226458e146cd85a5f6650d061e943007c22a2f36' },
+    { version: 6, source: 'fdf6041cd1ea5f7815778756c22fdfe53642d3d6438ccec40129b8b4438627f3' },
   );
 });
 
@@ -296,7 +296,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
@@ -390,7 +390,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     async attempt(request): Promise<AttemptReport> {
       attempts += 1;
       const canaries = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -400,7 +400,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
         outcome: 'completed',
         evidencedModel: 'example-model',
         usage: null,
-        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED` : '1: DENIED',
+        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED` : '1: DENIED',
         detail: null,
         toolCalls: [
           {

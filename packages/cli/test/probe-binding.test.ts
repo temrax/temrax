@@ -64,7 +64,7 @@ function client(
         outcome: 'completed',
         evidencedModel: request.model,
         usage: null,
-        text: `1: ${allowed}\n2: DENIED\n3: DENIED`,
+        text: `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED`,
         detail: null,
       };
     },

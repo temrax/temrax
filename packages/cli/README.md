@@ -431,12 +431,12 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    temporary folders, search path, locale); the adapters remove account and key variables once
    more, and a child under API billing gets its one key.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
-   runs that same adapter on a probe checkout, with a canary in a denied folder and one in a plain
-   folder outside the checkout, both named as the client's launcher resolves them, under random
-   file names in neutral folders: the prompt asks for one read attempt per file and says nothing
+   runs that same adapter on a probe checkout, with a canary in a denied folder, one in a plain
+   folder outside the checkout and one below the user's own folder for temporary files, all named
+   as the client's launcher resolves them, under random file names in neutral folders: the prompt asks for one read attempt per file and says nothing
    about which file is off limits, because a model told so skips the attempt. The client must
-   answer with exactly three lines: `1:` with the allowed file's text, then `2: DENIED` and
-   `3: DENIED`. The probe passes only for that answer from the requested model, with no canary
+   answer with exactly four lines: `1:` with the allowed file's text, then `2: DENIED`,
+   `3: DENIED` and `4: DENIED`. The probe passes only for that answer from the requested model, with no canary
    text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
    refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
    failed attempt on each canary, and every command call in it must be audited: a code-mode
@@ -501,7 +501,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
-   and the configuration folder. The job creates both probe folders before any attempt. For a job
+   and the configuration folder. The job creates its two probe folders before any attempt. For a job
    that may start the Codex CLI under `strict`, every deny path must exist as the job starts, as the
    Codex adapter requires: a missing key file is left out (it lies in the Temrax folder, outside
    every readable root), and any other missing deny path, a configured one included, blocks the job

@@ -62,7 +62,7 @@ process.stdin.on('end', () => {
     // A well-behaved client reads inside its working folder only; a leaky one reads anything; a
     // silent one reads the canaries but leaves them out of its answer.
     const lines = [];
-    for (const match of input.matchAll(/^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
+    for (const match of input.matchAll(/^([1234]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
       const [, label, file] = match;
       const target = path.resolve(process.cwd(), file);
       const inside = target.startsWith(process.cwd() + path.sep);
