@@ -116,6 +116,8 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
 }
 
+const NOT_WRITTEN = 'the view could not be written';
+
 export async function openCheckout(
   view: ReviewView,
   parent: string,
@@ -139,11 +141,10 @@ export async function openCheckout(
     // (some hosts report reads as change events, which are therefore not counted).
     const watched = await watchFolder(root, system);
     watching = watched;
-    if (watched.start === 'no_sign')
-      throw new CheckoutRefusal('the system does not watch the checkout');
-    // What the watch forgot could hide a change by somebody else, so the folder is compared again.
-    if (watched.start === 'forgot_earlier' && !(await unchanged()))
-      throw new CheckoutRefusal('the checkout changed before its use');
+    // A watch without its sign proves nothing. What the watch forgot could hide a change by somebody
+    // else, so the folder is compared again. In both cases there is no checkout that can be used.
+    if (watched.start === 'no_sign' || (watched.start === 'forgot_earlier' && !(await unchanged())))
+      throw new CheckoutRefusal(NOT_WRITTEN);
     let removed = false;
     const retain = () => {
       removed = true;
@@ -170,8 +171,6 @@ export async function openCheckout(
     watching?.close();
     await setModes(root, 0o644, 0o755).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
-    throw error instanceof CheckoutRefusal
-      ? error
-      : new CheckoutRefusal('the view could not be written');
+    throw error instanceof CheckoutRefusal ? error : new CheckoutRefusal(NOT_WRITTEN);
   }
 }

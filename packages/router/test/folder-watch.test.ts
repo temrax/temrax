@@ -240,11 +240,9 @@ for (const [what, change] of [
     const parent = ownFolder(t);
     // Some file systems count time in steps. The second sign comes a step later.
     const during = system({ missed: 1, beforeSign: change });
-    await assert.rejects(
-      openCheckout(await smallView(), parent, during.watch),
-      (error) => error instanceof CheckoutRefusal && /changed before its use/u.test(error.message),
-    );
+    await assert.rejects(openCheckout(await smallView(), parent, during.watch), CheckoutRefusal);
     assert.equal(during.open(), 0, 'every watcher is closed');
+    assert.ok(during.clock() < 1_000, `for the change and not for the limit: ${during.clock()}`);
     await expectOnly([], parent, during);
   });
 
@@ -259,10 +257,11 @@ test('a parent folder replaced while the watch waits refuses the checkout', asyn
       cpSync(gone, parent, { recursive: true, preserveTimestamps: true });
     },
   });
-  await assert.rejects(
-    openCheckout(await smallView(), parent, during.watch),
-    /changed before its use/u,
-  );
+  await assert.rejects(openCheckout(await smallView(), parent, during.watch), CheckoutRefusal);
+  assert.equal(during.open(), 0);
+  assert.ok(during.clock() < 1_000, `for the change and not for the limit: ${during.clock()}`);
+  // What somebody carried off is theirs. Where the checkout was written nothing stays.
+  await expectOnly([], parent, during);
 });
 
 test('after the sign a move in the checkout, of the checkout or a failed watch counts', async (t) => {
@@ -282,11 +281,7 @@ test('without a report of the sign the checkout is refused and nothing stays ope
   for (const sign of ['silent', 'fails'] as const) {
     const parent = ownFolder(t);
     const mute = system({ sign });
-    await assert.rejects(
-      openCheckout(await smallView(), parent, mute.watch),
-      (error) =>
-        error instanceof CheckoutRefusal && /does not watch the checkout/u.test(error.message),
-    );
+    await assert.rejects(openCheckout(await smallView(), parent, mute.watch), CheckoutRefusal);
     assert.equal(mute.open(), 0);
     if (sign === 'silent') assert.ok(mute.clock() >= 10_000, `refused at ${mute.clock()}`);
     // A watcher that failed is answered at once and not at the limit.
@@ -377,11 +372,7 @@ test('the sign may take almost ten seconds, and not longer', async (t) => {
 
   // This report comes during the last pause, when the ten seconds are over.
   const late = system({ reportedFrom: 10_001 });
-  await assert.rejects(
-    openCheckout(await smallView(), ownFolder(t), late.watch),
-    (error) =>
-      error instanceof CheckoutRefusal && /does not watch the checkout/u.test(error.message),
-  );
+  await assert.rejects(openCheckout(await smallView(), ownFolder(t), late.watch), CheckoutRefusal);
   assert.ok(late.clock() > 10_000 && late.clock() < 10_100, `refused at ${late.clock()}`);
 });
 
@@ -500,7 +491,11 @@ for (const [when, platform] of [
     const during = when === 'during the wait';
     const quiet = system({ platform, ...(during ? { beforeSign: replace } : {}) });
     const opening = openCheckout(await smallView(), parent, quiet.watch);
-    if (during) return assert.rejects(opening, /changed before its use/u);
+    if (during) {
+      await assert.rejects(opening, CheckoutRefusal);
+      assert.ok(quiet.clock() < 1_000, `for the change and not for the limit: ${quiet.clock()}`);
+      return;
+    }
     const checkout = await opening;
     assert.equal(await checkout.intact(), true);
     replace();
