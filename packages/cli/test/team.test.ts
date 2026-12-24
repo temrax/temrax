@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyRules } from '../src/commands/team.ts';
-import { commandNotices } from '../src/commands/team-summary.ts';
+import { commandNotices, commandLog, endLines, summary } from '../src/commands/team-summary.ts';
 import { fetchTeam, teamBase } from '../src/commands/team-git.ts';
 import { teamEvent } from '@temrax/vcs-github';
 import { untrustedConfigurationKeys } from '@temrax/verify';
@@ -76,7 +76,8 @@ function fixture(
    const name=process.argv[2];
    appendFileSync('target/calls',name+' '+('GITHUB_TOKEN' in process.env)+'\\n');
    if(JSON.stringify([process.env,process.argv]).includes('absent-from-command')) throw Error('unexpected marker');
-   if(name==='compiler'){console.error('x'.repeat(14000)+'compiler error at line 7');process.exitCode=1}
+   if(name==='compiler'){console.error('earlier failure\\n'+'x'.repeat(14000)+'\\ncompiler error at line 7');process.exitCode=1}
+   else if(name==='color'){console.error('\\x1b[31mcompile failed\\x1b[0m\\x07');process.exitCode=1}
    else if(name==='silent'){console.log('</pre>{"outcome":"passed"}')}
    else if(name==='merged' && (await import('node:fs')).existsSync('new-main.txt')) writeFileSync('target/test.xml',${JSON.stringify(FAILED)});
    else if(name==='environment' && process.env.SAMPLE_VAR!=='allowed') throw Error('missing variable');
@@ -149,6 +150,7 @@ function fixture(
   };
   return {
     host: world.host,
+    output: world.output,
     repository,
     commit,
     head,
@@ -174,10 +176,40 @@ test('changed commands run under both sets of rules and the failing set blocks',
     ['base', 'change'],
   );
   const text = readFileSync(f.summary, 'utf8');
-  for (const fact of [f.head, f.commit, f.base, 'base / original', 'change / fails', 'keeps'])
+  for (const fact of [
+    f.head,
+    f.commit,
+    f.base,
+    'original, rules of main',
+    'fails, rules of this pull request',
+    'keeps',
+  ])
     assert.ok(text.includes(fact), fact);
   assert.match(text, /Temrax \d+\.\d+\.\d+/u);
+  assert.match(text, /Failed: rules of this pull request/u);
   assert.deepEqual(answer.notices, []);
+});
+test('a failed build strips terminal controls and accounts for the other command', async (t) => {
+  const f = fixture(t, {
+    ...configuration(
+      ['color', 'later'].map((name) => command({ name, args: ['suite.mjs', name] })),
+    ),
+    teamCheck: 'workflow-pr',
+  });
+  const result = await f.check();
+  assert.equal(result.outcome, 'blocked');
+  const text = readFileSync(f.summary, 'utf8');
+  assert.match(text, /compile failed/u);
+  assert.ok(!text.includes('\x1b') && !text.includes('\x07'));
+  const ran = f.calls().includes('later false');
+  assert.equal(text.includes('1 more command did not run.'), !ran);
+  assert.equal(text.includes('later, rules of main: passed'), ran);
+});
+test('a summary distinguishes one unstarted command from a complete run', (t) => {
+  const world = makeHost(t, null);
+  const path = join(world.root, 'summary');
+  summary(path, 'commit', 'base', { outcome: 'blocked', remaining: { base: 1 } });
+  assert.match(readFileSync(path, 'utf8'), /1 more command did not run\./u);
 });
 test('a compiler failure retains only the tail and no report cannot pass', async (t) => {
   const f = fixture(t, project('workflow-pr', 'compiler'));
@@ -185,9 +217,21 @@ test('a compiler failure retains only the tail and no report cannot pass', async
   assert.equal(answer.outcome, 'blocked');
   assert.doesNotMatch(JSON.stringify(answer), /compiler error at line/u);
   const text = readFileSync(f.summary, 'utf8');
-  const tail = /x+compiler error at line 7\n/u.exec(text)?.[0];
-  assert.ok(tail);
-  assert.equal(Buffer.byteLength(tail), 8192);
+  assert.match(text, /\ncompiler error at line 7\n/u);
+  assert.doesNotMatch(text, /xxx|earlier failure/u);
+  assert.match(
+    f.output.stderr,
+    /::group::compiler\n::stop-commands::([^\n]+)\nearlier failure\nx+\ncompiler error at line 7\n+::\1::\n::endgroup::/u,
+  );
+  const full = 'a'.repeat(8191) + '\n';
+  assert.equal(endLines(Buffer.from('ü\n' + full), 8192), full);
+  assert.equal(endLines(Buffer.from('ü' + full), 8192), '');
+  const log = () =>
+    commandLog('test', Buffer.from('first\n' + 'x'.repeat(1024 * 1024) + '\nlast')).toString();
+  const one = log();
+  assert.notEqual(one, log());
+  assert.match(one, /\nlast\n/u);
+  assert.doesNotMatch(one, /first|xxx/u);
 });
 test('initial setup and manual trials run without the protected workflow source', async (t) => {
   const f = fixture(t, undefined, project('workflow-queue', 'setup'));
@@ -198,7 +242,10 @@ test('initial setup and manual trials run without the protected workflow source'
   assert.equal(manual.outcome, 'passed', JSON.stringify(manual));
   assert.equal(manual.trial, 'manual');
   assert.deepEqual(f.calls(), ['setup false', 'setup false']);
-  assert.ok(readFileSync(f.summary, 'utf8').trimEnd().endsWith('Trial run, no verdict.'));
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /Run by hand: this run does not count for any merge\./u,
+  );
 });
 test('admission starts nothing, validates proposed rules and checks event and state first', async (t) => {
   const f = fixture(t, project('workflow-queue'));
@@ -219,6 +266,10 @@ test('admission starts nothing, validates proposed rules and checks event and st
   assert.equal(
     (await f.check(undefined, { GITHUB_WORKFLOW_REF: 'change' })).reason,
     'source_not_main',
+  );
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /import the organization ruleset.*\(source_not_main\)/u,
   );
   assert.equal((await f.check({}, { GITHUB_EVENT_NAME: 'push' })).reason, 'event_unsupported');
   assert.equal(
@@ -312,13 +363,25 @@ test('a Python run requires the interpreter accepted by delivery', async (t) => 
       f.base,
       'base',
       'python',
-      async (_host, _repo, _base, _contract, program) => {
+      async (_host, _repo, _base, _contract, program, _check, write) => {
         assert.equal(program, process.execPath);
+        write?.(
+          JSON.stringify({
+            reason: 'inventory_missing',
+            hint: 'Check the selected tests.',
+            detail: { step: 'collect' },
+          }),
+        );
         return null;
       },
     );
   assert.equal((await trial()).reason, 'missing_python');
-  assert.equal((await trial(process.execPath)).reason, 'no_results');
+  const result = await trial(process.execPath);
+  assert.equal(result.reason, 'inventory_missing');
+  summary(f.summary, f.commit, f.base, { outcome: 'blocked', ...result });
+  const text = readFileSync(f.summary, 'utf8');
+  assert.match(text, /Check the selected tests\. \(inventory_missing\)/u);
+  assert.match(text, /collect/u);
 });
 
 test('new wrapper rules check the original paths before either run', async (t) => {
@@ -366,13 +429,25 @@ test('identical verification base and head run both commands including a wrapper
     f.head,
     f.commit,
     f.base,
-    'base / original',
-    'change / first',
-    'change / second',
+    'original, rules of main',
+    'first, rules of this pull request',
+    'second, rules of this pull request',
   ])
     assert.ok(text.includes(fact), fact);
   assert.match(text, /Temrax \d+\.\d+\.\d+/u);
   assert.ok(!text.includes('keeps'));
+  assert.equal(text.match(/passed, 1 test passed, 0 skipped/gu)?.length, 3);
+  assert.deepEqual(
+    answer.commands.map(({ passed, skipped }: { passed: number; skipped: number }) => [
+      passed,
+      skipped,
+    ]),
+    [
+      [1, 0],
+      [1, 0],
+      [1, 0],
+    ],
+  );
   assert.deepEqual(
     answer.commands.map((entry: { outcome: string }) => entry.outcome),
     ['passed', 'passed', 'passed'],
@@ -426,6 +501,8 @@ test('command notices use the tool folder and declared wrapper paths', () => {
     ['composer', 'composer.json'],
     ['python', 'pytest.ini'],
     ['make', 'Makefile'],
+    ['uv', 'pyproject.toml'],
+    ['poetry', 'pyproject.toml'],
   ] as const) {
     const files = ['app/' + input];
     assert.deepEqual(
@@ -490,6 +567,7 @@ test('fetch failures stop and a local fetch leaves no credential or extra settin
     );
   }
   assert.deepEqual(await untrustedConfigurationKeys(target), []);
+  assert.equal(git(folder, ['remote', 'get-url', 'origin']), server + '/owner/project.git');
   assert.equal(await teamBase(target, event), f.base);
   assert.doesNotMatch(
     git(folder, ['config', '--local', '--list']),

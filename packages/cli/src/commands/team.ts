@@ -17,11 +17,13 @@ import { gitExecutable } from '../settings.ts';
 import { checkedBase, PlanStopped } from '../verify-plan.ts';
 import { verifyMerge } from '../verify.ts';
 import { checkWrappers } from './profile.ts';
-import type { CommandAnswer } from './answer.ts';
+import { teamCounts, type CommandAnswer } from './answer.ts';
 import { commandsOf } from './settings.ts';
 import { fetchTeam, checkWorkflow, teamBase } from './team-git.ts';
 import {
   commandNotices,
+  commandLog,
+  endLines,
   summary,
   type Origin,
   type TeamCommand,
@@ -57,7 +59,7 @@ function outside(repo: GitRepository, path: string) {
     throw new TeamBlocked('state_mismatch');
 }
 
-function diagnostic(root: string, answer: CommandAnswer, rules: Origin): TeamCommand {
+function diagnostic(host: Host, root: string, answer: CommandAnswer, rules: Origin): TeamCommand {
   const outcome =
     answer.failed.length || answer.exit !== 0
       ? 'red'
@@ -67,7 +69,9 @@ function diagnostic(root: string, answer: CommandAnswer, rules: Origin): TeamCom
   const result: TeamCommand = { ...answer, outcome, rules };
   if (outcome !== 'passed') {
     try {
-      result.tail = readFileSync(join(root, answer.name + '.log'), 'utf8');
+      const bytes = readFileSync(join(root, answer.name + '.log'));
+      result.tail = endLines(bytes, 8192);
+      if (bytes.length) host.output('stderr', commandLog(answer.name, bytes));
     } catch {
       /* No output before a launch refusal. */
     }
@@ -100,19 +104,17 @@ export async function verifyRules(
   const home = mkdtempSync(join(temp, 'team-'));
   try {
     const runner: Host & { teamOutput: string } = { ...host, home, teamOutput: home };
-    let line: { reason?: string; commands?: CommandAnswer[]; detail?: unknown } = {};
-    const verification = await verify(
-      runner,
-      repo,
-      base,
-      repositoryHead(),
-      python,
-      undefined,
-      (text) => {
+    let line: { reason?: string; commands?: CommandAnswer[]; detail?: unknown; hint?: string } = {};
+    const counts = new Map<string, { passed: number; skipped: number }>();
+    const verification = await teamCounts.run(counts, () =>
+      verify(runner, repo, base, repositoryHead(), python, undefined, (text) => {
         line = JSON.parse(text);
-      },
+      }),
     );
-    const commands = (line.commands ?? []).map((answer) => diagnostic(home, answer, rules));
+    const commands = (line.commands ?? []).map((answer) => ({
+      ...diagnostic(host, home, answer, rules),
+      ...counts.get(answer.name),
+    }));
     const reason =
       verification?.admission?.outcome === 'refused'
         ? verification.admission.reason
@@ -121,7 +123,12 @@ export async function verifyRules(
       verification?.result.candidate === event.commit &&
       verification.result.verdict === 'passed' &&
       !verification.blocks;
-    return { commands, reason: valid ? undefined : (reason ?? 'no_results'), detail: line.detail };
+    return {
+      commands,
+      reason: valid ? undefined : (reason ?? 'no_results'),
+      detail: line.detail,
+      hint: line.hint,
+    };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -175,6 +182,7 @@ export async function judgeTeam(
   const sets: Origin[] = setup ? ['change'] : proposed ? ['base', 'change'] : ['base'];
   const commands: TeamCommand[] = [];
   const runs = { base: 0, change: 0 };
+  const remaining: Partial<Record<Origin, number>> = {};
   let failure: TeamResult | undefined;
   for (const rules of sets) {
     if ((await resolveCommit(repo, 'HEAD')) !== event.commit)
@@ -191,10 +199,24 @@ export async function judgeTeam(
     );
     runs[rules]++;
     commands.push(...result.commands);
+    const left = commandsOf(source.settings.stack).length - result.commands.length;
+    if (left > 0 && result.commands.some((c) => c.outcome !== 'passed')) remaining[rules] = left;
     if (result.reason && !failure)
-      failure = { ...blocked(result.reason), failedRules: rules, detail: result.detail };
+      failure = {
+        ...blocked(result.reason),
+        failedRules: rules,
+        detail: result.detail,
+        hint: result.hint,
+      };
   }
-  return { ...(failure ?? { outcome: 'passed' }), trial, commands, runs, notices };
+  return {
+    ...(failure ?? { outcome: 'passed' }),
+    trial,
+    commands,
+    runs,
+    notices,
+    ...(Object.keys(remaining).length ? { remaining } : {}),
+  };
 }
 
 export async function team(argv: readonly string[], host: Host) {
@@ -228,7 +250,14 @@ export async function team(argv: readonly string[], host: Host) {
     result = blocked(error.reason);
   }
   if (env.GITHUB_STEP_SUMMARY && (operation === 'check' || result.outcome === 'blocked'))
-    summary(env.GITHUB_STEP_SUMMARY, commit ?? 'unavailable', base, result, head);
+    summary(
+      env.GITHUB_STEP_SUMMARY,
+      commit ?? 'unavailable',
+      base,
+      result,
+      head,
+      env.GITHUB_EVENT_NAME,
+    );
   const exit = result.outcome === 'blocked' ? EXIT.domainBlocked : EXIT.passed;
   host.write(
     JSON.stringify({

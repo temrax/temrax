@@ -85,38 +85,39 @@ function start(
       windowsVerbatimArguments: verbatim,
     });
     let tail = Buffer.alloc(0);
-    const limit = 8192;
+    const limit = 1024 * 1024 + 1;
     const keep = (chunk: Buffer) => {
       tail = Buffer.concat([tail, chunk.subarray(-limit)]).subarray(-limit);
     };
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     child.once('error', reject);
-    // `exit`, not `close`: a process the command left behind must not hide its result.
-    child.once('exit', (code, signal) => {
-      if (command.tail) {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        try {
-          // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
-          if (output !== null && tail.length < limit) {
-            const size = fstatSync(output).size;
-            const end = Buffer.alloc(Math.min(size, limit - tail.length));
-            const count = readSync(output, end, 0, end.length, size - end.length);
-            tail = Buffer.concat([end.subarray(0, count), tail]);
+    // Only the team capture needs the last bytes from the streams.
+    child.once(
+      command.tail ? 'close' : 'exit',
+      (code: number | null, signal: NodeJS.Signals | null) => {
+        if (command.tail) {
+          try {
+            // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
+            if (output !== null && tail.length < limit) {
+              const size = fstatSync(output).size;
+              const end = Buffer.alloc(Math.min(size, limit - tail.length));
+              const count = readSync(output, end, 0, end.length, size - end.length);
+              tail = Buffer.concat([end.subarray(0, count), tail]);
+            }
+            rmSync(command.tail, { force: true });
+            writeFileSync(command.tail, tail, { flag: 'wx' });
+          } catch {
+            // An unavailable diagnostic cannot change the command's verdict.
           }
-          rmSync(command.tail, { force: true });
-          writeFileSync(command.tail, tail, { flag: 'wx' });
-        } catch {
-          // An unavailable diagnostic cannot change the command's verdict.
         }
-      }
-      resolve({
-        pid: child.pid ?? null,
-        exit: code ?? 128 + (constants.signals[signal!] ?? 0),
-        endedAt: Date.now(),
-      });
-    });
+        resolve({
+          pid: child.pid ?? null,
+          exit: code ?? 128 + (constants.signals[signal!] ?? 0),
+          endedAt: Date.now(),
+        });
+      },
+    );
   });
 }
 

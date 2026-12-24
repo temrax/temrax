@@ -1,5 +1,6 @@
 // What a user has to know about the test commands of a run, beside its verdict
 // (`docs/design/test-commands.md`, "Green, red and blocked").
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { reportReader } from './formats/index.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
 import { copyPath, indexPath, judgeReports, readIndex, type ReportIndex } from './judge.ts';
@@ -7,6 +8,10 @@ import { leftoversOf, listProcesses, type ListedProcess } from './leftovers.ts';
 
 const SHOWN = 20;
 const WAIT_MS = 10_000;
+
+// Only a team run asks for the counts. Use the same judgement, without rereading reports
+// or changing the answer of a local delivery.
+export const teamCounts = new AsyncLocalStorage<Map<string, { passed: number; skipped: number }>>();
 
 export interface CommandAnswer {
   readonly name: string;
@@ -78,9 +83,10 @@ export function watchCommands(
         const reader = reportReader(format);
         // A command that did not run has nothing to say.
         if (index === null || reader === null) return [];
-        const { failed, flaky, problems } = judgeReports(index, reader, (number) =>
+        const { failed, flaky, problems, passed, skipped } = judgeReports(index, reader, (number) =>
           readPrivateFile(root, copyPath(name, number)),
         );
+        teamCounts.getStore()?.set(name, { passed, skipped });
         return [
           {
             name,

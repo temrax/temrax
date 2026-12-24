@@ -56,6 +56,7 @@ export function fetchTeam(
       ],
       { GIT_ALLOW_PROTOCOL: 'https', TEMRAX_FETCH_HEADER: 'AUTHORIZATION: basic ' + auth },
     );
+    invoke(repo, ['remote', 'add', 'origin', server + '/' + event.repository + '.git']);
     invoke(repo, ['checkout', '--quiet', '--detach', event.commit]);
   } catch {
     throw new TeamBlocked('fetch_failed');
