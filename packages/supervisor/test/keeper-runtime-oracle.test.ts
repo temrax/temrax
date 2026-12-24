@@ -11,7 +11,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
-  mkdirSync,
   statSync,
   utimesSync,
   existsSync,
@@ -72,15 +71,21 @@ test(
     // Frozen from the original 39 runtime files and keeper.py. The stand-ins must never run.
     const previousFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
     const digest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
-    const variant = join(freshHelperStore(t), 'win32-x64-python');
+    const store = freshHelperStore(t);
+    windowsBuilder.ownFolder(store);
+    const variant = join(store, 'win32-x64-python');
     const old = join(variant, previousFolder);
     const refs = join(variant, 'refs');
     const job = join(slotFolder(t, 'temrax-old-job-'), 'generation-1');
-    for (const dir of [variant, old, refs, job]) mkdirSync(dir);
+    for (const dir of [variant, old, refs, job]) windowsBuilder.createFolder(dir);
     const reference = join(refs, '89a08900-22ad-4664-8719-9461f899926a');
     writeFileSync(reference, JSON.stringify({ key: previousFolder, job }));
-    for (const name of [...pinned.map((f) => f.name), ...KEEPER_RUNTIME.omitted!])
-      writeFileSync(join(old, name), name);
+    const installed = dirname(
+      fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json')),
+    );
+    cpSync(join(installed, 'runtime'), old, { recursive: true });
+    cpSync(join(installed, KEEPER_SCRIPT.name), join(old, KEEPER_SCRIPT.name));
+    for (const name of KEEPER_RUNTIME.omitted!) writeFileSync(join(old, name), name);
     writeFileSync(join(old, 'sha256'), digest);
     utimesSync(old, 1, 1);
     const snapshot = () =>
@@ -92,6 +97,7 @@ test(
         });
     const before = snapshot();
     const slot = slotFolder(t, 'temrax-update-');
+    windowsBuilder.ownFolder(slot);
     const result = await nativeExecution(slot)(quick(slot));
     assert.equal(result.confirmedEnd, true);
     assert.equal(result.stdout, 'ran');

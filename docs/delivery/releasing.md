@@ -20,7 +20,9 @@ from the pinned archive (`packages/supervisor/src/windows/runtime-pin.ts`), down
 python.org and checked against the archive's pinned SHA-256, and every runtime file and `keeper.py`
 are checked against their pins before packing and again in the packed tarball. A platform package
 without pins is refused. The package keeps 33 files unchanged from the official archive,
-including the publisher-signed binaries, and leaves out OpenSSL and SQLite.
+including the publisher-signed binaries, `LICENSE.txt` and `python.cat`. The archive digest
+is unchanged. Packing leaves out the OpenSSL and SQLite files `_hashlib.pyd`, `_ssl.pyd`,
+`libcrypto-3.dll`, `libssl-3.dll`, `_sqlite3.pyd` and `sqlite3.dll`.
 If a checkout still has the 39-file package runtime, move that generated folder aside before
 installing again. Leave the helper store of running jobs alone.
 

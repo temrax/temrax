@@ -174,7 +174,10 @@ pinned by SHA-256 in the installed release and checked before every start; any o
 refused, as decision 13 and record 0009, decision 11 require for a helper. They come through the
 regular package distribution: decision 13's separate package for Windows x64 carries the runtime's
 files unchanged together with `keeper.py`. The package includes 33 unchanged files from the official
-archive, retaining the publisher's signatures and omitting OpenSSL and SQLite. No job path downloads the runtime, and a missing package
+archive, retaining the publisher's signatures, `LICENSE.txt` and `python.cat`. The archive digest
+stays the same. The package omits the OpenSSL and SQLite files `_hashlib.pyd`, `_ssl.pyd`,
+`libcrypto-3.dll`, `libssl-3.dll`, `_sqlite3.pyd` and `sqlite3.dll`.
+No job path downloads the runtime, and a missing package
 is refused as decision 13 states; the proof's download into a cache served the proof only. Temrax
 ships no native binary of its own on Windows: the only executable images it starts there are the
 runtime publisher's signed files, unchanged. Decision 13's own prebuilt helpers, signed or with

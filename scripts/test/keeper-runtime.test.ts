@@ -182,28 +182,19 @@ test('only named archive omissions are allowed and none enters the package', asy
   assert.deepEqual(readdirSync(target).sort(), files.map((f) => f.name).sort());
   const fetcher = serving(bytes);
   for (const f of files) assert.deepEqual(readFileSync(join(target, f.name)), f.content);
-  await install({ target, pin: selected, fetcher });
+  assert.equal((await install({ target, pin: selected, fetcher })).state, 'present');
+  assert.deepEqual(
+    runtimeProblems(
+      target,
+      selected.files.map((f) => (f.name === 'python.exe' ? { ...f, size: f.size + 1 } : f)),
+    ),
+    ['changed python.exe'],
+  );
   const unexpectedFile = join(target, extra[0]!.name);
   writeFileSync(unexpectedFile, extra[0]!.content);
   await assert.rejects(install({ target, pin: selected, fetcher }), /unexpected _ssl\.pyd/u);
   assert.deepEqual(readFileSync(unexpectedFile), extra[0]!.content);
   assert.deepEqual(fetcher.calls, []);
-  for (const bad of [
-    [...files, extra[0]!],
-    [...files, ...extra, { name: 'other.dll', content: Buffer.from('extra') }],
-  ]) {
-    const unexpected = zip(bad);
-    const fresh = join(folder, 'refused');
-    await assert.rejects(
-      install({
-        target: fresh,
-        pin: { ...pinFor(files, unexpected), omitted },
-        fetcher: serving(unexpected),
-      }),
-      /archive holds other files/u,
-    );
-    assert.equal(existsSync(fresh), false);
-  }
 });
 
 test('install without a cache downloads and keeps no archive', async (t) => {
@@ -264,26 +255,34 @@ test('an archive with another digest is refused, and a cached one is never repla
 });
 
 test('an archive whose entries differ from the file pins installs nothing', async (t) => {
-  const cases: [string, Buffer, RuntimePin][] = [];
-  const extra = zip([...files, { name: 'extra.dll', content: Buffer.from('x') }]);
-  cases.push(['an extra entry', extra, { ...pinFor(files, extra) }]);
-  const short = zip(files.slice(1));
-  cases.push(['a missing entry', short, { ...pinFor(files, short) }]);
-  const changed = zip([{ ...files[0]!, content: Buffer.from('MZ another') }, ...files.slice(1)]);
-  cases.push(['a changed entry', changed, { ...pinFor(files, changed) }]);
-  cases.push([
-    'a wrong size',
-    archive,
-    { ...pin, files: pin.files.map((f) => ({ ...f, size: f.size + 1 })) },
-  ]);
-  for (const [what, bytes, wrongPin] of cases) {
+  const omitted = { name: '_ssl.pyd', content: Buffer.from('unused') };
+  const all = [...files, omitted];
+  const wrongList = /archive holds other files than the pins name/u;
+  const wrongFile = /archive entry differs from its pin: python\.exe/u;
+  const cases: [string, readonly Entry[], RegExp][] = [
+    ['an extra entry', [...all, { name: 'extra.dll', content: Buffer.from('x') }], wrongList],
+    ['a missing selected entry', all.slice(1), wrongList],
+    ['a missing excluded entry', files, wrongList],
+    [
+      'a changed entry',
+      [{ ...files[0]!, content: Buffer.alloc(files[0]!.content.length) }, ...all.slice(1)],
+      wrongFile,
+    ],
+    ['a wrong size', all, wrongFile],
+  ];
+  for (const [what, entries, reason] of cases) {
+    const bytes = zip(entries);
+    const expected = pinFor(files, bytes);
+    const wrongPin = {
+      ...expected,
+      omitted: [omitted.name],
+      files: expected.files.map((f) =>
+        what === 'a wrong size' && f.name === 'python.exe' ? { ...f, size: f.size + 1 } : f,
+      ),
+    };
     const folder = scratch(t);
     const target = join(folder, 'runtime');
-    await assert.rejects(
-      install({ target, pin: wrongPin, fetcher: serving(bytes) }),
-      /archive (holds other files|entry differs)/u,
-      what,
-    );
+    await assert.rejects(install({ target, pin: wrongPin, fetcher: serving(bytes) }), reason, what);
     assert.deepEqual(readdirSync(folder), [], what + ': nothing written');
   }
 });
