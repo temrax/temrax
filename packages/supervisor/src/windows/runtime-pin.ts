@@ -10,10 +10,12 @@ export interface PinnedFile {
   readonly size: number;
 }
 
-/** The pinned runtime: the published archive and every file it holds, sorted by name. */
+/** The pinned runtime: the published archive and every file shipped, sorted by name. */
 export interface RuntimePin {
   readonly version: string;
   readonly archive: { readonly name: string; readonly url: string; readonly sha256: string };
+  /** Unused entries that must exist in the signed distribution but stay out of the package. */
+  readonly omitted?: readonly string[];
   readonly files: readonly PinnedFile[];
 }
 
@@ -24,6 +26,14 @@ export const KEEPER_RUNTIME: RuntimePin = {
     url: 'https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip',
     sha256: 'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
   },
+  omitted: [
+    '_hashlib.pyd',
+    '_sqlite3.pyd',
+    '_ssl.pyd',
+    'libcrypto-3.dll',
+    'libssl-3.dll',
+    'sqlite3.dll',
+  ],
   files: [
     {
       name: 'LICENSE.txt',
@@ -56,11 +66,6 @@ export const KEEPER_RUNTIME: RuntimePin = {
       size: 145632,
     },
     {
-      name: '_hashlib.pyd',
-      sha256: '3cfb95355576805d6362b878d2207e254125887fce12ff8199becab34beb0694',
-      size: 72928,
-    },
-    {
       name: '_lzma.pyd',
       sha256: 'd9033e94387aa70777d23514263d342486899256ffc14478be6bb1e6a0b05683',
       size: 171744,
@@ -91,16 +96,6 @@ export const KEEPER_RUNTIME: RuntimePin = {
       size: 88288,
     },
     {
-      name: '_sqlite3.pyd',
-      sha256: '851e8bfa65328162ddad2dff9f7c213f8eceb2d90baf179aa472704ec3ca6295',
-      size: 132320,
-    },
-    {
-      name: '_ssl.pyd',
-      sha256: 'a9c54ec4d115597880e0e44ff26b740328d0388a777dfb613d3aa2eb66b31e49',
-      size: 200416,
-    },
-    {
       name: '_uuid.pyd',
       sha256: 'a3380826957922fae7350f5ea64fface688bf55c79e086823a4b1d50455a9bfa',
       size: 27872,
@@ -126,19 +121,9 @@ export const KEEPER_RUNTIME: RuntimePin = {
       size: 954,
     },
     {
-      name: 'libcrypto-3.dll',
-      sha256: '75495fe0e079ab00d49be740d3c710a0b94e3f74f9648cb7cc9f768fc7f52319',
-      size: 6021880,
-    },
-    {
       name: 'libffi-8.dll',
       sha256: 'eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a',
       size: 39696,
-    },
-    {
-      name: 'libssl-3.dll',
-      sha256: '8957182a9c385bfd9f3f790921de2ddc614cf91f99edbed4e9e5446a46504e32',
-      size: 1308920,
     },
     {
       name: 'libtommath.dll',
@@ -194,11 +179,6 @@ export const KEEPER_RUNTIME: RuntimePin = {
       name: 'select.pyd',
       sha256: 'd39e00967809d2d2cf8aea78f6fd39923cfb4ad426ccd19bbfe7163020dafffe',
       size: 32992,
-    },
-    {
-      name: 'sqlite3.dll',
-      sha256: '73530e8f4555605d716352ee98fe0ce205a09e5eec57e7e6360d4c915efcacd8',
-      size: 1683680,
     },
     {
       name: 'unicodedata.pyd',

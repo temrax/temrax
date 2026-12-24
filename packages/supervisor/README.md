@@ -121,7 +121,7 @@ version's digest in `sha256`.
   unchanged, publisher-signed `python.exe` of the pinned CPython embeddable runtime as
   `python.exe -I -S -B keeper.py <verb> …` (isolated, without `site`, writing no bytecode). Both
   come only from the installed platform package `@temrax/keeper-win32-x64`, found through the
-  module resolver; the supervisor pins the runtime's 39 files and `keeper.py` by SHA-256
+  module resolver; the supervisor pins the runtime's 33 files and `keeper.py` by SHA-256
   (`src/windows/runtime-pin.ts`). A version, named by the SHA-256 of the variant and the pins,
   holds exactly those 40 files; its digest is the SHA-256 of their manifest (`<name> <sha256>`
   lines, sorted), and only the pinned manifest's digest may run. Nothing is compiled. A missing

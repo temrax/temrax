@@ -170,6 +170,34 @@ test('install writes exactly the pinned files once, then leaves them as they are
   assert.equal(fetcher.calls.length, 1);
 });
 
+test('only named archive omissions are allowed and none enters the package', async (t) => {
+  const folder = scratch(t);
+  const omitted = ['_ssl.pyd', 'sqlite3.dll'];
+  const extra = omitted.map((name) => ({ name, content: Buffer.from('unused') }));
+  const bytes = zip([...files, ...extra]);
+  const selected = { ...pinFor(files, bytes), omitted };
+  const target = join(folder, 'runtime');
+  const result = await install({ target, pin: selected, fetcher: serving(bytes) });
+  assert.equal(result.files, files.length);
+  assert.deepEqual(readdirSync(target).sort(), files.map((f) => f.name).sort());
+  for (const bad of [
+    [...files, extra[0]!],
+    [...files, ...extra, { name: 'other.dll', content: Buffer.from('extra') }],
+  ]) {
+    const unexpected = zip(bad);
+    const fresh = join(folder, 'refused');
+    await assert.rejects(
+      install({
+        target: fresh,
+        pin: { ...pinFor(files, unexpected), omitted },
+        fetcher: serving(unexpected),
+      }),
+      /archive holds other files/u,
+    );
+    assert.equal(existsSync(fresh), false);
+  }
+});
+
 test('install without a cache downloads and keeps no archive', async (t) => {
   const folder = scratch(t);
   const target = join(folder, 'runtime');
@@ -261,7 +289,20 @@ test('concurrent installs publish one folder and agree on it', async (t) => {
 
 test('the repository pins name the embeddable runtime and the committed keeper script', () => {
   const names = KEEPER_RUNTIME.files.map((file) => file.name);
-  assert.equal(names.length, 39);
+  assert.equal(names.length, 33);
+  assert.deepEqual(KEEPER_RUNTIME.omitted, [
+    '_hashlib.pyd',
+    '_sqlite3.pyd',
+    '_ssl.pyd',
+    'libcrypto-3.dll',
+    'libssl-3.dll',
+    'sqlite3.dll',
+  ]);
+  // From the original 39-file manifest, deleting only the six named entries.
+  assert.equal(
+    sha256(Buffer.from(JSON.stringify(KEEPER_RUNTIME.files))),
+    'cdb9c3bc59fca56f6195dec1e7bda426ddb13dae691aca4b9f6f4f02ba7ea359',
+  );
   assert.deepEqual(names, [...new Set(names)].sort(), 'sorted, each name once');
   for (const file of KEEPER_RUNTIME.files) {
     assert.match(file.name, /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u);

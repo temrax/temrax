@@ -195,6 +195,9 @@ export async function install(options: {
   const pin = options.pin ?? KEEPER_RUNTIME;
   if (existsSync(target)) return presentRuntime(target, pin);
   const entries = readZip(await pinnedArchive(pin, cache, options.fetcher));
+  // The whole archive is authenticated first. Account for every entry, even those left out.
+  for (const name of pin.omitted ?? [])
+    if (!entries.delete(name)) throw new Error('the archive holds other files than the pins name');
   const names = [...entries.keys()].sort();
   const pinned = pin.files.map((file) => file.name).sort();
   if (names.join('\n') !== pinned.join('\n'))

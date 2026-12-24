@@ -19,7 +19,8 @@ embeddable runtime, besides its licence files. Git never holds the runtime: the 
 from the pinned archive (`packages/supervisor/src/windows/runtime-pin.ts`), downloaded from
 python.org and checked against the archive's pinned SHA-256, and every runtime file and `keeper.py`
 are checked against their pins before packing and again in the packed tarball. A platform package
-without pins is refused.
+without pins is refused. The package keeps 33 files unchanged from the official archive,
+including the publisher-signed binaries, and leaves out OpenSSL and SQLite.
 
 The supervisor selects `@temrax/keeper-darwin-arm64` or `@temrax/keeper-darwin-x64` on
 macOS. For each platform package the macOS packer checks `os`, `cpu` and the target-specific SHA-256 of
