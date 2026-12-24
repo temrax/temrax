@@ -253,31 +253,29 @@ test('a project with its own test command goes into the merge queue of main, and
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
   assert.equal(await run(['deliver', '--green', '0'.repeat(64)], world.host), EXIT.refused);
-  for (const rows of [
-    [],
-    [row, row],
-    [{ ...row, draft: true }],
-    [{ ...row, source: 'another/fork' }],
-    [{ ...row, head: world.base }],
-    [{ ...row, branch: 'other' }],
-    [{ ...row, ref: 'other' }],
-  ]) {
+  const unclear = /make exactly one .* ready/u;
+  for (const [rows, message] of [
+    [[], /No open pull request found for branch/u],
+    [[row, row], /Found 2 open pull requests/u],
+    [[{ ...row, draft: true }], /is still a draft/u],
+    [[{ ...row, source: 'another/fork' }], unclear],
+    [[{ ...row, head: world.base }], /another commit/u],
+    [[{ ...row, branch: 'other' }], unclear],
+    [[{ ...row, ref: 'other' }], /targets other, not the default branch main/u],
+  ] as const) {
     await assert.rejects(
       deliverProject(
         { ...hostFor(rows), execution: () => assert.fail('unexpected execution') },
         target,
       ),
-      {
-        code: 'pull_refused',
-        message: rows[0]?.head === world.base ? /another commit/u : /make exactly one .* ready/u,
-      },
+      { code: 'pull_refused', message },
     );
   }
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [
     [other, /shows another commit .* Push your commit\. .* wait a few seconds/u],
-    [{ ...other, draft: true }, /make exactly one .* ready/u],
+    [{ ...other, draft: true }, /is still a draft/u],
   ] as const)
     await assert.rejects(deliverProject(hostFor([changed]), target), {
       code: 'pull_refused',

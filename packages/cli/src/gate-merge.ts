@@ -4,7 +4,9 @@
 // `docs/design/gate-command.md` is the note.
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type {
+  HandOver,
   MergeCandidate,
+  MergeRequest,
   MergeResult,
   PullRequest,
   RefusalReason,
@@ -30,7 +32,9 @@ const LANDING_REFUSALS: ReadonlySet<RefusalReason> = new Set([
 export interface MergeStep {
   /** The pull request as the adapter held it when the run began. */
   readonly pull: PullRequest;
-  readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+  readonly vcs: Pick<Vcs, 'report'> & {
+    merge(request: MergeRequest): Promise<MergeResult | HandOver>;
+  };
   /** The tips of the record and contract refs a decision is judged from. */
   tips(): Promise<readonly string[]>;
   /** One judgement of the pull request, written as a decision record. */
@@ -51,6 +55,15 @@ export type MergeRun =
       readonly answer: Decided;
       readonly report: ReportAnswer;
       readonly merge: MergeResult;
+      readonly judgements: number;
+    }
+  | {
+      /** The decision allows the merge, and the rules of the branch leave it to the platform. */
+      readonly outcome: 'verified';
+      readonly exit: ExitCode;
+      readonly answer: Decided;
+      readonly report: ReportAnswer;
+      readonly merge: HandOver;
       readonly judgements: number;
     }
   | {
@@ -141,7 +154,10 @@ async function mergeDecided(
       head: subject.head,
       tree: subject.tree,
     });
-    return { outcome: merge.outcome, exit: EXIT.passed, answer, report, merge, judgements };
+    const run = { exit: EXIT.passed, answer, report, judgements };
+    return merge.outcome === 'verified'
+      ? { outcome: merge.outcome, merge, ...run }
+      : { outcome: merge.outcome, merge, ...run };
   } catch (error) {
     if (!(error instanceof AdapterRefusal)) throw error;
     return {

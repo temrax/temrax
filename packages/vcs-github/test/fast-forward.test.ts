@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ADVANCE_MUTATION, LANDING_QUERY, MERGE_LANDING_QUERY } from '../src/answers.ts';
 import { selectionMismatch } from './support/graphql-shape.ts';
-import { adapter, landingAnswer, ok, platform, records } from './support/world.ts';
+import { adapter, branchRules, landingAnswer, ok, platform, records } from './support/world.ts';
 
 for (const race of [false, true]) {
   test(`the update of main ${race ? 'refuses an intervening fast-forward' : 'lands the checked two-commit head'}`, async (t) => {
@@ -180,9 +180,7 @@ for (const diverged of [false, true]) {
         [repo.pullRequest, 'isCrossRepository', true, 'wrong_target'],
         [repo.pullRequest, 'baseRefName', 'other', 'wrong_target'],
         [repo.defaultBranchRef, 'name', 'other', 'wrong_target'],
-        [repo.defaultBranchRef, 'branchProtectionRule', { id: 'rule' }, 'queue_required'],
-        [repo.defaultBranchRef, 'refUpdateRule', { __typename: 'RefUpdateRule' }, 'queue_required'],
-        [repo.defaultBranchRef.rules, 'totalCount', 1, 'queue_required'],
+        [repo.defaultBranchRef, 'branchProtectionRule', { id: 'rule' }, 'invalid_record'],
         [repo.defaultBranchRef, 'rules', null, 'invalid_record'],
         [repo.defaultBranchRef.target, 'oid', clash, 'stale_base'],
         [answer, 'errors', [{ type: 'FORBIDDEN' }], 'invalid_record'],
@@ -193,6 +191,18 @@ for (const diverged of [false, true]) {
         if (original) Object.defineProperty(target, field, original);
         else Reflect.deleteProperty(target, field);
       }
+      // A rule leaves the landing to GitHub. What was refused above is refused before that.
+      Object.assign(repo.defaultBranchRef, branchRules(['PULL_REQUEST']));
+      assert.deepEqual(await forward(request), {
+        outcome: 'verified',
+        pull: { version: 1, id: 7, base: request.base, head: request.head, state: 'ready' },
+        target: 'main',
+        methods: ['squash', 'merge', 'rebase'],
+      });
+      repo.pullRequest.headRefOid = clash;
+      await assert.rejects(forward(request), { reason: 'head_mismatch' });
+      repo.pullRequest.headRefOid = request.head;
+      Object.assign(repo.defaultBranchRef, branchRules());
       // A delivery bound to another name finds a valid answer that is not its own.
       await assert.rejects(
         adapter(github.runner, local, undefined, { target: 'other' }).fastForward!(request),
@@ -310,7 +320,7 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
           }
           if (fault === 'foreign base') candidate.parents.nodes[0]!.oid = clash;
           if (fault === 'queue') pullRequest.isMergeQueueEnabled = true;
-          if (fault === 'protected') defaultBranchRef.rules.totalCount = 1;
+          if (fault === 'protected') Object.assign(defaultBranchRef, branchRules(['UPDATE']));
           if (fault === 'head advanced') pullRequest.headRefOid = clash;
           if (fault === 'moved head') candidate.parents.nodes[1]!.oid = clash;
           if (fault === 'wrong tree') candidate.tree.oid = git(['rev-parse', head + '^{tree}']);
@@ -352,7 +362,8 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
       const result = await answer;
       assert.equal(result.outcome, 'merged');
       assert.equal(result.pull.head, head);
-    } else if (attempted) await assert.rejects(answer, { reason: 'update_unconfirmed' });
+    } else if (fault === 'protected') assert.equal((await answer).outcome, 'verified');
+    else if (attempted) await assert.rejects(answer, { reason: 'update_unconfirmed' });
     else {
       const reasons = {
         'no proof': 'invalid_record',
@@ -364,7 +375,6 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
         'wrong tree': 'tree_mismatch',
         'stale base': 'stale_base',
         queue: 'queue_required',
-        protected: 'queue_required',
         'head advanced': 'head_mismatch',
       };
       assert.ok(Object.hasOwn(reasons, fault));

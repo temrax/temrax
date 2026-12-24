@@ -66,7 +66,9 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
   const listingsBefore = listings();
   const advancesBefore = service.advances().length;
 
-  const places = verifyPlaces(placesOf(world.world.home).state);
+  const verifying = verifyPlaces(placesOf(world.world.home).state);
+  const jobs = join(verifying.jobRoot, 'recheck');
+  const places = { ...verifying, jobs, reports: join(verifying.root, 'reports') };
   const env = stepEnvironment(world.host.platform, world.host.environment)!;
 
   type AdapterMode = 'normal' | 'null-layout' | 'refuse-layout' | 'omit-layout' | 'refuse-affected';

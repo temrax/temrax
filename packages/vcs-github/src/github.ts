@@ -1,11 +1,13 @@
 // The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. Only the single-user gate
-// can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
+// can select a conditional fast-forward, on a default branch whose rules allow it.
+// `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
 import { classifyGhFailure, type GhFailure, type GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
+  HandOver,
   MergeRequest,
   MergeResult,
   PullRequest,
@@ -184,7 +186,7 @@ class GitHubAdapter implements Vcs {
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
   private readonly pause: NonNullable<GitHubVcsOptions['pause']>;
-  readonly fastForward?: Vcs['merge'];
+  readonly fastForward?: NonNullable<Vcs['fastForward']>;
 
   constructor(
     platform: PlatformTarget,
@@ -280,7 +282,7 @@ class GitHubAdapter implements Vcs {
     return this.afterRefusedEnqueue(id, base, head);
   }
 
-  private async advance(request: MergeRequest): Promise<MergeResult> {
+  private async advance(request: MergeRequest): Promise<MergeResult | HandOver> {
     const { id, base, head, tree } = request;
     if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
       throw new AdapterRefusal('invalid_input');
@@ -302,7 +304,15 @@ class GitHubAdapter implements Vcs {
       this.#target = landing.branch;
       return landing;
     };
-    const { id: repository, branch, target } = await read(null);
+    const { id: repository, branch, protection, target } = await read(null);
+    // Another rule is GitHub's to apply, also where this account could pass over it.
+    if (!protection.allowsUpdate)
+      return {
+        outcome: 'verified',
+        pull: { version: 1, id, base, head, state: 'ready' },
+        target: branch,
+        methods: protection.methods,
+      };
     // Once sent, the update may have landed even if the PR still looks open.
     try {
       const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {

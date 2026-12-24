@@ -37,6 +37,17 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 /** `merged`: the bound head landed. `enqueued`: it waits in the platform's merge queue. */
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
+export type MergeMethod = 'squash' | 'merge' | 'rebase';
+/**
+ * `verified`: the rules of the branch leave the landing to the platform. Nothing was sent, and
+ * `methods` are the ways to merge that the rules allow, the preferred one first.
+ */
+export type HandOver = Readonly<{
+  outcome: 'verified';
+  pull: PullRequest;
+  target: string;
+  methods: readonly MergeMethod[];
+}>;
 
 // Platform support at the target (record 0012, decisions 4–7). A named substitute
 // describes the local bench. Actual protection settings are a separate check.
@@ -176,8 +187,11 @@ export interface Vcs {
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
-  /** A single-user gate may advance an unprotected branch only from the exact verified base. */
-  readonly fastForward?: (request: MergeRequest) => Promise<MergeResult>;
+  /**
+   * A single-user gate may advance a branch only from the exact verified base, and only where no rule
+   * stands against that. Everywhere else it hands over and changes nothing.
+   */
+  readonly fastForward?: (request: MergeRequest) => Promise<MergeResult | HandOver>;
   /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
   readonly withMergeLock?: WithMergeLock;
   /**
