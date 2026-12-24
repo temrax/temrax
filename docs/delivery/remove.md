@@ -18,10 +18,11 @@ rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define
   .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
 ```
 
-Three files may have existed before. Ask Git which ones did:
+Up to four files may have existed before; `GEMINI.md` is among them only where Gemini CLI is used.
+Ask Git which ones did:
 
 ```sh
-git status --short --untracked-files=all AGENTS.md CLAUDE.md .claude/settings.json
+git status --short --untracked-files=all AGENTS.md CLAUDE.md GEMINI.md .claude/settings.json
 ```
 
 - A line that starts with `M` names a file of yours that setup extended. Take Temrax's part out
@@ -55,12 +56,13 @@ git rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-de
   .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
 ```
 
-Three files remain that Temrax extended or created.
+Three or four files remain that Temrax extended or created.
 
 - **`AGENTS.md`**: delete everything from `<!-- temrax:start -->` to `<!-- temrax:end -->`, and the
   blank line before it. If nothing else is left, delete the file.
 - **`CLAUDE.md`**: delete the line `@AGENTS.md` and the blank line before it. If nothing else is
   left, delete the file. Keep the line if your own `AGENTS.md` stays and Claude Code should read it.
+- **`GEMINI.md`**, where setup wrote it: the same with its line `@./AGENTS.md`.
 - **`.claude/settings.json`**: Temrax added twelve entries to `permissions.deny`
   (`Read(./.env*)`, `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/*.p12)`,
   `Read(**/*.pfx)`, `Read(**/id_rsa*)`, `Read(**/id_ecdsa*)`, `Read(**/id_ed25519*)`,
@@ -68,7 +70,7 @@ Three files remain that Temrax extended or created.
   reading secrets and do no harm without Temrax. Keep them, or delete them by hand. If the file
   holds nothing else, Temrax created it and you can delete it.
 
-This script does the first two and changes no other file. It deletes one of the two files only
+This script does the instruction files and changes no other file. It deletes one of them only
 when nothing but blank lines is left in it. Save it as `remove-temrax-sections.cjs` in the repository root, run
 `node remove-temrax-sections.cjs`, then delete it:
 
@@ -76,7 +78,8 @@ when nothing but blank lines is left in it. Save it as `remove-temrax-sections.c
 const fs = require('node:fs');
 for (const [file, pattern] of [
   ['AGENTS.md', /(?:\r?\n){0,2}<!-- temrax:start -->[\s\S]*?<!-- temrax:end -->(?=\r?\n|$)/u],
-  ['CLAUDE.md', /(?:\r?\n){0,2}@AGENTS\.md(?=\r?\n|$)/u],
+  ['CLAUDE.md', /(?:\r?\n){0,2}@(?:\.\/)?AGENTS\.md(?=\r?\n|$)/u],
+  ['GEMINI.md', /(?:\r?\n){0,2}@(?:\.\/)?AGENTS\.md(?=\r?\n|$)/u],
 ]) {
   if (!fs.existsSync(file)) continue;
   const text = fs.readFileSync(file, 'utf8');

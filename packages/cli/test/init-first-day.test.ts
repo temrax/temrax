@@ -1,9 +1,18 @@
 // Setup in a project that existed before: its formatter, its Git settings, a second setup after a
 // change of mind, and what setup says when it stops.
 import assert from 'node:assert/strict';
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { withDenied } from '../src/claude-settings.ts';
@@ -283,4 +292,116 @@ test('the ship command tells an agent that a delivery is silent as long as the t
       p.read(file),
       /prints nothing until it ends\. Give the command as\nlong as the tests take/u,
     );
+});
+
+const GEMINI_IMPORT = '@./AGENTS.md\n';
+
+test('a project without a sign of Gemini CLI gets no file for it', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  assert.ok(!p.answer().changed.includes('GEMINI.md'));
+  assert.equal(existsSync(p.path('GEMINI.md')), false);
+});
+
+test('a project with the folder of Gemini CLI gets the import, once', async (t) => {
+  const p = repository(t);
+  mkdirSync(p.path('.gemini'));
+  writeFileSync(p.path('.gemini/settings.json'), '{ "ui": { "theme": "dark" } }\n');
+  p.commit('Settings of Gemini CLI');
+  assert.equal(await p.init(), EXIT.passed);
+  assert.ok(p.answer().changed.includes('GEMINI.md'));
+  assert.equal(p.read('GEMINI.md'), GEMINI_IMPORT);
+  assert.equal(await p.init(), EXIT.passed);
+  assert.equal(p.answer().message, 'Already set up.');
+});
+
+test("the project's own GEMINI.md keeps its text and gets the import after it", async (t) => {
+  for (const [own, after] of [
+    ['# Gemini here\n', '# Gemini here\n\n' + GEMINI_IMPORT],
+    ['# Gemini here\n\n@AGENTS.md\n', '# Gemini here\n\n@AGENTS.md\n'],
+    ['@./AGENTS.md\r\n', '@./AGENTS.md\r\n'],
+  ] as const) {
+    const p = repository(t);
+    writeFileSync(p.path('GEMINI.md'), own);
+    p.commit('Our text for Gemini CLI');
+    assert.equal(await p.init(), EXIT.passed);
+    assert.equal(p.read('GEMINI.md'), after);
+    assert.equal(p.answer().changed.includes('GEMINI.md'), own !== after);
+  }
+});
+
+test('Gemini CLI on the path of this computer is sign enough, and the answer names it', async (t) => {
+  const p = repository(t);
+  const programs = p.path('../programs');
+  mkdirSync(programs);
+  const program = join(programs, process.platform === 'win32' ? 'gemini.cmd' : 'gemini');
+  writeFileSync(program, '');
+  chmodSync(program, 0o755);
+  const installed: Host = {
+    ...p.client,
+    environment: {
+      ...p.client.environment,
+      PATH: [programs, p.client.environment.PATH ?? ''].join(delimiter),
+    },
+  };
+  assert.equal(await run(['init', '--repository', p.dir], installed), EXIT.passed);
+  assert.ok(p.answer().clients.includes('gemini'));
+  assert.equal(p.read('GEMINI.md'), GEMINI_IMPORT);
+});
+
+test('settings that already name AGENTS.md for Gemini CLI need no file', async (t) => {
+  for (const fileName of ['AGENTS.md', ['GEMINI.md', 'AGENTS.md']]) {
+    const p = repository(t);
+    mkdirSync(p.path('.gemini'));
+    writeFileSync(p.path('.gemini/settings.json'), JSON.stringify({ context: { fileName } }));
+    p.commit('Gemini CLI reads AGENTS.md here');
+    assert.equal(await p.init(), EXIT.passed);
+    assert.equal(existsSync(p.path('GEMINI.md')), false);
+  }
+});
+
+test(
+  'a GEMINI.md that is a link stays a link and does not stop setup',
+  { skip: process.platform === 'win32' ? 'links need a right of their own on Windows' : false },
+  async (t) => {
+    const p = repository(t);
+    writeFileSync(p.path('AGENTS.md'), '# Rules\n');
+    symlinkSync('AGENTS.md', p.path('GEMINI.md'));
+    p.commit('One text under two names');
+    assert.equal(await p.init(), EXIT.passed, JSON.stringify(p.answer()));
+    assert.ok(!p.answer().changed.includes('GEMINI.md'));
+    assert.ok(fs.lstatSync(p.path('GEMINI.md')).isSymbolicLink());
+  },
+);
+
+test('the sandbox sentence of the ship command holds for every client, and both copies wait for the user', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  for (const file of [
+    '.claude/skills/temrax-ship/SKILL.md',
+    '.agents/skills/temrax-ship/SKILL.md',
+  ]) {
+    const text = p.read(file);
+    assert.match(
+      text,
+      /\nIn Antigravity, or in any other sandbox, run this after the merge with the repository/u,
+    );
+    assert.match(text.split('---\n')[1]!, /\ndisable-model-invocation: true\n$/u);
+  }
+});
+
+test('the page says whose sessions give model and cost, and nothing about a change it cannot know', () => {
+  const source = readFileSync(new URL('../src/ui/page/detail.js', import.meta.url), 'utf8');
+  // The scripts of the page need its data to run, so only this one constant is evaluated.
+  const literal = /\nconst MEASUREMENT = (\{[\s\S]*?\n\});\n/u.exec(source)?.[1];
+  assert.ok(literal);
+  const words: Record<string, string> = runInNewContext(`(${literal})`);
+  assert.deepEqual(Object.keys(words), ['complete', 'partial', 'unknown']);
+  assert.ok(
+    words['unknown']!.endsWith(
+      'so its cost is unknown. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
+    ),
+  );
+  // The same state stands beside a change that was merged by hand.
+  for (const sentence of Object.values(words)) assert.doesNotMatch(sentence, /verified/iu);
 });
