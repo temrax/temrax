@@ -1,0 +1,207 @@
+// Fixed GitHub Actions workflow template and small per-technology setup example table for
+// `temrax init --team` (concept 3.3 and `NAMES.md`). No setup generator: services, credentials
+// and exact versions remain the team's.
+import { readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
+import { posix } from 'node:path';
+import type { TestCommandConfig } from '@temrax/schema/config';
+
+export const TEAM_WORKFLOW_PATH = '.github/workflows/temrax.yml';
+export const TEAM_WORKFLOW_NAME = 'temrax';
+
+const NODE_ACTION = 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0';
+const JAVA_ACTION = 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0';
+const DOTNET_ACTION = 'actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0';
+const PYTHON_ACTION = 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0';
+const GO_ACTION = 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0';
+
+const DOTNET_FRAMEWORK_TARGETS = new Set([
+  'net462',
+  'net47',
+  'net471',
+  'net472',
+  'net48',
+  'net481',
+]);
+const DOTNET_WINDOWS_TARGET = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+
+export type TeamExampleKind = 'java' | 'dotnet' | 'javascript' | 'python' | 'go' | 'other';
+
+/** Version of the running `temrax` CLI package, used to pin the workflow installation line. */
+export function runningTemraxVersion(): string {
+  const manifest = findPackageJSON(import.meta.url);
+  if (!manifest) throw new Error('CLI package manifest missing');
+  const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version?: unknown };
+  if (typeof version !== 'string' || version.trim() === '')
+    throw new Error('CLI package version missing');
+  return version;
+}
+
+function toolBase(tool: string): string {
+  const base = posix.basename(tool.replaceAll('\\', '/')).toLowerCase();
+  return base.replace(/\.(?:cmd|bat|exe)$/u, '');
+}
+
+/** Recognizes the primary technology from the configured stack and commands for the small example table. */
+export function teamExampleKind(
+  stack: string,
+  commands: readonly TestCommandConfig[],
+): TeamExampleKind {
+  const tools = commands.map((command) => toolBase(command.tool));
+  if (tools.some((tool) => ['mvn', 'mvnw', 'gradle', 'gradlew'].includes(tool))) return 'java';
+  if (tools.includes('dotnet')) return 'dotnet';
+  if (
+    stack === 'node' ||
+    tools.some((tool) => ['npm', 'pnpm', 'yarn', 'bun', 'node'].includes(tool))
+  )
+    return 'javascript';
+  if (
+    stack === 'python' ||
+    tools.some((tool) => ['python', 'python3', 'pytest', 'uv', 'poetry', 'tox'].includes(tool))
+  )
+    return 'python';
+  if (tools.includes('go')) return 'go';
+  return 'other';
+}
+
+function dotnetSolutions(paths: readonly string[]): readonly string[] {
+  return paths
+    .filter((path) => /\.slnx?$/iu.test(path) && !/(?:^|\/)(?:bin|obj|node_modules)\//iu.test(path))
+    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+}
+
+function dotnetTargets(commands: readonly TestCommandConfig[]): readonly string[] {
+  const found = new Set<string>();
+  for (const command of commands) {
+    if (toolBase(command.tool) !== 'dotnet') continue;
+    const args = command.args ?? [];
+    for (let i = 0; i < args.length - 1; i += 1) {
+      if (args[i] === '-f' && args[i + 1]) found.add(args[i + 1]!);
+    }
+  }
+  return [...found].sort();
+}
+
+function needsWindowsRunner(targets: readonly string[]): boolean {
+  return targets.some(
+    (target) =>
+      DOTNET_FRAMEWORK_TARGETS.has(target.toLowerCase()) || DOTNET_WINDOWS_TARGET.test(target),
+  );
+}
+
+/**
+ * Preset hints that the fixed template cannot fill in automatically: every .NET target framework,
+ * solution paths, and the Windows runner / service-container limit for .NET Framework targets.
+ */
+export function teamPresetHints(
+  commands: readonly TestCommandConfig[],
+  paths: readonly string[],
+): readonly string[] {
+  const hints: string[] = [];
+  const hasDotnet = commands.some((command) => toolBase(command.tool) === 'dotnet');
+  if (!hasDotnet) return hints;
+  const targets = dotnetTargets(commands);
+  const solutions = dotnetSolutions(paths);
+  if (targets.length > 0) {
+    hints.push(
+      `.NET target frameworks configured: ${targets.join(', ')}. Install every matching SDK version in actions/setup-dotnet.`,
+    );
+  }
+  if (solutions.length > 0) {
+    hints.push(
+      solutions.length === 1
+        ? `.NET solution path: ${solutions[0]}.`
+        : `.NET solution paths: ${solutions.join(', ')}.`,
+    );
+  }
+  if (needsWindowsRunner(targets)) {
+    hints.push(
+      'A .NET Framework or -windows target requires a Windows runner (runs-on: windows-latest), where GitHub Actions service containers (services:) cannot run.',
+    );
+  }
+  return hints;
+}
+
+function teamBlockLines(kind: TeamExampleKind, paths: readonly string[]): readonly string[] {
+  switch (kind) {
+    case 'java':
+      return [
+        `      - uses: ${JAVA_ACTION}`,
+        '        with:',
+        '          distribution: temurin',
+        "          java-version: '21'",
+      ];
+    case 'dotnet': {
+      const solutions = dotnetSolutions(paths);
+      const restore = solutions.length === 1 ? `dotnet restore ${solutions[0]}` : 'dotnet restore';
+      return [
+        `      - uses: ${DOTNET_ACTION}`,
+        '        with:',
+        "          dotnet-version: '10.0.x'",
+        `      - run: ${restore}`,
+      ];
+    }
+    case 'javascript':
+      return ['      - run: npm ci --ignore-scripts'];
+    case 'python':
+      return [
+        `      - uses: ${PYTHON_ACTION}`,
+        '        with:',
+        "          python-version: '3.12'",
+        '      - run: python -m pip install -r requirements.txt',
+      ];
+    case 'go':
+      return [`      - uses: ${GO_ACTION}`, '        with:', "          go-version: '1.24'"];
+    case 'other':
+      return ['      # Install runtimes, tools, services and dependencies your tests need here.'];
+  }
+}
+
+export interface WorkflowTemplateInput {
+  readonly version: string;
+  readonly stack: string;
+  readonly commands: readonly TestCommandConfig[];
+  readonly paths: readonly string[];
+}
+
+/** Renders `.github/workflows/temrax.yml` from the fixed concept 3.3 template. */
+export function renderTeamWorkflow({
+  version,
+  stack,
+  commands,
+  paths,
+}: WorkflowTemplateInput): string {
+  const kind = teamExampleKind(stack, commands);
+  const block = teamBlockLines(kind, paths);
+  return [
+    '# Written by temrax init --team',
+    `name: ${TEAM_WORKFLOW_NAME}`,
+    'on:',
+    '  pull_request:',
+    '    branches: [main]',
+    '  merge_group:',
+    '  workflow_dispatch:',
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    `  ${TEAM_WORKFLOW_NAME}:`,
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 30',
+    '    steps:',
+    '      # Temrax: change only the version line',
+    `      - uses: ${NODE_ACTION}`,
+    '        with:',
+    "          node-version: '24'",
+    `      - run: npm install --prefix "$RUNNER_TEMP/temrax" --ignore-scripts temrax@${version}`,
+    `      - run: '"$RUNNER_TEMP/temrax/node_modules/.bin/temrax" team checkout'`,
+    '        env:',
+    '          GITHUB_TOKEN: ${{ github.token }}',
+    '',
+    '      # Project setup: this block is yours',
+    ...block,
+    '',
+    '      # Temrax: do not change',
+    `      - run: '"$RUNNER_TEMP/temrax/node_modules/.bin/temrax" team check'`,
+    '',
+  ].join('\n');
+}

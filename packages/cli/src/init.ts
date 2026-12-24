@@ -63,6 +63,20 @@ import { cmakeScripts } from './presets/cpp.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { nextestNote, nextestProfiles } from './presets/rust.ts';
+import {
+  buildTeamWorkflow,
+  commandsFromSettings,
+  existingTeamSettings,
+  parseTeamOptions,
+  planCodeowners,
+  readTeamRepository,
+  TEAM_OPTIONS,
+  teamEnforcementWarning,
+  teamSetupNotes,
+  withTeamSwitch,
+  writeTeamRulesets,
+} from './init-team.ts';
+import { TEAM_WORKFLOW_PATH } from './init-team-template.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -248,6 +262,7 @@ function prepareConfiguration(
   settings: string,
   stack: string,
   eol: LineEnding = '\n',
+  allowTeamUpgrade = false,
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && lines(previous) !== lines(settings)) {
@@ -257,6 +272,22 @@ function prepareConfiguration(
     if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+    }
+    if (allowTeamUpgrade) {
+      let existingMode: unknown;
+      try {
+        existingMode = (JSON.parse(previous) as { teamCheck?: unknown }).teamCheck;
+      } catch {
+        existingMode = 'invalid';
+      }
+      if (existingMode === undefined) {
+        const write = applyLineEnding(settings, existingLineEnding(previous, eol));
+        return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+      }
+      conflict(
+        'temrax.config.json',
+        'teamCheck is already set to another mode; edit "teamCheck" in temrax.config.json directly',
+      );
     }
     conflict(
       'temrax.config.json',
@@ -617,21 +648,52 @@ function unwritten(name: string, error: unknown): unknown {
 }
 
 export async function init(argv: readonly string[], host: Host) {
-  const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
+  const options = parseOptions(argv, {
+    '--repository': 'value',
+    ...COMMAND_OPTIONS,
+    ...TEAM_OPTIONS,
+  });
+  const team = parseTeamOptions(options);
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
   // A subfolder holds another project than the repository, so this comes before any look at it.
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
-  const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, files } = selected;
-  const profiles = 'profiles' in selected ? selected.profiles : [];
+  const existingTeam = team ? existingTeamSettings(root, team.mode) : null;
+  const hasExplicitCommands = options.values('--test-command').length > 0;
+  const selected =
+    existingTeam && existingTeam.commands.length > 0 && !hasExplicitCommands
+      ? {
+          stack: COMMAND_STACK,
+          settings: existingTeam.settings,
+          commands: existingTeam.commands,
+          notCovered: [],
+          files: await projectFiles(host, root),
+          profiles: [] as readonly { readonly name: string; readonly text: string }[],
+          externalNote: null as string | null,
+          rustNote: null as string | null,
+          notRun: [] as readonly TestsNotRun[],
+        }
+      : await stackSettings(host, root, options);
+  const { stack, notCovered, files } = selected;
+  const baseSettings = existingTeam ? existingTeam.settings : selected.settings;
+  const settings = team ? withTeamSwitch(baseSettings, team.mode) : baseSettings;
+  const commands =
+    selected.commands.length > 0
+      ? selected.commands
+      : existingTeam && existingTeam.commands.length > 0
+        ? existingTeam.commands
+        : commandsFromSettings(settings);
+  const profiles: readonly { readonly name: string; readonly text: string }[] =
+    'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
-  const notRun = 'notRun' in selected ? selected.notRun : [];
+  const notRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
   const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
+  let knownRepoName: string | undefined;
+  let knownGh: string | undefined;
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
@@ -645,6 +707,8 @@ export async function init(argv: readonly string[], host: Host) {
         );
       throw error;
     }
+    knownRepoName = checkout.name;
+    knownGh = checkout.gh;
     try {
       await checkDefaultBranch(host, checkout);
     } catch (error) {
@@ -655,6 +719,30 @@ export async function init(argv: readonly string[], host: Host) {
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
   }
+
+  const teamRepo = team ? await readTeamRepository(host, root, knownRepoName, knownGh) : null;
+  const teamWarning = team && teamRepo ? teamEnforcementWarning(teamRepo, team.mode) : null;
+  const teamWorkflow = team
+    ? prepare(
+        root,
+        TEAM_WORKFLOW_PATH,
+        buildTeamWorkflow(stack, commands, files.paths),
+        false,
+        style.eol,
+      )
+    : null;
+  const codeownersPlan = team ? planCodeowners(root, team.owners, commands, style.eol) : null;
+  const codeownersChange: PreparedChange | null =
+    codeownersPlan && codeownersPlan.kind === 'write'
+      ? {
+          name: codeownersPlan.name,
+          file: codeownersPlan.file,
+          previous: codeownersPlan.previous,
+          stat: codeownersPlan.stat,
+          write: codeownersPlan.write,
+          whole: false,
+        }
+      : null;
 
   // Check all destinations before the first write. No existing file is ever truncated.
   const agents = prepareProcedure(
@@ -684,7 +772,7 @@ export async function init(argv: readonly string[], host: Host) {
     preparedSkills.push(prepare(root, name, text, false, style.eol));
   }
   const planned = [
-    prepareConfiguration(root, settings, stack, style.eol),
+    prepareConfiguration(root, settings, stack, style.eol, team !== null),
     agents,
     // One text for all clients needs no import.
     ...(claude === agents.name
@@ -696,6 +784,8 @@ export async function init(argv: readonly string[], host: Host) {
     ...(restrictions ? [restrictions] : []),
     ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
+    ...(teamWorkflow ? [teamWorkflow] : []),
+    ...(codeownersChange ? [codeownersChange] : []),
   ].filter((change) => change.write);
   const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
   const seen = new Set<string>();
@@ -735,6 +825,7 @@ export async function init(argv: readonly string[], host: Host) {
       throw unwritten(change.name, error);
     }
   }
+  const teamRulesets = team && teamRepo ? writeTeamRulesets(host, root, teamRepo, team.mode) : null;
   const changed = changes.map((c) => c.name);
   const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
@@ -746,11 +837,25 @@ export async function init(argv: readonly string[], host: Host) {
     style.hasLicenceOrFormatPlugin && created.length > 0
       ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
       : null;
+  const teamNotes =
+    team && teamRepo && codeownersPlan && teamRulesets
+      ? teamSetupNotes({
+          warning: teamWarning,
+          team,
+          repo: teamRepo,
+          commands,
+          paths: files.paths,
+          codeowners: codeownersPlan,
+          rulesets: teamRulesets,
+        })
+      : [];
   host.write(
     JSON.stringify({
       command: 'init',
       exit: EXIT.passed,
       stack,
+      ...(team ? { teamCheck: team.mode } : {}),
+      ...(teamWarning ? { warning: teamWarning } : {}),
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
@@ -762,12 +867,25 @@ export async function init(argv: readonly string[], host: Host) {
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
+      ...(teamRulesets ? { rulesets: { check: teamRulesets.check, main: teamRulesets.main } } : {}),
+      ...(codeownersPlan?.kind === 'proposal'
+        ? {
+            codeownersProposal: {
+              reason: codeownersPlan.reason,
+              lines: codeownersPlan.lines,
+            },
+          }
+        : {}),
+      ...(codeownersPlan?.kind === 'write' && codeownersPlan.appended.length > 0
+        ? { codeownersAppended: codeownersPlan.appended }
+        : {}),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...teamNotes,
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
