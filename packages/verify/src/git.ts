@@ -452,6 +452,7 @@ async function treeDifference(
       nonDirs.push({ entry, index });
     }
   }
+  const top = process.platform === 'win32' ? await realpath(target.repository) : null;
   for (let depth = 0; depth <= maxDepth; depth++) {
     const level = dirsByDepth.get(depth);
     if (!level) continue;
@@ -462,6 +463,10 @@ async function treeDifference(
         const path = join(target.repository, ...entry.path.split('/'));
         try {
           if (!(await lstat(path)).isDirectory()) dirty = true;
+          // `lstat` takes a junction that names its target by volume for a folder. Its real path
+          // lies elsewhere.
+          const real = top === null ? null : join(top, ...entry.path.split('/'));
+          if (real !== null && (await realpath(path)) !== real) dirty = true;
         } catch {
           dirty = true;
         }

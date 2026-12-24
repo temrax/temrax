@@ -84,19 +84,19 @@ test('a section named as the remote cannot start its program, neither when listi
   const program = join(dir, 'program.sh');
   writeFileSync(program, `#!/bin/sh\necho started > "${slashed(marker)}"\nexit 1\n`);
   chmodSync(program, 0o755);
-  // Git takes no name that begins with a slash, but the same place as an address.
-  const name = process.platform === 'win32' ? remote : `file://${remote}`;
-  git(run, ['config', `remote.${name}.url`, name]);
-  git(run, ['config', `remote.${name}.uploadpack`, slashed(program)]);
-  // Git itself starts it with this configuration.
-  assert.throws(() => git(run, ['ls-remote', name]));
+  // The section leads the address to a folder here, so no call leaves this computer.
+  const address = 'https://github.com/example-org/example-repo.git';
+  git(run, ['config', `remote.${address}.url`, remote]);
+  git(run, ['config', `remote.${address}.uploadpack`, slashed(program)]);
+  // Git itself starts it with this configuration, for exactly the address that is asked for below.
+  assert.throws(() => git(run, ['ls-remote', address]));
   assert.equal(existsSync(marker), true);
   rmSync(marker);
 
   const refs = ['refs/heads/main'];
   for (const read of [listRemoteTips, fetchPublishedRecords])
     await assert.rejects(
-      read(target, remote, refs),
+      read(target, address, refs),
       (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
       read.name,
     );
@@ -105,7 +105,7 @@ test('a section named as the remote cannot start its program, neither when listi
     execFileSync(gitPath(), ['for-each-ref'], { cwd: run, encoding: 'utf8' }).trim();
   assert.equal(held(), '');
 
-  git(run, ['config', '--remove-section', `remote.${name}`]);
+  git(run, ['config', '--remove-section', `remote.${address}`]);
   const commit = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' });
   assert.deepEqual(await listRemoteTips(target, remote, refs), [
     { ref: 'refs/heads/main', commit: commit.trim() },

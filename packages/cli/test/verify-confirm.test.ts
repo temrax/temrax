@@ -449,11 +449,11 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       else process.env[k] = v;
     }
   });
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-  delete process.env.GIT_CONFIG_SYSTEM;
   const user = join(world.root, 'user.gitconfig');
   const exception = join(world.root, 'exception.gitconfig');
-  process.env.GIT_CONFIG_GLOBAL = user;
+  const empty = join(world.root, 'empty.gitconfig');
+  writeFileSync(empty, '');
+  delete process.env.GIT_CONFIG_NOSYSTEM;
 
   let canMakeSymlink = process.platform !== 'win32';
   if (!canMakeSymlink) {
@@ -476,11 +476,16 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
   for (const setting of canMakeSymlink ? (['false', 'true'] as const) : (['false'] as const))
     // The second time the user's configuration says the opposite for the repository's own folder,
     // which does not hold for a checkout elsewhere.
-    for (const more of [
-      '',
-      `[includeIf "gitdir/i:${gitFolder}"]\n\tpath = ${basename(exception)}\n`,
-    ]) {
-      const what = `${setting} ${more}`;
+    // The third time it stands in the settings of the system alone.
+    for (const [more, isSystem] of [
+      ['', false],
+      [`[includeIf "gitdir/i:${gitFolder}"]\n\tpath = ${basename(exception)}\n`, false],
+      ['', true],
+    ] as const) {
+      process.env.GIT_CONFIG_SYSTEM = isSystem ? user : empty;
+      process.env.GIT_CONFIG_GLOBAL = isSystem ? empty : user;
+
+      const what = `${setting} ${more} ${isSystem ? 'system' : 'user'}`;
       writeFileSync(exception, `[core]\n\tsymlinks = ${other[setting]}\n`);
       writeFileSync(user, `[core]\n\tsymlinks = ${setting}\n${more}`);
       const read = execFileSync(gitPath(), ['-C', world.repository, 'config', 'core.symlinks'], {

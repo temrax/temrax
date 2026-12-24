@@ -816,13 +816,16 @@ async function boundState(
   // file is foreign wherever it lies, a declared output or report included, since its rules reach
   // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
   // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
-  // untracked entries it does not ignore): its own ignore file hides nothing more.
+  // untracked entries it does not ignore): its own ignore file hides nothing more. A folder that was
+  // there at the start was clean then, so one that is listed now has got something, an ignore file
+  // of its own included.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
   for (const entry of at.entries) {
-    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
-    if (!entry.endsWith('/')) return 'tree_changed';
-    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+    const isForeign = entry.endsWith('/')
+      ? shown.has(entry) || files.some((path) => path.startsWith(entry))
+      : !context.baseline.has(entry);
+    if (isForeign && holdsIgnoreFile(checkout.repository, entry)) return 'tree_changed';
   }
   return null;
 }

@@ -90,6 +90,17 @@ test('the recheck holds without execution: no move, or a move without test impac
   assert.equal(unchanged.outcome, 'holds');
   assert.deepEqual(unchanged.outcome === 'holds' && unchanged.moved, []);
   assert.deepEqual(still.calls, [], 'without a move the adapter is not asked');
+  // The key that Git for Windows writes on a clone changes nothing. Its neighbours still refuse.
+  const { toy } = world.world;
+  toy.run('config', 'lfs.repositoryformatversion', '0');
+  assert.equal((await recheck(input())).outcome, 'holds');
+  toy.run('config', 'lfs.url', 'https://example.invalid/lfs');
+  assert.deepEqual(await recheck(input()), {
+    outcome: 'stale',
+    reason: 'unsafe_git_configuration',
+    detail: ['lfs.url'],
+  });
+  toy.run('config', '--remove-section', 'lfs');
 
   const docs = moveBase({ 'docs/other.md': '# Other\n\nMore documentation.\n' });
   const asked = recheckAdapter();

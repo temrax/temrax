@@ -5,14 +5,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, parse, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { commitIndex, isWorkingTreeClean, openedName, workingTreeDifference } from '../src/git.ts';
 import { admitPlan, executePlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { ends, executionWorld } from './support/execution.ts';
 import { allGreen } from './support/execution-cases.ts';
-import { temporaryFolder } from './support/world.ts';
+import { temporaryFolder, volumeJunction } from './support/world.ts';
 
 const reasonOf = (admission: Admission) =>
   admission.outcome === 'refused' ? admission.reason : admission.outcome;
@@ -268,24 +268,9 @@ test('one listing names every folder that holds more than ignored files, and no 
   if (process.platform === 'win32') {
     // Windows opens `dotted` for this name, so Git finds nothing there.
     write('dotted./payload.txt');
-    // A junction that names its target by volume, not by drive. Node takes it for a folder.
-    const system = join(process.env.SystemRoot!, 'System32');
-    const { root: drive } = parse(outsideIgnored);
-    const volume = execFileSync(join(system, 'mountvol.exe'), [drive, '/L'], { encoding: 'utf8' });
-    for (const path of ['volume', 'volume-below/inner']) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      const place = join(root, ...path.split('/'));
-      const words = [
-        '/d',
-        '/c',
-        'mklink',
-        '/J',
-        place,
-        volume.trim() + relative(drive, outsideIgnored),
-      ];
-      execFileSync(join(system, 'cmd.exe'), words, { stdio: 'pipe' });
-      assert.equal(lstatSync(place).isDirectory(), true, path);
-    }
+    mkdirSync(join(root, 'volume-below'));
+    volumeJunction(outsideIgnored, join(root, 'volume'));
+    volumeJunction(outsideIgnored, join(root, 'volume-below', 'inner'));
     write('volume-below/a.pyc');
     expected.push('dotted./', 'volume/', 'volume-below/');
   }

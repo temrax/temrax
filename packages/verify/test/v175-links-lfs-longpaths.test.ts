@@ -25,10 +25,8 @@ import {
   gitBlobDigest,
   gitSettings,
   isWorkingTreeClean,
-  localEvidenceStore,
   planBinding,
   planScaffold,
-  recheck,
   runBounded,
   TREE_WALK_CONCURRENCY,
   untrustedConfigurationKeys,
@@ -36,15 +34,18 @@ import {
   type Admission,
 } from '../src/index.ts';
 import { isTreeIntact, matchesWindowsSymlinkTarget, workingTreeDifference } from '../src/git.ts';
-import type { StackAdapter } from '@temrax/core/evidence';
 import { addCheckout, removeCheckout } from '../../vcs-github/src/git.ts';
 import { toyWorld, type ToyWorld } from './support/approved.ts';
-import { gitExecutable, temporaryFolder, toyProfile } from './support/world.ts';
+import { gitExecutable, temporaryFolder, toyProfile, volumeJunction } from './support/world.ts';
 
 const reasonOf = (admission: Admission) =>
   admission.outcome === 'refused' ? admission.reason : admission.outcome;
 
-async function admitNow(world: ToyWorld, base = world.base): Promise<Admission> {
+async function admitNow(
+  world: ToyWorld,
+  base = world.base,
+  candidate = { repository: world.toy.repository, git: world.toy.git },
+): Promise<Admission> {
   const { plan, inventory } = await world.planNow({ base });
   const binding = planBinding({
     head: world.toy.run('rev-parse', 'HEAD'),
@@ -56,7 +57,7 @@ async function admitNow(world: ToyWorld, base = world.base): Promise<Admission> 
   });
   const scaffold = planScaffold({ binding, basePlan: plan, inventory });
   const approval = await world.approve({}, scaffold, plan);
-  return admitPlan(world.admission({ approval, base, basePlan: plan, inventory }));
+  return admitPlan(world.admission({ approval, base, basePlan: plan, inventory, candidate }));
 }
 
 /** Commits a `120000` symbolic link via Git plumbing so tests run on Windows without Dev Mode. */
@@ -375,6 +376,93 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   assert.equal(await workingTreeDifference(world.toy, head), null);
 });
 
+/** The user's own Git settings in a file, and none of the system. */
+function userSettings(t: test.TestContext, text: string): void {
+  const file = join(temporaryFolder(t, 'user-settings'), 'gitconfig');
+  writeFileSync(file, text);
+  const own = { GIT_CONFIG_GLOBAL: file, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: undefined };
+  const previous = Object.keys(own).map((key) => [key, process.env[key]] as const);
+  const set = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  t.after(() => previous.forEach(([key, value]) => set(key, value)));
+  for (const [key, value] of Object.entries(own)) set(key, value);
+}
+
+/**
+ * A real clone of the world's repository, and a check of it: admission says the same as Git's status on a
+ * fresh index, and leaves the clone's own index and configuration as they are.
+ */
+function realClone(t: test.TestContext, world: ToyWorld, ...options: string[]) {
+  const root = temporaryFolder(t, 'real-clone');
+  const repository = join(root, 'clone');
+  const { git } = world.toy;
+  const from = ['clone', '--quiet', '--no-local', ...options, world.toy.repository, repository];
+  execFileSync(git, from, { stdio: 'pipe' });
+  const index = { ...process.env, GIT_INDEX_FILE: join(root, 'fresh-index') };
+  const ask = (...args: string[]) =>
+    execFileSync(git, ['-C', repository, ...args], { encoding: 'utf8', env: index });
+  const own = () => ['index', 'config'].map((name) => sha256File(join(repository, '.git', name)));
+  const check = async (expected: string, what: string) => {
+    ask('read-tree', 'HEAD');
+    assert.equal(ask('status', '--porcelain') === '', expected === 'admitted', what);
+    const before = own();
+    const admission = await admitNow(world, world.base, { repository, git });
+    assert.equal(reasonOf(admission), expected, what);
+    assert.deepEqual(own(), before, what);
+  };
+  return { path: (name: string) => join(repository, ...name.split('/')), check };
+}
+
+test('a real clone without links is admitted as Git wrote it, and its status agrees', async (t) => {
+  userSettings(t, '');
+  const world = await toyWorld(t);
+  world.toy.run('config', 'core.symlinks', 'false');
+  const links = {
+    'docs/link.txt': 'target.txt',
+    'packages/a/rel.md': '../b/README.md',
+    'docs/uni.md': 'docs/über-café.md',
+  };
+  for (const [path, target] of Object.entries(links)) commitSymlink(world, path, target);
+  const clone = realClone(t, world, '--config', 'core.symlinks=false');
+  for (const [path, target] of Object.entries(links)) {
+    assert.equal(lstatSync(clone.path(path)).isFile(), true, path);
+    assert.equal(readFileSync(clone.path(path), 'utf8'), target);
+  }
+  await clone.check('admitted', 'as Git wrote it');
+  for (const [path, target] of Object.entries(links)) {
+    writeFileSync(clone.path(path), `${target}x`);
+    await clone.check('dirty_tree', path);
+    writeFileSync(clone.path(path), target);
+  }
+  await clone.check('admitted', 'restored');
+});
+
+test('a path of 298 characters is admitted when only the user has set long paths and line endings', async (t) => {
+  userSettings(t, '[core]\n\tlongpaths = true\n\tautocrlf = true\n\tsymlinks = false\n');
+  const world = await toyWorld(t);
+  const long = `${'segment_of_forty_two_characters_1234567890/'.repeat(6)}${'x'.repeat(36)}.txt`;
+  assert.equal(long.length, 298);
+  const blob = world.toy.feed('one\ntwo\n', 'hash-object', '-w', '--stdin');
+  world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blob},${long}`);
+  // The source needs no long path itself, so the link is added to the index alone, too.
+  commitSymlink(world, 'docs/link.txt', 'target.txt', false);
+  const clone = realClone(t, world);
+  assert.equal(readFileSync(clone.path(long), 'utf8'), 'one\r\ntwo\r\n');
+  await clone.check('admitted', 'as Git wrote it');
+  for (const [path, text] of [
+    [long, 'one\r\nthree\r\n'],
+    ['docs/link.txt', 'other.txt'],
+  ] as const) {
+    const before = readFileSync(clone.path(path));
+    writeFileSync(clone.path(path), text);
+    await clone.check('dirty_tree', path);
+    writeFileSync(clone.path(path), before);
+  }
+  await clone.check('admitted', 'restored');
+});
+
 test('POSIX real symlinks work, and regular file stub without core.symlinks=false refuses', async (t) => {
   if (process.platform === 'win32') {
     t.skip('Windows without Developer Mode cannot create file symlinks');
@@ -511,31 +599,6 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     );
     world.toy.run('config', '--unset', key);
   }
-
-  // Recheck parity: safe with lfs.repositoryformatversion, refused with lfs.url.
-  const recheckInput = {
-    repository: world.toy,
-    store: world.store,
-    evidence: localEvidenceStore(temporaryFolder(t, 'recheck-ev')),
-    journal: temporaryFolder(t, 'recheck-journal'),
-    green: '0'.repeat(64),
-    candidate: world.head,
-    base: world.base,
-    adapter: {} as StackAdapter,
-  };
-  const validRecheck = await recheck(recheckInput);
-  assert.notEqual(
-    validRecheck.outcome === 'stale' ? validRecheck.reason : null,
-    'unsafe_git_configuration',
-  );
-  world.toy.run('config', 'lfs.url', 'https://example.invalid/lfs');
-  const unsafeRecheck = await recheck(recheckInput);
-  assert.deepEqual(unsafeRecheck, {
-    outcome: 'stale',
-    reason: 'unsafe_git_configuration',
-    detail: ['lfs.url'],
-  });
-  world.toy.run('config', '--unset', 'lfs.url');
 
   // 3-V3 / 3-R6: linked worktree config allows lfs.repositoryformatversion and refuses lfs.url.
   world.toy.run('config', 'extensions.worktreeConfig', 'true');
@@ -850,6 +913,13 @@ test('concurrent walk validates parent directories before reading any child link
     reads.filter((p) => p.includes('stub.txt')),
     [],
   );
+
+  if (process.platform === 'win32') {
+    // The same with a junction that Node takes for a folder.
+    rmSync(trackedDir);
+    volumeJunction(external, trackedDir);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  }
 
   // Twin: restoring the real directory and stub admits cleanly.
   rmSync(trackedDir, { recursive: true, force: true });

@@ -353,6 +353,31 @@ test('an ignore file a step adds outside its outputs is foreign; a tracked ignor
   );
   const passedBuild = result(passedRun, passed, 'build');
   assert.ok(passedBuild.outcome === 'blocked' && passedBuild.reason === 'tree_changed');
+  // A folder of ignored files that was there before the run cannot hide anything either.
+  for (const plants of [false, true]) {
+    const before = await executionWorld(t, { baseFiles: { '.gitignore': '*.pyc\n' } });
+    const cache = join(before.world.toy.repository, 'cache');
+    mkdirSync(cache);
+    writeFileSync(join(cache, 'a.pyc'), 'x');
+    const later = executed(
+      await executePlan(
+        before.input({
+          ...allGreen,
+          build: ends(0, undefined, (root) => {
+            writeFileSync(join(root, 'cache/b.pyc'), 'x');
+            if (!plants) return;
+            writeFileSync(join(root, 'cache/.gitignore'), '*\n');
+            writeFileSync(join(root, 'cache/planted.ts'), '// planted\n');
+          }),
+        }),
+      ),
+    );
+    if (!plants) assert.equal(later.verdict, 'passed');
+    else {
+      const planted = result(later, before, 'build');
+      assert.ok(planted.outcome === 'blocked' && planted.reason === 'tree_changed');
+    }
+  }
   // Twin: a file the tree's own `.gitignore` ignores is no foreign file.
   const twin = await executionWorld(t);
   const ok = executed(
