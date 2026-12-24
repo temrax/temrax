@@ -12,7 +12,9 @@ Run `temrax init` in the project folder. It recognizes `build.sbt` and reads `sb
 - **sbt 1.x** (default): `sbt --batch --no-colors --supershell=false test`
 - **sbt 2.x** (`sbt.version=2.*`): `sbt --server --batch --no-colors --supershell=false testFull`
 
-A tracked root `./sbt` wrapper script is used instead of `sbt` on PATH.
+A tracked root `./sbt` wrapper script is used instead of `sbt` on PATH. When `./sbt` is an
+`sbt-extras` script (which accepts single-dash options and launches the sbt jar directly), Temrax
+passes `-batch -no-colors -Dsbt.supershell=false` with `test` (sbt 1.x) or `testFull` (sbt 2.x).
 
 Why sbt 2.x uses `--server` and `testFull`:
 
