@@ -31,7 +31,8 @@ a matching result, then checks the evidence against the proposed merge.
 ## Installation
 
 Use Node.js 24.x (24.12.0 or later) or 26.x with npm. Install Git and GitHub CLI in their
-standard locations and sign in to GitHub CLI.
+standard locations and sign in to GitHub CLI. If you approve software for a company, read
+[What Temrax needs and what it does](docs/delivery/needs.md).
 
 Run [Temrax 1.0.0][release] directly from npm to see the options without starting a delivery.
 
