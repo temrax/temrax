@@ -3,9 +3,9 @@
 `temrax init` configures JavaScript and TypeScript projects through
 [project test commands](../design/test-commands.md). Existing single-package npm
 (`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without `pnpm-workspace.yaml`) projects
-that use `node --test` or Playwright keep the
-[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest and workspace projects
-always write explicit test commands.
+that use `node --test` or a static Playwright config keep the
+[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest, dynamic Playwright
+configs (such as `process.env`), and workspace projects always write explicit test commands.
 
 ## Running project scripts through the package manager
 
@@ -41,7 +41,8 @@ local database or services still set up cleanly and fail loudly until those prer
 
 ### Runner flags and empirical fallbacks
 
-- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`.
+- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`
+  (omitting `--ci` when the script explicitly passes `--ci=false` or `--no-ci`).
 - **Vitest (`junit-xml`):** appends `--run` (when the script omits it), `--reporter=junit`, and
   `--outputFile={reports}/<name>.xml`.
 - **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
@@ -84,27 +85,33 @@ precedence) support:
   `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
   `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager command per
   matching suite (plus Turbo `//#<task>` root tasks), up to 32 commands (more than 32 refuses with
-  the exact count). Pure lint/format/typecheck scripts matched by a regex pattern are skipped when
-  at least one test script matches. Workspace members not selected by a filtered root `test` script
-  are named under `notRun` instead of added as extra commands. Only plain package names and folder
-  filters are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by
-  name.
-- **`&&` chains, preparation steps, and hops:** unquoted `&&` chains and same-manifest script hops
-  (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a
-  known runner (including `vp test [run]`). Non-runner preparation or check steps in front of a
-  trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation inside the
-  script; a test runner followed by another command refuses by name. A project's own test launcher
-  refuses directly without offering an unrelated Jest command.
+  the exact count). Workspace members not selected by a filtered root `test` script are named under
+  `notRun` instead of added as extra commands; Temrax follows the project's own selection rather
+  than comparing test file counts against unselected members. When a `turbo.json` test task declares
+  `dependsOn` (such as `^build`), `notRun` names the dependency and the project's build command to
+  run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
+  filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+- **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
+  hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to
+  a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
+  single trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation
+  inside the script; a test runner followed by another command refuses by name. A link, regex match,
+  or `pre*`/`post*` lifecycle hook is skipped only when its own command text proves it makes nothing
+  and tests nothing (such as `eslint`, `prettier --check`, `cspell`, or `tsc --noEmit`), and every
+  skipped check is named together in one `notRun` line; build or generation links (`tsc` without
+  `--noEmit`, `webpack`, `rollup`, `vite build`, `prisma generate`, `dist`) are never skipped. A
+  project's own test launcher refuses directly without offering an unrelated Jest command.
 - **Secondary `test:*` scripts, side runners, and Vitest browser projects:** dev-only scripts
-  (`--watch`, `--ui`, `-u`), `:local` duplicates, and non-test check scripts (`test:typecheck`,
-  `test:lint`) are skipped when the main suite covers them; secondary type/build scripts
-  (`test-dts`), separate Vitest browser/E2E scripts (`test-e2e`), separate Playwright scripts whose
-  `--config` declares `webServer`, unhandled secondary `test:*` scripts, and unused unsupported
-  runners in `devDependencies` are named under `notRun` rather than blocking a working main suite;
-  where a Vitest configuration defines a separate browser project, `temrax init` selects the unit
-  project script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project
-  under `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
-  thresholds; packages with only `test:*` scripts (and no `test` script) are discovered directly.
+  (`--watch`, `--ui`, `-u`), `:local` duplicates, and pure-check scripts (`eslint`, `tsc --noEmit`)
+  are skipped when the main suite covers them; secondary type/build scripts (`test-dts`), separate
+  Vitest browser/E2E scripts (`test-e2e`), separate Playwright scripts whose `--config` declares
+  `webServer`, unhandled secondary `test:*` scripts, and unused unsupported runners in
+  `devDependencies` are named under `notRun` rather than blocking a working main suite; where a
+  Vitest configuration defines a separate browser project, `temrax init` selects the unit project
+  script (`test-unit` / `test:unit`) or unit `--project` flags and names the browser project under
+  `notRun`; `test:coverage` replaces the base command when the runner config sets coverage
+  thresholds; uncovered runnable suites (`test:integration`, `test:e2e`) are emitted as additional
+  commands; packages with only `test:*` scripts (and no `test` script) are discovered directly.
 - **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
   `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
   switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.
@@ -115,8 +122,8 @@ precedence) support:
 
 `temrax init` refuses unsupported setups early with a copyable `--test-command` example:
 
-- **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `--outputFile`,
-  `--reporter`, `--test-reporter`, `--update-snapshots=all`).
+- **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
+  `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).
 - **Unhandled orchestrators:** `nx` and `yarn workspace` / `yarn workspaces` (pass
   `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in

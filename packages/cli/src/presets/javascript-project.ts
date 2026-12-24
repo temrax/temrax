@@ -50,6 +50,8 @@ export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
   readonly turboRootTasks: ReadonlySet<string>;
+  readonly turboTaskDependsOn?: ReadonlyMap<string, readonly string[]>;
+  readonly pm?: PackageManager;
   readonly paths?: readonly string[];
   readonly read?: PresetProject['read'];
   readonly notRun?: NotRun[];
@@ -119,8 +121,6 @@ export const MOCHA_BUILTIN_REPORTERS: ReadonlySet<string> = new Set([
 export const JS_TEST_FILE = /(?:^|\/)(?:.+[._](?:test|spec)|__tests__\/[^/]+)\.[cm]?[jt]sx?$/u;
 export const RUNNER_MENTION =
   /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test|vp\s+test)\b/u;
-export const NON_TEST_SCRIPT =
-  /^(?:build|compile|bundle|dist|docs(?:[:_-].*)?|typecheck|type-check|check-types|types|lint|format|fmt|prettier|eslint|biome|oxlint|clean|codegen|generate|prisma:generate|db:generate)(?:[:_-].*)?$|^test:(?:typecheck|types|lint|code|other|format|check|style|spelling)$|[:_-](?:lint|typecheck|typecheck-dist|docs)$/u;
 export const UNSUPPORTED_RUNNERS = [
   'ava',
   'karma',
@@ -186,6 +186,34 @@ export function findConfigFile(
 
 export const hasConfigKey = (text: string | null, keys: string) =>
   text !== null && new RegExp(`(?:^|[{,\\s])['"]?(?:${keys})['"]?\\s*:`, 'mu').test(text);
+
+/**
+ * Whether a Playwright configuration file fits the static literal subset read by `runner-playwright`
+ * without returning `configuration_code`. Dynamic configs (`process.env`, helper imports, expressions,
+ * `testMatch`/`testIgnore`) fall back to the explicit `command` preset instead of legacy `stack: "node"`.
+ */
+export function isStaticPlaywrightConfig(text: string | null): boolean {
+  if (text === null) return false;
+  if (/\r(?!\n)|[\u2028\u2029]/u.test(text)) return false;
+  const noComments = text.replace(/\/\*[\s\S]*?\*\//gu, ' ').replace(/\/\/[^\r\n]*/gu, ' ');
+  if (/`/u.test(noComments)) return false;
+  const stripped = noComments.replace(/'[^'\\\r\n]*'|"[^"\\\r\n]*"/gu, '""');
+  if (
+    /[\\+*\/|&^<>~@#%-]|=>|\b(?:process|require|function|new|const|let|var|if|for|while|switch|return|testMatch|testIgnore)\b|\bimport\s*\(|\bexport\s+(?!default\b)/u.test(
+      stripped,
+    )
+  ) {
+    return false;
+  }
+  for (const [, specifier] of noComments.matchAll(/\bfrom\s+(['"])([^'"\r\n]*)\1/gu)) {
+    if (specifier !== '@playwright/test') return false;
+  }
+  for (const match of noComments.matchAll(/\.\.\./gu)) {
+    const after = noComments.slice(match.index + 3);
+    if (!/^\s*devices\s*\[\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")\s*\]/u.test(after)) return false;
+  }
+  return true;
+}
 
 export const findJsTestFile = (paths: readonly string[], prefix = '') =>
   paths.find(
