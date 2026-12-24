@@ -66,6 +66,15 @@ test('the read sends one query of fixed text with checked variables to the named
   // Every variable is sent as a string; the read writes nothing.
   assert.ok(!call!.args.includes('-F'));
   assert.ok(!/mutation/u.test(call!.query));
+
+  // A bound target that disagrees with GitHub's default branch refuses with `wrong_target`.
+  const mismatched = githubQueue({
+    repository: REPOSITORY,
+    host: 'git.example.org',
+    target: 'develop',
+    runner: queuePlatform(() => ok(queueAnswer([entry()], B, false, 'trunk'))).runner,
+  });
+  await assert.rejects(() => mismatched.groupEntry(SUBJECT), { reason: 'wrong_target' });
 });
 
 test('malformed names refuse at construction, and a malformed subject refuses before any call', async () => {

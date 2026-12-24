@@ -215,14 +215,25 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
 
   assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
   const approval = w.line().approval;
-  for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) {
+  // Poisoned user config (`status.showUntrackedFiles=no`) must not hide untracked files, and
+  // paths with spaces are parsed intact from `-z` output.
+  const poisonedCfg = join(w.root, 'poisoned.gitconfig');
+  writeFileSync(poisonedCfg, '[status]\n\tshowUntrackedFiles = no\n');
+  const poisonedHost = {
+    ...w.host,
+    environment: { ...w.host.environment, GIT_CONFIG_GLOBAL: poisonedCfg },
+  };
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
     writeFileSync(join(w.repository, name), 'dirty\n');
   }
-  const dirtyExit = await run(['verify', 'run', ...w.shared(), '--approval', approval], w.host);
+  const dirtyExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
   assert.equal(dirtyExit, EXIT.domainBlocked);
   const dirty = w.line();
   assert.equal(dirty.reason, 'dirty_tree');
-  assert.match(dirty.hint, /"a\.txt", "b\.txt", "c\.txt" and 1 more/u);
+  assert.match(dirty.hint, /"a file\.txt", "b\.txt", "c\.txt" and 1 more/u);
   assert.doesNotMatch(dirty.hint, /"d\.txt"/u);
   assert.match(dirty.hint, /git status.*temrax verify run/u);
 });

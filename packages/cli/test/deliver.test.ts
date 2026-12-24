@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -73,6 +74,12 @@ test('a delivery lands on the default branch GitHub reports, whatever its name',
   // Nor does anything run when GitHub names no branch, or one that Temrax cannot use.
   for (const [name, code] of [
     ['my main', 'branch_unsupported'],
+    ['a'.repeat(256), 'branch_unsupported'],
+    ['/leading', 'branch_unsupported'],
+    ['trailing/', 'branch_unsupported'],
+    ['a//b', 'branch_unsupported'],
+    ['a..b', 'branch_unsupported'],
+    ['café', 'branch_unsupported'],
     ['', 'github_unavailable'],
   ] as const) {
     remote.main = name;
@@ -565,16 +572,28 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   mkdirSync(sub, { recursive: true });
   await expectMsg(sub, gitPath(), /root folder.*not a subfolder/u);
 
-  // 4. Untrusted Git setting in .git/config names the key (never falsely blames origin)
+  // 4. Untrusted Git setting in .git/config names the key (never falsely blames origin) and takes
+  // precedence even when another refusal condition (detached HEAD) is present simultaneously.
+  git(world.work, ['checkout', '--detach', 'HEAD']);
   git(world.work, ['config', '--local', 'pull.rebase', 'true']);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
     assert.match(msg, /"pull\.rebase".*\.git\/config.*git config --global/u);
-    assert.doesNotMatch(msg, /valid GitHub repository/u);
+    assert.doesNotMatch(msg, /valid GitHub repository|detached HEAD/u);
     return true;
   });
   git(world.work, ['config', '--local', '--unset', 'pull.rebase']);
+  git(world.work, ['checkout', '-']);
+
+  // 4a. Poisoned user/system Git config is ignored by checked Git calls (succeeds cleanly).
+  const poisonedCfg = join(world.world.root, 'poisoned.gitconfig');
+  writeFileSync(poisonedCfg, '[url "https://evil.invalid/"]\n\tinsteadOf = git@github.com:\n');
+  const poisonedHost: Host = {
+    ...world.host,
+    environment: { ...world.host.environment, GIT_CONFIG_GLOBAL: poisonedCfg },
+  };
+  assert.equal((await project(poisonedHost, world.work, gitPath())).name, NAME);
 
   // 4b. A second remote (e.g. upstream in a fork) refuses nothing
   git(world.work, ['remote', 'add', 'upstream', 'https://github.com/example-org/upstream.git']);
@@ -602,7 +621,7 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     'git@github.com:' + NAME + '.git',
   ]);
 
-  // 6. Non-GitHub origin (must not echo URL)
+  // 7. Non-GitHub origin (must not echo URL)
   git(world.work, ['remote', 'set-url', 'origin', 'https://token@gitlab.example.com/org/repo.git']);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
@@ -612,7 +631,15 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     return true;
   });
 
-  // 7. Missing origin remote
+  // 8. Missing origin remote
   git(world.work, ['remote', 'remove', 'origin']);
   await expectMsg(world.work, gitPath(), /no "origin" remote.*git remote add origin/u);
+
+  // 9. Fallback general true sentence when GitHub origin URL is malformed (passes all specific checks)
+  git(world.work, ['remote', 'add', 'origin', 'https://github.com/only-owner']);
+  await expectMsg(
+    world.work,
+    gitPath(),
+    /Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository/u,
+  );
 });

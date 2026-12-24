@@ -269,10 +269,17 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
         message: /behind main .*git fetch origin", then "git merge origin\/main"/u,
       });
     } else {
-      // Even a test-neutral move stops early when GitHub still holds stale PR baseRefOid (`answers.ts:337`).
-      await assert.rejects(deliverProject(h, await project(h, work, gitPath())), {
-        code: 'base_changed',
-        message: /GitHub still records an older base for pull request #7 while main moved/u,
+      // Even a test-neutral move stops early when GitHub still holds stale PR baseRefOid (`answers.ts:337`),
+      // and includes PowerShell-safe recovery steps naming the default branch.
+      await assert.rejects(deliverProject(h, await project(h, work, gitPath())), (err: unknown) => {
+        assert.ok(err instanceof Error && 'code' in err && err.code === 'base_changed');
+        assert.match(
+          err.message,
+          /GitHub still records an older base for pull request #7 while main moved/u,
+        );
+        assert.match(err.message, /git fetch origin", then "git merge origin\/main"/u);
+        assert.doesNotMatch(err.message, /&&/u);
+        return true;
       });
     }
     assert.equal(readFileSync(startsFile, 'utf8'), startsBefore, entry.label);
@@ -327,12 +334,24 @@ test('T21 & T22: command stack stops before running tests on non-main default br
     const staleMetaHost = hostFor([row]);
     await assert.rejects(
       deliverProject(staleMetaHost, await project(staleMetaHost, work, gitPath())),
-      {
-        code: 'base_changed',
-        message: new RegExp(
-          `GitHub still records an older base for pull request #7 while ${defaultBranch.replace('/', '\\/')} moved`,
-          'u',
-        ),
+      (err: unknown) => {
+        assert.ok(err instanceof Error && 'code' in err && err.code === 'base_changed');
+        assert.match(
+          err.message,
+          new RegExp(
+            `GitHub still records an older base for pull request #7 while ${defaultBranch.replace('/', '\\/')} moved`,
+            'u',
+          ),
+        );
+        assert.match(
+          err.message,
+          new RegExp(
+            `git fetch origin", then "git merge origin/${defaultBranch.replace('/', '\\/')}"`,
+            'u',
+          ),
+        );
+        assert.doesNotMatch(err.message, /&&/u);
+        return true;
       },
     );
     assert.equal(existsSync(startsFile), false, 'no command should start on stale PR base');
@@ -948,7 +967,8 @@ test('T28 & T29: github_unavailable separates auth vs network vs uncertain and n
       `const secret = ${JSON.stringify(secretCanary + ' ' + proxyCanary + ' ' + ipCanary + ' ' + acctCanary)};`,
       "if (mode === 'auth4') { process.stderr.write('To get started with GitHub CLI, please run:  gh auth login\\n' + secret + ' RAW-STDERR-CANARY\\n'); process.exit(4); }",
       "if (mode === 'auth401') { process.stdout.write(JSON.stringify({ message: 'Bad credentials', status: '401', extra: secret + ' RAW-STDOUT-CANARY' })); process.stderr.write('gh: Bad credentials (HTTP 401) ' + secret + '\\n'); process.exit(1); }",
-      "if (mode === 'network') { process.stderr.write('error connecting to api.github.com\\ncheck your internet connection or https://githubstatus.com\\n' + secret + ' RAW-STDERR-CANARY\\n'); process.exit(1); }",
+      "if (mode === 'network') { process.stderr.write('error connecting to api.github.com\\n' + secret + ' RAW-STDERR-CANARY\\n'); process.exit(1); }",
+      "if (mode === 'network2') { process.stderr.write('check your internet connection or https://githubstatus.com\\n' + secret + ' RAW-STDERR-CANARY\\n'); process.exit(1); }",
       "if (mode === 'uncertain404') { process.stdout.write(JSON.stringify({ message: 'Not Found', status: '404' })); process.stderr.write('gh: Not Found (HTTP 404) ' + secret + '\\n'); process.exit(1); }",
       "if (mode === 'noisy') { process.stderr.write('error connecting to api.github.com\\ncheck your internet connection or https://githubstatus.com\\n' + 'A'.repeat(1_200_000)); process.exit(1); }",
       "if (mode === 'grandchild_stderr') { const { spawn } = await import('node:child_process'); spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref(); process.stderr.write('error connecting to api.github.com\\n'); process.exit(1); }",
@@ -966,44 +986,46 @@ test('T28 & T29: github_unavailable separates auth vs network vs uncertain and n
   };
 
   try {
-    // 1. Auth via exit 4 -> names sign-in, NOT internet, zero canaries.
+    // 1. Auth via exit 4 -> names gh auth login, NOT internet, zero canaries.
     const auth4Runner = runStub('auth4');
     await assert.rejects(
       checkoutPull({ ...hostFor([]), github: () => auth4Runner }, target, 'deliver'),
       (err: unknown) => {
         assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
-        assert.match(err.message, /gh auth login|signed in/iu);
+        assert.match(err.message, /gh auth login/u);
         assert.doesNotMatch(err.message, /internet|network/iu);
         checkNoLeak(err.message);
         return true;
       },
     );
 
-    // 2. Auth via HTTP 401 -> names sign-in, NOT internet, zero canaries.
+    // 2. Auth via HTTP 401 -> names gh auth login, NOT internet, zero canaries.
     const auth401Runner = runStub('auth401');
     await assert.rejects(
       checkoutPull({ ...hostFor([]), github: () => auth401Runner }, target, 'deliver'),
       (err: unknown) => {
         assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
-        assert.match(err.message, /gh auth login|signed in/iu);
+        assert.match(err.message, /gh auth login/u);
         assert.doesNotMatch(err.message, /internet|network/iu);
         checkNoLeak(err.message);
         return true;
       },
     );
 
-    // 3. Network failure (DNS / dial tcp) -> names internet/network, NOT sign-in, zero canaries.
-    const netRunner = runStub('network');
-    await assert.rejects(
-      checkoutPull({ ...hostFor([]), github: () => netRunner }, target, 'deliver'),
-      (err: unknown) => {
-        assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
-        assert.match(err.message, /internet|network/iu);
-        assert.doesNotMatch(err.message, /gh auth login|sign-in|signed in/iu);
-        checkNoLeak(err.message);
-        return true;
-      },
-    );
+    // 3. Network failure (each real gh offline phrase separately) -> names internet/network, NOT sign-in, zero canaries.
+    for (const netMode of ['network', 'network2'] as const) {
+      const netRunner = runStub(netMode);
+      await assert.rejects(
+        checkoutPull({ ...hostFor([]), github: () => netRunner }, target, 'deliver'),
+        (err: unknown) => {
+          assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
+          assert.match(err.message, /internet|network/iu);
+          assert.doesNotMatch(err.message, /gh auth login|sign-in|signed in/iu);
+          checkNoLeak(err.message);
+          return true;
+        },
+      );
+    }
 
     // 4. Uncertain (HTTP 404 / generic) -> names BOTH internet AND sign-in/access, zero canaries.
     const uncertRunner = runStub('uncertain404');
@@ -1020,9 +1042,10 @@ test('T28 & T29: github_unavailable separates auth vs network vs uncertain and n
 
     // 4b. Flag-free init (`checkDefaultBranch`) & `qa` also separate auth vs network vs uncertain.
     for (const [mode, mustMatch, mustNotMatch] of [
-      ['auth4', /gh auth login|signed in/iu, /internet|network/iu],
+      ['auth4', /gh auth login/u, /internet|network/iu],
       ['network', /internet|network/iu, /gh auth login|sign-in|signed in/iu],
-      ['uncertain404', /internet/iu, /RAW-STDERR-CANARY/u],
+      ['network2', /internet|network/iu, /gh auth login|sign-in|signed in/iu],
+      ['uncertain404', /internet.*sign-in|sign-in.*internet/iu, /RAW-STDERR-CANARY/u],
     ] as const) {
       const stub = runStub(mode);
       const stubHost = { ...hostFor([]), github: () => stub };
@@ -1152,6 +1175,17 @@ test('T31 & T32: temrax doctor reports missing test-command tools as findings wi
     { mode: 0o755 },
   );
   if (process.platform !== 'win32') chmodSync(witnessTool, 0o755);
+
+  const relBin = join(projectDir, 'bin');
+  mkdirSync(relBin, { recursive: true });
+  const relTool = join(
+    relBin,
+    process.platform === 'win32' ? 'missing-tool-v177.cmd' : 'missing-tool-v177',
+  );
+  writeFileSync(relTool, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', {
+    mode: 0o755,
+  });
+  if (process.platform !== 'win32') chmodSync(relTool, 0o755);
 
   const testPath = [projectDir, nmBin, './bin', extBin, dirname(process.execPath)].join(delimiter);
   const hostWithPath: Host = {

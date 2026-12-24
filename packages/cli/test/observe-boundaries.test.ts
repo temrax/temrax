@@ -166,7 +166,7 @@ test('an absent configuration on main cannot enable a working-tree note', async 
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).payload.note, 'uncommitted note');
 });
 
-test('observe reads the default branch a clone recorded for origin, before origin/main', async (t) => {
+test('observe resolves origin/HEAD, prefers origin/main when both exist unless a default branch was remembered', async (t) => {
   const w = makeWorld(t);
   const { repository, store } = observed(w, config({ namespace: 'main-watch' }));
   const branch = 'refs/remotes/origin/release/2.x';
