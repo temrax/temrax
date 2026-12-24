@@ -31,6 +31,17 @@ test('an upstream edit to an unprotected import keeps the stored approval', asyn
   await current();
 });
 
+test('a later push to an unprotected import ends the approval', async (t) => {
+  const { p, digest } = await review(t);
+  p.head = p.commitOn(p.head, { [dependency]: 'export const y = 4;\n' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'review');
+  assert.equal(p.last().plan.round, 2);
+  const decision = await decide(p);
+  assert.deepEqual(decision.inputs.verdicts, []);
+  assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+});
+
 for (const added of [true, false]) {
   test('changing an unrelated review path stales the approval, added: ' + added, async (t) => {
     const other = 'z-other.ts';

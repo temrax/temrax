@@ -29,7 +29,14 @@ export function coveredPaths(scope: PathScope, changed: readonly string[]): stri
 /** An import can protect a different role from the one judging its caller. */
 export function protectedImport(config: EffectiveConfig, path: string): boolean {
   return reviewSettings(config).required.some(
-    ({ paths }) => paths === 'repository' || paths.some((prefix) => enforcingCovers(prefix, path)),
+    ({ paths }) =>
+      paths === 'repository' ||
+      paths.some(
+        (prefix) =>
+          enforcingCovers(prefix, path) ||
+          // A withheld folder represents all of its children with one tree ID.
+          (path.endsWith('/') && enforcingCovers(path, prefix)),
+      ),
   );
 }
 

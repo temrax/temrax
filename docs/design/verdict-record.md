@@ -131,9 +131,12 @@ source directory or local package. An unresolved workspace export binds the pack
 source. Neighbours, incidental root context and transitive imports do not by themselves
 require another review. During a disjoint refresh, unchanged imports come from the base.
 The stored key still records every resolved direct import. When comparing version 4 keys,
-only imports covered by any role in the current base's `review.required` count. Every byte
-of a covered import still matters. The judged files themselves always count. A change to
-either required path list invalidates the decision even if the judged paths stay the same.
+an import stays bound if any role in the current base's `review.required` covers it or the
+pull request changes it in either pair. Only an unprotected import unchanged by the pull
+request can move on main without another review. A withheld folder represents its protected
+children. Computed imports and other references the reader cannot resolve may go undetected.
+The judged files always count. A change to `review.required` or `qa.required` invalidates
+the review decision even if the judged paths stay the same.
 
 The key includes those sorted lists, the release rule digest, the canonical contract head
 digest excluding the package label, and the actual reviewer profile (ID, provider, family,

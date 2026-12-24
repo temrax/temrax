@@ -138,7 +138,12 @@ export async function recordValidity(
       // Keep the released view and stored key intact. Only v4 carries both import projections.
       const comparable = (value: ReviewContentKey) =>
         record.schemaVersion === 4
-          ? { ...value, imports: value.imports.filter(({ path }) => protectedImport(config, path)) }
+          ? {
+              ...value,
+              imports: value.imports.filter(
+                (unit) => unit.base !== unit.candidate || protectedImport(config, unit.path),
+              ),
+            }
           : value;
       return compareContent(role, comparable(original), comparable(key), {
         headMoved: subject.head !== head,
