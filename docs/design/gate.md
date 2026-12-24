@@ -146,10 +146,14 @@ The latest write with the [current order](review-command.md#planning-qa) and a v
 decides, including after restoring a previous order. QA can start on an empty draft.
 Find the files the pull request changes from its current merge base and keep the ones
 covered by the QA role. Compare the plan's bound base with the protected branch tip.
-An upstream change to one of those files or a direct import on either side of the
-change invalidates the plan. Include deleted imports and targets outside the role's
-paths. Use the [review import rules](verdict-record.md#validity). An unrelated protected
-file or a transitive dependency can move without another QA job.
+An upstream change to `.temrax/test-concept.md`, to one of those files, or to a direct
+import on either side of the change (matched case-insensitively on QA imports) invalidates
+the plan. Include deleted imports and targets outside the role's paths. Use the
+[review import rules](verdict-record.md#validity). When any judged file uses a language or
+import form whose direct imports cannot all be resolved (such as Java, Rust, TypeScript
+path aliases, external packages, or dynamic imports), fall back to comparing every path
+under the role's required paths on the base. An unrelated protected file or a transitive
+dependency can move without another QA job when every direct import was resolved.
 
 The role's required paths and first assigned profile must still match the bound
 configuration. The candidate cannot supply either setting. If the tip had a different

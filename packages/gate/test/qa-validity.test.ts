@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { directImports, resolveDirectImports } from '@temrax/core/project-files';
 import { resolveConfig } from '@temrax/core/config';
 import { qaResults } from '../src/index.ts';
 import { gateRepository } from './support/repository.ts';
@@ -236,19 +237,23 @@ test('QA always compares .temrax/test-concept.md regardless of qa.required paths
 });
 
 test('QA falls back to the base-path rule when judged imports cannot all be read, and folds import case', async (t) => {
-  // Case-folded direct JS/TS import: `import './D.ts'` still catches `src/d.ts` on main.
+  // Case-folded direct JS/TS import: `import './D.ts'` and `import './E.JS'` still catch `src/d.ts` and `src/e.ts`.
   const foldedRepo = gateRepository(t, {
     config: options,
     baseFiles: {
-      'src/a.ts': "import './D.ts';\nimport 'node:fs';\nexport const a = 1;\n",
+      'src/a.ts': "import './D.ts';\nimport './E.JS';\nimport 'node:fs';\nexport const a = 1;\n",
       'src/d.ts': 'export const d = 1;\n',
+      'src/e.ts': 'export const e = 1;\n',
       'src/u.ts': 'export const u = 1;\n',
     },
-    delivery: { 'src/a.ts': "import './D.ts';\nimport 'node:fs';\nexport const a = 2;\n" },
+    delivery: {
+      'src/a.ts': "import './D.ts';\nimport './E.JS';\nimport 'node:fs';\nexport const a = 2;\n",
+    },
   });
   const foldedPlan = original(foldedRepo.base);
   for (const [label, upstream, expected] of [
-    ['case-folded direct import', { 'src/d.ts': 'export const d = 2;\n' }, 'stale'],
+    ['case-folded direct .ts import', { 'src/d.ts': 'export const d = 2;\n' }, 'stale'],
+    ['case-folded uppercase .JS -> .ts import', { 'src/e.ts': 'export const e = 2;\n' }, 'stale'],
     [
       'known relative + node builtin with unrelated neighbour',
       { 'src/u.ts': 'export const u = 2;\n' },
@@ -267,6 +272,44 @@ test('QA falls back to the base-path rule when judged imports cannot all be read
     assert.equal(entry?.validity.status, expected, label);
   }
 
+  // Python multi-line parenthesized imports still resolve direct imports while unrelated neighbours stay effective.
+  const pyMultiRepo = gateRepository(t, {
+    config: options,
+    baseFiles: {
+      'src/a.py': 'from . import (\n    d,\n)\nvalue = 1\n',
+      'src/d.py': 'd = 1\n',
+      'src/u.py': 'u = 1\n',
+    },
+    delivery: { 'src/a.py': 'from . import (\n    d,\n)\nvalue = 2\n' },
+  });
+  const pyMultiPlan = original(pyMultiRepo.base);
+  for (const [label, upstream, expected] of [
+    ['Python multi-line direct import changed', { 'src/d.py': 'd = 2\n' }, 'stale'],
+    ['Python multi-line unrelated neighbour', { 'src/u.py': 'u = 2\n' }, 'effective'],
+  ] as const) {
+    const base = pyMultiRepo.commitOn(pyMultiRepo.base, upstream);
+    const head = pyMultiRepo.mergeOf(base, pyMultiRepo.head);
+    const [entry] = await qaResults(
+      pyMultiRepo.git,
+      { base, head },
+      config,
+      pyMultiPlan.record.binding.request,
+      [pyMultiPlan],
+    );
+    assert.equal(entry?.validity.status, expected, label);
+  }
+
+  // Review directImports keeps finding literal relative imports in non-JS/TS files (e.g. .vue),
+  // while resolveDirectImports marks them incomplete so QA falls back to the base-path rule.
+  const vueEntries = new Set(['src/App.vue', 'src/helper.ts']);
+  const vueText = "<script setup>\nimport { x } from './helper.ts';\n</script>\n";
+  assert.ok(directImports('src/App.vue', vueText, vueEntries, new Map()).has('src/helper.ts'));
+  assert.equal(
+    resolveDirectImports('src/App.vue', vueText, vueEntries, new Map(), { foldCase: true })
+      .complete,
+    false,
+  );
+
   // Unsupported languages (Java, Rust) and unreadable TS aliases/workspace packages/dynamic imports
   // fall back to the old rule: any change in qa.required paths (`src/`) invalidates, while docs/ stays valid.
   for (const [label, file, content] of [
@@ -279,6 +322,11 @@ test('QA falls back to the base-path rule when judged imports cannot all be read
       "import { lib } from '@acme/lib';\nexport const x = lib;\n",
     ],
     ['dynamic JS import', 'src/a.ts', 'export const load = (name: string) => import(name);\n'],
+    [
+      'dynamic Python import',
+      'src/a.py',
+      'import importlib\nmod = importlib.import_module("price")\n',
+    ],
   ] as const) {
     const repo = gateRepository(t, {
       config: options,

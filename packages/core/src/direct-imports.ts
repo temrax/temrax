@@ -22,11 +22,19 @@ const pythonExtension = /\.py$/iu;
 const dynamicScriptImport = /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n${}]+['"`]\s*[,)])/u;
 const dynamicPythonImport = /\b(?:importlib\s*\.\s*import_module|__import__)\s*\(/u;
 
+const unclosedPythonImport = /\bimport\s*\([^)]*$/u;
+
 // Resolve literal Python imports against common source roots and package-relative
 // paths. Never load the module or follow its own imports.
 function* pythonModules(path: string, text: string) {
   const directory = posix.dirname(path);
-  for (const line of text.replace(/\\\r?\n/gu, ' ').split(/[;\r\n]/u)) {
+  const collapsed = text
+    .replace(/\\\r?\n/gu, ' ')
+    .replace(
+      /\bimport\s*\(([^)]*)\)/gu,
+      (_, body: string) => 'import ' + body.replace(/#[^\r\n]*/gu, '').replace(/\r?\n/gu, ' '),
+    );
+  for (const line of collapsed.split(/[;\r\n]/u)) {
     const statement = /^\s*(?:from\s+([.\w]+)\s+)?import\s+(.+)/u.exec(line);
     if (!statement) continue;
     const parent = statement[1] ?? '';
@@ -87,8 +95,12 @@ export function resolveDirectImports(
         name + '/index' + ext,
       ]),
     ];
-    if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
-    if (name.endsWith('.mjs') || name.endsWith('.cjs')) matches.push(name.slice(0, -2) + 'ts');
+    const lower = fold ? name.toLowerCase() : name;
+    if (lower.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
+    if (lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+      const prefix = lower.endsWith('.mjs') ? '.mts' : '.cts';
+      matches.push(name.slice(0, -4) + prefix);
+    }
     for (const file of matches) addIfPresent(file);
     for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
       addIfPresent(dir + '/');
@@ -98,16 +110,20 @@ export function resolveDirectImports(
       include(name + '.py');
       include(name + '/__init__.py');
     }
-    return { paths, complete: !dynamicPythonImport.test(text) };
+    return {
+      paths,
+      complete: !dynamicPythonImport.test(text) && !unclosedPythonImport.test(text),
+    };
   }
-  if (!scriptExtension.test(path)) return { paths, complete: false };
   // Check both the original and comment-separated forms. A comment-like string
   // elsewhere in the file must not hide a literal import.
   const clean = text.replace(/\/\*[\s\S]*?\*\//gu, ' ');
   const source = clean === text ? text : text + '\n' + clean;
   const withoutLineComments = clean.replace(/\/\/[^\r\n]*/gu, ' ');
   let complete =
-    !/^\s*\/\/\/\s*<reference\b/mu.test(text) && !dynamicScriptImport.test(withoutLineComments);
+    scriptExtension.test(path) &&
+    !/^\s*\/\/\/\s*<reference\b/mu.test(text) &&
+    !dynamicScriptImport.test(withoutLineComments);
   for (const [, specifier] of source.matchAll(
     /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu,
   )) {

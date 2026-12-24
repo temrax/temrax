@@ -307,7 +307,12 @@ for (const old of [true, false])
     },
   );
 
-for (const movedFile of ['src/a.ts', '.temrax/test-concept.md', 'src/direct.ts'] as const)
+for (const movedFile of [
+  'src/a.ts',
+  '.temrax/test-concept.md',
+  'src/direct.ts',
+  'temrax.config.json',
+] as const)
   test(
     'QA refuses before calling the model when main changed ' + movedFile + ' since the merge base',
     compiledToyOptions(),
@@ -318,7 +323,16 @@ for (const movedFile of ['src/a.ts', '.temrax/test-concept.md', 'src/direct.ts']
         w.row.head = w.commit('src/new.ts', "import './direct.ts';\n");
       }
       w.local('switch', '-qc', 'upstream', w.row.base);
-      w.row.base = w.commit(movedFile, 'UPSTREAM-CHANGE');
+      w.row.base =
+        movedFile === 'temrax.config.json'
+          ? w.commit(
+              'temrax.config.json',
+              JSON.stringify({
+                ...w.config,
+                qa: { required: [{ role: 'qa', paths: ['docs/', 'src/'] }] },
+              }),
+            )
+          : w.commit(movedFile, 'UPSTREAM-CHANGE');
       w.local('switch', '-q', 'feature');
       const blocked = await w.invoke('qa');
       assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));

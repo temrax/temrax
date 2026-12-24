@@ -87,18 +87,23 @@ for (const [path, expected] of [
   ['web/a', ['web']],
   ['shared/a', ['backend', 'web']],
   ['README', all],
+  ['WEB/a', all],
+  ['web-old/a', all],
+  ['mixed', all],
   ['rename', ['backend', 'web']],
   ['rename-out', all],
   ['temrax.config.json', all],
   ['empty', all],
 ] as const) {
   test('verify runs the declared commands for ' + path, async (t) => {
-    const change =
+    const change: Record<string, string> =
       path === 'temrax.config.json'
         ? { [path]: JSON.stringify(configuration([web])) }
-        : path.startsWith('rename') || path === 'empty'
-          ? {}
-          : { [path]: 'new' };
+        : path === 'mixed'
+          ? { 'web/a': 'new', README: 'unowned' }
+          : path.startsWith('rename') || path === 'empty'
+            ? {}
+            : { [path]: 'new' };
     const world = commandWorld(t, files, configuration(commands), change);
     if (path.startsWith('rename')) {
       git(world.repository, ['mv', 'backend/a', path === 'rename' ? 'web/a' : 'outside']);
@@ -116,6 +121,12 @@ for (const [path, expected] of [
       expected.map((name) => name + '.json'),
     );
     assert.deepEqual(line.commands.map((c: { name: string }) => c.name).sort(), expected);
+    assert.deepEqual(line.plan.groups.map((g: { group: string }) => g.group).sort(), expected);
+    const storedPlan = JSON.parse(
+      git(world.repository, ['show', `refs/temrax/approvals:${line.plan.basePlan}`]),
+    );
+    assert.equal(storedPlan.schemaVersion, 1);
+    assert.deepEqual(storedPlan.groups.map((g: { group: string }) => g.group).sort(), expected);
     assert.deepEqual(
       line.skippedCommands ?? [],
       commands
@@ -124,6 +135,31 @@ for (const [path, expected] of [
     );
   });
 }
+
+test('unscoped projects omit skippedCommands and a command that fails to start is not listed as skipped', async (t) => {
+  const unscoped = commandWorld(
+    t,
+    files,
+    configuration([command({ name: 'web', args: ['tool.mjs', 'web.json', '{reports}'] })]),
+    { 'web/a': 'new' },
+  );
+  const ok = await unscoped.verify();
+  assert.equal(ok.exit, EXIT.passed, JSON.stringify(ok.line));
+  assert.equal('skippedCommands' in ok.line, false);
+
+  const missingTool = commandWorld(
+    t,
+    files,
+    configuration([backend, { ...web, tool: 'definitely-missing-temrax-tool' }, docs]),
+    { 'web/a': 'new' },
+  );
+  const blocked = await missingTool.verify();
+  assert.notEqual(blocked.exit, EXIT.passed, JSON.stringify(blocked.line));
+  assert.deepEqual(
+    (blocked.line.skippedCommands ?? []).map((entry: { name: string }) => entry.name).sort(),
+    ['backend', 'docs'],
+  );
+});
 
 test('a failing backend blocks shared changes but is not started for a web edit', async (t) => {
   const run = (path: string) =>
@@ -147,29 +183,62 @@ test('deliver explains omissions on a fresh run and when the original still hold
   assert.equal(readFileSync(join(world.world.root, 'starts'), 'utf8').trim().split('\n').length, 1);
 });
 
-test('the gate refuses a green plan and genuine receipts from an adapter that dropped one required command', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t, 'shared');
-  const host = hostFor([row]);
-  const exit = await deliverProject(
-    {
-      ...host,
-      execution: (slot) =>
-        basename(slot) === 'adapter'
-          ? (request) =>
-              adapter({
-                ...request,
-                args: request.args.map((arg) =>
-                  arg.startsWith('--commands=') ? arg.split(',')[0]! : arg,
-                ),
-              })
-          : host.execution(slot),
-    },
-    target,
+for (const [label, mode, rewrite] of [
+  ['missing required command', 'shared', (arg: string) => arg.split(',')[0]!],
+  ['substituted command of the same count', 'scoped', () => '--commands=node-2'],
+  ['extra unrequired command', 'scoped', () => '--commands=node-1,node-2'],
+] as const) {
+  test('the gate refuses a green plan and genuine receipts with a ' + label, async (t) => {
+    const { world, service, target, row, hostFor } = await setup(t, mode);
+    const host = hostFor([row]);
+    const exit = await deliverProject(
+      {
+        ...host,
+        execution: (slot) =>
+          basename(slot) === 'adapter'
+            ? (request) =>
+                adapter({
+                  ...request,
+                  args: request.args.map((arg) =>
+                    arg.startsWith('--commands=') ? rewrite(arg) : arg,
+                  ),
+                })
+            : host.execution(slot),
+      },
+      target,
+    );
+    const line = JSON.parse(world.world.lines.at(-1)!);
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+    assert.match(line.green, /^[0-9a-f]{64}$/u);
+    assert.equal(line.outcome, 'blocked');
+    assert.ok(
+      line.decision.reasons.some((entry: { code: string }) => entry.code === 'verify_stale'),
+      JSON.stringify(line.decision.reasons),
+    );
+    assert.deepEqual(service.advances(), []);
+    assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  });
+}
+
+test('scoped delivery does not reuse a green record after main moves', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'scoped');
+  assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
+  const firstAdvances = service.advances().length;
+  const starts = () =>
+    readFileSync(join(world.world.root, 'starts'), 'utf8').trim().split('\n').length;
+  const initialStarts = starts();
+  row.base = world.commitOn(world.base, { 'docs-moved.md': 'upstream move\n' }, 'Move the base');
+  git(world.work, ['checkout', '--quiet', row.branch]);
+  const blockedExit = await deliverProject(hostFor([row]), target);
+  const blockedLine = JSON.parse(world.world.lines.at(-1)!);
+  assert.equal(blockedExit, EXIT.domainBlocked, JSON.stringify(blockedLine));
+  assert.ok(
+    blockedLine.decision.reasons.some((entry: { code: string }) => entry.code === 'verify_stale'),
+    JSON.stringify(blockedLine),
   );
-  const line = JSON.parse(world.world.lines.at(-1)!);
-  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
-  assert.match(line.green, /^[0-9a-f]{64}$/u);
-  assert.equal(line.outcome, 'blocked');
-  assert.deepEqual(service.advances(), []);
+  assert.equal(service.advances().length, firstAdvances);
+  assert.equal(starts(), initialStarts);
+  git(world.work, ['merge', '--no-edit', row.base]);
+  row.head = git(world.work, ['rev-parse', 'HEAD']);
   assert.equal(await deliverProject(hostFor([row]), target), EXIT.passed);
 });
