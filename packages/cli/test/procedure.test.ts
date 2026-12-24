@@ -26,6 +26,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
       .split('## ' + name + '\n')[1]
       ?.split('## ')[0]
       ?.replace(/\s+/gu, ' ') ?? '';
+  assert.match(block, /model and\s+effort from `agents` in\s+`temrax\.config\.json`, if set/u);
   const ship = section('SHIP');
   assert.match(
     ship,
@@ -55,6 +56,11 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     /`verified` landed nothing: run its merge command once and report GitHub's answer\. Never force it\./u,
   );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
+  assert.ok(
+    ship.includes(
+      "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+    ),
+  );
   assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));
   assert.equal(
     section('Owner decisions').trim(),

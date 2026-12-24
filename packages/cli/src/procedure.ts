@@ -124,10 +124,10 @@ const firstStable = withQa(singleUserProcedure);
 
 const planning = `## SPEC
 
-For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
-outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
-a usable result and names its prerequisite. Account for every promise through a milestone,
-existing behavior or a visible remainder. Have the owner confirm the milestones.
+For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
+milestones. Cut milestones along the domain, each with a named user, a usable result and its
+prerequisite. Account for every promise through a milestone, existing behavior or a visible
+remainder. Have the owner confirm the milestones.
 Method: \`.agents/skills/temrax-spec/SKILL.md\`.
 
 ## DEFINE
@@ -140,18 +140,6 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-// A delivery lands on the default branch, whatever its name. The earlier texts called it main.
-const delivery = firstStable
-  .slice(0, firstStable.indexOf('## SPEC'))
-  .replace(
-    'only those files to unprotected main.',
-    'only those files to the unprotected default branch.',
-  )
-  .replace('include current main.', 'include its current base.')
-  .replace('the checks on main.', 'later checks.');
-
-const anyDefaultBranch = delivery + planning;
-
 export const previousProcedures = [
   previousProcedure,
   originalSetup,
@@ -160,24 +148,40 @@ export const previousProcedures = [
   firstStable,
 ];
 
-// A protected default branch can keep the landing for GitHub. The answer of `temrax deliver` says what
-// is left to do then, so one sentence here is enough. It is paid for with words elsewhere: a wrong
-// interpreter and a moved base are named by the refusal itself. The whole text keeps to 500.
-export const procedure = [
+// What delivery does now, whatever the default branch is called. The sentences on the agents and on a
+// landing that is left to GitHub are paid for with words elsewhere: a wrong interpreter and a moved base
+// are named by the refusal itself. The whole text keeps to 500.
+const ship = [
+  ['only those files to unprotected main.', 'only those files to the unprotected default branch.'],
+  ['draft pull request with the package ID', 'draft pull request, package ID'],
+  [
+    'In a team, start with the authorized contract.\n',
+    `In a team, start with the authorized contract.
+Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
+`,
+  ],
+  ['include current main.', 'include its current base.'],
+  ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
+  ['With no local copy, use', 'Without one, use'],
+  ['from a different family than the authors', 'from another family than the authors'],
+  ['Limit any follow-up', 'Limit follow-up'],
   [
     'Obtain any required acceptance for this head.\n',
-    `Obtain any required acceptance for this head.
+    `Obtain required acceptance for this head.
 \`verified\` landed nothing: run its merge command once and report GitHub's answer. Never force it.
 `,
   ],
-  ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
   [
     'If the base or head changes, refresh both and verify again.',
     'Verify again if base or head changes.',
   ],
   [
-    'Fix or revert a broken delivery before shipping more.',
-    'Fix or revert a broken delivery first.',
+    'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
   ],
-  ['a different family than', 'another family than'],
-].reduce((text, [before, after]) => text.replace(before!, after!), anyDefaultBranch);
+].reduce(
+  (text, [before, after]) => text.replace(before!, after!),
+  firstStable.slice(0, firstStable.indexOf('## SPEC')),
+);
+
+export const procedure = ship + planning;

@@ -44,7 +44,43 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
-test('configuration 10 adds only the test commands, environment names and one switch', () => {
+test('only configuration 10 writes down agents of a client, each once and with a model', () => {
+  const text = (agents: unknown, schemaVersion = 10, routed: string[] = []) =>
+    JSON.stringify({
+      schemaVersion,
+      router: { assignments: routed.map((role) => ({ role, profiles: ['large'] })) },
+      models: ['large', 'small'].map((id) => ({
+        ...{ id, provider: 'example', family: 'sample', model: id, effort: 'high' },
+      })),
+      agents,
+    });
+  const architect = { agent: 'architect', client: 'codex', profiles: ['large', 'small'] };
+  const helper = { agent: 'helper', client: 'claude-code', callerModel: true };
+  const whole = [architect, { ...architect, client: 'antigravity' }, helper];
+  for (const agents of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
+    assert.equal(code(text(agents)), 'accepted');
+  assert.equal(code(text(whole, 10, ['review'])), 'accepted');
+  assert.equal(code(text([architect], 9)), 'invalid_document');
+  for (const [reason, agent] of [
+    ['no model', { agent: 'architect', client: 'codex' }],
+    ['no profile in the list', { ...architect, profiles: [] }],
+    ['a profile twice', { ...architect, profiles: ['large', 'large'] }],
+    ['a client Temrax does not know', { ...architect, client: 'claude' }],
+    ['a name that is no identifier', { ...architect, agent: 'The architect' }],
+    ['a negated switch', { ...helper, callerModel: false }],
+    ['a field nobody knows', { ...architect, effort: 'high' }],
+  ] as const)
+    assert.equal(code(text([agent])), 'invalid_document', reason);
+  assert.equal(code(text([architect, { ...architect, profiles: ['small'] }])), 'invalid_document');
+  // The names of the time before the first release are gone.
+  const former = { ...JSON.parse(text([])), clientRoles: [{ role: 'architect', client: 'codex' }] };
+  assert.equal(code(JSON.stringify(former)), 'invalid_document');
+  assert.equal(code(text([{ ...architect, role: 'architect' }])), 'invalid_document');
+  // One agent, one place: Temrax starts what the router assigns.
+  assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
+});
+
+test('configuration 10 adds only the test commands, environment names, one switch, agents of a client and reviewers for an author', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -56,22 +92,29 @@ test('configuration 10 adds only the test commands, environment names and one sw
     reportPattern,
     modulePattern,
     testCommand,
+    clientAgent,
+    writtenBy,
     ...definitions
   } = structuredClone(v10.$defs);
+  const { agents, ...properties } = v10.properties;
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  assert.ok(clientAgent && agents);
+  const { writtenBy: entries, ...review } = definitions.review.properties;
+  assert.ok(writtenBy && entries);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
     {
       ...v10,
       title: v9.title,
-      properties: { ...v10.properties, schemaVersion: { const: 9 } },
+      properties: { ...properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
+        review: { ...definitions.review, properties: review },
       },
     },
     v9,

@@ -62,6 +62,14 @@
       },
       "required": ["required"],
       "additionalProperties": false
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/clientAgent"
+      },
+      "minItems": 0,
+      "maxItems": 256
     }
   },
   "required": ["schemaVersion"],
@@ -547,6 +555,14 @@
         },
         "acceptNonStrict": {
           "type": "boolean"
+        },
+        "writtenBy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/writtenBy"
+          },
+          "minItems": 0,
+          "maxItems": 256
         }
       },
       "required": [],
@@ -859,6 +875,54 @@
         }
       },
       "required": [],
+      "additionalProperties": false
+    },
+    "writtenBy": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/identifier"
+        },
+        "family": {
+          "$ref": "#/$defs/identifier"
+        },
+        "model": {
+          "$ref": "#/$defs/text"
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": ["role", "profiles"],
+      "additionalProperties": false
+    },
+    "clientAgent": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/identifier"
+        },
+        "client": {
+          "enum": ["claude-code", "codex", "antigravity"]
+        },
+        "callerModel": {
+          "const": true
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": ["agent", "client"],
       "additionalProperties": false
     }
   }

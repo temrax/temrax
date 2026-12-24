@@ -4,6 +4,7 @@ import {
   fromVersion8,
   reviewSettings,
   workSettings,
+  writtenByEntries,
   type EffectiveConfig,
 } from '@temrax/core/config';
 import {
@@ -465,9 +466,10 @@ export const baseOf = ({ base, decision }: JournalView['deliveries'][number]['me
 /** The roles that every client has. Nothing of the project names them. */
 const CLIENT_ROLES = ['architect', 'implementer', 'advisor', 'helper'] as const;
 
-/** The first profile of a role is the one it runs. A session's model is chosen in the client. */
+/** The first profile of a list is the one its role runs. A session's model is chosen in the client. */
 function currentOf({ config }: JournalView, { dutyOf }: Duties): CostModel['current'] {
-  return config.router.assignments.flatMap(({ role: name, profiles }) => {
+  const lists = [...config.router.assignments, ...writtenByEntries(config)];
+  return lists.flatMap(({ role: name, profiles }) => {
     const profile = config.models.find((item) => item.id === profiles[0]);
     const role = dutyOf(name);
     if (role === 'implementer' || !profile) return [];
