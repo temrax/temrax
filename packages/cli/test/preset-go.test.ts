@@ -12,7 +12,12 @@ const goTest = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n
 const setup = (...paths: string[]) =>
   commands({
     paths: paths.sort(),
-    read: (file) => (file.endsWith('_test.go') ? goTest : assert.fail(`unexpected read: ${file}`)),
+    read: (file) =>
+      file.endsWith('_test.go')
+        ? goTest
+        : file === 'go.work'
+          ? ''
+          : assert.fail(`unexpected read: ${file}`),
   });
 const setupFiles = (files: Readonly<Record<string, string | null>>) =>
   commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
@@ -336,4 +341,63 @@ test('V1.114 N9: Bats (*.bats) and OPA Rego (*_test.rego) suites are named under
       ['OPA Rego', 'internal/opa/policy', 'internal/opa/policy/policy_test.rego'],
     ],
   );
+});
+
+test('V1.115 F2: go.work runs only modules listed in use directives and names other tested modules under notRun', () => {
+  // knadh/koanf shape: go.work lists root + providers/env (block use with comments/quotes)
+  // and omits providers/nats (has tests -> notRun) and examples/demo (no tests -> silent).
+  const koanf = setupFiles({
+    'go.work': [
+      'go 1.24',
+      '',
+      'use (',
+      '  . // root module',
+      '  "./providers/env"',
+      ')',
+      'use ./parsers/json // single-line use',
+    ].join('\n'),
+    'go.mod': 'module example.com/koanf\n',
+    'koanf_test.go': goTest,
+    'providers/env/go.mod': 'module example.com/koanf/providers/env\n',
+    'providers/env/env_test.go': goTest,
+    'parsers/json/go.mod': 'module example.com/koanf/parsers/json\n',
+    'parsers/json/json_test.go': goTest,
+    'providers/nats/go.mod': 'module example.com/koanf/providers/nats\n',
+    'providers/nats/nats_test.go': goTest,
+    'examples/demo/go.mod': 'module example.com/koanf/examples/demo\n',
+    'examples/demo/main.go': 'package main\nfunc main() {}\n',
+  });
+  if (typeof koanf === 'string') assert.fail(koanf);
+  assert.deepEqual(
+    koanf.commands.map((cmd) => cmd.args),
+    [testArgs, ['-C', 'parsers/json', ...testArgs], ['-C', 'providers/env', ...testArgs]],
+  );
+  assert.deepEqual(koanf.notRun, [
+    {
+      folder: 'providers/nats',
+      file: 'go.work',
+      reason: 'is not listed in go.work',
+    },
+  ]);
+  assert.equal(koanf.withoutTests, undefined);
+
+  // Refusal / empty-command counterpart: go.work lists only an untested module while tested
+  // modules sit outside go.work -> zero commands emitted and omitted tested module in notRun.
+  const excludedOnly = setupFiles({
+    'go.work': 'go 1.24\nuse ./core\n',
+    'core/go.mod': 'module example.com/core\n',
+    'core/lib.go': 'package core\n',
+    'extra/go.mod': 'module example.com/extra\n',
+    'extra/extra_test.go': goTest,
+  });
+  if (typeof excludedOnly === 'string') assert.fail(excludedOnly);
+  assert.deepEqual(excludedOnly.commands, []);
+  assert.deepEqual(excludedOnly.withoutTests, ['core']);
+  assert.deepEqual(excludedOnly.notRun, [
+    {
+      folder: 'extra',
+      file: 'go.work',
+      reason: 'is not listed in go.work',
+    },
+  ]);
 });

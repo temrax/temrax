@@ -9,6 +9,8 @@ and names starting with an underscore.
 
 For example, with a [workspace](https://go.dev/ref/mod#workspaces) containing
 `orders` and `tax`, Temrax runs both commands and requires a result from each.
+When a root `go.work` lists `use` directories, setup runs only the modules
+listed in `go.work` and names other tested `go.mod` folders under `notRun`.
 
 ```sh
 go -C orders test -json -count=1 -run=. -skip= -short=false ./...

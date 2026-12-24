@@ -397,11 +397,74 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
   return summaries;
 }
 
+/** Parses `use` directories from a root `go.work` file, or `null` when absent or without `use`. */
+function workModulesOf({ paths, read }: PresetProject): ReadonlySet<string> | null {
+  if (!paths.includes('go.work')) return null;
+  const text = read('go.work');
+  if (text === null) return null;
+  const used = new Set<string>();
+  const addEntry = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    let value = trimmed;
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith('`') && value.endsWith('`') && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    const normalized = posix.normalize(value.replaceAll('\\', '/')).replace(/\/+$/u, '') || '.';
+    if (normalized === '..' || normalized.startsWith('../')) return;
+    used.add(normalized);
+  };
+  let inUse = false;
+  for (const rawLine of text.split(/\r\n|\n|\r/u)) {
+    const line = rawLine.replace(/\/\/.*$/u, '').trim();
+    if (!line) continue;
+    if (inUse) {
+      const close = line.indexOf(')');
+      if (close !== -1) {
+        addEntry(line.slice(0, close));
+        inUse = false;
+      } else {
+        addEntry(line);
+      }
+      continue;
+    }
+    const block = /^use\s*\((.*)$/u.exec(line);
+    if (block) {
+      const rest = block[1]!;
+      const close = rest.indexOf(')');
+      if (close !== -1) {
+        addEntry(rest.slice(0, close));
+      } else {
+        addEntry(rest);
+        inUse = true;
+      }
+      continue;
+    }
+    const single = /^use\s+(.+)$/u.exec(line);
+    if (single) addEntry(single[1]!);
+  }
+  return used.size > 0 ? used : null;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
+  const workModules = workModulesOf(project);
   const commands: PresetCommand[] = [];
   const untested: string[] = [];
   const notRun: NotRun[] = [];
   for (const mod of modulesOf(project)) {
+    if (workModules !== null && !workModules.has(mod.folder)) {
+      if (mod.tested || mod.notRun.length > 0) {
+        notRun.push({
+          folder: mod.folder,
+          file: 'go.work',
+          reason: 'is not listed in go.work',
+        });
+      }
+      continue;
+    }
     notRun.push(...mod.notRun);
     if (!mod.tested) {
       untested.push(mod.folder);
