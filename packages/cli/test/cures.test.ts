@@ -123,6 +123,6 @@ test('a project that cannot be planned hears what to add or to change', () => {
   );
   assert.match(
     cures.notFound(['vitest']),
-    /find the test tool vitest: install .* lock.* has to name the tool/u,
+    /find the test tool vitest: install .*lock.* has to name the tool/u,
   );
 });
