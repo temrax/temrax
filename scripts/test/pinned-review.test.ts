@@ -1550,6 +1550,7 @@ test('client oracle: the first eligible or explicit profile determines the permi
         !checkArgv!.some((arg) =>
           ['--claude', '--codex', '--caller-provider', '--route'].includes(arg),
         ),
+        where,
       );
       for (const cmd of [argv, checkArgv!]) {
         assert.equal(cmd.includes('--profile'), profile !== null, where);
@@ -1658,7 +1659,7 @@ test('client oracle: the route list can change provider but cannot select a prof
   );
 });
 
-test('a Google review gets an empty temporary folder of its own, removed after any answer', async (t) => {
+test('a Google review gets an empty temporary folder of its own, removed with what the review left', async (t) => {
   const f = reviewFixture(t, JSON.stringify(threeProviders()));
   const record = join(f.root, 'calls.jsonl');
   const shared = sharedTemporary(f.root);
@@ -1691,6 +1692,8 @@ test('a Google review gets an empty temporary folder of its own, removed after a
   assert.equal(dirname(folder!), shared.own);
   assert.notEqual(folder, shared.own);
   assert.deepEqual(only!.held, []);
+  // The invented review wrote its file and its folder there before it ended.
+  assert.equal(readFileSync(record + '.left', 'utf8'), folder);
   // No other spelling of the three names reaches the review.
   assert.deepEqual(only!.named.map(([name]) => name).sort(), ['TEMP', 'TMP', 'TMPDIR']);
   assert.ok(!existsSync(folder!));
@@ -1758,6 +1761,7 @@ test('route path: a folder that cannot be removed is named, and the next review 
     assert.equal(next.status, 0, next.stdout + next.stderr);
     const [, second, ...rest] = calls(record);
     assert.deepEqual(rest, []);
+    assert.equal(second!.call, 'route');
     const [folder] = temporaryOf(second!);
     assert.deepEqual(temporaryOf(second!), [folder, folder, folder]);
     assert.equal(dirname(folder!), shared.own);

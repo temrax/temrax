@@ -34,6 +34,8 @@ if (leave !== '' && folder !== null) {
   mkdirSync(join(folder, 'nested'));
   writeFileSync(join(folder, 'nested', 'left.txt'), 'left by the client');
   writeFileSync(join(folder, 'left.txt'), 'left by the client');
+  // Says that the files were really written: a tool that failed here would end like a review.
+  writeFileSync(process.env.FIXTURE_CALLS + '.left', folder);
 }
 if (leave === 'blocked' && folder !== null) {
   if (process.platform === 'win32') {
