@@ -807,7 +807,9 @@ test('doctor runs the helper verbs from the artifact the product uses', async (t
     store?.steps,
     process.platform === 'win32'
       ? ['provision', 'birth', 'identity', 'cleanup', 'job']
-      : ['provision', 'job'],
+      : process.platform === 'darwin'
+        ? ['provision', 'desktop', 'coalition', 'job']
+        : ['provision', 'job'],
   );
   // The artifact every new job uses: the current version in the helper store.
   const current = provisionCurrentHelper();
@@ -824,7 +826,8 @@ test('a helper whose process creation is refused is named by its class; nothing 
     process.platform === 'win32'
       ? // The keeper's verb follows `-I -S -B keeper.py`.
         basename(file) === 'python.exe' && args?.[4] === 'birth'
-      : basename(file) === 'keeper' && args?.length === 0;
+      : basename(file) === 'keeper' &&
+        (process.platform === 'darwin' ? args?.[0] === 'check' : args?.length === 0);
   const original = childProcess.spawnSync;
   childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
     refused(file, args)
@@ -855,15 +858,24 @@ test('a helper whose process creation is refused is named by its class; nothing 
     failure: { cause: { code: string; call: string } };
   }[];
   assert.doesNotMatch(result.operatorSteps.join(' '), /write access by other accounts/u);
-  assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
-  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'verify');
+  // On macOS the refused call is a check of the system, before a version is chosen.
+  const [call, code] =
+    process.platform === 'darwin'
+      ? ['provision', null]
+      : [process.platform === 'win32' ? 'birth' : 'verify', 'UNKNOWN'];
+  assert.equal(disposable?.failure.cause.code, code);
+  assert.equal(disposable?.failure.cause.call, call);
   // The launcher's job was proven never started: its class, not an unconfirmed end, and the
   // disposable folder goes.
   const launcher = find(result, 'native.launcher');
   assert.equal(launcher?.reason, 'helper_start_failed');
-  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, 'UNKNOWN');
+  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, code);
   assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
+  const told =
+    process.platform === 'darwin'
+      ? 'Supervised work cannot start on this host'
+      : 'no process was started';
+  assert.ok(result.operatorSteps.some((step) => step.includes(told)));
   assert.deepEqual(
     world.listing(world.temporary).filter((path) => basename(path).startsWith('temrax-doctor-')),
     [],

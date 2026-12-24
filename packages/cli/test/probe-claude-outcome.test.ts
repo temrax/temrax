@@ -3,7 +3,6 @@
 // launchers only: no process, no helper, no network.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -53,6 +52,7 @@ import {
 import { memoryObjects } from '../../router/test/support/objects.ts';
 import { receiver } from '../../router/test/support/receiver.ts';
 import { releaseFor } from '../../router/test/support/view.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const MODEL = anthropicPrimary.model;
 
@@ -69,7 +69,7 @@ const CLEAN = lines([
 ]);
 
 function folder(t: test.TestContext): string {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-claude-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-claude-'));
   t.after(() => removeAll(root));
   return root;
 }
