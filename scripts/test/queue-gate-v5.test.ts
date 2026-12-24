@@ -890,7 +890,19 @@ test('version 10 at either end keeps the required queue plan', async () => {
       delivery: { stages: [{ component: 'queue-gate', stage: 'required' }] },
     }),
   );
-  for (const options of [{ sourceConfig: document }, { nextConfig: document }]) {
+  const previous = Buffer.from(
+    JSON.stringify({ ...JSON.parse(document.toString()), schemaVersion: 9 }),
+  );
+  const reference = await run(runWorld({ sourceConfig: previous, nextConfig: previous }), 'gate');
+  assert.ok(reference.outcome);
+  for (const options of [
+    { sourceConfig: document, nextConfig: previous },
+    { sourceConfig: previous, nextConfig: document },
+  ]) {
+    const gate = await run(runWorld(options), 'gate');
+    assert.equal(gate.exitCode, reference.exitCode);
+    assert.deepEqual(gate.outcome, reference.outcome);
+    assert.ok(!gate.outcome.wouldRunReasons.includes('config_unreadable'));
     const world = runWorld(options);
     const answer = await run(world, 'plan');
     assert.equal(answer.exitCode, 0, answer.lines.join('\n'));

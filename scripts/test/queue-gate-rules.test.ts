@@ -177,6 +177,8 @@ test('admission reads the stage at the commit it checks: required refuses S0, it
   assert.equal((await admission(required, S1)).admission?.admitted, true);
   await assert.rejects(admission(required, REDIRECT), PlanRefused);
   const current = JSON.stringify({ ...JSON.parse(required), schemaVersion: 10 });
+  assert.equal(queueGateStage(current), 'required');
+  assert.equal(queueRunsLinux(current, ['a.ts']), queueRunsLinux(required, ['a.ts']));
   await assert.rejects(admission(current, S0), PlanRefused);
   assert.equal((await admission(current, S1)).admission?.admitted, true);
   for (const schemaVersion of [undefined, 0, 11, 5.5, '6', null]) {

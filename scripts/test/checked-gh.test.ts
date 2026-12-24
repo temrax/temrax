@@ -867,13 +867,19 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
 
 test('submit: while the stage plan at the base names the gate, only the launcher submits', (t) => {
   for (const stage of ['observing', 'required']) {
-    const f = fixture(t, { readSubmit: () => submitAnswer({ baseRef: baseRef(gateAt(stage)) }) });
-    assert.throws(
-      () => f.run(SUBMIT),
-      (error: Error) => error instanceof CommandRefused && /pinned-gate\.ts/.test(error.message),
-      stage,
-    );
-    assert.equal(f.calls.length, 0, stage);
+    for (const document of [
+      gateAt(stage),
+      JSON.stringify({ ...JSON.parse(gateAt(stage)), schemaVersion: 10 }),
+    ]) {
+      assert.equal(gateStageOf(document), stage);
+      const f = fixture(t, { readSubmit: () => submitAnswer({ baseRef: baseRef(document) }) });
+      assert.throws(
+        () => f.run(SUBMIT),
+        (error: Error) => error instanceof CommandRefused && /pinned-gate\.ts/.test(error.message),
+        stage,
+      );
+      assert.equal(f.calls.length, 0, stage);
+    }
   }
   // Its twins: no gate record, a gate in another stage, no configuration, a base branch gone.
   for (const ref of [baseRef(), baseRef(gateAt('accepted')), baseRef(null), null]) {

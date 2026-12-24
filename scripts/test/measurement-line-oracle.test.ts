@@ -19,6 +19,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { SOURCE_OPTIONS } from '../../packages/cli/src/observe.ts';
+import { parseOptions } from '../../packages/cli/src/options.ts';
+import { subjectDelivery } from '../../packages/observer/src/deliveries.ts';
 import { loadConfig } from '../../packages/core/src/config.ts';
 import {
   afterResult,
@@ -79,6 +82,58 @@ function fixture(t: TestContext, teamSwitch?: string) {
   }
   return { folder, root, environment, tool };
 }
+
+test('collection passes the package pattern to the current observer and preserves legacy calls', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  const tool = join(import.meta.dirname, '../..');
+  const legacy = world.tool('legacy', 'export {};');
+  const log = join(world.folder, 'legacy.log');
+  const previous = ['observe', '--repository', repository, '--root', world.root];
+  const main = (folder: string) => join(folder, 'packages/cli/src/main.ts');
+  write(
+    main(legacy),
+    `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+    if (JSON.stringify(args) !== ${JSON.stringify(JSON.stringify(previous))}) process.exit(1);
+    console.log('{}');
+  `,
+  );
+  for (const folder of [legacy, tool]) {
+    const calls: string[][] = [];
+    const result = await collect(['--repository', repository, '--tool', folder], {
+      verifiedTool: () => true,
+      environment: world.environment,
+      run(command, args, options) {
+        calls.push([...args]);
+        if (folder === tool && args[1] === 'observe') return { status: 0, stdout: '{}' };
+        const child = spawnSync(command, args, options);
+        assert.equal(child.status, 0, child.stderr);
+        return child;
+      },
+    });
+    assert.equal(result, 0);
+    if (folder === legacy) {
+      assert.deepEqual(calls, [[main(legacy), ...previous]]);
+      assert.equal(readFileSync(log, 'utf8'), JSON.stringify(previous) + '\n');
+      continue;
+    }
+    const pattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
+    assert.deepEqual(calls, [[main(tool), ...previous, '--delivery-pattern', pattern]]);
+    const parsed = parseOptions(calls[0]!.slice(2), SOURCE_OPTIONS);
+    assert.equal(
+      subjectDelivery(
+        'V1.82 Keep the delivery tools compatible with configuration version 10 (#1)',
+        parsed.value('--delivery-pattern')!,
+      ),
+      'V1.82',
+    );
+  }
+});
 
 test('collection uses package names only when the verified tool accepts a pattern', async (t) => {
   const world = fixture(t);

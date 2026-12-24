@@ -1581,8 +1581,8 @@ const MERGE_LINE = /^([0-9-]+T[0-9:]+(?:Z|[+-]\d{2}:\d{2}))\t(\S+) .* \(#([1-9][
 async function deliveryOptions(tool: string): Promise<string[]> {
   const file = join(tool, 'packages', 'cli', 'src', 'observe.ts');
   if (!existsSync(file)) return [];
-  const { OBSERVE_OPTIONS } = await import(pathToFileURL(file).href);
-  return OBSERVE_OPTIONS?.['--delivery-pattern'] === 'value'
+  const { SOURCE_OPTIONS, OBSERVE_OPTIONS } = await import(pathToFileURL(file).href);
+  return (SOURCE_OPTIONS ?? OBSERVE_OPTIONS)?.['--delivery-pattern'] === 'value'
     ? ['--delivery-pattern', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$']
     : [];
 }
