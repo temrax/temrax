@@ -14,6 +14,7 @@ import {
   affectsWindows,
   referencesOf,
   select,
+  windowsChoice,
   windowsTests,
   type RepositoryTree,
 } from '../ci/select.ts';
@@ -77,6 +78,16 @@ const FILES: Readonly<Record<string, string>> = {
   // Product code naming a document of the project it is given, not of this repository.
   'packages/near/src/reader.ts': "read(root, 'docs/notes.md');\n",
   'packages/near/test/reader.test.ts': "import '../src/reader.ts'; const own = 'docs/notes.md';\n",
+  // The test side alone: data below a folder a test names, a file nothing names, data that product
+  // code reads, and support that the proof imports.
+  'packages/toy/test/fixtures/one.json': '{}\n',
+  'packages/toy/test/fixture.test.ts': "read(new URL('./fixtures/', import.meta.url));\n",
+  'packages/toy/test/support/orphan.ts': 'export const orphan = 1;\n',
+  'packages/near/test/samples/one.json': '{}\n',
+  'packages/near/src/sample.ts': "read(new URL('../test/samples/one.json', import.meta.url));\n",
+  'packages/toy/test/support/job.ts': 'export const job = 1;\n',
+  'packages/toy/test/proof.test.ts': "import './support/job.ts';\n",
+  'scripts/windows-proof/adapter.ts': "import '../../packages/toy/test/support/job.ts';\n",
 };
 
 const TOY: RepositoryTree = {
@@ -203,6 +214,83 @@ test('rules: a merge group leaves Windows out only for a change that cannot alte
     'scripts/report.ts',
   ])
     assert.equal(affectsWindows([change], TOY), undefined, change);
+});
+
+test('rules: a merge group runs on Windows only the tests that read a change of the test side alone', () => {
+  const TIMES = ['scripts/ci/linux-times.json', 'scripts/ci/windows-times.json'];
+  const NOTE = 'docs/notes.md';
+  // The measured times start nothing, alone or beside a change that starts nothing.
+  for (const changes of [TIMES, [TIMES[1]!], [TIMES[0]!, NOTE]])
+    assert.equal(windowsChoice(changes, TOY).kind, 'none', changes.join());
+  // Changed tests run themselves; support and data run every test that reads them.
+  for (const [changes, tests] of [
+    [['packages/toy/test/toy.test.ts'], ['packages/toy/test/toy.test.ts']],
+    [['packages/toy/test/support/world.ts'], ['packages/near/test/world.test.ts']],
+    [['packages/near/test/support/world.ts'], ['packages/near/test/world.test.ts']],
+    [['packages/toy/test/fixtures/one.json'], ['packages/toy/test/fixture.test.ts']],
+    [
+      ['packages/toy/test/job.test.ts', 'packages/toy/test/support/world.ts', NOTE, TIMES[1]!],
+      ['packages/near/test/world.test.ts', 'packages/toy/test/job.test.ts'],
+    ],
+    // A removed file beside a changed one: the removed one has no reader left.
+    [
+      [
+        'packages/toy/test/gone.test.ts',
+        'packages/toy/test/support/gone.ts',
+        'packages/toy/test/toy.test.ts',
+      ],
+      ['packages/toy/test/toy.test.ts'],
+    ],
+  ] as const) {
+    const choice = windowsChoice(changes, TOY);
+    assert.deepEqual([choice.kind, choice.kind === 'tests' && choice.tests], ['tests', tests]);
+  }
+  assert.equal(windowsChoice(['packages/toy/test/gone.test.ts'], TOY).kind, 'none');
+  // Any doubt keeps the full suite, and so does every change beyond the test side.
+  for (const [changes, why] of [
+    [
+      ['packages/toy/test/support/orphan.ts'],
+      'packages/toy/test/support/orphan.ts, which no test names',
+    ],
+    [
+      ['packages/near/test/samples/one.json'],
+      'packages/near/test/samples/one.json, read by packages/near/src/sample.ts',
+    ],
+    [
+      ['packages/toy/test/support/job.ts'],
+      'packages/toy/test/support/job.ts, read by scripts/windows-proof/adapter.ts',
+    ],
+    [['packages/toy/test/tsconfig.json'], 'packages/toy/test/tsconfig.json'],
+    [['packages/toy/test/toy.test.ts', 'packages/toy/src/toy.ts'], 'packages/toy/src/toy.ts'],
+    [['packages/toy/test/toy.test.ts', 'pnpm-lock.yaml'], 'pnpm-lock.yaml'],
+    [['packages/toy/test/toy.test.ts', 'scripts/ci/plan.ts'], 'scripts/ci/plan.ts'],
+    [[TIMES[1]!, 'scripts/ci/test-parts.ts'], 'scripts/ci/test-parts.ts'],
+    [[TIMES[1]!, 'packages/toy/src/toy.ts'], 'packages/toy/src/toy.ts'],
+    [['packages/toy/test/toy.test.ts', 'mystery.bin'], 'mystery.bin'],
+  ] as const) {
+    const choice = windowsChoice(changes, TOY);
+    assert.deepEqual([choice.kind, choice.why], ['full', why]);
+  }
+  // Where the full suite runs, the plan still learns what the change reaches.
+  const product = windowsChoice(['packages/toy/src/toy.ts'], TOY);
+  assert.deepEqual(product.kind === 'full' && product.reach, [
+    'packages/near/test/near.test.ts',
+    'packages/near/test/public.test.ts',
+    'packages/near/test/world.test.ts',
+    'packages/toy/test/toy.test.ts',
+  ]);
+  assert.deepEqual(windowsChoice([], TOY), {
+    kind: 'full',
+    why: 'the change set is empty',
+    reach: null,
+  });
+  // Every other change answers as affectsWindows does.
+  for (const change of ['docs/notes.md', 'scripts/guard.ts', 'scripts/clock.ts', 'pnpm-lock.yaml'])
+    assert.equal(
+      windowsChoice([change], TOY).kind,
+      affectsWindows([change], TOY) === undefined ? 'none' : 'full',
+      change,
+    );
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {

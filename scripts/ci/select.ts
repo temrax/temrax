@@ -16,11 +16,20 @@
 // Windows on a pull request. The package tests run on Linux. A change to code for Windows also runs
 // its selected package tests and the supervision proof there, since those cases skip on Linux.
 //
-// Windows in the merge group (affectsWindows). The full Windows suite and the proof run where the
+// Windows in the merge group (windowsChoice). The full Windows suite and the proof run where the
 // change can alter their result: a broad input, a change in a package other than its shipped prose,
 // a path of no known area, code outside the packages that a package or a Windows script reads, and
 // data that a Windows script reads, through any number of files. Data that only package tests read
 // is left to Linux, which reads the same bytes and runs its full suite in every group.
+//
+// Two changes cannot alter the result of a test that does not read them, so they run less:
+//   - The measured times (TIMES_FILE) only deal the tests into parts. They start no Windows job.
+//   - The test side of a package (`packages/<name>/test/`) is read by tests alone. Windows runs the
+//     changed tests and every package test that reads a changed file, through any number of files,
+//     and no proof. A test-side file that nothing names, or that a product file or a Windows script
+//     reads, keeps the full suite: there the search cannot say who is affected.
+// Every other change keeps the full suite; the plan names the tests it reaches, which is a
+// measurement and leaves nothing out.
 //
 // The type check is left out only when every changed path is Markdown, which the compiler does not
 // read.
@@ -29,7 +38,7 @@
 // test. They are read as data. The plan refuses a change set it cannot read.
 import { posix } from 'node:path';
 
-import { PACKAGE_TEST, isRunnableTest } from './test-parts.ts';
+import { PACKAGE_TEST, TIMES_FILE, isRunnableTest } from './test-parts.ts';
 
 /** The repository at the commit of the run. */
 export interface RepositoryTree {
@@ -265,6 +274,17 @@ export function select(changes: readonly string[], tree: RepositoryTree): Select
   };
 }
 
+/** The folders a broad file names are its rules, not what it reads. */
+function namedByRuleOnly(readers: Readers, file: string, reader: string): boolean {
+  return isBroad(reader) && !readers.of(file, false).has(reader);
+}
+
+/** The readers of the merge group decisions: a comment that names a file does not read it. */
+function groupReaders(tree: RepositoryTree): Readers {
+  // A line that starts with `*name` is code.
+  return new Readers(tree, (text) => text.replace(/^\s*(?:\/\/|\/\*|\*[\s/]).*$/gm, ''));
+}
+
 /**
  * Why a change can alter a result of the Windows jobs, or undefined when it cannot. A path it cannot
  * place counts as able to. Unlike the tests of a pull request nothing runs after this decision, so
@@ -273,10 +293,9 @@ export function select(changes: readonly string[], tree: RepositoryTree): Select
 export function affectsWindows(
   changes: readonly string[],
   tree: RepositoryTree,
+  readers: Readers = groupReaders(tree),
 ): string | undefined {
   if (changes.length === 0) return 'the change set is empty';
-  // A comment that names a file does not read it. A line that starts with `*name` is code.
-  const readers = new Readers(tree, (text) => text.replace(/^\s*(?:\/\/|\/\*|\*[\s/]).*$/gm, ''));
   for (const change of changes) {
     if (WINDOWS_CODE.test(change) || isBroad(change)) return change;
     if (packageOf(change) === undefined ? !isSearchedArea(change) : !isShippedProse(change))
@@ -286,8 +305,7 @@ export function affectsWindows(
       // Nothing imports a test.
       if (isRunnableTest(file)) continue;
       for (const reader of readers.of(file, true)) {
-        // The folders a broad file names are its rules, not what it reads.
-        if (isBroad(reader) && !readers.of(file, false).has(reader)) continue;
+        if (namedByRuleOnly(readers, file, reader)) continue;
         // Data counts where a Windows script reads it, code also where a package does.
         if (packageOf(reader) === undefined ? WINDOWS_CODE.test(reader) : CODE.test(change))
           return `${change}, read by ${reader}`;
@@ -296,6 +314,91 @@ export function affectsWindows(
     }
   }
   return undefined;
+}
+
+const TIMES_FILES: ReadonlySet<string> = new Set(Object.values(TIMES_FILE));
+const TEST_SIDE = /^packages\/[^/]+\/test\//;
+
+/** What a merge group runs on Windows. */
+export type WindowsChoice =
+  | { readonly kind: 'none'; readonly why: string }
+  /** The whole suite and the proof. `reach` is what the search finds, for the record only. */
+  | { readonly kind: 'full'; readonly why: string; readonly reach: readonly string[] | null }
+  /** These package tests alone, without the proof: nothing else reads what changed. */
+  | { readonly kind: 'tests'; readonly why: string; readonly tests: readonly string[] };
+
+/** The package tests that read the given files, through any number of files that are not tests. */
+function reachedTests(files: readonly string[], tree: RepositoryTree, readers: Readers): string[] {
+  const reached = new Set(files);
+  for (const file of reached) {
+    // Nothing imports a test.
+    if (isRunnableTest(file)) continue;
+    for (const reader of readers.of(file, true))
+      if (!namedByRuleOnly(readers, file, reader)) reached.add(reader);
+  }
+  const tracked = new Set(tree.files);
+  return [...reached].filter((file) => PACKAGE_TEST.test(file) && tracked.has(file)).sort();
+}
+
+/**
+ * Why the tests that read the changed test-side files are not all a Windows run owes, or undefined
+ * when they are. Any doubt is a reason, and a reason gives the full suite.
+ */
+function testSideDoubt(
+  changes: readonly string[],
+  tree: RepositoryTree,
+  readers: Readers,
+): string | undefined {
+  const tracked = new Set(tree.files);
+  for (const change of changes) {
+    if (isBroad(change)) return change;
+    // A removed file has no readers left; a test that still named it fails on Linux too.
+    if (!tracked.has(change) || isRunnableTest(change)) continue;
+    const reached = new Set([change]);
+    let named = false;
+    for (const file of reached) {
+      if (isRunnableTest(file)) continue;
+      for (const reader of readers.of(file, true)) {
+        if (namedByRuleOnly(readers, file, reader)) continue;
+        if (packageOf(reader) === undefined) {
+          if (WINDOWS_CODE.test(reader)) return `${change}, read by ${reader}`;
+        } else if (!TEST_SIDE.test(reader)) return `${change}, read by ${reader}`;
+        if (isRunnableTest(reader)) named = true;
+        reached.add(reader);
+      }
+    }
+    if (!named) return `${change}, which no test names`;
+  }
+  return undefined;
+}
+
+/**
+ * What a merge group runs on Windows for its change set. The full suite is the answer wherever
+ * affectsWindows gives a reason; the two narrower answers are in the head of this file.
+ */
+export function windowsChoice(changes: readonly string[], tree: RepositoryTree): WindowsChoice {
+  if (changes.length === 0) return { kind: 'full', why: 'the change set is empty', reach: null };
+  const weighed = changes.filter((change) => !TIMES_FILES.has(change));
+  if (weighed.length === 0)
+    return { kind: 'none', why: 'only the measured test times changed, which run no test' };
+  const readers = groupReaders(tree);
+  const testSide = weighed.filter((change) => TEST_SIDE.test(change));
+  const others = weighed.filter((change) => !TEST_SIDE.test(change));
+  const full = (why: string): WindowsChoice => ({
+    kind: 'full',
+    why,
+    reach: reachedTests(weighed, tree, readers),
+  });
+  const reason = others.length === 0 ? undefined : affectsWindows(others, tree, readers);
+  if (reason !== undefined) return full(reason);
+  if (testSide.length === 0)
+    return { kind: 'none', why: 'no changed path can alter a Windows result' };
+  const doubt = testSideDoubt(testSide, tree, readers);
+  if (doubt !== undefined) return full(doubt);
+  const tests = reachedTests(testSide, tree, readers);
+  return tests.length === 0
+    ? { kind: 'none', why: 'the change removes test-side files and leaves no test to run' }
+    : { kind: 'tests', why: 'only the test side of the packages changed', tests };
 }
 
 /** The selected tests that also run on Windows: package tests. */

@@ -270,6 +270,86 @@ test('plan: beside the queue verifier a merge group runs the secret scan, and al
   }
 });
 
+test('plan and gate: a change of the test side alone runs the tests that read it on Windows, the measured times none', async () => {
+  const TOY_TEST = 'packages/toy/test/toy.test.ts';
+  const TIMES = 'scripts/ci/windows-times.json';
+  const group = (changes: readonly string[], base: string | undefined = baseConfiguration()) =>
+    plan(mergeGroupEvent(), sources({ changes, ...(base === undefined ? {} : { base }) }));
+
+  const selected = await group([TOY_TEST, 'docs/glossary.md', TIMES]);
+  assert.deepEqual(requiredJobs(selected), ['secrets', 'windows-test-part']);
+  assert.equal(selected.windowsSelected, true);
+  assert.deepEqual(selected.windowsParts, [[TOY_TEST]]);
+  assert.ok(outputLines(selected).includes('windows-selected=true'));
+  assert.match(selected.reasons.join(), /Windows runs 1 test file\(s\) that read the change/);
+  assert.deepEqual(gate(needsOf(selected), 'merge_group').problems, []);
+  // Without the verifier CI still owes all of Linux; Windows follows the change alone.
+  const alone = await plan(mergeGroupEvent(), sources({ changes: [TOY_TEST] }));
+  assert.deepEqual(requiredJobs(alone), [...NOT_WINDOWS, 'windows-test-part']);
+  assert.deepEqual(alone.linuxParts?.flat().sort(), LINUX_SUITE);
+  assert.deepEqual(gate(needsOf(alone), 'merge_group').problems, []);
+
+  const times = await group([TIMES, 'scripts/ci/linux-times.json']);
+  assert.deepEqual(requiredJobs(times), ['secrets']);
+  assert.equal(times.windowsParts, null);
+  assert.equal(times.windowsSelected, undefined);
+  assert.match(times.reasons.join(), /No Windows: only the measured test times changed/);
+  assert.ok(!outputLines(times).some((line) => line.startsWith('windows-selected')));
+  assert.deepEqual(gate(needsOf(times), 'merge_group').problems, []);
+
+  // A product path beside the test side, or another file of scripts/ci/, keeps the full suite.
+  for (const changes of [
+    [TOY_TEST, ...PRODUCT],
+    [TIMES, 'scripts/ci/test-parts.ts'],
+    [TOY_TEST, 'mystery.bin'],
+  ]) {
+    const full = await group(changes);
+    assert.deepEqual(requiredJobs(full), BESIDE_VERIFIER, changes.join());
+    assert.equal(full.windowsSelected, undefined);
+    assert.deepEqual(full.windowsParts?.flat().sort(), WINDOWS_SUITE);
+    assert.match(full.reasons.join(), /Full Windows suite: /);
+  }
+  const product = await group(PRODUCT);
+  assert.match(
+    product.reasons.join(),
+    /The change reaches 1 of 2 test files, 50 % of the measured time/,
+  );
+
+  // The gate holds a selection to its form: a merge group, the test parts, no proof, and the output.
+  const red = (contract: Contract, event = 'merge_group') =>
+    gate(needsOf(contract), event).problems.join('\n');
+  const withProof = { ...selected, jobs: { ...selected.jobs, 'windows-proof': true } };
+  assert.match(red(withProof), /selects its Windows tests, and then without the proof/);
+  const unmarked: Contract = { ...selected };
+  delete (unmarked as { windowsSelected?: true }).windowsSelected;
+  assert.match(red(unmarked), /both Windows jobs or neither/);
+  const noParts = {
+    ...selected,
+    windowsParts: null,
+    jobs: { ...selected.jobs, 'windows-test-part': false },
+  };
+  assert.match(red(noParts), /selects its Windows tests/);
+  assert.match(red({ ...product, windowsSelected: true }), /selects its Windows tests/);
+  const pullRequest = await plan(
+    pullRequestEvent(),
+    sources({ changes: ['packages/toy/src/windows/job.ts'] }),
+  );
+  assert.match(
+    red({ ...pullRequest, windowsSelected: true }, 'pull_request'),
+    /only a merge group selects/,
+  );
+  const silent = needsOf(selected);
+  delete (silent.plan as { outputs: Record<string, string> }).outputs['windows-selected'];
+  assert.match(gate(silent, 'merge_group').problems.join(), /windows-selected disagrees/);
+  const loud = needsOf(product);
+  (loud.plan as { outputs: Record<string, string> }).outputs['windows-selected'] = 'true';
+  assert.match(gate(loud, 'merge_group').problems.join(), /windows-selected disagrees/);
+  assert.match(
+    readContract(JSON.stringify({ ...selected, windowsSelected: false })) as string,
+    /exactly the contract fields/,
+  );
+});
+
 test('plan: a version change runs the release preflight in the group and nothing on the pull request', async () => {
   const release = {
     changes: ['packages/cli/package.json'],

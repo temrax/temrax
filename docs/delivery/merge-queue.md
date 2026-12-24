@@ -50,8 +50,16 @@ any number of files, for data a Windows script reads that way, and for every pat
 selector cannot place. Documents, settings
 and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
 
+Two changes run less on Windows, because no other test reads them. A change of the measured
+times in `scripts/ci/` alone starts no Windows job. A change of the test side of the packages
+alone (`packages/<name>/test/`) runs the changed tests and every package test that reads a
+changed file, without the proof. A test-side file that no test names, or that product code or a
+Windows script reads, keeps the full suite. For every other change the plan's summary names how
+many Windows test files the change reaches. That line is a measurement and leaves nothing out.
+
 The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half
-of the Linux share or with one Windows job alone. The protected base determines whether
+of the Linux share or with one Windows job alone, unless the plan marks its Windows tests as
+selected and leaves out the proof. The protected base determines whether
 the required [queue verifier](../design/queue-gate.md) covers Linux, format and types. Only when both `queue-gate` and `verify` are required does CI leave them to V.
 The static job returns to CI if the base's `evidence.stack.checks` names no format or type
 check. An unknown change set gives CI both full suites, a [repair](recovery.md#repairing-the-pin-or-wrapper)
@@ -73,8 +81,8 @@ The unfiltered suite also checks the tracked files and requires Git.
 The [partitioner](../../scripts/ci/test-parts.ts) distributes files by measured time.
 A Windows matrix uses at most 24 parts. A Linux matrix uses at most eight parts per
 Node line. Each runner of a full suite checks that the parts cover the files of its
-checkout exactly once. On a pull request it checks that every selected file exists and
-none runs twice. The timing reporter writes one `TEMRAX_FILE_TIME` record per completed
+checkout exactly once. On a pull request, and in a merge group with selected Windows
+tests, it checks that every selected file exists and none runs twice. The timing reporter writes one `TEMRAX_FILE_TIME` record per completed
 file to the job log. Use those measurements to update the weights.
 
 ## Runners

@@ -10,8 +10,10 @@
 //   - pull_request: the head may enter the queue. Format, types and the tests near the change
 //     passed (scripts/ci/select.ts). It says nothing about the rest of the suite.
 //   - merge_group: the full suite passed on the commit that would land, together with the required
-//     queue verifier. CI either leaves Linux to the verifier or runs it. Windows runs in full or,
-//     where the change cannot alter its result (affectsWindows in scripts/ci/select.ts), not at all.
+//     queue verifier. CI either leaves Linux to the verifier or runs it. Windows runs in full with
+//     its proof; or, for a change of the test side of the packages alone, the tests that read it
+//     and no proof (`windowsSelected`); or, where the change cannot alter a result there, not at
+//     all (windowsChoice in scripts/ci/select.ts).
 //   - schedule and workflow_dispatch: both full suites and the Windows proof passed. The nightly run
 //     takes the lowest Node line, which no ordinary group runs.
 //
@@ -67,6 +69,11 @@ export interface Contract {
   readonly linuxParts: readonly (readonly string[])[] | null;
   /** The package test files of each `windows-test-part` part, read the same way. */
   readonly windowsParts: readonly (readonly string[])[] | null;
+  /**
+   * A merge group whose Windows parts hold only the tests that read its change, without the proof.
+   * Each runner then checks its files as it checks a pull request's selection.
+   */
+  readonly windowsSelected?: true;
   /** The change holds only the version metadata of a release. */
   readonly versionOnly?: true;
   /** Whether static runs the full type check. */
@@ -192,10 +199,11 @@ export function readContract(text: string): Contract | string {
   }
   if (
     !isRecord(value) ||
-    !hasExactKeys(
-      value,
-      value.versionOnly === true ? [...CONTRACT_KEYS, 'versionOnly'] : CONTRACT_KEYS,
-    )
+    !hasExactKeys(value, [
+      ...CONTRACT_KEYS,
+      ...(value.versionOnly === true ? ['versionOnly'] : []),
+      ...(value.windowsSelected === true ? ['windowsSelected'] : []),
+    ])
   )
     return 'the plan contract does not have exactly the contract fields';
   if (value.version !== 6) return 'the plan contract has another version';
@@ -281,7 +289,19 @@ function shapeProblem(contract: Contract): string | undefined {
     (name) => jobs[name] && !required.includes(name) && !optional.includes(name),
   );
   if (extra !== undefined) return `the plan adds ${extra}, which this ${event} run does not owe`;
-  if (event === 'merge_group' && jobs['windows-test-part'] !== jobs['windows-proof'])
+  if (
+    contract.windowsSelected &&
+    (event !== 'merge_group' ||
+      contract.versionOnly ||
+      !jobs['windows-test-part'] ||
+      jobs['windows-proof'])
+  )
+    return 'only a merge group selects its Windows tests, and then without the proof';
+  if (
+    event === 'merge_group' &&
+    !contract.windowsSelected &&
+    jobs['windows-test-part'] !== jobs['windows-proof']
+  )
     return 'a merge group runs both Windows jobs or neither, and the plan names one';
   return undefined;
 }
@@ -338,6 +358,8 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
     problems.push(`admission refused: ${contract.admission.reason}`);
   if ((outputs['version-only'] ?? '') !== (contract.versionOnly ? 'true' : ''))
     problems.push('the version selection disagrees with the plan contract');
+  if ((outputs['windows-selected'] ?? '') !== (contract.windowsSelected ? 'true' : ''))
+    problems.push('the job output windows-selected disagrees with the plan contract');
   if (outputs.typecheck !== String(contract.typecheck))
     problems.push('the job output typecheck disagrees with the plan contract');
   if (outputs['test-gitleaks'] !== testGitleaksOutput(contract))

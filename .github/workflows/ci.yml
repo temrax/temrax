@@ -44,8 +44,9 @@ concurrency:
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract. A pull request runs `static` and the tests near its change. A merge group runs the full
 # suite once: the required queue verifier takes Linux, format and types, this workflow takes the
-# secret scan and, where the change can alter their result, Windows and its proof. It takes Linux
-# and the rest too when the verifier does not run. The nightly run repeats Windows and adds the
+# secret scan and, where the change can alter their result, Windows and its proof. A change of the
+# test side of the packages alone runs the tests that read it on Windows (`windows-selected`). It
+# takes Linux and the rest too when the verifier does not run. The nightly run repeats Windows and adds the
 # lowest Node line; a manual run repeats both full suites and the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
@@ -75,6 +76,7 @@ jobs:
       windows-matrix: ${{ steps.plan.outputs.windows-matrix }}
       typecheck: ${{ steps.plan.outputs.typecheck }}
       version-only: ${{ steps.plan.outputs.version-only }}
+      windows-selected: ${{ steps.plan.outputs.windows-selected }}
       linux-runner: ${{ steps.plan.outputs.linux-runner }}
     steps:
       # The whole history (a few megabytes): the change set is the diff from the base commit of the
@@ -322,9 +324,10 @@ jobs:
   # balances the test files over the parts by their measured times (scripts/ci/test-parts.ts);
   # each part first proves on its checkout that every package test file is in exactly one part (on a
   # pull request: that the selected files exist and none runs twice), then runs its files
-  # TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
-  # successful plan, which writes the parts; the matrix fallback only keeps the expression readable
-  # while the job is skipped, and its part 0 would fail. `ci-gate` reads the result of all parts.
+  # TEST_CONCURRENCY at a time, the value the balance models. A merge group with `windows-selected`
+  # checks its files as a pull request does. The job runs only on a successful plan, which writes
+  # the parts; the matrix fallback only keeps the expression readable while the job is skipped, and
+  # its part 0 would fail. `ci-gate` reads the result of all parts.
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of ${{ matrix.parts }})
     needs: plan
@@ -382,6 +385,7 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
+          WINDOWS_SELECTED: ${{ needs.plan.outputs.windows-selected }}
         run: |
           Add-Type -TypeDefinition @'
           using System;
