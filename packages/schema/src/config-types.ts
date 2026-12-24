@@ -337,6 +337,7 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
  */
 export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {
   readonly schemaVersion: 10;
+  readonly teamCheck?: 'workflow-pr' | 'workflow-queue';
   readonly observation?: ObservationConfigV10;
 }
 export type ConfigLayer =
@@ -419,6 +420,8 @@ export type ConfigRefusalCode =
   | 'invalid_pattern'
   | 'invalid_reference'
   | 'environment_name'
+  | 'team_check_unknown'
+  | 'team_check_mode_conflict'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

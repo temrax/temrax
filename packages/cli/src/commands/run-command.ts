@@ -8,7 +8,9 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  fstatSync,
   lstatSync,
+  readSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -34,6 +36,8 @@ export interface RunnableCommand {
   readonly args: readonly string[];
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
+  /** Only the workflow runner requests a bounded diagnostic in its private state. */
+  readonly tail?: string;
 }
 
 const REPORT_FLAG = '--report=';
@@ -72,20 +76,47 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      // The output of a large build would exceed what the supervisor keeps; nothing reads it.
-      stdio: ['ignore', output ?? 'ignore', 'ignore'],
+      stdio: [
+        'ignore',
+        output ?? (command.tail ? 'pipe' : 'ignore'),
+        command.tail ? 'pipe' : 'ignore',
+      ],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
+    let tail = Buffer.alloc(0);
+    const limit = 8192;
+    const keep = (chunk: Buffer) => {
+      tail = Buffer.concat([tail, chunk.subarray(-limit)]).subarray(-limit);
+    };
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
     child.once('error', reject);
     // `exit`, not `close`: a process the command left behind must not hide its result.
-    child.once('exit', (code, signal) =>
+    child.once('exit', (code, signal) => {
+      if (command.tail) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        try {
+          // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
+          if (output !== null && tail.length < limit) {
+            const size = fstatSync(output).size;
+            const end = Buffer.alloc(Math.min(size, limit - tail.length));
+            const count = readSync(output, end, 0, end.length, size - end.length);
+            tail = Buffer.concat([end.subarray(0, count), tail]);
+          }
+          rmSync(command.tail, { force: true });
+          writeFileSync(command.tail, tail, { flag: 'wx' });
+        } catch {
+          // An unavailable diagnostic cannot change the command's verdict.
+        }
+      }
       resolve({
         pid: child.pid ?? null,
         exit: code ?? 128 + (constants.signals[signal!] ?? 0),
         endedAt: Date.now(),
-      }),
-    );
+      });
+    });
   });
 }
 
@@ -146,7 +177,8 @@ export async function runCommand(
       return refuse(`the old report "${path}" cannot be deleted.`);
     }
 
-  const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
+  const output =
+    command.reports === 'stdout' ? openSync(join(copies, '0'), command.tail ? 'wx+' : 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)

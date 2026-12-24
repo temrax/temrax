@@ -197,6 +197,28 @@ merge tree and both parents. If the base affects tests, include it and verify ag
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
+## `temrax team checkout` and `temrax team check`
+
+These commands take no options. Run them as separate steps of the required GitHub workflow
+`.github/workflows/temrax.yml` from main. Give only checkout a read-only `GITHUB_TOKEN`.
+It fetches the event commit and main into the empty workspace, checks the Git parents and
+leaves no credential there. Install the project's tools between the steps. Python projects
+need the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
+
+Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
+`workflow-queue`, it admits a pull request without tests. Both modes test each merge group.
+A changed configuration must be usable and its commands must also pass on a judging run.
+The JSON answer names the rules for each command. The step summary shows failed cases and the
+last 8192 bytes of output per failed command before text escaping. A `command_inputs_changed`
+notice alone never blocks.
+
+Without the switch on main, adding it runs a setup trial under the proposed rules. Otherwise
+`not_set_up` means no tests ran. A manual dispatch tries the selected commit's own rules.
+Neither trial proves enforcement. GitHub must require the workflow and the corresponding check
+or queue. The workflow from main is the trust boundary. A status Temrax did not set proves
+nothing about this run. Project tests share the job and produce their own reports.
+
 ## CLI protection checks
 
 A reviewer can receive a QA plan only when the project releases the base and all
