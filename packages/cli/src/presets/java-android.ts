@@ -237,12 +237,23 @@ const distinctNotRun = (entries: readonly NotRun[]) => [
 function collectModules(
   project: PresetProject,
   ownPaths: readonly string[],
+  aux: readonly string[],
   aliases: ReadonlyMap<string, string>,
 ): {
   readonly modules: readonly ModuleInfo[];
   readonly rootText: string;
   readonly hasManifest: boolean;
 } {
+  const conventionScripts = new Map<string, string>();
+  for (const path of project.paths) {
+    if (!insideAny(path, aux)) continue;
+    const match = /(?:^|\/)([A-Za-z0-9_.-]+)\.gradle(?:\.kts)?$/u.exec(path);
+    if (!match) continue;
+    const id = match[1]!;
+    if (id === 'build' || id === 'settings') continue;
+    conventionScripts.set(id, stripComments(project.read(path) ?? ''));
+  }
+
   const moduleTestSets = new Map<string, Set<string>>();
   const moduleAnySource = new Set<string>();
   const moduleHasManifest = new Set<string>();
@@ -282,8 +293,16 @@ function collectModules(
   const modules: ModuleInfo[] = [];
   for (const folder of [...allFolders].sort()) {
     const file = buildByFolder.get(folder) ?? fallbackFile;
-    const text = buildByFolder.has(folder) ? stripComments(project.read(file) ?? '') : '';
-    const plugins = appliedPlugins(text, aliases);
+    let text = buildByFolder.has(folder) ? stripComments(project.read(file) ?? '') : '';
+    const plugins = new Set(appliedPlugins(text, aliases));
+    const seenConventions = new Set<string>();
+    for (const id of plugins) {
+      const convention = conventionScripts.get(id);
+      if (!convention || seenConventions.has(id)) continue;
+      seenConventions.add(id);
+      text += `\n${convention}`;
+      for (const nested of appliedPlugins(convention, aliases)) plugins.add(nested);
+    }
     const sets = moduleTestSets.get(folder) ?? new Set<string>();
     const androidTestOnly = plugins.has(ANDROID_TEST_PLUGIN);
     const androidKmpLib = plugins.has(ANDROID_KMP_PLUGIN);
@@ -471,7 +490,7 @@ export function androidOrMultiplatformCommands(
   const aliases = catalogPlugins(project);
   const aux = auxiliaryBuilds(project);
   const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
-  const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aliases);
+  const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aux, aliases);
 
   const usesAndroid =
     hasManifest ||

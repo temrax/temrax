@@ -252,14 +252,17 @@ test('V1.114 C6: flavored Android projects without variant test folders run test
   assert.match(anikkuRefusal, /custom build types \(benchmark, preview\)/u);
   assert.match(anikkuRefusal, /testDebugUnitTest, testReleaseUnitTest, testBenchmarkUnitTest/u);
 
-  // Kashif-E/Kamera shape: custom buildType on untested Android sample + KMP jvm("desktop") with src/desktopTest.
+  // Kashif-E/Kamera shape: custom buildType on untested Android sample + precompiled build-logic
+  // convention plugin declaring KMP jvm("desktop") with src/desktopTest.
   const kamera: Files = {
-    'settings.gradle.kts': 'include(":Sample", ":cameraK")',
+    'settings.gradle.kts':
+      'pluginManagement { includeBuild("build-logic") }\ninclude(":Sample", ":cameraK")',
     gradlew: '',
+    'build-logic/src/main/kotlin/camerak.kmp-library.gradle.kts':
+      'plugins { id("org.jetbrains.kotlin.multiplatform") }\nkotlin { jvm("desktop") }',
     'Sample/build.gradle.kts':
       'plugins { id("com.android.application") }\nandroid { buildTypes { create("benchmark") {} } }',
-    'cameraK/build.gradle.kts':
-      'plugins { id("org.jetbrains.kotlin.multiplatform") }\nkotlin { jvm("desktop") }',
+    'cameraK/build.gradle.kts': 'plugins { id("camerak.kmp-library") }',
     'cameraK/src/desktopTest/kotlin/DesktopCameraTest.kt': '@Test fun ok() {}',
   };
   const kameraAnswer = answerOf(kamera);
