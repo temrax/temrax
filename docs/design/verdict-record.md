@@ -130,6 +130,10 @@ references, workspace entry points and literal Python module names in the projec
 source directory or local package. An unresolved workspace export binds the package
 source. Neighbours, incidental root context and transitive imports do not by themselves
 require another review. During a disjoint refresh, unchanged imports come from the base.
+The stored key still records every resolved direct import. When comparing version 4 keys,
+only imports covered by any role in the current base's `review.required` count. Every byte
+of a covered import still matters. The judged files themselves always count. A change to
+either required path list invalidates the decision even if the judged paths stay the same.
 
 The key includes those sorted lists, the release rule digest, the canonical contract head
 digest excluding the package label, and the actual reviewer profile (ID, provider, family,
@@ -141,8 +145,8 @@ The highest round decides even after a revert.
 For versions 1 to 3, first rebuild the original pair and authenticate the full recorded
 manifest and paths under the current release rules. Project that pair under the same order
 and role as the current pair. A different historical view is stale. Missing inputs give
-unknown validity and block credit. Version 4 needs only its stored key and the current
-projection. Role results keep their existing pair and view checks.
+unknown validity and block credit. Version 4 uses its stored key, the current
+projection and, when the base moves, the required path lists from the earlier base. Role results keep their existing pair and view checks.
 
 ## Trust boundaries
 

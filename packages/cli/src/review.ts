@@ -545,6 +545,7 @@ async function planReview(
       : await recordValidity(newest.record, pull, {
           content: {
             config,
+            configAt: (base) => baseConfig(target, base, undefined),
             contract: target.contract,
             authored:
               pair.base === pull.base ? null : await changedPaths(repository, pair.base, pair.head),

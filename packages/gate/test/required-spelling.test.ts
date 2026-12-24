@@ -8,6 +8,7 @@ import {
   contractHead,
   contractInput,
   deliveryOf,
+  projectText,
   received,
   reviewView,
   roleResult,
@@ -97,6 +98,33 @@ test('a required path must appear in the review with its Git spelling', () => {
   const twin = decide('SRC/a.ts');
   assert.equal(twin.result.open, true);
   assert.deepEqual(twin.result.counted.verdicts, [twin.digest]);
+});
+
+test('QA rejects a change in either required list even before the branch catches up', async (t) => {
+  const rule = { role: 'qa', paths: ['tests/'] };
+  const options = {
+    version: 8,
+    required: [{ role: 'review', paths: ['src/'] }],
+    extra: { qa: { required: [rule] } },
+  } as const;
+  const repo = gateRepository(t, { config: options });
+  const plan = received(roleResult({ base: repo.base, head: repo.base }));
+  for (const next of [
+    { ...options, required: [{ role: 'review', paths: ['more/', 'src/'] }] },
+    { ...options, extra: { qa: { required: [{ ...rule, paths: ['more/', 'tests/'] }] } } },
+  ]) {
+    const base = repo.commitOn(repo.base, { 'temrax.config.json': projectText(next) });
+    for (const head of [repo.head, base]) {
+      const [result] = await qaResults(
+        repo.git,
+        { base, head },
+        configOf(next),
+        plan.record.binding.request,
+        [plan],
+      );
+      assert.equal(result?.validity.status, 'stale');
+    }
+  }
 });
 
 test('a base change in a QA path invalidates the plan even with different case', async (t) => {
