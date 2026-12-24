@@ -39,7 +39,11 @@ const passedOver =
 const unconfiguredSuiteIgnored =
   /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|samples?|docs)\//u;
 
-function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string): Preset {
+function unconfiguredSuitePreset(
+  title: string,
+  matches: (path: string, paths: readonly string[]) => boolean,
+  reason: string,
+): Preset {
   return {
     title,
     markers: [],
@@ -47,7 +51,7 @@ function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string)
       const seen = new Set<string>();
       const notRun: NotRun[] = [];
       for (const path of paths) {
-        if (unconfiguredSuiteIgnored.test(path) || !pattern.test(path)) continue;
+        if (unconfiguredSuiteIgnored.test(path) || !matches(path, paths)) continue;
         const folder = posix.dirname(path);
         if (seen.has(folder)) continue;
         seen.add(folder);
@@ -58,23 +62,64 @@ function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string)
   };
 }
 
-const BATS_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'Bats',
-  /\.bats$/u,
-  'has Bats shell tests (Temrax has no preset for Bats yet)',
-);
+const isBatsSpec = (path: string) => /\.bats$/u.test(path);
+const isRegoSpec = (path: string) => /_test\.rego$/u.test(path);
+const isPesterSpec = (path: string) => /\.tests\.ps1$/iu.test(path);
+const isShellSpec = (path: string) => /_spec\.sh$/u.test(path);
+const hasLuaProject = (paths: readonly string[]) =>
+  paths.some(
+    (path) =>
+      !unconfiguredSuiteIgnored.test(path) &&
+      (/\.lua$/u.test(path) || /(?:^|\/)\.(?:busted|specl)$/u.test(path)),
+  );
+const isLuaSpec = (path: string, paths: readonly string[]) =>
+  /_spec\.lua$/u.test(path) || (/_spec\.yaml$/u.test(path) && hasLuaProject(paths));
 
-const REGO_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'OPA Rego',
-  /_test\.rego$/u,
-  'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
-);
-
-const PESTER_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'Pester',
-  /\.tests\.ps1$/iu,
-  'has Pester PowerShell tests (Temrax has no preset for Pester yet)',
-);
+const UNCONFIGURED_SUITES: readonly {
+  readonly matches: (path: string, paths: readonly string[]) => boolean;
+  readonly preset: Preset;
+}[] = [
+  {
+    matches: isBatsSpec,
+    preset: unconfiguredSuitePreset(
+      'Bats',
+      isBatsSpec,
+      'has Bats shell tests (Temrax has no preset for Bats yet)',
+    ),
+  },
+  {
+    matches: isRegoSpec,
+    preset: unconfiguredSuitePreset(
+      'OPA Rego',
+      isRegoSpec,
+      'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
+    ),
+  },
+  {
+    matches: isPesterSpec,
+    preset: unconfiguredSuitePreset(
+      'Pester',
+      isPesterSpec,
+      'has Pester PowerShell tests (Temrax has no preset for Pester yet)',
+    ),
+  },
+  {
+    matches: isLuaSpec,
+    preset: unconfiguredSuitePreset(
+      'Lua',
+      isLuaSpec,
+      'has Lua tests (busted/specl; Temrax has no preset for Lua yet)',
+    ),
+  },
+  {
+    matches: isShellSpec,
+    preset: unconfiguredSuitePreset(
+      'ShellSpec',
+      isShellSpec,
+      'has ShellSpec shell tests (Temrax has no preset for ShellSpec yet)',
+    ),
+  },
+];
 
 export interface FoundProject {
   readonly preset: Preset;
@@ -151,14 +196,10 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.bats$/u.test(path))) {
-    found.push({ folder: '.', preset: BATS_NOT_RUN_PRESET });
-  }
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /_test\.rego$/u.test(path))) {
-    found.push({ folder: '.', preset: REGO_NOT_RUN_PRESET });
-  }
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.tests\.ps1$/iu.test(path))) {
-    found.push({ folder: '.', preset: PESTER_NOT_RUN_PRESET });
+  for (const { matches, preset } of UNCONFIGURED_SUITES) {
+    if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && matches(path, paths))) {
+      found.push({ folder: '.', preset });
+    }
   }
   return found;
 }
