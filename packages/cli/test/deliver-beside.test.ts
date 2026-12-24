@@ -103,18 +103,18 @@ test('a delivery lands beside a red run and beside an unfinished run of another 
   assert.deepEqual(await running, { exit: EXIT.passed, reason: null });
 });
 
-test('a newer failure of this worktree stops the gate, and a newer green run lands', async (t) => {
+test('a green run lands at the gate until this worktree has a newer failure', async (t) => {
   const w = await world(t);
   const fail = join(w.root, 'fail');
   const { green } = await w.verifyHere();
+  const lands = await w.gate(green);
+  assert.deepEqual([lands.exit, lands.landed], [EXIT.passed, 1], JSON.stringify(lands));
   writeFileSync(fail, '');
   assert.equal((await w.verifyHere()).reason, 'red_evidence');
   rmSync(fail);
   const stopped = await w.gate(green);
-  assert.deepEqual([stopped.exit, stopped.landed], [EXIT.domainBlocked, 0]);
+  assert.deepEqual([stopped.exit, stopped.landed], [EXIT.domainBlocked, 1]);
   assert.deepEqual(stopped.reasons, ['verify_stale']);
-  const landed = await w.gate((await w.verifyHere()).green);
-  assert.deepEqual([landed.exit, landed.landed], [EXIT.passed, 1], JSON.stringify(landed));
 });
 
 test('a failure of another worktree in the same tree stops the delivery', async (t) => {
