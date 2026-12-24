@@ -65,7 +65,7 @@ export { javascriptExternalNote } from './javascript-project.ts';
 export const title = 'JavaScript';
 export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml'];
 
-const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--json'];
+const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--bail=0', '--json'];
 const PLAYWRIGHT_FLAGS = [
   '--reporter=junit',
   '--retries=0',

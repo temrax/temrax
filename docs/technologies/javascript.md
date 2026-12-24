@@ -41,8 +41,9 @@ local database or services still set up cleanly and fail loudly until those prer
 
 ### Runner flags and empirical fallbacks
 
-- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`
-  (omitting `--ci` when the script explicitly passes `--ci=false` or `--no-ci`).
+- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/<name>.json`
+  (omitting `--ci` when the script explicitly passes `--ci=false` or `--no-ci`, and overriding any
+  `bail` setting in `jest.config.*` or `package.json#jest` so red runs keep every failed test name).
 - **Vitest (`junit-xml`):** appends `--run` (when the script omits it), `--reporter=junit`, and
   `--outputFile={reports}/<name>.xml`.
 - **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
@@ -63,7 +64,7 @@ local database or services still set up cleanly and fail loudly until those prer
 
 Setups without a `scripts.test` entry keep direct commands byte for byte:
 
-- **Jest:** `npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json`
+- **Jest:** `npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json`
   (adding `--projects <member>...` when only workspace members configure Jest). If both root and a
   member without its own script configure Jest, the root configuration must declare `projects`.
 - **Vitest:** `npx --no-install vitest run ...` at root or `--root <member> --config <config>` per
@@ -88,8 +89,9 @@ precedence) support:
   the exact count). Workspace members not selected by a filtered root `test` script are named under
   `notRun` instead of added as extra commands; Temrax follows the project's own selection rather
   than comparing test file counts against unselected members. When a `turbo.json` test task declares
-  `dependsOn` (such as `^build`), `notRun` names the dependency and the project's build command to
-  run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
+  `dependsOn` (such as `^build`), or a root script chains a workspace build task in front of a
+  workspace test task (`turbo run build && turbo run test`, `pnpm -r build && pnpm -r test`),
+  `notRun` names the build command to run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
   filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
   hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to

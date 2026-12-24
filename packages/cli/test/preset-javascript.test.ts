@@ -178,6 +178,7 @@ test('init runs Jest scripts via the package manager and keeps config-only Jest 
     '--ci',
     '--no-cache',
     '--no-watchman',
+    '--bail=0',
     '--json',
     '--outputFile={reports}/jest.json',
   ];
@@ -340,6 +341,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
           '--ci',
           '--no-cache',
           '--no-watchman',
+          '--bail=0',
           '--json',
           '--outputFile={reports}/jest.json',
         ],
@@ -868,6 +870,7 @@ test('init runs scripts with env prefixes, loaders, and options via PM and refus
         '--ci',
         '--no-cache',
         '--no-watchman',
+        '--bail=0',
         '--json',
         '--outputFile={reports}/jest.json',
       ],
@@ -3691,11 +3694,11 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   ]);
   const vueNotRun = (vueRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
   assert.ok(
-    vueNotRun.some((r) => r.includes('"test-dts"')),
+    vueNotRun.some((r) => r.includes('runs type or build checks') && r.includes('"test-dts"')),
     JSON.stringify(vueNotRun),
   );
   assert.ok(
-    vueNotRun.some((r) => r.includes('"test-dts-only"')),
+    vueNotRun.some((r) => r.includes('runs type or build checks') && r.includes('"test-dts-only"')),
     JSON.stringify(vueNotRun),
   );
   assert.ok(
@@ -3962,4 +3965,85 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   const regexBuildRes = await regexBuild.init();
   assert.equal(regexBuildRes.exit, EXIT.refused, JSON.stringify(regexBuildRes.answer));
   assert.match(String(regexBuildRes.answer.message), /\btsc\b|test:build/u);
+
+  // V1.109 + READING-602 item 4: Jest appends --bail=0 (closing jest.config.* and package.json#jest bail).
+  const jestBailCfg = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      jest: { bail: true },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const jbcRes = await jestBailCfg.init();
+  assert.equal(jbcRes.exit, EXIT.passed, JSON.stringify(jbcRes.answer));
+  assert.ok(jestBailCfg.stack().commands![0]!.args!.includes('--bail=0'));
+
+  // V1.109 + READING-602 item 4: workspace build task before workspace test task names the build under notRun.
+  for (const [label, rootTest, buildCmd] of [
+    ['turbo build && test', 'turbo run build && turbo run test', 'turbo run build'],
+    ['pnpm -r build && test', 'pnpm -r build && pnpm -r test', 'pnpm -r build'],
+  ] as const) {
+    const wsBuildTest = project(t, {
+      'package.json': JSON.stringify({
+        private: true,
+        scripts: { test: rootTest },
+      }),
+      'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+      'packages/a/package.json': JSON.stringify({
+        name: '@ws/a',
+        scripts: { build: 'tsc', test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'packages/b/package.json': JSON.stringify({
+        name: '@ws/b',
+        scripts: { build: 'tsc', test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+    });
+    const wbtRes = await wsBuildTest.init();
+    assert.equal(wbtRes.exit, EXIT.passed, `${label}: ${JSON.stringify(wbtRes.answer)}`);
+    assert.equal(wsBuildTest.stack().commands!.length, 2, label);
+    assert.ok(
+      wsBuildTest.stack().commands!.every((cmd) => cmd.args!.includes('--filter')),
+      label,
+    );
+    assert.ok(
+      (wbtRes.answer.notRun as { reason: string }[]).some(
+        (entry) =>
+          entry.reason.includes(buildCmd) && entry.reason.includes('before temrax deliver'),
+      ),
+      `${label}: ${JSON.stringify(wbtRes.answer.notRun)}`,
+    );
+  }
+
+  // V1.109 silent-gap guard: an own test launcher in front of a trailing runner (vscode-peacock / riteway) refuses.
+  for (const [label, scripts] of [
+    [
+      'vscode-peacock just-test launcher before vitest',
+      {
+        'test-compile': 'tsc -p ./',
+        'just-test': 'node ./out/test/runTest.js',
+        'test:unit': 'vitest run',
+        test: 'npm run test-compile && npm run just-test && npm run test:unit',
+      },
+    ],
+    [
+      'riteway node source/test.js before vitest',
+      {
+        test: 'node source/test.js && vitest run',
+      },
+    ],
+  ] as const) {
+    const launcherPrep = project(t, {
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const lpRes = await launcherPrep.init();
+    assert.equal(lpRes.exit, EXIT.refused, `${label}: ${JSON.stringify(lpRes.answer)}`);
+  }
 });

@@ -973,6 +973,75 @@ function lifecycleHooksOf(
   return hooks;
 }
 
+function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
+  if (
+    hopKey &&
+    /(?:^|[:_-])(?:tests?|specs?)(?:$|[:_-])/iu.test(hopKey) &&
+    !/(?:build|compile|prep|prepare|setup|clean|check|lint|type|dts|fixture|gen|generate|init)/iu.test(
+      hopKey,
+    )
+  ) {
+    return true;
+  }
+  const words = commandWords(raw);
+  if (!words) return false;
+  const { rest } = unwrapCommand(words);
+  const inner = stripExecutor(rest);
+  const head = inner[0] ?? '';
+  const target = head === 'bun' && inner[1] === 'run' ? (inner[2] ?? '') : (inner[1] ?? '');
+  const testFilePattern = /(?:^|[\\/._-])(?:tests?|specs?|runtest|run-tests?)(?:$|[\\/._-])/iu;
+  if (/^(?:\.\/|scripts\/|bin\/|tools\/|test\/|tests\/)/u.test(head)) {
+    return testFilePattern.test(head);
+  }
+  if (
+    (head === 'node' ||
+      head === 'tsx' ||
+      head === 'ts-node' ||
+      head === 'bun' ||
+      head === 'bash' ||
+      head === 'sh' ||
+      head === 'python' ||
+      head === 'python3') &&
+    target
+  ) {
+    return testFilePattern.test(target);
+  }
+  return false;
+}
+
+function isWorkspaceBuildLink(
+  raw: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+): string | null {
+  if (depth > 2 || RUNNER_MENTION.test(raw)) return null;
+  const hop = followScriptHop(raw, selfKey, scripts);
+  if (hop) {
+    if (visited.has(hop.key)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(hop.key);
+    return isWorkspaceBuildLink(hop.value, hop.key, scripts, depth + 1, nextVisited)
+      ? raw.trim()
+      : null;
+  }
+  const words = commandWords(raw);
+  if (!words) return null;
+  const { rest, shell } = unwrapCommand(words);
+  if (shell || !rest.length) return null;
+  const taskRunner = parseTaskRunner(rest);
+  if (
+    taskRunner &&
+    !taskRunner.unsupportedFlag &&
+    taskRunner.tasks.length > 0 &&
+    taskRunner.tasks.every((task) => !/(?:^|[:_-])(?:tests?|specs?|e2e)(?:$|[:_-])/iu.test(task))
+  ) {
+    return raw.trim();
+  }
+  return null;
+}
+
 function isPrepOrCheckLink(
   raw: string,
   selfKey: string,
@@ -984,7 +1053,7 @@ function isPrepOrCheckLink(
   const hop =
     followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
   if (hop) {
-    if (visited.has(hop.key)) return false;
+    if (visited.has(hop.key) || looksLikeTestLauncher('', hop.key)) return false;
     const nextVisited = new Set(visited);
     nextVisited.add(hop.key);
     const hopLinks = splitAndChain(hop.value);
@@ -1006,7 +1075,7 @@ function isPrepOrCheckLink(
     const names = expandRunAll(parsed.rest, selfKey, scripts);
     return Boolean(
       names?.every((name) => {
-        if (visited.has(name)) return false;
+        if (visited.has(name) || looksLikeTestLauncher('', name)) return false;
         const nextVisited = new Set(visited);
         nextVisited.add(name);
         const sub = scripts[name];
@@ -1017,7 +1086,7 @@ function isPrepOrCheckLink(
       }),
     );
   }
-  return parsed.kind === 'unknown';
+  return parsed.kind === 'unknown' && !looksLikeTestLauncher(raw);
 }
 
 export function isPureCheckLink(
@@ -1555,8 +1624,10 @@ export function resolveScript(
   if (
     allowPrepLinks &&
     lastTarget &&
+    lastTarget.scope === scope &&
     lastTarget.runner !== 'playwright' &&
     !lastTarget.nodePositional &&
+    inspectScriptLink(last.linkHop?.value ?? last.raw).kind !== 'task' &&
     resolved
       .slice(0, -1)
       .every((entry) => isPrepOrCheckLink(entry.raw, key, scripts, 0, localVisited))
@@ -1578,6 +1649,41 @@ export function resolveScript(
   ) {
     const skipped = resolved.slice(0, -1).map((entry) => entry.linkHop?.key ?? entry.raw);
     return finish([{ ...lastTarget, scriptKey: undefined, wrapped: true }], skipped);
+  }
+  // Workspace build task before a workspace test task (`turbo run build && turbo run test`,
+  // `pnpm -r build && pnpm -r test`): expand the test task and name the build command under
+  // `notRun` so the user runs the build before `temrax deliver`.
+  if (
+    allowPrepLinks &&
+    Array.isArray(last.result) &&
+    last.result.length > 0 &&
+    last.result.every((target) => Boolean(target.scriptKey)) &&
+    inspectScriptLink(last.linkHop?.value ?? last.raw).kind === 'task'
+  ) {
+    const prefixSkipped: string[] = [];
+    const buildCommands: string[] = [];
+    let prefixOk = true;
+    for (const entry of resolved.slice(0, -1)) {
+      if (isPureCheckLink(entry.raw, key, scripts, 0, localVisited)) {
+        prefixSkipped.push(entry.linkHop?.key ?? entry.raw);
+        continue;
+      }
+      const buildCmd = isWorkspaceBuildLink(entry.raw, key, scripts, 0, localVisited);
+      if (buildCmd) {
+        buildCommands.push(buildCmd);
+        continue;
+      }
+      prefixOk = false;
+      break;
+    }
+    if (prefixOk && buildCommands.length > 0) {
+      ctx.notRun?.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `runs ${buildCommands.map((cmd) => `"${cmd}"`).join(', ')} before "${last.raw}" in "${key}"; run "${buildCommands.join(' && ')}" before temrax deliver`,
+      });
+      return finish(last.result, [...chainSkippedChecks, ...prefixSkipped]);
+    }
   }
   // Multi-link chains of named scripts where some links are pure checks alongside real test scripts:
   // run the test scripts and name every skipped pure check in one `notRun` line.
