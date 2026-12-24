@@ -49,6 +49,8 @@ export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
   readonly turboRootTasks: ReadonlySet<string>;
+  readonly turboTaskDependsOn?: ReadonlyMap<string, readonly string[]>;
+  readonly pm?: PackageManager;
   readonly paths?: readonly string[];
   readonly read?: PresetProject['read'];
   readonly notRun?: NotRun[];
@@ -100,8 +102,6 @@ export const PLAYWRIGHT_CONFIG = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
 export const JS_TEST_FILE = /(?:^|\/)(?:.+[._](?:test|spec)|__tests__\/[^/]+)\.[cm]?[jt]sx?$/u;
 export const RUNNER_MENTION =
   /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test)\b/u;
-export const NON_TEST_SCRIPT =
-  /^(?:build|compile|bundle|dist|docs(?:[:_-].*)?|typecheck|type-check|check-types|types|lint|format|fmt|prettier|eslint|biome|oxlint|clean|codegen|generate|prisma:generate|db:generate)(?:[:_-].*)?$|^test:(?:typecheck|types|lint|code|other|format|check|style|spelling)$|[:_-](?:lint|typecheck|typecheck-dist|docs)$/u;
 export const UNSUPPORTED_RUNNERS = [
   'mocha',
   'ava',

@@ -71,14 +71,21 @@ precedence) support:
   same-manifest `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager
   command per matching suite, up to 32 commands (more than 32 refuses with the exact count).
   Workspace members not selected by a filtered root `test` script are named under `notRun` instead
-  of added as extra commands. Only plain package names and folder filters are accepted; dynamic
+  of added as extra commands; Temrax follows the project's own selection rather than comparing test
+  file counts against unselected members. When a `turbo.json` test task declares `dependsOn` (such
+  as `^build`), `notRun` names the dependency and the project's build command to run before
+  `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
   filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
-- **`&&` chains, preparation steps, and hops:** unquoted `&&` chains and same-manifest script hops
-  (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to a
-  known runner. Non-runner preparation or check steps in front of a trailing Jest, Vitest, Bun, or
-  flag-only `node --test` runner run as preparation inside the script; a test runner followed by
-  another command refuses by name. A project's own test launcher refuses directly without offering
-  an unrelated Jest command.
+- **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
+  hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to
+  a known runner. Non-runner preparation or build steps in front of a single trailing Jest, Vitest,
+  Bun, or flag-only `node --test` runner run as preparation inside the script; a test runner
+  followed by another command refuses by name. A link or `pre*`/`post*` lifecycle hook is skipped
+  only when its own command text proves it makes nothing and tests nothing (such as `eslint`,
+  `prettier --check`, `cspell`, or `tsc --noEmit`), and every skipped check is named together in one
+  `notRun` line; build or generation links (`tsc` without `--noEmit`, `webpack`, `rollup`,
+  `vite build`, `prisma generate`, `dist`) are never skipped. A project's own test launcher refuses
+  directly without offering an unrelated Jest command.
 - **Secondary `test:*` scripts and side runners:** dev-only scripts (`--watch`, `--ui`, `-u`),
   `:local` duplicates, and non-test check scripts (`test:typecheck`, `test:lint`) are skipped when
   the main suite covers them; `test:coverage` replaces the base command when the runner config sets

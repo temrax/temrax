@@ -9,7 +9,6 @@ import {
   JEST_CONFIG,
   JS_TEST_FILE,
   MAX_COMMANDS,
-  NON_TEST_SCRIPT,
   OWN_LAUNCHER_REFUSAL,
   PLAYWRIGHT_CONFIG,
   RUNNER_MENTION,
@@ -47,6 +46,7 @@ import {
   followScriptHop,
   inspectScriptLink,
   isOwnLauncherCommand,
+  isPureCheckLink,
   nodePositionalArgs,
   resolveScript,
   splitAndChain,
@@ -429,16 +429,21 @@ function scanExtraScripts(
   for (const [scope, manifest] of scopes) {
     const scripts = scriptsOf(manifest);
     for (const key of Object.keys(scripts).sort()) {
-      if (
-        !/^test[:_-]/u.test(key) ||
-        !isRealTestScript(scripts[key]) ||
-        NON_TEST_SCRIPT.test(key)
-      ) {
+      if (!/^test[:_-]/u.test(key) || !isRealTestScript(scripts[key])) {
         continue;
       }
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
       if (scope === '.' && skippedRootScripts.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
+      const value = scripts[key]!;
+      const valueLinks = splitAndChain(value);
+      if (
+        valueLinks &&
+        !RUNNER_MENTION.test(value) &&
+        valueLinks.every((part) => isPureCheckLink(part, key, scripts, 0))
+      ) {
+        continue;
+      }
       const baseKey = /^(.+)[:_-]local$/u.exec(key)?.[1];
       if (
         baseKey &&
@@ -451,9 +456,19 @@ function scanExtraScripts(
       ) {
         continue;
       }
-      const value = scripts[key]!;
-      const resolved = resolveScript(ctx, scope, key, value, scripts, 0, [], true);
+      const extraNotRun: NotRun[] = [];
+      const resolved = resolveScript(
+        { ...ctx, notRun: extraNotRun },
+        scope,
+        key,
+        value,
+        scripts,
+        0,
+        [],
+        true,
+      );
       if (Array.isArray(resolved)) {
+        let keptAny = false;
         for (const target of resolved) {
           if (target.scope !== '.' && excludedMembers.has(target.scope)) continue;
           const cfg = configArgFrom(target.args ?? []);
@@ -480,7 +495,9 @@ function scanExtraScripts(
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
           added = true;
+          keptAny = true;
         }
+        if (keptAny && extraNotRun.length > 0) notRun.push(...extraNotRun);
         continue;
       }
       const links = splitAndChain(value);
@@ -725,10 +742,22 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           .map((key) => key.slice(3))
       : [],
   );
+  const turboTaskDependsOn = new Map<string, readonly string[]>();
+  if (isRecord(turboTasks)) {
+    for (const [taskName, entry] of Object.entries(turboTasks)) {
+      if (!isRecord(entry) || !Array.isArray(entry['dependsOn'])) continue;
+      const deps = entry['dependsOn'].filter(
+        (dep): dep is string => typeof dep === 'string' && dep.trim().length > 0,
+      );
+      if (deps.length > 0) turboTaskDependsOn.set(taskName, deps);
+    }
+  }
   const ctx: ScriptContext = {
     members,
     rootScripts,
     turboRootTasks,
+    turboTaskDependsOn,
+    pm,
     paths,
     read,
     notRun,
