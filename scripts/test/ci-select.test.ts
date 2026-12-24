@@ -88,6 +88,12 @@ const FILES: Readonly<Record<string, string>> = {
   'packages/toy/test/support/job.ts': 'export const job = 1;\n',
   'packages/toy/test/proof.test.ts': "import './support/job.ts';\n",
   'scripts/windows-proof/adapter.ts': "import '../../packages/toy/test/support/job.ts';\n",
+  // Test-side code that one test imports and another reaches only through the name of its folder,
+  // and support that only a test outside the packages names.
+  'packages/toy/test/fixtures/plugin.ts': 'export const plugin = 1;\n',
+  'packages/toy/test/plugin.test.ts': "import './fixtures/plugin.ts';\n",
+  'packages/toy/test/support/shared.ts': 'export const shared = 1;\n',
+  'scripts/test/shared.test.ts': "import '../../packages/toy/test/support/shared.ts';\n",
 };
 
 const TOY: RepositoryTree = {
@@ -228,6 +234,11 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
     [['packages/toy/test/support/world.ts'], ['packages/near/test/world.test.ts']],
     [['packages/near/test/support/world.ts'], ['packages/near/test/world.test.ts']],
     [['packages/toy/test/fixtures/one.json'], ['packages/toy/test/fixture.test.ts']],
+    // Code below a folder counts as read by the test that names the folder.
+    [
+      ['packages/toy/test/fixtures/plugin.ts'],
+      ['packages/toy/test/fixture.test.ts', 'packages/toy/test/plugin.test.ts'],
+    ],
     [
       ['packages/toy/test/job.test.ts', 'packages/toy/test/support/world.ts', NOTE, TIMES[1]!],
       ['packages/near/test/world.test.ts', 'packages/toy/test/job.test.ts'],
@@ -260,7 +271,16 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
       ['packages/toy/test/support/job.ts'],
       'packages/toy/test/support/job.ts, read by scripts/windows-proof/adapter.ts',
     ],
+    [
+      ['packages/toy/test/support/shared.ts'],
+      'packages/toy/test/support/shared.ts, which no package test names',
+    ],
     [['packages/toy/test/tsconfig.json'], 'packages/toy/test/tsconfig.json'],
+    [['packages/toy/test/tsconfig.build.json'], 'packages/toy/test/tsconfig.build.json'],
+    // A test folder below the source of a package is product code.
+    [['packages/toy/src/test/helper.ts'], 'packages/toy/src/test/helper.ts'],
+    // The tool beside the measured times is code of CI, whatever its name shares with them.
+    [['scripts/ci/windows-times.ts'], 'scripts/ci/windows-times.ts'],
     [['packages/toy/test/toy.test.ts', 'packages/toy/src/toy.ts'], 'packages/toy/src/toy.ts'],
     [['packages/toy/test/toy.test.ts', 'pnpm-lock.yaml'], 'pnpm-lock.yaml'],
     [['packages/toy/test/toy.test.ts', 'scripts/ci/plan.ts'], 'scripts/ci/plan.ts'],
@@ -291,6 +311,20 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
       affectsWindows([change], TOY) === undefined ? 'none' : 'full',
       change,
     );
+  // A selection also runs the whole-tree tests among the package tests, where the tree holds them.
+  const VIEW = 'packages/router/test/own-view.test.ts';
+  assert.ok(WHOLE_TREE_TESTS.includes(VIEW));
+  const WITH_VIEW: RepositoryTree = {
+    files: [...TOY.files, VIEW].sort(),
+    read: (file) => FILES[file] ?? '',
+  };
+  const viewed = windowsChoice(['packages/toy/test/toy.test.ts'], WITH_VIEW);
+  assert.deepEqual(viewed.kind === 'tests' && viewed.tests, [
+    VIEW,
+    'packages/toy/test/toy.test.ts',
+  ]);
+  for (const changes of [TIMES, ['packages/toy/test/gone.test.ts']])
+    assert.equal(windowsChoice(changes, WITH_VIEW).kind, 'none', changes.join());
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {
