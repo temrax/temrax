@@ -79,13 +79,21 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
   }
 }
 
+export const SUBFOLDER_ADVICE =
+  'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+
+/** Whether `root` lies below the top folder of a Git repository. */
+export function isBelowRepositoryRoot(host: Host, root: string): boolean {
+  const prefix = runGit(host, root, ['rev-parse', '--show-prefix']);
+  return prefix !== null && prefix.trim() !== '';
+}
+
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
   const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
   if (top === null)
     return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
-      return 'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
   } catch {
     /* Fall through to remote check. */
   }
