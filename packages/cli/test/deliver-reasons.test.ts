@@ -1,14 +1,16 @@
 // What a delivery that stops says: where, why and what to do next.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ownCheckout } from '../src/checkout-owner.ts';
 import { cures, passedOnSecond } from '../src/cures.ts';
@@ -16,7 +18,10 @@ import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
+
+const WINDOWS = process.platform === 'win32';
 
 test('a stopped delivery says where, why and what to do next', async (t) => {
   const stopped = async (mode: 'red' | 'unread' | 'untested') => {
@@ -52,6 +57,17 @@ test('a test that passed only on its second attempt is named, and its delivery l
   const { world, service, target, row, hostFor } = await setup(t, 'flaky');
   // The settings of an ordinary project stand in its way as little as in the way of Git.
   for (const [key, value] of HARMLESS) git(world.work, ['config', key, value]);
+  // A program with the name of Git's signer comes first on PATH and says when it was started.
+  const signed = join(world.world.root, 'signed');
+  const { PATH } = process.env;
+  if (!WINDOWS) {
+    const programs = join(world.world.root, 'programs');
+    mkdirSync(programs);
+    const text = `#!/bin/sh\necho started > '${signed}'\nexit 1\n`;
+    writeFileSync(join(programs, 'gpg'), text, { mode: 0o755 });
+    process.env.PATH = [programs, PATH].join(delimiter);
+    t.after(() => (process.env.PATH = PATH));
+  }
   const shown: string[] = [];
   const host = {
     ...hostFor([row]),
@@ -69,6 +85,12 @@ test('a test that passed only on its second attempt is named, and its delivery l
   const { green } = world.last();
   assert.equal(await deliverProject(host, target), EXIT.passed);
   assert.deepEqual([world.last().green, world.last().retried, shown.length], [green, undefined, 1]);
+  assert.equal(existsSync(signed), false);
+  // The user's own commit would have started it.
+  if (WINDOWS) return;
+  const own = ['-C', world.work, 'commit', '--allow-empty', '--message', 'Signed'];
+  assert.throws(() => execFileSync(gitPath(), own, { env: process.env, stdio: 'ignore' }));
+  assert.ok(existsSync(signed));
 });
 
 test('a delivery that cannot start its tests names the stage and the exact reason', async (t) => {

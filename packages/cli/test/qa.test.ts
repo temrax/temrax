@@ -205,12 +205,19 @@ test(
   'QA without a configured budget runs on the subscription and names the field for a paid call',
   compiledToyOptions(),
   async (t) => {
-    const without = (route: 'subscription-only' | 'api-first') =>
-      setup(t, false, 2, ['src/'], undefined, undefined, false, false, route);
+    const without = (route: 'subscription-only' | 'api-first', amount?: number) =>
+      setup(t, false, 2, ['src/'], undefined, undefined, false, false, route, false, amount);
     const subscription = await without('subscription-only');
     assert.ok(!('maxBudgetUsd' in JSON.parse(JSON.stringify(subscription.config)).router));
     await subscription.finish();
     assert.ok(!subscription.calls()[0]!.args.includes('--max-budget-usd'));
+
+    // An amount of 0 is the default and says the same.
+    const zero = await without('subscription-only', 0);
+    await zero.finish();
+    assert.ok(!zero.calls()[0]!.args.includes('--max-budget-usd'));
+    const nothing = await (await without('api-first', 0)).invoke('qa');
+    assert.deepEqual([nothing.exit, nothing.line.results[0].cause], [2, 'budget_exceeded']);
 
     const limited = await setup(t);
     await limited.finish();

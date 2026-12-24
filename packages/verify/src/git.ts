@@ -577,7 +577,8 @@ const inertKeys: ReadonlySet<string> = new Set([
   'push.default',
   'push.autosetupremote',
   'push.followtags',
-  // `git commit` reads these. Temrax writes with `git commit-tree`, which does not.
+  // Only `git commit` reads these. All that this list guards writes with `git commit-tree`, which does
+  // not. The commit of a worker's changes is no part of it: that follows the user's own settings.
   'commit.gpgsign',
   'commit.template',
   'commit.verbose',
