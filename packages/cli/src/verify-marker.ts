@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { identityProbe } from '@temrax/supervisor/host';
 import {
   aggregateStatus,
+  approvalStoreOrigin,
   commonDirectory,
   finishAggregate,
   gitMarkerStore,
@@ -35,7 +36,9 @@ import { requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
@@ -43,7 +46,7 @@ import {
   installedAdapter,
   PlanStopped,
   readBase,
-  stepEnvironment,
+  knownEnvironment,
   verifyPlaces,
   type PlannedChange,
   type VerifyPlaces,
@@ -74,18 +77,42 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 /** A pseudonym of this host: reuse refuses results of another host, a marker names its runner. */
 export const hostPseudonym = () => sha256(`temrax-verify-host\n${hostname()}`);
 
+const storePlace = async (candidate: GitRepository, approvalRef: string) =>
+  `${realpathSync.native(await commonDirectory(candidate))}\n${approvalRef}`;
+
 /**
- * The journal folder of one approval store (the repository's common Git directory and the base's
- * approval ref): green runs of another repository are no basis here and are never read as one.
+ * The journal folder of one approval store: the repository's common Git directory, the base's
+ * approval ref and the first commit of that store. Green runs of another repository are no basis here
+ * and are never read as one. A clone made anew at the same place starts a store of its own, so the
+ * runs of the old one, whose plans it does not have, are not its runs. The answer changes once, when
+ * the first plan is stored: ask after that. A clone that holds only the last part of the store cannot
+ * say which one it is. Runs that it wrote under another name would hide a failure later, so it stops.
  */
 export async function journalFolder(
   candidate: GitRepository,
   approvalRef: string,
   places: VerifyPlaces,
 ): Promise<string> {
-  const store = `${realpathSync.native(await commonDirectory(candidate))}\n${approvalRef}`;
-  return join(places.journal, sha256(store).slice(0, 32));
+  const origin = await approvalStoreOrigin({ ...candidate, ref: approvalRef }).catch(
+    (error: unknown) => {
+      if (!(error instanceof VerifyRefusal) || error.code !== 'approval_store_broken') throw error;
+      throw new CliRefusal(
+        'verify_refused',
+        `Temrax cannot read the first plan in ${approvalRef}. A shallow clone may lack it: run "git fetch --unshallow origin ${approvalRef}" and start again.`,
+      );
+    },
+  );
+  const store = await storePlace(candidate, approvalRef);
+  return join(places.journal, sha256(`${store}\n${origin ?? ''}`).slice(0, 32));
 }
+
+/** The folder of the failures known on the base. A digest names its list, whoever wrote it here. */
+export const knownFailingFolder = async (
+  candidate: GitRepository,
+  approvalRef: string,
+  places: VerifyPlaces,
+) =>
+  join(places.root, 'known-failing', sha256(await storePlace(candidate, approvalRef)).slice(0, 32));
 
 const markerStore = (candidate: GitRepository, configuration: BaseConfiguration) =>
   gitMarkerStore({ ...candidate, ref: configuration.settings.git.markerRef });
@@ -196,12 +223,7 @@ export async function verifyMarker(
       ? matching(options, '--run', RUN, 'a run of 32 hexadecimal digits')
       : null;
   const git = gitExecutable(host, options);
-  const environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  const environment = knownEnvironment(host);
   const candidate = { repository, git };
   const head = { command: 'verify', operation };
   const answer = (exit: ExitCode, fields: Record<string, unknown>) => {
@@ -211,7 +233,7 @@ export async function verifyMarker(
   const stateRoot = placesOf(host.home).state;
   const places = verifyPlaces(stateRoot);
   createPrivateFolder(stateRoot, host.platform, host.environment);
-  for (const folder of [places.root, places.evidence, places.journal, places.jobs])
+  for (const folder of [places.root, places.evidence, places.journal])
     mkdirSync(folder, { recursive: true });
 
   let configuration: BaseConfiguration;
@@ -230,8 +252,7 @@ export async function verifyMarker(
         reason: error.stop,
         detail: error.detail,
       });
-    if (error instanceof VerifyRefusal)
-      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
     throw error;
   }
   if (checkout === null)
@@ -246,25 +267,25 @@ export async function verifyMarker(
       // The adapter answers for the checkout's files: they must be exactly HEAD's tree.
       if (!(await isWorkingTreeClean(candidate, checkout)))
         return answer(EXIT.domainBlocked, { outcome: 'stale', reason: 'dirty_tree', detail: [] });
-      const adapter = installedAdapter(
-        host,
-        candidate,
-        configuration,
-        await treeOf(candidate, checkout),
-        { profile: { environment }, places },
-      );
+      const tree = await treeOf(candidate, checkout);
+      const commit = checkout;
       const approvalRef = configuration.settings.git.approvalRef;
-      const checked = await recheck({
-        repository: candidate,
-        store: { ...candidate, ref: approvalRef },
-        evidence: localEvidenceStore(places.evidence),
-        journal: await journalFolder(candidate, approvalRef, places),
-        green: green!,
-        candidate: checkout,
-        base,
-        adapter,
-        checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
-      });
+      const checked = await ownCheckout(host, repository, async (owned) =>
+        recheck({
+          repository: candidate,
+          store: { ...candidate, ref: approvalRef },
+          evidence: localEvidenceStore(places.evidence),
+          journal: await journalFolder(candidate, approvalRef, places),
+          green: green!,
+          candidate: commit,
+          base,
+          adapter: installedAdapter(host, candidate, configuration, tree, {
+            profile: { environment },
+            places: owned,
+          }),
+          checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
+        }),
+      );
       return checked.outcome === 'holds'
         ? answer(EXIT.passed, {
             outcome: 'holds',

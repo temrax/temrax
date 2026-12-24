@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
@@ -522,6 +523,7 @@ test('setup without command-line clients still serves desktop apps and npx users
     command: 'init',
     exit: 0,
     stack: 'node',
+    hint: cures.noNodeTest,
     clients: [],
     hostChecked: false,
     changed: files,
@@ -545,7 +547,7 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.deepEqual(JSON.parse(lines[1]!).changed, []);
   assert.equal(JSON.parse(lines[1]!).message, 'Already set up.');
   assert.equal(hints.length, 1);
-  assert.match(hints[0]!, /^Already set up\./u);
+  assert.match(hints[0]!, /^Already set up\./mu);
   assert.match(hints[0]!, /open.*client/iu);
   writeFileSync(
     join(dir, 'AGENTS.md'),
@@ -782,8 +784,25 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /detached HEAD.*git switch main/u);
 
-    // 5. Branch other than default (names both git switch and git pull)
+    // A setting that can start a program is named with the way out.
     git(repo, ['checkout', '--quiet', '-b', 'feature/other']);
+    git(repo, ['config', 'core.sshCommand', 'example-ssh']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const { refusal, message } = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(
+      [refusal, message],
+      ['checkout_refused', cures.gitSettings(['core.sshcommand'])],
+    );
+    git(repo, ['config', '--unset', 'core.sshCommand']);
+    // A sign-in in its address stays out of the answer.
+    const signIn = `url.https://${remoteCredential}@example.invalid/.insteadOf`;
+    git(repo, ['config', signIn, 'https://example.invalid/']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
+    assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    git(repo, ['config', '--unset', signIn]);
+
+    // 5. Branch other than default (names both git switch and git pull)
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'base_changed');
     assert.match(

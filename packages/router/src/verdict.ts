@@ -189,12 +189,212 @@ export function countFindings(text: string | null): FindingCounts {
   return counts;
 }
 
-const REPORT_STATE =
-  /^[ \t]*[*_`]*(?:(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*)?(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+/** What a call that needs a state asks for. `parseReportState` reads it. */
+export const STATE_FORMAT = `## Answer format
 
-// The report state of a QA or role answer is its first line, alone; a leading blank line is no
-// state, and a state further down is no state either.
+The first line of the answer is its state, before any heading and outside any code block. It is
+exactly one of these three lines:
+State: finished
+State: owner_needed
+State: blocked
+The answer itself follows after a blank line. An example:
+
+State: finished
+
+# Plan for the login page
+...
+`;
+
+const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
+const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
+/** Below the first line only a statement counts: the state ends its line or a sentence there. */
+const LABELLED = new RegExp(
+  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
+  'u',
+);
+const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
+/** It opens a code block, and what stands behind it is the name of its language. */
+const CODE = /^[ \t]*(?:`{3,}|~{3,})/u;
+
+// What speaks against the opening line is read generously, because a question too many costs one call
+// and a wrong `finished` more. A line is taken as its words and colons there. So neither capitals nor
+// any marks of a list, a quotation, a link or emphasis hide a statement.
+
+interface Token {
+  readonly text: string;
+  /** What stands between it and the one before. */
+  readonly signs: string;
+}
+
+const TAGS =
+  /<\/?(?:b|strong|i|em|u|p|br|span|code|div|li|mark|small|h[1-6])(?:\s[^<>]*)?\/?>|&nbsp;/giu;
+
+function tokensOf(line: string): readonly Token[] {
+  const text = line
+    .replace(TAGS, ' ')
+    .normalize('NFKC')
+    .replace(/\p{Cf}/gu, '')
+    .toLowerCase();
+  let end = 0;
+  return [...text.matchAll(/\p{L}+|\p{N}+|:/gu)].map((found) => {
+    const signs = text.slice(end, found.index);
+    end = found.index + found[0].length;
+    return { text: found[0], signs };
+  });
+}
+
+interface Statement {
+  readonly state: ReportState;
+  /** The token behind it. */
+  readonly end: number;
+}
+
+function stateAt(tokens: readonly Token[], at: number): Statement | null {
+  const text = tokens[at]?.text;
+  if (text === 'finished' || text === 'blocked') return { state: text, end: at + 1 };
+  return text === 'owner' && tokens[at + 1]?.text === 'needed'
+    ? { state: 'owner_needed', end: at + 2 }
+    : null;
+}
+
+const isLabel = (token: Token | undefined) => token?.text === 'state' || token?.text === 'status';
+
+function statementAt(tokens: readonly Token[], at: number): Statement | null {
+  if (!isLabel(tokens[at])) return null;
+  // The address of a link repeats the label.
+  const colon = isLabel(tokens[at + 1]) ? at + 2 : at + 1;
+  return tokens[colon]?.text === ':' ? stateAt(tokens, colon + 1) : null;
+}
+
+/** Every labelled state from the token `from` on. */
+const statementsFrom = (tokens: readonly Token[], from: number): readonly ReportState[] =>
+  tokens.flatMap((_, at) => (at < from ? [] : (statementAt(tokens, at)?.state ?? [])));
+
+const namesAll = (tokens: readonly Token[]) =>
+  new Set(tokens.flatMap((_, at) => stateAt(tokens, at)?.state ?? [])).size === 3;
+
+/** What can stand in front of the label: a number, a letter, the mark of a task or one of these. */
+const LEAD = /^(?:\p{N}+|\p{L}|report|final|overall|current)$/u;
+
+/** The states of a line that begins with a labelled one; none for a row of a table. */
+function statesOf(line: string): readonly ReportState[] {
+  if (/^[\s>]*\|/u.test(line)) return [];
+  const tokens = tokensOf(line);
+  let start = 0;
+  while (LEAD.test(tokens[start]?.text ?? '')) start += 1;
+  const first = statementAt(tokens, start);
+  if (first === null) return [];
+  const next = tokens[first.end];
+  // Behind `Status:` a plain word makes the state a property, such as in "blocked jobs".
+  const isProperty =
+    tokens[start]!.text === 'status' &&
+    next !== undefined &&
+    next.text !== ':' &&
+    /^\s+$/u.test(next.signs);
+  // The instruction itself lists the three in this order.
+  const isList = first.state === 'finished' && namesAll(tokens);
+  return [...(isProperty || isList ? [] : [first.state]), ...statementsFrom(tokens, first.end)];
+}
+
+const isJoint = (token: Token | undefined) => /^(?:or|and|oder|und)$/u.test(token?.text ?? '');
+
+/** The states that stand next to each other from the first token on, and the token behind them. */
+function runOf(tokens: readonly Token[]) {
+  const states: ReportState[] = [];
+  let end = 0;
+  for (;;) {
+    const next = stateAt(tokens, end);
+    if (next !== null) states.push(next.state);
+    else if (!isJoint(tokens[end])) return { states, end };
+    end = next?.end ?? end + 1;
+  }
+}
+
+/**
+ * Whether `rest`, the opening line behind its state, or the line below it takes the state back: it goes
+ * on with another state, as a list of the possible ones does, names all three or labels another one.
+ */
+function takesBack(state: ReportState, rest: string, below: string): boolean {
+  const tokens = tokensOf(rest);
+  const more = tokensOf(below);
+  const run = runOf(more);
+  return (
+    namesAll([...tokensOf(state), ...tokens]) ||
+    [
+      ...runOf(tokens).states,
+      ...statementsFrom(tokens, 0),
+      // A list that goes on line by line: nothing but states stands there.
+      ...(run.end === more.length ? run.states : []),
+    ].some((other) => other !== state)
+  );
+}
+
+/** The marks that open a code block, behind those of a list or a quotation. */
+const OPENS = /^((?:[\s>]*(?:[-*+]|[0-9]{1,9}[.)])\s)*[\s>]*)(`{3,}(?=[^`]*$)|~{3,})/u;
+const CLOSES = /^([\s>]*)(`{3,}|~{3,})\s*$/u;
+
+// Where a block ends can be read in more than one way: at the marks that close it, or at such marks with
+// anything behind them. A line that leaves the list or the quotation of its block may end it, too, and
+// from there on one reading takes nothing for code. Only what is code in every reading states nothing.
+const READINGS = [
+  { closes: CLOSES, canLeave: false },
+  { closes: CLOSES, canLeave: true },
+  { closes: /^([\s>]*)(`{3,}|~{3,})/u, canLeave: false },
+] as const;
+
+/** Which lines are code in one reading. A block that nothing closes is none. */
+function fencedIn(lines: readonly string[], { closes, canLeave }: (typeof READINGS)[number]) {
+  const code = new Set<number>();
+  let open: { readonly at: number; readonly margin: string; readonly marks: string } | null = null;
+  for (const [at, line] of lines.entries()) {
+    const margin: string = open?.margin ?? '';
+    if (canLeave && !line.startsWith(margin) && !margin.startsWith(line.trimEnd())) return code;
+    const [, before = '', marks]: readonly string[] =
+      (open === null ? OPENS : closes).exec(line) ?? [];
+    if (marks === undefined) continue;
+    if (open === null) open = { at, margin: before.replace(/[^\s>]/gu, ' '), marks };
+    else if (marks.startsWith(open.marks) && before.length <= open.margin.length + 3) {
+      for (let inside = open.at; inside <= at; inside += 1) code.add(inside);
+      open = null;
+    }
+  }
+  return code;
+}
+
+const INDENTED = /^(?: {4}| {0,3}\t)/u;
+/** It begins like an item of a list or a quotation. */
+const ITEM = /^[ \t]*(?:[-*+>•]|\p{N})/u;
+
+/** The code blocks by indentation: behind a blank line and below text that is in no list. */
+function indentedIn(lines: readonly string[]) {
+  const code = new Set<number>();
+  let [text, gap] = ['', false];
+  for (const [at, line] of lines.entries()) {
+    if (line.trim() === '') gap = true;
+    else if (!INDENTED.test(line)) [text, gap] = [line, false];
+    else if (gap && /^\S/u.test(text) && !ITEM.test(text) && !ITEM.test(line)) code.add(at);
+  }
+  return code;
+}
+
+// The report state of a QA or role answer is its first line. An answer that opens with a heading
+// may state it with its label on the next line that is not blank. A leading blank line, a state
+// further down, a list of the possible states and two different states are no state.
 export function parseReportState(text: string | null): ReportState | null {
-  const first = (text ?? '').split(/\r?\n/u)[0]!;
-  return (REPORT_STATE.exec(first)?.[1] as ReportState | undefined) ?? null;
+  const lines = (text ?? '').split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u);
+  const below = HEADING.test(lines[0]!);
+  const place = below ? lines.findIndex((line, at) => at > 0 && line.trim() !== '') : 0;
+  const opening = lines[place] ?? '';
+  const [, state, rest = ''] =
+    (CODE.test(opening) ? null : (below ? LABELLED : FIRST_LINE).exec(opening)) ?? [];
+  if (state === undefined) return null;
+  const own = state as ReportState;
+  if (takesBack(own, rest, lines[place + 1] ?? '')) return null;
+  const readings = READINGS.map((reading) => fencedIn(lines, reading));
+  const indented = indentedIn(lines);
+  const prose = lines.filter(
+    (_, at) => !indented.has(at) && !readings.every((code) => code.has(at)),
+  );
+  return prose.flatMap(statesOf).every((other) => other === own) ? own : null;
 }
