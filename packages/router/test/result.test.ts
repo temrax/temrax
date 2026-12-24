@@ -286,6 +286,16 @@ test('the report state stands first or with its label directly below an opening 
     ['the same state in a list', '# P\n\nState: finished\n\n- State: finished', 'finished'],
     ['the choices further down', 'State: finished\n\nState: finished | blocked', 'finished'],
     ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
+    // On the first line a word can follow, below a heading only the end of a line or a sentence.
+    ['a word after it', 'State: blocked jobs', 'blocked'],
+    ['a word after the other label', 'Status: blocked jobs', 'blocked'],
+    ['a word after it below a heading', '# Plan\n\nState: blocked jobs', null],
+    ['the choices with slashes', 'State: finished / owner_needed / blocked', null],
+    ['in a row of a table', '# Plan\n\n| State: finished | A1 |', null],
+    ['a bare one and another in a heading', 'finished\n\n## State: blocked by A3', null],
+    ['a bare one and another in a list', 'finished\n\n- State: blocked by A3', null],
+    ['a bare one and another in a quotation', 'finished\n\n> State: blocked by A3', null],
+    ['a bare one and a property', 'finished\n\nStatus: blocked jobs keep their cost.', 'finished'],
     ['no answer', '', null],
   ];
   for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);

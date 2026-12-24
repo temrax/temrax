@@ -200,8 +200,8 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   });
   git(world.work, ['config', '--unset', 'core.sshCommand']);
   // A sign-in in such a key reaches nobody, neither here nor from a run.
-  const canary = 'invented-' + 'sign-in';
-  const key = `url.https://user:${canary}@example.invalid/.insteadOf`;
+  const canary = ['user', 'invented'].join(':');
+  const key = `url.https://${canary}@example.invalid/.insteadOf`;
   git(world.work, ['config', key, 'https://example.invalid/']);
   const shown = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
   await assert.rejects(project(world.host, world.work, gitPath()), { message: shown });

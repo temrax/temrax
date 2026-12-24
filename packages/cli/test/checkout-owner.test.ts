@@ -410,7 +410,7 @@ test('jobs and owners of verifications never lie in the state of the slots', asy
 });
 
 test('a record of the owners that does not read exactly is refused and stays', async (t) => {
-  const { checkout, jobRoot, own } = world(t);
+  const { root, checkout, jobRoot, own } = world(t);
   const path = checkout('project');
   await own(path, () => null);
   const file = join(jobRoot, 'owners', 'state.json');
@@ -442,6 +442,17 @@ test('a record of the owners that does not read exactly is refused and stays', a
     { code: 'state_unreadable', message: /move this folder away: .*owners$/u },
   );
   assert.equal(readFileSync(dirname(file), 'utf8'), 'no folder');
+  // Neither is a link to a folder elsewhere, whatever lies in that.
+  rmSync(dirname(file));
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, 'state.json'), JSON.stringify(good));
+  symlinkSync(elsewhere, dirname(file), 'junction');
+  await assert.rejects(
+    own(path, () => assert.fail('started')),
+    { code: 'state_unreadable' },
+  );
+  assert.deepEqual(readdirSync(elsewhere), ['state.json']);
 });
 
 test(

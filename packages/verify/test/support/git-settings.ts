@@ -40,6 +40,8 @@ export const DOUBTFUL: readonly (readonly [string, string])[] = [
   ['push.recurseSubmodules', 'on-demand'],
   ['commit.cleanup', 'verbatim'],
   ['maintenance.prefetch.enabled', 'true'],
+  // No Git reads this one. Nobody knows what a later one does with it.
+  ['rerere.example', 'true'],
   ['guitool.Example.cmd', 'example-tool'],
   // They change what Git answers to Temrax.
   ['diff.algorithm', 'histogram'],

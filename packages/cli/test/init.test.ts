@@ -793,6 +793,13 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
       ['checkout_refused', cures.gitSettings(['core.sshcommand'])],
     );
     git(repo, ['config', '--unset', 'core.sshCommand']);
+    // A sign-in in its address stays out of the answer.
+    const signIn = `url.https://${remoteCredential}@example.invalid/.insteadOf`;
+    git(repo, ['config', signIn, 'https://example.invalid/']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
+    assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    git(repo, ['config', '--unset', signIn]);
 
     // 5. Branch other than default (names both git switch and git pull)
     assert.equal(await run(['init'], client), EXIT.refused);

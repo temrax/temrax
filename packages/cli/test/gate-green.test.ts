@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHeadV2 } from '@temrax/schema/verify';
+import { ownCheckout } from '../src/checkout-owner.ts';
 import type { Host, Terminal } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { screens } from '../../gate/test/support/world.ts';
@@ -117,6 +118,13 @@ test('a single-user run without a contract or approval supplies every receipt to
   assert.equal(counts.passed, counts.obligations);
   const gate = withGreen(world, green);
   gate.splice(gate.indexOf('--contract'), 2);
+  // While a verification owns the checkout, the gate neither judges in it nor merges.
+  const beside = await ownCheckout(world.host, world.checkout, async () => ({
+    exit: await world.run(gate),
+    refusal: world.last().refusal,
+  }));
+  assert.deepEqual(beside, { exit: EXIT.refused, refusal: 'checkout_busy' });
+  assert.equal(world.main(), world.base);
   assert.equal(await world.run(gate), EXIT.passed, JSON.stringify(world.last()));
   assert.equal(world.main(), world.head);
 });

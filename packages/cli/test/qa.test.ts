@@ -240,8 +240,8 @@ test(
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
-    // Two different states are none.
-    const lost = '# Test plan\n\nState: finished\n\nPLAN-MARK\n\nState: blocked (A3 waits)';
+    // The list of the instruction, and further down a state that is not the first one.
+    const lost = '# Test plan\n\nState: finished, owner_needed or blocked\n\nPLAN-MARK\n\nfinished';
     w.respond(lost);
     const { exit, line } = await w.invoke('qa');
     assert.equal(exit, 2);

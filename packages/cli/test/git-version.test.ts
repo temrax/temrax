@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { parseVerifyResult } from '@temrax/schema/verify-result';
 import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
 import { gitCure, tooOld } from '../src/git-version.ts';
@@ -51,10 +52,11 @@ test('a version is too old before the one that brought the command', () => {
   for (const [answer, old] of [
     ['git version 2.34.1', '2.34.1'],
     ['git version 2.39.5 (Apple Git-154)', '2.39.5'],
-    ['git version 2.40.4', '2.40.4'],
+    ['git version 2.39.3 (Apple Git-146)', '2.39.3'],
+    ['git version 2.40.9', '2.40.9'],
     ['git version 1.99.0', '1.99.0'],
     ['git version 2.41.0', null],
-    ['git version 2.50.1.windows.1', null],
+    ['git version 2.41.0.windows.1', null],
     ['git version 3.0.0', null],
     ['something else', null],
   ] as const)
@@ -85,7 +87,8 @@ test(
     assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
     assert.deepEqual([line.reason, line.hint, line.green], ['git_failed', text, null]);
     // The format of the kept result has no such reason and names none that is wrong.
-    assert.equal(JSON.parse(readFileSync(line.resultFile, 'utf8')).reason, 'interrupted');
+    const kept = parseVerifyResult(readFileSync(line.resultFile, 'utf8'));
+    assert.equal(kept.reason, 'interrupted');
     // The twins: a newer Git, and the older one in a project that does not need more.
     assert.equal((await verify(WITH_CRLF, false)).exit, EXIT.passed);
     assert.equal((await verify({}, true)).exit, EXIT.passed);

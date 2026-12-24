@@ -185,6 +185,13 @@ test('a second verification of one checkout stops at once and leaves the first o
       'Another Temrax verification is running in this checkout. Start again when it has ended.',
     );
   }
+  // The job of a merge queue asks for the checkout before it reads its plan.
+  const lines: string[] = [];
+  const queue = ['verify', 'queue-run', '--repository', folder, '--git', gitPath()];
+  const folders = ['--plan', p.home, '--out', p.home, '--attempt', '1'];
+  const host = { ...p.host, execution, write: (line: string) => void lines.push(line) };
+  assert.equal(await run([...queue, ...folders], host), EXIT.refused);
+  assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_busy');
   p.letGo();
   assert.equal((await first).answer.outcome, 'passed');
   assert.equal(p.witness().length, 2);

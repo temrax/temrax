@@ -113,6 +113,13 @@ test('the sentence about a second attempt names the tests and carries nothing in
 });
 
 test('a project that cannot be planned hears what to add or to change', () => {
+  // Each of the eleven situations has a sentence of its own.
+  const { scriptUnread, noNodeTest, notInstalled, notFound, notListed, noReport, noResult } = cures;
+  const { redTest, redStep, redCommand, silentCommand } = cures;
+  const tools = [notInstalled(['vitest']), notFound(['vitest'])];
+  const before = [scriptUnread, noNodeTest, ...tools, notListed];
+  const after = [noReport, noResult, redTest, redStep(['build']), redCommand, silentCommand];
+  assert.equal(new Set([...before, ...after]).size, 11);
   assert.match(
     cures.scriptUnread,
     /"test" script in package\.json: use "node --test" .* --test-command/u,

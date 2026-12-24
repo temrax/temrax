@@ -112,7 +112,8 @@ test('a red command names its first twenty failed cases in the order of the repo
     plan({ write: { 'target/a.xml': suite(cases) } }),
     own,
   ).verify();
-  assert.deepEqual(line.commands[0].failed, names.slice(0, 20));
+  const [{ failed, reports }] = line.commands;
+  assert.deepEqual([failed, reports.length], [names.slice(0, 20), 1]);
 });
 
 test('a run without a change against the base says so and starts nothing', async (t) => {
@@ -316,10 +317,11 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   put(copyPath('streams', 0), 'a report\n');
   put(outputPath('quiet'), '');
   put(outputPath('exact'), 'x'.repeat(1024 * 1024));
+  put(outputPath('over'), `y${'x'.repeat(1024 * 1024)}`);
   const limit = 1024 * 1024;
   put(copyPath('both', 0), 'r'.repeat(limit + 5));
   put(outputPath('both'), `${'e'.repeat(limit)}the end`);
-  const commands = ['long', 'streams', 'both', 'exact', 'quiet'].map((name) => ({
+  const commands = ['long', 'streams', 'both', 'exact', 'over', 'quiet'].map((name) => ({
     name,
     format: 'junit-xml',
   }));
@@ -329,7 +331,7 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
     () => undefined,
     () => null,
   );
-  const { commands: [long, streams, both, exact, ...rest] = [] } = watch.answer({
+  const { commands: [long, streams, both, exact, over, ...rest] = [] } = watch.answer({
     folder: join(root, 'kept'),
     passed: new Set(),
   });
@@ -339,6 +341,8 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   assert.equal(readFileSync(streams!.output!, 'utf8'), 'a report\nan error');
   // What just fits is kept as it is.
   assert.equal(readFileSync(exact!.output!, 'utf8'), 'x'.repeat(limit));
+  const notice = '[1 earlier bytes are left out]\n';
+  assert.equal(readFileSync(over!.output!, 'utf8'), notice + 'x'.repeat(limit));
   // One limit and one notice at the top, also for two streams.
   assert.equal(
     readFileSync(both!.output!, 'utf8'),
@@ -346,7 +350,7 @@ test('a long output keeps its end, and an interrupted command keeps what it prin
   );
   assert.deepEqual(rest, []);
   // What printed nothing leaves no file.
-  const names = ['both', 'exact', 'long', 'streams'].map((name) => `output-${name}.log`);
+  const names = ['both', 'exact', 'long', 'over', 'streams'].map((name) => `output-${name}.log`);
   assert.deepEqual(readdirSync(join(root, 'kept')).sort(), names);
 });
 
