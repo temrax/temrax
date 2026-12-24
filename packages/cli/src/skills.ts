@@ -221,8 +221,8 @@ const skill = (name: string, description: string, text: string, more = '') =>
 /**
  * Claude Code reads `.claude/skills`; Codex, Antigravity and most other clients read
  * `.agents/skills`. The field `disable-model-invocation` keeps a command from starting by itself in
- * Claude Code, GitHub Copilot in VS Code and opencode, and Codex has its own file for that. A
- * client that knows neither has the rule in the description.
+ * Claude Code, GitHub Copilot in VS Code, opencode and, as seen with version 1.6.3, Antigravity.
+ * Codex has its own file for that. A client that knows neither has the rule in the description.
  */
 export const skillFiles = commands.flatMap(([name, description, text]) => [
   { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
