@@ -646,3 +646,273 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
     );
   }
 });
+
+test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
+  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+  const refusedFiles: Record<string, string> = {};
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
+    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+  }
+  const refusedWorld = project(t, refusedFiles);
+  const refused = await refusedWorld.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'stack_unsupported');
+  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
+  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
+  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
+  assert.match(
+    refused.answer.message,
+    /And 2 more projects could not be configured automatically\./u,
+  );
+
+  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const goFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const goWorld = project(t, goFiles);
+  const tooMany = await goWorld.init();
+  assert.equal(tooMany.exit, EXIT.refused);
+  assert.equal(tooMany.answer.refusal, 'stack_unsupported');
+  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
+
+  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  const csproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
+  const dotnetFiles: Record<string, string> = {};
+  for (let i = 1; i <= 34; i++) {
+    const proj = `Proj${String(i).padStart(2, '0')}`;
+    dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
+    dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
+  }
+  const dotnetWorld = project(t, dotnetFiles);
+  const tooManyDotnet = await dotnetWorld.init();
+  assert.equal(tooManyDotnet.exit, EXIT.refused);
+  assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
+  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
+  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
+});
+
+test('init upgrades untouched 1.0.0 config on LF/CRLF without conflict and keeps user-edited config refused', async (t) => {
+  // 1. Java project previously initialized with 1.0.0 default v7 config (both LF and CRLF) upgrades to v10.
+  for (const eol of ['\n', '\r\n'] as const) {
+    const world = project(t, {
+      'pom.xml': '<project/>',
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+      'temrax.config.json': NODE_BEFORE.replaceAll('\n', eol),
+    });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.stack, 'command');
+    assert.equal(JSON.parse(world.read()).schemaVersion, 10);
+    assert.ok(answer.changed.includes('temrax.config.json'));
+    assert.ok(answer.extended.includes('temrax.config.json'));
+    const again = await world.init();
+    assert.equal(again.exit, EXIT.passed);
+    assert.deepEqual(again.answer.changed, []);
+    assert.equal(again.answer.message, 'Already set up.');
+  }
+
+  // 2. Node+Jest project previously initialized with 1.0.0 default v7 config in CRLF keeps v7 without conflict.
+  const nodeJest = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'app.test.js': 'test("ok", () => expect(1).toBe(1));\n',
+    'temrax.config.json': NODE_BEFORE.replaceAll('\n', '\r\n'),
+  });
+  const kept = await nodeJest.init();
+  assert.equal(kept.exit, EXIT.passed, JSON.stringify(kept.answer));
+  assert.equal(kept.answer.stack, 'node');
+  assert.equal(nodeJest.read(), NODE_BEFORE.replaceAll('\n', '\r\n'));
+
+  // 3. Hand-edited temrax.config.json is still refused with init_conflict.
+  const custom =
+    JSON.stringify(
+      { ...JSON.parse(NODE_BEFORE), observation: { collectAfterDelivery: false } },
+      null,
+      2,
+    ) + '\n';
+  const edited = project(t, {
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    'temrax.config.json': custom,
+  });
+  const refused = await edited.init();
+  assert.equal(refused.exit, EXIT.refused);
+  assert.equal(refused.answer.refusal, 'init_conflict');
+  assert.match(refused.answer.message, /temrax\.config\.json/u);
+  assert.equal(edited.read(), custom);
+});
+
+test('init gives language-specific no-test hints and a general unknown-project hint without Maven', async (t) => {
+  // Go project without tests: Go example, never Maven.
+  const goEmpty = project(t, {
+    'go.mod': 'module example.com/app\ngo 1.22\n',
+    'main.go': 'package main\n',
+  });
+  const goRes = await goEmpty.init();
+  assert.equal(goRes.exit, EXIT.refused);
+  assert.equal(goRes.answer.refusal, 'stack_unknown');
+  assert.match(goRes.answer.message, /Found Go in the repository root, but no test/u);
+  assert.match(goRes.answer.message, /Add a test and run "temrax init" again/u);
+  assert.match(goRes.answer.message, /go test -json/u);
+  assert.doesNotMatch(goRes.answer.message, /\bmvn\b/u);
+
+  // Unknown language (Zig): general --test-command / --test-reports form, never Maven.
+  const zig = project(t, {
+    'build.zig': 'pub fn build() void {}\n',
+    'src/main.zig': 'test "ok" {}\n',
+  });
+  const zigRes = await zig.init();
+  assert.equal(zigRes.exit, EXIT.refused);
+  assert.equal(zigRes.answer.refusal, 'stack_unknown');
+  assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
+  assert.match(
+    zigRes.answer.message,
+    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
+  );
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+});
+
+test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
+  // Real Stirling-PDF shape: Java project alongside .github/scripts/package.json and other helpers.
+  const javaWithGithub = project(t, {
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    '.github/scripts/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    '.github/actions/check/go.mod': 'module example.com/gh\n',
+    '.github/actions/check/check_test.go': 'package check\nfunc TestCheck(t *testing.T) {}\n',
+    '.github/tools/Check.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="TUnit" /></ItemGroup></Project>',
+  });
+  const javaRes = await javaWithGithub.init();
+  assert.equal(javaRes.exit, EXIT.passed, JSON.stringify(javaRes.answer));
+  assert.deepEqual(
+    javaWithGithub.stack().commands!.map((c) => c.tool),
+    ['mvn'],
+  );
+
+  // Root JavaScript project with a nested helper package under .github/ keeps setup green.
+  const jsWithGithub = project(t, {
+    ...NODE,
+    '.github/actions/release/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+  });
+  const jsRes = await jsWithGithub.init();
+  assert.equal(jsRes.exit, EXIT.passed, JSON.stringify(jsRes.answer));
+  assert.equal(jsWithGithub.read(), NODE_BEFORE);
+});
+
+test('init notes Java frontend overlaps and dynamic Gradle settings on one line without false positives', async (t) => {
+  // 1. Maven frontend-maven-plugin alongside a JavaScript command (jhipster / spring-boot-admin shape).
+  const mavenFrontend = project(t, {
+    'pom.xml':
+      '<project><build><plugins><plugin><groupId>com.github.eirslett</groupId><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    ...NODE,
+  });
+  const mavenRes = await mavenFrontend.init();
+  assert.equal(mavenRes.exit, EXIT.passed, JSON.stringify(mavenRes.answer));
+  assert.match(mavenFrontend.shown.join('\n'), /frontend-maven-plugin/u);
+
+  // Negative counterparts: commented frontend-maven-plugin or Maven-only without JS prints no overlap note.
+  for (const [label, files] of [
+    [
+      'commented frontend-maven-plugin',
+      {
+        'pom.xml': '<project><!-- <artifactId>frontend-maven-plugin</artifactId> --></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+        ...NODE,
+      },
+    ],
+    [
+      'Maven without JS command',
+      {
+        'pom.xml':
+          '<project><build><plugins><plugin><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+      },
+    ],
+  ] as const) {
+    const clean = project(t, files);
+    assert.equal((await clean.init()).exit, EXIT.passed, label);
+    assert.doesNotMatch(clean.shown.join('\n'), /frontend-maven-plugin/u, label);
+  }
+
+  // 2. Gradle module with frontend tasks alongside a JavaScript command (halo-dev/halo shape).
+  const gradleFrontend = project(t, {
+    'settings.gradle': "rootProject.name = 'halo'\ninclude 'api', 'ui'\n",
+    'gradle/libs.versions.toml':
+      '[plugins]\nnode = { id = "com.github.node-gradle.node", version = "7.1.0" }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    'ui/build.gradle':
+      "plugins { id 'base'; alias(libs.plugins.node) }\ntasks.register('test', PnpmTask) { pnpmCommand = ['run', 'test'] }\n",
+    ...moved('ui', NODE),
+  });
+  const gradleRes = await gradleFrontend.init();
+  assert.equal(gradleRes.exit, EXIT.passed, JSON.stringify(gradleRes.answer));
+  assert.match(gradleFrontend.shown.join('\n'), /Gradle includes module "ui".*-x :ui:test/u);
+
+  // Negative counterparts: separate frontend folder not built by Gradle, or `apply false` in root build.gradle.kts.
+  const gradleSeparate = project(t, {
+    'settings.gradle': "include 'api'\n",
+    'build.gradle.kts':
+      'plugins { id("com.github.node-gradle.node") version "7.1.0" apply false }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    ...moved('ui', NODE),
+  });
+  assert.equal((await gradleSeparate.init()).exit, EXIT.passed);
+  assert.doesNotMatch(gradleSeparate.shown.join('\n'), /frontend tasks/u);
+
+  // 3. Dynamic settings.gradle prints a note naming the unverified modules without excluding them.
+  const gradleDynamic = project(t, {
+    'settings.gradle': 'file(\'modules\').listFiles().each { include ":${it.name}" }\n',
+    'modules/billing/src/test/java/BillingTest.java': '@Test void ok() {}\n',
+  });
+  const dynRes = await gradleDynamic.init();
+  assert.equal(dynRes.exit, EXIT.passed, JSON.stringify(dynRes.answer));
+  assert.match(
+    gradleDynamic.shown.join('\n'),
+    /settings\.gradle.*includes modules dynamically.*"modules\/billing"/u,
+  );
+  const reports = gradleDynamic.stack().commands![0]!.reports;
+  assert.ok(reports !== 'stdout' && !reports[0]!.modules!.includes('!modules/billing'));
+});
+
+test('init prints the finished pytest line for a project with Python tests only', async (t) => {
+  for (const path of ['test_cart.py', 'tests/cart_test.py']) {
+    const world = project(t, { 'cart.py': 'TOTAL = 0\n', [path]: 'def test_ok():\n    pass\n' });
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.ok(answer.message.includes(JSON.stringify(path)), answer.message);
+    // What it prints is what a person types: the same project takes exactly these words.
+    const said = /temrax init (--test-command .+)\.$/u.exec(answer.message)?.[1];
+    const words = [...(said ?? '').matchAll(/"([^"]*)"|(\S+)/gu)].map((m) => m[1] ?? m[2]!);
+    assert.equal(words.length, 4, answer.message);
+    assert.ok(world.untouched());
+    const second = await world.init(...words);
+    assert.equal(second.exit, EXIT.passed, second.answer.message);
+    const [command] = second.answer.commands;
+    assert.deepEqual([command.tool, ...command.args].join(' '), words[1]);
+  }
+  // A name that pytest does not look for is no Python test.
+  const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
+  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+});

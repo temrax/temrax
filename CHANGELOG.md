@@ -31,8 +31,9 @@ A passing run is reused only while its tree, contract, plan, inputs, tools and e
 match. The current inputs are now compared with those recorded right after the command, so a test
 runner that rewrites its own ignored cache no longer forces a second run. What a test step wrote
 into its private report folder counts by its stored records, so the second report of the Vitest
-step no longer forces one either. In a plan with several steps, only the first may have moved its
-inputs (mechanics).
+step no longer forces one either. Several project test commands can each write ignored files
+when each passes on its first attempt and their recorded inputs match between commands.
+For other plans only the first step may change its inputs (mechanics).
 
 A required review meets the family policy that the protected base sets for its role. Under
 `other-family` the reviewer's family differs from every author's. In the explicit single-family mode

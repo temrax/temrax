@@ -26,7 +26,7 @@ import {
 import { queueProblem } from '../ci/queue-rules.ts';
 import type { RepositoryTree } from '../ci/select.ts';
 import { linuxFiles } from '../ci/linux-part.ts';
-import { MAX_PARTS, UNKNOWN_MS } from '../ci/test-parts.ts';
+import { UNKNOWN_MS } from '../ci/test-parts.ts';
 
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -613,6 +613,7 @@ test('gate: Linux parts must be disjoint sorted lists of test files, and only wi
     [['docs/glossary.md']],
     [['test/a b.test.mjs']],
     [[7]],
+    Array.from({ length: 9 }, (_, at) => [`test/${at}.test.mjs`]),
     'test/a.test.mjs',
   ])
     assert.match(
@@ -721,16 +722,24 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
     { eventName: event, sha: SHA, ref: 'refs/heads/main', event: {} },
     sources(),
   );
-  const parts = Array.from({ length: MAX_PARTS.windows }, (_, at) => [
-    `packages/toy/test/${at}.test.ts`,
-  ]);
-  const widest = { ...contract, windowsParts: parts };
-  assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
-  assert.deepEqual(gate(needsOf(widest), event).problems, []);
-  assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
-    part: Array.from({ length: MAX_PARTS.windows }, (_, at) => at + 1),
-    parts: [MAX_PARTS.windows],
+  const group = await plan(mergeGroupEvent(), sources());
+  const windows = (count: number) => ({
+    ...group,
+    windowsParts: Array.from({ length: count }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
   });
+  const widest = windows(24);
+  assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
+  assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
+  assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
+    part: Array.from({ length: 24 }, (_, at) => at + 1),
+    parts: [24],
+  });
+  assert.equal(windowsPartsOutput(widest), JSON.stringify(widest.windowsParts));
+  assert.equal(
+    readContract(JSON.stringify(windows(25))),
+    'the Windows parts of the plan contract are not a partition into sorted lists',
+  );
+  assert.equal(gate(needsOf(windows(25)), 'merge_group').passed, false);
   const whole = {
     ...contract,
     linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
@@ -765,7 +774,7 @@ test('gate: Windows parts must match the plan outputs, exist exactly with the jo
     [[toy], [toy]],
     [[toy, 'packages/toy/test/b.test.ts']],
     [['scripts/test/x.test.ts']],
-    Array.from({ length: MAX_PARTS.windows + 1 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
+    Array.from({ length: 25 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
     'packages/toy/test/toy.test.ts',
   ])
     assert.match(

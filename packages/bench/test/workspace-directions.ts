@@ -137,7 +137,12 @@ export function checkWorkspace(root: string, register: string) {
   }
 
   function owner(path: string) {
-    const part = relative(packages, path).split(sep)[0]!;
+    // The compiler may give a path in small letters where the file system does not tell them apart.
+    const [from, to] =
+      process.platform === 'darwin'
+        ? [packages, path].map((name) => name.toLowerCase())
+        : [packages, path];
+    const part = relative(from!, to!).split(sep)[0]!;
     return byFolder.get(part);
   }
   const api = new API({ cwd: root });

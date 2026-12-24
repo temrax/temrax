@@ -34,7 +34,7 @@ export const presets: readonly Preset[] = [
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
 
 export interface FoundProject {
   readonly preset: Preset;
@@ -51,7 +51,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
   return projects.map(({ preset, folder }): FoundProject => {
     const commands: Preset['commands'] = (project) => {
       const answer = preset.commands(project);
-      if (typeof answer !== 'string')
+      if (typeof answer !== 'string') {
         for (const { folder: module, file, reason } of answer.notRun ?? [])
           notRun.push({
             technology: preset.title,
@@ -59,6 +59,17 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
             file: posix.join(folder, file),
             reason,
           });
+        if (folder !== '.' && answer.commands.some((command) => command.cwd !== undefined)) {
+          return {
+            ...answer,
+            commands: answer.commands.map((command) =>
+              command.cwd === undefined
+                ? command
+                : { ...command, cwd: posix.join(folder, command.cwd) },
+            ),
+          };
+        }
+      }
       return answer;
     };
     return { folder, preset: { ...preset, commands } };

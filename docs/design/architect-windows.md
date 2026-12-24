@@ -5,6 +5,11 @@ keep the observations needed to reconstruct their windows and assign each respon
 The result estimates which delivery used the response. It cannot establish who operated
 a client. No observation participates in a delivery decision or verification evidence.
 
+A session that names its role ([marks](client-hooks.md#marks-of-the-commands)) needs none of the
+following. Its marks place its work in any checkout, with the role it named. The rules here hold for
+every other session: they infer an architect from the main checkout. In both cases each response counts
+once, and the share of a change stays an estimate.
+
 ## What supplies a time
 
 Collect alongside the existing [record sources](observation-contracts.md#selecting-the-sources).

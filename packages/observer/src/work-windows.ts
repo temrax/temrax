@@ -13,8 +13,20 @@ import {
   type JournalEntry,
   type ObservationStream,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
-import { commitsOffMain, isAncestor, reflog, refsContaining, worktrees } from './local-git.ts';
+import {
+  branchTips,
+  commitsOffMain,
+  GitReadFailure,
+  isAncestor,
+  knownCommits,
+  offMainGraph,
+  reflog,
+  refsContaining,
+  worktrees,
+  type CommitNode,
+} from './local-git.ts';
 import { pseudonym } from './digest.ts';
 import { instant, visitSpan } from './visits.ts';
 import { readList } from './read-list.ts';
@@ -83,7 +95,8 @@ interface TimedStretch extends Omit<Stretch, 'held'> {
   readonly held: readonly TimedCommit[];
 }
 
-const ADAPTER = 'git-work-window';
+export const WINDOW_SOURCE = 'git-work-window';
+const ADAPTER = WINDOW_SOURCE;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 // The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a
 // branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, a pull, whose subject
@@ -163,20 +176,19 @@ export function timedStretches(reflogText: string): readonly TimedStretch[] {
  * not hold (a squash merge of a head that contains the main line has that head's tree; the merge
  * commit itself is on the main line). Exactly one delivery, or `null`.
  */
-async function heldDelivery(
-  repository: string,
+function heldDeliveryFromOffMain(
   held: readonly HeldCommit[],
   byTree: ReadonlyMap<string, ReadonlySet<string>>,
-  main: string,
+  offMain: ReadonlySet<string>,
   decided: ReadonlyMap<string, string>,
-): Promise<string | null> {
+): string | null {
   const deliveries = new Set<string>();
   const seen = new Set<string>();
   for (const { commit, tree } of held) {
     const matched = byTree.get(tree);
     if (matched === undefined || seen.has(commit)) continue;
     seen.add(commit);
-    if ((await isAncestor(repository, commit, main)) !== false) continue;
+    if (!offMain.has(commit)) continue;
     for (const delivery of matched) deliveries.add(delivery);
   }
   if (deliveries.size > 0) return deliveries.size === 1 ? [...deliveries][0]! : null;
@@ -202,8 +214,11 @@ function decidedOf(value: unknown): ReadonlyMap<string, string> {
 
 function treeIndex(merges: readonly DeliveryMerge[]): ReadonlyMap<string, ReadonlySet<string>> {
   const byTree = new Map<string, Set<string>>();
-  for (const merge of merges)
-    byTree.set(merge.tree, new Set([...(byTree.get(merge.tree) ?? []), merge.delivery]));
+  for (const merge of merges) {
+    let set = byTree.get(merge.tree);
+    if (set === undefined) byTree.set(merge.tree, (set = new Set()));
+    set.add(merge.delivery);
+  }
   return byTree;
 }
 
@@ -223,10 +238,13 @@ const isSessionPlace = (place: unknown): place is SessionPlace => {
 
 export interface WindowEdge {
   readonly span: string;
-  readonly delivery: string;
+  /** Absent: from here on the marks of the session decide, also where they name no landed change. */
+  readonly delivery?: string;
   readonly place: SessionPlace;
   readonly edge: 'start' | 'end';
   readonly at: string;
+  /** What the session was at work as, where it is known. */
+  readonly role?: string;
   /** Each end is an event of its own, so an earlier one can still close the window. */
   readonly ownEnd: boolean;
 }
@@ -234,7 +252,7 @@ export interface WindowEdge {
 /** One checked edge of a work window as an event line. */
 export function windowEdge(
   input: Pick<WorkWindowInput, 'observedAt' | 'stream'>,
-  { span, delivery, place, edge, at, ownEnd }: WindowEdge,
+  { span, delivery, place, role, edge, at, ownEnd }: WindowEdge,
 ): string {
   const line = JSON.stringify({
     schemaVersion: 1,
@@ -244,7 +262,12 @@ export function windowEdge(
     observedAt: input.observedAt,
     stream: input.stream,
     source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
-    context: { delivery, session: place.session, ...(place.hook ? { client: 'claude-code' } : {}) },
+    context: {
+      ...(delivery === undefined ? {} : { delivery }),
+      session: place.session,
+      ...(role === undefined ? {} : { role }),
+      ...(place.hook ? { client: 'claude-code' } : {}),
+    },
     payload: { span, edge, phase: 'delivery', activity: 'work', waitReason: null },
   });
   parseObserverEvent(line);
@@ -311,13 +334,38 @@ export async function readWorkWindows(
     }
     let stretches = history.get(key);
     if (stretches === undefined) {
-      const resolved: { stretch: Stretch; delivery: string | null }[] = [];
-      for (const stretch of stretchesOf(await reflog(folder)))
-        resolved.push({
-          stretch,
-          delivery: await heldDelivery(repository, stretch.held, byTree, input.main, decided),
-        });
-      stretches = resolved;
+      const parsed = stretchesOf(await reflog(folder));
+      const candidates = new Set<string>();
+      for (const stretch of parsed)
+        for (const { commit, tree } of stretch.held) if (byTree.has(tree)) candidates.add(commit);
+      const offMain = new Set<string>();
+      if (candidates.size > 0) {
+        const knownCandidates = await knownCommits(repository, [...candidates]);
+        if (knownCandidates.size > 0) {
+          try {
+            const graph = await offMainGraph(repository, [...knownCandidates], input.main);
+            for (const commit of knownCandidates) if (graph.has(commit)) offMain.add(commit);
+          } catch (error) {
+            if (!(error instanceof GitReadFailure)) throw error;
+            for (const commit of knownCandidates) {
+              try {
+                const graph = await offMainGraph(repository, [commit], input.main);
+                if (graph.has(commit)) offMain.add(commit);
+              } catch (singleError) {
+                if (!(singleError instanceof GitReadFailure)) throw singleError;
+              }
+            }
+          }
+          // `rev-list --not main` can stop early when main commit dates are out of order.
+          for (const commit of [...offMain]) {
+            if ((await isAncestor(repository, commit, input.main)) === true) offMain.delete(commit);
+          }
+        }
+      }
+      stretches = parsed.map((stretch) => ({
+        stretch,
+        delivery: heldDeliveryFromOffMain(stretch.held, byTree, offMain, decided),
+      }));
       history.set(key, stretches);
     }
     const worktreeKey = sha256(`worktree\n${key}`);
@@ -372,13 +420,105 @@ export async function readCommitDeliveries(
   const byTree = treeIndex(checkMerges(input.merges));
   const decided = decidedOf(input.decided);
   const result = new Map<string, string | null>();
-  for (const commit of commits) {
+  if (commits.length === 0) return result;
+  const uniqueCommits = [...new Set(commits)];
+  const known = await knownCommits(repository, uniqueCommits);
+  const knownList = uniqueCommits.filter((commit) => known.has(commit));
+  const commitOffMain = new Set<string>();
+  const batchChecked = new Set<string>();
+  let deliveriesByCommit: Map<string, Set<string>> | null = null;
+  if (knownList.length > 0) {
+    try {
+      const graph = await offMainGraph(repository, knownList, input.main);
+      for (const commit of knownList) {
+        batchChecked.add(commit);
+        if (graph.has(commit)) commitOffMain.add(commit);
+      }
+    } catch (error) {
+      if (!(error instanceof GitReadFailure)) throw error;
+      for (const commit of knownList) {
+        try {
+          const graph = await offMainGraph(repository, [commit], input.main);
+          batchChecked.add(commit);
+          if (graph.has(commit)) commitOffMain.add(commit);
+        } catch (singleError) {
+          if (!(singleError instanceof GitReadFailure)) throw singleError;
+        }
+      }
+    }
+    // `rev-list --not main` can stop early when main commit dates are out of order.
+    for (const commit of [...commitOffMain]) {
+      if ((await isAncestor(repository, commit, input.main)) === true) commitOffMain.delete(commit);
+    }
+    if (commitOffMain.size > 0 && byTree.size > 0) {
+      const tips = await branchTips(repository);
+      const knownTipSet =
+        tips.length > 0 ? await knownCommits(repository, tips) : new Set<string>();
+      const knownTips = tips.filter((tip) => knownTipSet.has(tip));
+      const branchGraph = new Map<string, CommitNode>();
+      if (knownTips.length > 0) {
+        try {
+          for (const [id, node] of await offMainGraph(repository, knownTips, input.main))
+            branchGraph.set(id, node);
+        } catch (error) {
+          if (!(error instanceof GitReadFailure)) throw error;
+          for (const tip of knownTips) {
+            try {
+              for (const [id, node] of await offMainGraph(repository, [tip], input.main))
+                branchGraph.set(id, node);
+            } catch (singleError) {
+              if (!(singleError instanceof GitReadFailure)) throw singleError;
+            }
+          }
+        }
+      }
+      deliveriesByCommit = new Map();
+      for (const [head, node] of branchGraph) {
+        const matched = byTree.get(node.tree);
+        if (matched === undefined) continue;
+        const seen = new Set<string>([head]);
+        const stack: string[] = [head];
+        while (stack.length > 0) {
+          const current = stack.pop()!;
+          let set = deliveriesByCommit.get(current);
+          if (set === undefined) deliveriesByCommit.set(current, (set = new Set()));
+          for (const delivery of matched) set.add(delivery);
+          const parents = branchGraph.get(current)?.parents;
+          if (!parents) continue;
+          for (const parent of parents) {
+            if (!seen.has(parent) && branchGraph.has(parent)) {
+              seen.add(parent);
+              stack.push(parent);
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const commit of uniqueCommits) {
+    if (!known.has(commit)) {
+      result.set(commit, decided.get(commit) ?? null);
+      continue;
+    }
+    if (batchChecked.has(commit)) {
+      if (!commitOffMain.has(commit)) {
+        result.set(commit, null);
+        continue;
+      }
+      const matched = deliveriesByCommit?.get(commit);
+      if (matched !== undefined && matched.size > 0) {
+        result.set(commit, matched.size === 1 ? [...matched][0]! : null);
+        continue;
+      }
+      result.set(commit, decided.get(commit) ?? null);
+      continue;
+    }
+    // Fallback when `main` could not be resolved as a batch ref.
     const onMain = await isAncestor(repository, commit, input.main);
     if (onMain === true) {
       result.set(commit, null);
       continue;
     }
-    // A commit Git does not know: only its decision record can bind it.
     if (onMain === null) {
       result.set(commit, decided.get(commit) ?? null);
       continue;
@@ -397,12 +537,9 @@ export async function readCommitDeliveries(
         const [head, tree] = line.split('\0');
         const matched = tree === undefined ? undefined : byTree.get(tree);
         if (matched === undefined || !isCommitId(head)) continue;
-        // The merged head must be the reviewed commit or descend from it.
         if (head !== commit && (await isAncestor(repository, commit, head)) !== true) continue;
         for (const delivery of matched) deliveries.add(delivery);
       }
-    // A commit no branch holds any more (deleted after the merge) or that no merge's tree names:
-    // the gate decision record of its head binds it.
     if (deliveries.size === 0 && decided.has(commit)) deliveries.add(decided.get(commit)!);
     result.set(commit, deliveries.size === 1 ? [...deliveries][0]! : null);
   }
@@ -410,11 +547,11 @@ export async function readCommitDeliveries(
 }
 
 // The window edge of a journal line, or `null` for any other line. The analysis counts a refused one.
-function edgeOf(line: string) {
+function edgeOf(line: string, readEntry: EntryReader) {
   if (!line.includes(ADAPTER)) return null;
   let entry: JournalEntry;
   try {
-    entry = readJournalEntry(line);
+    entry = readEntry(line);
   } catch (error) {
     if (!(error instanceof ObserverEventRefusal)) throw error;
     return null;
@@ -437,6 +574,7 @@ export function endAtLanding(
     readonly delivery: string;
     readonly merges: readonly Pick<DeliveryMerge, 'mergedAt'>[];
   }[],
+  readEntry: EntryReader = readJournalEntry,
 ): string[] {
   const landings = new Map<string, string>();
   for (const { delivery, merges } of deliveries)
@@ -445,7 +583,7 @@ export function endAtLanding(
       if (known === undefined || instant(known) < instant(mergedAt))
         landings.set(delivery, mergedAt);
     }
-  const edges = journalLines.map(edgeOf);
+  const edges = journalLines.map((line) => edgeOf(line, readEntry));
   // The latest end of each window: its landing, or its start when it began after the landing.
   const limits = new Map<string, string>();
   const ended = new Set<string>();

@@ -3,6 +3,7 @@ import { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import { isUtcTimestamp, recordText, TelemetryRecordRefusal } from './record.ts';
 import { attemptLines, routerResultSource } from './router-result.ts';
+import { antigravityConversationPseudonym, workJobPseudonym } from './session-mark.ts';
 
 const adapter = 'router-work-result';
 const adapterVersion = 1;
@@ -10,8 +11,18 @@ const maximumResultBytes = 1024 * 1024;
 
 /** Only the entry layer can resolve this head to a delivery and read this job's clock. */
 export function workResultBinding(record: TelemetryRecord) {
-  const { binding, job } = readWork(record);
-  return { head: binding.head, delivery: binding.delivery, job, run: pseudonym('work-job', job) };
+  const { binding, job, conversation, attempts } = readWork(record);
+  return {
+    head: binding.head,
+    delivery: binding.delivery,
+    job,
+    run: workJobPseudonym(job),
+    // The result counts this conversation already. Its own file names it differently.
+    conversation:
+      conversation !== null && attempts[0].channel !== 'codex-cli'
+        ? antigravityConversationPseudonym(conversation)
+        : null,
+  };
 }
 
 function readWork(record: TelemetryRecord) {
@@ -69,7 +80,7 @@ export function workResultSourceFor(times: WorkTimes | null): VersionedTelemetry
         conversation,
         binding,
       } = readWork(record);
-      const run = pseudonym('work-job', job);
+      const run = workJobPseudonym(job);
       const frame: RecordFrame = {
         schemaVersion: 2,
         adapter,
@@ -80,7 +91,7 @@ export function workResultSourceFor(times: WorkTimes | null): VersionedTelemetry
         client: 'router',
       };
       const { context } = telemetry;
-      if (context.delivery !== binding.delivery || context.role !== 'author' || context.run !== run)
+      if (context.delivery !== binding.delivery || !context.role || context.run !== run)
         return [
           gapLine(frame, 'binding', {
             dimension: 'attribution',

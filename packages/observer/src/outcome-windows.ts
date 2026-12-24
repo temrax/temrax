@@ -5,7 +5,7 @@
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
 import type { DeliveryMerge, LandingDecision } from './deliveries.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { commitsOffMain, GitReadFailure, reflog } from './local-git.ts';
+import { commitsOffMain, commitTime, GitReadFailure, reflog } from './local-git.ts';
 import { instant, visitSpan } from './visits.ts';
 import {
   folderKey,
@@ -38,12 +38,12 @@ export async function readLandedLines(
         .split('\n')
         .filter(Boolean)
         .map((line) => line.split('\0'));
-      const committedAt = own.find(([commit]) => commit === decision.head)?.[2];
-      if (committedAt === undefined) continue;
+      const seconds = own.find(([commit]) => commit === decision.head)?.[2];
+      if (seconds === undefined) continue;
       lines.push({
         merge: { ...merge, decision },
         commits: new Set(own.map(([commit]) => commit!)),
-        committedAt: new Date(committedAt).toISOString(),
+        committedAt: commitTime(seconds),
       });
     } catch (error) {
       // Git no longer has the head, or its base: the merge stays, without a session.

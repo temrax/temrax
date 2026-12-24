@@ -9,7 +9,7 @@ const { join } = require('node:path');
 const args = process.argv.slice(2);
 const home = process.env.CODEX_HOME;
 const input = fs.readFileSync(0, 'utf8');
-const call = { args, input, cwd: process.cwd(), scratch: process.env.TMPDIR, account: process.env.OPENAI_API_KEY };
+const call = { args, input, cwd: process.cwd(), scratch: process.env.TMPDIR, account: process.env.OPENAI_API_KEY, routed: process.env.ROUTED_BY_TEMRAX };
 fs.appendFileSync(join(home, 'calls'), JSON.stringify(call) + '\n');
 if (fs.existsSync(join(home, 'lookup-enabled'))) {
   const probe = require('node:child_process').spawnSync('node', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' });
@@ -76,6 +76,7 @@ export function writer(f: Pick<WorkFixture, 'root'>, name = 'worker-home') {
                   cwd: string;
                   scratch: string;
                   account?: string;
+                  routed?: string;
                 },
             ),
   };

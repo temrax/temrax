@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { parseConfig } from '@temrax/schema/config';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import {
+  collectsAfterDelivery,
   observationDefaults,
   observationNamespace,
   observationSettings,
@@ -71,6 +72,20 @@ test('T3: a version-1 project resolves exactly as before, without an observation
   assert.equal(overridden.schemaVersion, 1);
   assert.equal(overridden.router.maxBudgetUsd, 1);
   assert.equal(Object.hasOwn(overridden, 'observation'), false);
+});
+
+test('a delivery starts a collection unless a version-10 project says no', () => {
+  const asked = (document: object) =>
+    collectsAfterDelivery(resolveConfig({ project: json(document) }));
+  assert.deepEqual(
+    [
+      asked({ schemaVersion: 7 }),
+      asked({ schemaVersion: 10 }),
+      asked({ schemaVersion: 10, observation: { collectAfterDelivery: true } }),
+      asked({ schemaVersion: 10, observation: { collectAfterDelivery: false } }),
+    ],
+    [true, true, true, false],
+  );
 });
 
 test('a version-2 project fills observation defaults below its own values', () => {

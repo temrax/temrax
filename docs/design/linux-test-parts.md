@@ -7,7 +7,7 @@ rejects extra or repeated files before running its part. Outside a pull request 
 rejects a plan that misses a file of the checkout.
 
 The shared planner models three concurrent files in path order. It tries up to eight
-Linux parts per line and sixteen Windows parts, then takes the smallest count within
+Linux parts per line and 24 Windows parts, then takes the smallest count within
 five percent of the fastest prediction. This keeps a long individual test from driving
 up the job count when more runners cannot shorten it. A file without a measurement
 weighs 30 seconds. Without a usable table every file weighs the same.

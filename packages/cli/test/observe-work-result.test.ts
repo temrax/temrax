@@ -28,6 +28,7 @@ import { readTelemetryRecord, routerResultSource } from '@temrax/telemetry';
 import { run } from '../src/cli.ts';
 import { workTimes } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
+import { markJob } from '../src/session-mark.ts';
 import { git, MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
 
@@ -144,7 +145,9 @@ test('a marked work file binds its invalid-record gap and supplies no work measu
   const marked = await collect();
   assert.deepEqual(marked.gaps, ['source/invalid_record']);
   assert.deepEqual(marked.delivery.cost, before.delivery.cost);
-  assert.equal(marked.delivery.time.secondsByPhase.turn, undefined);
+  // The conversation's own file records a turn from second 1 to second 10. The job adds nothing.
+  assert.equal(before.delivery.time.secondsByPhase.turn, 9);
+  assert.deepEqual(marked.delivery.time, before.delivery.time);
   const layout = streamLayout(world.root, observationDefaults, 'operational');
   const journal = await readJournal(fileDestination(layout));
   const events = journal.entries
@@ -163,12 +166,15 @@ test('a marked work file binds its invalid-record gap and supplies no work measu
 });
 
 test('an earlier work head binds to the landing, charges one attempt beside the review and survives a reread', async (t) => {
-  const { save, marker, collect } = setup(t);
+  const { world, work, save, marker, collect } = setup(t);
   const before = await collect();
   save();
   marker('started', 0);
   marker('ended', 12);
+  // The result does not say which configured role ran. Its mark does.
+  markJob(world.host, work.job, 'work-codex');
   const { delivery, gaps, report } = await collect();
+  assert.ok(delivery.process.roles?.some(({ role }) => role === 'work-codex'));
   assert.equal(delivery.delivery, 'TOY.1');
   assert.equal(delivery.time.secondsByPhase.turn, 12);
   assert.equal(delivery.cost.valued, before.delivery.cost.valued + 1);
@@ -199,14 +205,16 @@ test('only responses within this job are covered, and an unavailable attempt lea
   save();
   const first = await collect();
   assert.equal(first.delivery.cost.gaps.model_not_in_catalog, 1);
-  assert.equal(first.delivery.time.secondsByPhase.turn, 7);
+  // Seven seconds of the job, and the three of the conversation's own turn after it.
+  assert.equal(first.delivery.time.secondsByPhase.turn, 7 + 3);
   work.job = randomUUID();
   work.attempts[0].usage = null;
   marker('started', 8);
   marker('ended', 11);
   save();
   const second = await collect();
-  assert.equal(second.delivery.time.secondsByPhase.turn, 10);
+  // The second job covers seconds 8 to 11, so only one second stands beside the two jobs.
+  assert.equal(second.delivery.time.secondsByPhase.turn, 7 + 3 + 1);
   assert.equal(second.delivery.cost.gaps.model_not_in_catalog, 1);
   assert.equal(second.delivery.cost.valued, first.delivery.cost.valued);
   assert.ok(second.gaps.includes('usage/missing_usage'));
@@ -310,7 +318,8 @@ test('an unknown job layout leaves the author usage and cost intact with a time 
   marker('ended', 12, { layout: 'v99' });
   const { delivery, gaps } = await collect();
   assert.deepEqual(gaps, ['cost/missing_cost', 'time/missing_time']);
-  assert.equal(delivery.time.secondsByPhase.turn, undefined);
+  // The conversation's own file still times its turn.
+  assert.equal(delivery.time.secondsByPhase.turn, 9);
   assert.equal(delivery.cost.valued, 4);
 
   const layout = streamLayout(world.root, observationDefaults, 'operational');

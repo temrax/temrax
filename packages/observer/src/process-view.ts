@@ -2,7 +2,6 @@
 import type { AmendmentPayload, ObserverEvent } from '@temrax/schema/observer-event';
 import { closedSpans, type DeliveryAnalysis } from './analysis.ts';
 import { OPERATION_SOURCE } from './operation.ts';
-import { deliveryStart } from './process-facts.ts';
 import type { SizeClass } from './process-events.ts';
 
 type Span = Extract<ObserverEvent, { kind: 'time_span' }>;
@@ -180,10 +179,10 @@ export function processView(
   events: readonly ObserverEvent[],
   sizeClass: SizeClass | null | undefined,
 ) {
-  const { roles, size, atStart, atMerge, mergedAt } = item.processFacts;
+  const { roles, size, atStart, atMerge, mergedAt, startedAt } = item.processFacts;
   const { reviewRounds, findings, conflictingRounds, conflictingCounts } = reviews(events);
   const spans = events.filter((event): event is Span => event.kind === 'time_span');
-  const start = deliveryStart(spans);
+  const start = startedAt === null ? null : Date.parse(startedAt);
   const elapsed = times(spans, start, mergedAt);
   const ci = ciTime(spans);
   // The older time section retains the per-span sum for version 2 readers.

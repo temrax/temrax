@@ -9,7 +9,12 @@ type Amount = readonly [min: string | null, max: string | null, method?: string]
 function sentence(
   [minUsd, maxUsd, method = 'interval']: Amount,
   valued: readonly number[],
-  { levels = [] as readonly string[], gaps = {}, incomplete = 0, reviews = 0 } = {},
+  {
+    levels = [] as readonly string[],
+    gaps = {},
+    missing = [] as readonly string[],
+    reviews = 0,
+  } = {},
 ) {
   const names = valued.map((_, index) => `${index + 1}`);
   const report = {
@@ -18,7 +23,6 @@ function sentence(
         state: 'partial',
         perDelivery: { minUsd, maxUsd },
         total: { method, gaps },
-        coverage: { incomplete },
       },
       unattributed: { valued: 0 },
     },
@@ -26,6 +30,11 @@ function sentence(
       delivery,
       state: 'checked',
       cost: { valued: valued[index], gaps },
+      coverage: {
+        sources: {},
+        gapEvents: Object.fromEntries(missing.map((gap) => [gap, 1])),
+        sessionGapEvents: {},
+      },
       costByPart: { worker: { valued: valued[index]! - reviews }, architect: null },
     })),
   } as unknown as ObservationReport;
@@ -51,9 +60,15 @@ test('the sentence rounds outward, says what is missing and never shows 0', () =
     [
       sentence(['1.000000000', '1.000000000'], [1, 2, 0], {
         levels: ['tests', 'tests + review'],
-        incomplete: 1,
+        missing: ['source/invalid_record', 'time/missing_time'],
       }),
       '1.00 USD over 2 changes (1 verified by tests, 1 by tests and review) (estimate; the cost of 1 more verified change is unknown; part of the recorded data is missing)',
+    ],
+    // A pull request that was never a draft has no ready time, and a project without a workflow no
+    // time of its CI. That says nothing about the cost.
+    [
+      sentence(['0.440000000', '0.440000000', 'exact'], [1], { missing: ['time/missing_time'] }),
+      '0.44 USD over 1 change (estimate)',
     ],
     // One review of the first change is all that is known of it. The second has a writer, too.
     [

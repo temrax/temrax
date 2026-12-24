@@ -1,12 +1,15 @@
 import type { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
+import { extname } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
 import type { NativeSlotSeams } from './native-slot.ts';
+import { showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
 
 // Where a shell runs inside a WSL distribution.
@@ -62,11 +65,20 @@ export interface Host {
   readonly terminal?: () => Terminal | null;
   // Lazily opened only for commands that explicitly read a record.
   readonly stdin?: () => Readable;
+  // Starts another Temrax command that runs on alone. Its output, its exit and its failure reach
+  // nobody. Nothing starts when absent.
+  readonly background?: (
+    argv: readonly string[],
+    environment: Readonly<Record<string, string | undefined>>,
+  ) => void;
   // The host's clock; `Date` when absent.
   readonly now?: () => Date;
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
   // with recorded answers.
   readonly github?: (gh: string) => GitHubRunner;
+  // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
+  // Absent: no browser is started.
+  readonly showPage?: (file: string) => Promise<boolean>;
 }
 
 // Where the router reads this host's personal-host mark: the platform, the environment as the
@@ -127,6 +139,25 @@ function processTerminal(): Terminal | null {
   };
 }
 
+/**
+ * Starts a program of Node and forgets it. The home folder is the working folder, so the project's own
+ * folder can be deleted meanwhile.
+ */
+export const startAlone =
+  (entry: string): NonNullable<Host['background']> =>
+  (argv, environment) => {
+    const child = spawn(process.execPath, [entry, ...argv], {
+      cwd: homedir(),
+      env: { ...environment },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {});
+    child.unref();
+  };
+const MAIN = fileURLToPath(new URL(`./main${extname(import.meta.url)}`, import.meta.url));
+
 export function processHost(): Host {
   return {
     platform: process.platform,
@@ -142,5 +173,7 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
+    showPage: (file) => showPage(file, process.platform, process.env),
+    background: startAlone(MAIN),
   };
 }

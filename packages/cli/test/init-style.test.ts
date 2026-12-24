@@ -1,0 +1,338 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
+import {
+  applyLineEnding,
+  detectCheckoutLineEnding,
+  extractLeadingLicenceHeader,
+  stripLeadingLicenceHeader,
+} from '../src/init-style.ts';
+import { EXIT } from '../src/outcome.ts';
+import { previousProcedures } from '../src/procedure.ts';
+import { makeHost } from './support/world.ts';
+
+const APACHE_HEADER = [
+  '<!--',
+  'Licensed to the Apache Software Foundation (ASF) under one or more',
+  'contributor license agreements. See the NOTICE file distributed with',
+  'this work for additional information regarding copyright ownership.',
+  '-->',
+].join('\n');
+
+const MIT_HEADER = '<!-- Copyright (c) 2026 Example Org. SPDX-License-Identifier: MIT -->';
+
+function git(dir: string, args: readonly string[]) {
+  return execFileSync('git', ['-C', dir, ...args], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function makeRepo(t: test.TestContext, name: string, files: Record<string, string | Buffer>) {
+  const { root, host, lines } = makeHost(t);
+  const shown: string[] = [];
+  const client: Host = {
+    ...host,
+    terminal: () => ({
+      show: (text) => void shown.push(text),
+      ask: async () => assert.fail('setup never prompts'),
+    }),
+  };
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+  git(dir, ['config', 'core.autocrlf', 'false']);
+  for (const [relative, content] of Object.entries(files)) {
+    const full = join(dir, relative);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content);
+  }
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-qm', 'Initial']);
+  return { dir, client, lines, shown };
+}
+
+test('extractLeadingLicenceHeader copies only leading licence/copyright HTML comments', () => {
+  assert.equal(
+    extractLeadingLicenceHeader(`\uFEFF\n  ${APACHE_HEADER}\n\n# Title\n`),
+    APACHE_HEADER,
+  );
+  assert.equal(
+    extractLeadingLicenceHeader(APACHE_HEADER.replaceAll('\n', '\r\n') + '\r\n\r\n# Title\r\n'),
+    APACHE_HEADER,
+  );
+  assert.equal(extractLeadingLicenceHeader(`${MIT_HEADER}\n# Readme\n`), MIT_HEADER);
+  // Non-licence comments and non-leading comments are ignored.
+  assert.equal(extractLeadingLicenceHeader('<!-- prettier-ignore-start -->\n# Title\n'), null);
+  assert.equal(
+    extractLeadingLicenceHeader('<!-- temrax:start -->\n## SHIP\n<!-- temrax:end -->\n'),
+    null,
+  );
+  assert.equal(extractLeadingLicenceHeader(`# Title\n\n${APACHE_HEADER}\n`), null);
+  // Stripping removes only a leading licence comment for canonical comparison.
+  assert.equal(stripLeadingLicenceHeader(`${APACHE_HEADER}\n\n# Skill\nbody\n`), '# Skill\nbody\n');
+  assert.equal(
+    stripLeadingLicenceHeader('<!-- note -->\n\n# Skill\nbody\n'),
+    '<!-- note -->\n\n# Skill\nbody\n',
+  );
+});
+
+test('init copies tracked root Markdown licence header in AGENTS > README > CONTRIBUTING > SECURITY order', async (t) => {
+  // 1. Existing AGENTS.md header wins over README.md and is copied word for word into new CLAUDE.md.
+  {
+    const { dir, client, lines } = makeRepo(t, 'agents-priority', {
+      'package.json': '{"name":"demo"}\n',
+      'AGENTS.md': `${APACHE_HEADER}\n\n# Project agents\n`,
+      'README.md': `${MIT_HEADER}\n\n# Demo\n`,
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const claude = readFileSync(join(dir, 'CLAUDE.md'), 'utf8');
+    assert.equal(claude, `${APACHE_HEADER}\n\n@AGENTS.md\n`);
+    // Second init stays quiet and keeps CLAUDE.md untouched.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    const second = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(second.changed, []);
+    assert.equal(second.message, 'Already set up.');
+    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), claude);
+  }
+
+  // 2. When AGENTS.md is absent, README.md > CONTRIBUTING.md > SECURITY.md feeds both new root MD files.
+  {
+    const { dir, client, lines } = makeRepo(t, 'readme-feeds-both', {
+      'package.json': '{"name":"demo"}\n',
+      'README.md': `${MIT_HEADER}\n\n# Demo\n`,
+      'CONTRIBUTING.md': `${APACHE_HEADER}\n\n# Contributing\n`,
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const agents = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+    const claude = readFileSync(join(dir, 'CLAUDE.md'), 'utf8');
+    assert.ok(agents.startsWith(`${MIT_HEADER}\n\n<!-- temrax:start -->\n`));
+    assert.equal(claude, `${MIT_HEADER}\n\n@AGENTS.md\n`);
+    // Skill files keep their YAML frontmatter at byte 0 (never receive a root licence header).
+    const skill = readFileSync(join(dir, '.claude/skills/temrax-ship/SKILL.md'), 'utf8');
+    assert.ok(skill.startsWith('---\n'));
+    // Second init stays quiet.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 3. Falls through to SECURITY.md when earlier files have no licence comment, and ignores untracked files.
+  {
+    const { dir, client, lines } = makeRepo(t, 'security-fallback', {
+      'package.json': '{"name":"demo"}\n',
+      'README.md': '<!-- TOC -->\n\n# Demo\n',
+      'SECURITY.md': `${APACHE_HEADER}\n\n# Security\n`,
+    });
+    // Untracked CONTRIBUTING.md must be ignored even though it precedes SECURITY.md in priority.
+    writeFileSync(join(dir, 'CONTRIBUTING.md'), `${MIT_HEADER}\n\n# Draft\n`);
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), `${APACHE_HEADER}\n\n@AGENTS.md\n`);
+  }
+
+  // 4. Counterpart: untracked README with licence header is ignored; no licence text of our own is ever invented.
+  {
+    const { dir, client, lines } = makeRepo(t, 'untracked-ignored', {
+      'package.json': '{"name":"demo"}\n',
+    });
+    writeFileSync(join(dir, 'README.md'), `${APACHE_HEADER}\n\n# Untracked\n`);
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
+    assert.ok(readFileSync(join(dir, 'AGENTS.md'), 'utf8').startsWith('<!-- temrax:start -->\n'));
+  }
+});
+
+test('init warns in one line when Maven or Gradle configures a licence or format plugin with no header to copy', async (t) => {
+  const mavenPom = (withPlugin: boolean) =>
+    `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1.0</version>` +
+    (withPlugin
+      ? '<build><plugins><plugin><groupId>org.apache.rat</groupId><artifactId>apache-rat-plugin</artifactId></plugin></plugins></build>'
+      : '<licenses><license><name>Apache-2.0</name></license></licenses>') +
+    '</project>\n';
+
+  // 1. Maven apache-rat-plugin with NO root Markdown header -> one-line note naming the new files.
+  {
+    const { dir, client, lines, shown } = makeRepo(t, 'maven-rat-no-header', {
+      'pom.xml': mavenPom(true),
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+      'README.md': '# App\n',
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const output = shown.join('\n');
+    const noteLines = output.split('\n').filter((line) => line.includes('licence or format check'));
+    assert.equal(noteLines.length, 1);
+    assert.match(noteLines[0]!, /AGENTS\.md/u);
+    assert.match(noteLines[0]!, /CLAUDE\.md/u);
+    assert.match(noteLines[0]!, /temrax\.config\.json/u);
+
+    // Second init creates no new files, so no warning note appears.
+    shown.length = 0;
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    assert.equal(shown.join('\n').includes('licence or format check'), false);
+  }
+
+  // 2. Counterpart: Maven apache-rat-plugin WITH a copied root Markdown header -> no warning note.
+  {
+    const { dir, client, lines, shown } = makeRepo(t, 'maven-rat-with-header', {
+      'pom.xml': mavenPom(true),
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+      'README.md': `${APACHE_HEADER}\n\n# App\n`,
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.equal(shown.join('\n').includes('licence or format check'), false);
+    assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), `${APACHE_HEADER}\n\n@AGENTS.md\n`);
+  }
+
+  // 3. Gradle Spotless plugin with no root header -> warns once; ordinary POM <licenses> without plugin -> silent.
+  {
+    const { dir, client, lines, shown } = makeRepo(t, 'gradle-spotless-no-header', {
+      'build.gradle.kts': 'plugins { id("com.diffplug.spotless") version "7.0.0" }\n',
+      'settings.gradle.kts': 'rootProject.name = "demo"\n',
+      gradlew: '#!/bin/sh\n',
+      'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=example\n',
+      'src/test/kotlin/DemoTest.kt': 'class DemoTest\n',
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.ok(shown.join('\n').includes('licence or format check'));
+  }
+
+  {
+    const { dir, client, lines, shown } = makeRepo(t, 'maven-plain-license-metadata', {
+      'pom.xml': mavenPom(false),
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.equal(shown.join('\n').includes('licence or format check'), false);
+  }
+});
+
+test('init matches CRLF only when tracked root text files agree, preserves existing EOL, and stays quiet on second init', async (t) => {
+  const isPureCrlf = (text: string) =>
+    text.includes('\r\n') && !text.replaceAll('\r\n', '').includes('\n');
+  const isPureLf = (text: string) => text.includes('\n') && !text.includes('\r\n');
+
+  // 1. All tracked root text files use CRLF (+ a binary root file ignored) -> all new files use CRLF, including JSON & skills.
+  {
+    const { dir, client, lines } = makeRepo(t, 'crlf-checkout', {
+      'package.json': '{\r\n  "name": "crlf-demo"\r\n}\r\n',
+      'README.md': `${APACHE_HEADER.replaceAll('\n', '\r\n')}\r\n\r\n# CRLF Demo\r\n`,
+      'logo.bin': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a]),
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    for (const file of [
+      'temrax.config.json',
+      'AGENTS.md',
+      'CLAUDE.md',
+      '.claude/settings.json',
+      '.claude/skills/temrax-ship/SKILL.md',
+      '.agents/skills/temrax-ship/agents/openai.yaml',
+    ]) {
+      assert.ok(isPureCrlf(readFileSync(join(dir, file), 'utf8')), `${file} must use CRLF`);
+    }
+    assert.equal(
+      readFileSync(join(dir, 'CLAUDE.md'), 'utf8'),
+      `${APACHE_HEADER.replaceAll('\n', '\r\n')}\r\n\r\n@AGENTS.md\r\n`,
+    );
+
+    // Second init on CRLF + header files stays completely quiet.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    const second = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(second.changed, []);
+    assert.equal(second.message, 'Already set up.');
+  }
+
+  // 2. Counterpart: mixed root line endings (one CRLF, one LF) -> new files stay LF.
+  {
+    const { dir, client, lines } = makeRepo(t, 'mixed-eol', {
+      'package.json': '{\r\n  "name": "mixed"\r\n}\r\n',
+      'README.md': '# Mixed LF\n',
+    });
+    assert.equal(detectCheckoutLineEnding(dir, ['package.json', 'README.md']), '\n');
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.ok(isPureLf(readFileSync(join(dir, 'temrax.config.json'), 'utf8')));
+    assert.ok(isPureLf(readFileSync(join(dir, 'AGENTS.md'), 'utf8')));
+    assert.ok(isPureLf(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')));
+  }
+
+  // 3. Existing files keep their own line endings (LF AGENTS.md & .claude/settings.json in a CRLF checkout).
+  {
+    const { dir, client, lines } = makeRepo(t, 'existing-keeps-eol', {
+      'package.json': '{\r\n  "name": "demo"\r\n}\r\n',
+      'README.md': '# CRLF\r\n',
+      'AGENTS.md': '# Existing LF agents\n',
+      '.claude/settings.json': '{\n  "permissions": {\n    "allow": []\n  }\n}\n',
+    });
+    // Rewrite AGENTS.md outside Git's tracked root check? Here AGENTS.md is LF so checkout is mixed;
+    // keep CRLF root files and test appending to a CRLF AGENTS.md keeps CRLF while LF settings.json keeps LF.
+    writeFileSync(join(dir, 'AGENTS.md'), '# Existing CRLF agents\r\n');
+    git(dir, ['add', 'AGENTS.md']);
+    git(dir, ['commit', '-qm', 'CRLF agents']);
+
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.ok(isPureCrlf(readFileSync(join(dir, 'AGENTS.md'), 'utf8')));
+    assert.ok(isPureCrlf(readFileSync(join(dir, 'temrax.config.json'), 'utf8')));
+    assert.ok(isPureLf(readFileSync(join(dir, '.claude/settings.json'), 'utf8')));
+  }
+
+  // 4. V1.84 + V1.97: 1.0.0 wrote setup files with LF in a CRLF checkout -> second init stays quiet
+  //    (and renews an earlier 1.0.0 procedure in place keeping its licence header and LF).
+  {
+    const { dir, client, lines } = makeRepo(t, 'v1-lf-in-crlf-checkout', {
+      'package.json': '{\r\n  "name": "legacy-crlf"\r\n}\r\n',
+      'README.md': `${APACHE_HEADER.replaceAll('\n', '\r\n')}\r\n\r\n# Legacy\r\n`,
+    });
+    // Simulate a 1.0.0 init that wrote all setup files with LF (before committing them, so checkout is still pure CRLF).
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const setupFiles = [
+      'temrax.config.json',
+      'AGENTS.md',
+      'CLAUDE.md',
+      '.claude/settings.json',
+      '.claude/skills/temrax-spec/SKILL.md',
+      '.claude/skills/temrax-define/SKILL.md',
+      '.claude/skills/temrax-ship/SKILL.md',
+      '.agents/skills/temrax-spec/SKILL.md',
+      '.agents/skills/temrax-spec/agents/openai.yaml',
+      '.agents/skills/temrax-define/SKILL.md',
+      '.agents/skills/temrax-define/agents/openai.yaml',
+      '.agents/skills/temrax-ship/SKILL.md',
+      '.agents/skills/temrax-ship/agents/openai.yaml',
+    ];
+    for (const file of setupFiles) {
+      const lf = applyLineEnding(readFileSync(join(dir, file), 'utf8'), '\n');
+      writeFileSync(join(dir, file), lf);
+    }
+    // Second init sees LF files in a CRLF checkout as already set up and leaves them untouched.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const quiet = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(quiet.changed, []);
+    assert.equal(quiet.message, 'Already set up.');
+    assert.ok(isPureLf(readFileSync(join(dir, 'temrax.config.json'), 'utf8')));
+    assert.ok(isPureLf(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')));
+
+    // Earlier 1.0.0 procedure with a licence header in front and LF renews cleanly, preserving header + LF.
+    const earlierText = `${APACHE_HEADER}\n\n<!-- temrax:start -->\n\n${previousProcedures[0]!}\n<!-- temrax:end -->\n`;
+    writeFileSync(join(dir, 'AGENTS.md'), earlierText);
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-qm', 'Legacy 1.0.0 LF setup']);
+
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const renewed = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(renewed.changed, ['AGENTS.md']);
+    const agentsAfter = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+    assert.ok(agentsAfter.startsWith(`${APACHE_HEADER}\n\n<!-- temrax:start -->\n`));
+    assert.ok(isPureLf(agentsAfter));
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+});

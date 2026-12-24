@@ -33,7 +33,18 @@ const code = (text: string) => {
   }
 };
 
-test('configuration 10 adds only the test commands and environment names', () => {
+test('only configuration 10 can switch off the collection after a delivery', () => {
+  const text = (schemaVersion: number, value: unknown) =>
+    JSON.stringify({ schemaVersion, observation: { collectAfterDelivery: value } });
+  assert.deepEqual([text(10, false), text(10, true), text(10, 'no'), text(9, false)].map(code), [
+    'accepted',
+    'accepted',
+    'invalid_document',
+    'invalid_document',
+  ]);
+});
+
+test('configuration 10 adds only the test commands, environment names and one switch', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -47,6 +58,8 @@ test('configuration 10 adds only the test commands and environment names', () =>
     testCommand,
     ...definitions
   } = structuredClone(v10.$defs);
+  const { collectAfterDelivery, ...observation } = definitions.observation.properties;
+  assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
@@ -57,6 +70,7 @@ test('configuration 10 adds only the test commands and environment names', () =>
       properties: { ...v10.properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
+        observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
       },
     },

@@ -1055,6 +1055,7 @@ async function dispatchOnce(
   }
   // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
   const inputsBefore = untrackedState(context.input.checkout, writable, entriesBefore);
+  const series = commandSeries(input);
 
   const environment = { ...hold.environment, ...input.environment };
   const dispatch: Dispatch = {
@@ -1067,7 +1068,7 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest),
+      inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest, series),
       environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
@@ -1147,11 +1148,11 @@ async function dispatchOnce(
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
-      after === null
+      after === null || (series && (inputsBefore.unbound || after.unbound))
         ? null
         : {
             before: dispatch.effective.inputs,
-            after: inputsDigest(binding.tree, step, context.tracked, after.digest),
+            after: inputsDigest(binding.tree, step, context.tracked, after.digest, series),
           },
     kind: 'verify-execution',
     dispatch: dispatchDigest,
@@ -1297,11 +1298,14 @@ function inputsDigest(
   step: StepBody,
   tracked: readonly TrackedEntry[],
   ignored: string,
+  series = false,
 ): string {
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && scopeCovers(step.inputs, entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  return sha256(canonicalJson({ tree, inputs: step.inputs, entries, ignored }));
+  const text = canonicalJson({ tree, inputs: step.inputs, entries, ignored });
+  // Older runs did not withhold the pair for an unbound intermediate link.
+  return sha256(series ? 'command-series-v1\n' + text : text);
 }
 
 /**
@@ -1361,7 +1365,13 @@ async function reuseOriginal(
         version: context.records!.basePlan.adapter.version,
       },
       effective: {
-        inputs: inputsDigest(binding.tree, step, context.tracked, state.digest),
+        inputs: inputsDigest(
+          binding.tree,
+          step,
+          context.tracked,
+          state.digest,
+          commandSeries(input),
+        ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
         tool: toolDigest(tool),
       },
@@ -1460,6 +1470,50 @@ function leftInputs(index: readonly IndexedDispatch[], original: IndexedDispatch
     });
 }
 
+// Only these steps take comparable snapshots. Every command sees the whole checkout
+// and its own report lives outside it, so no command-specific paths are subtracted.
+function commandSeries(input: Pick<ExecutionInput, 'reports' | 'obligations'>): boolean {
+  return (
+    input.reports !== undefined &&
+    input.obligations.length > 1 &&
+    input.obligations.every(
+      ({ step }) =>
+        step.class === 'test' && step.runner === 'command' && step.inputs === 'repository',
+    )
+  );
+}
+
+// The journal numbers dispatches in execution order. Check every handoff, not just
+// the final bytes: a command might restore a file that changed before it started.
+function continuousInputs(
+  index: readonly IndexedDispatch[],
+  originals: readonly IndexedDispatch[],
+  current: string,
+) {
+  const run = originals[0]!.run;
+  const attempts = index.filter((entry) => entry.run === run);
+  if (attempts.length !== originals.length) return false;
+  let previous: string | undefined;
+  for (const entry of attempts) {
+    const { dispatch, terminal } = entry;
+    if (
+      !originals.includes(entry) ||
+      dispatch.attempt !== 1 ||
+      terminal?.entry !== 'end' ||
+      terminal.execution.schemaVersion !== 2
+    )
+      return false;
+    const pair = terminal.execution.inputs;
+    if (
+      pair?.before !== dispatch.effective.inputs ||
+      (previous !== undefined && previous !== pair.before)
+    )
+      return false;
+    previous = pair.after;
+  }
+  return previous === current;
+}
+
 /** Check the original dispatches for a whole local run without importing or running a step. */
 export async function currentReceipts(
   input: Pick<
@@ -1493,6 +1547,8 @@ export async function currentReceipts(
   const entries = await untrackedEntries(checkout, binding.head);
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));
   const policy = canonicalJson(host.policy());
+  const series = commandSeries(input);
+  const commands: IndexedDispatch[] = [];
   for (const { step, report, qualification } of input.obligations) {
     if (qualification.outcome !== 'qualified' || (step.class === 'test' && report === null))
       return false;
@@ -1522,15 +1578,17 @@ export async function currentReceipts(
     const external = step.class === 'test' && input.reports !== undefined;
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
-    const state = untrackedState(checkout, paths, entries);
     const { effective } = original.dispatch;
-    if (
-      state.unbound ||
-      !leftInputs(index, original, inputsDigest(binding.tree, step, tracked, state.digest)) ||
-      effective.tool !== toolDigest(tool) ||
-      effective.environment !== environment
-    )
-      return false;
+    if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
+    if (series) commands.push(original);
+    else {
+      const state = untrackedState(checkout, paths, entries);
+      if (
+        state.unbound ||
+        !leftInputs(index, original, inputsDigest(binding.tree, step, tracked, state.digest))
+      )
+        return false;
+    }
     // The private report folder is new and empty in every command. What a test step wrote there
     // counts by its stored records alone, which the recorded completion requires.
     if (step.outputs.length && !external) {
@@ -1539,6 +1597,15 @@ export async function currentReceipts(
         return false;
     }
     if (newerFailure(original, step, index)) return false;
+  }
+  if (series) {
+    const state = untrackedState(checkout, [], entries);
+    if (state.unbound) return false;
+    return continuousInputs(
+      index,
+      commands,
+      inputsDigest(binding.tree, steps[0]!, tracked, state.digest, true),
+    );
   }
   return true;
 }

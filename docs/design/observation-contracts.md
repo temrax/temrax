@@ -265,7 +265,10 @@ Transcripts and rollouts supply the client and a session pseudonym. Router sourc
   or a closed pair of counts `fiveMinutes` and `oneHour` whose sum equals the reported
   `tokens.cacheWrite`. A transcript gives its message input and tier split. A rollout gives
   the reported window and the last response's input. Neither uses a cumulative total as
-  context size. An aggregate router call has no per-response context or tier split.
+  context size. An aggregate router call has no per-response context or tier split. The split
+  prices each write at the rate of its lifetime. Without it the amount is a range. An answer of Claude
+  Code at another speed than `standard` has no price of its own in the list, so it leaves a `cost` gap
+  (`missing_cost`) beside its usage.
   All four writers use `null` for an effort outside the key grammar or refused by the privacy
   rules. A missing or inexact context count, a nonpositive window and a split without a matching
   cache-write total leave just that field unknown. The rollout chain continues. Transcript
@@ -291,7 +294,11 @@ One collection joins the selected rollouts across folders. Only files that pass 
 checks contribute markers or links. The same checks apply to the joined events. A child's
 session metadata identifies its parent through `source.subagent.thread_spawn.parent_thread_id`
 or `parent_thread_id`. Both must agree when present. A lone string field `other` under
-`source.subagent` makes no parent claim. Read only `SubAgentActivity` items in the parent's
+`source.subagent` names a task of the client itself, such as its reviewer of permissions. Only
+`parent_thread_id` then names the thread it works for. The thread under review repeats that
+reviewer's answers as `raw_response_completed` events with a `guardian` member. An answer that a
+rollout of one of its own reviewers records, by the same `response_id`, counts there. Any other one is a
+`usage` gap of the thread under review, because its tokens stand only in the copy. Read only `SubAgentActivity` items in the parent's
 `item_completed` events. Check member names down to the item and the spawn record. Exclude
 inherited ordinals and markers from a fork's previous thread. Keep turn and usage readings
 independent of this projection.
@@ -310,27 +317,45 @@ wait reason. Repeated copies count once and carry a null client version if the c
 on it. The parent and child thread pseudonyms identify the span. The edge distinguishes the
 two event IDs. These observations create no delivery window and imply no session shutdown.
 
-### Antigravity input observations
+### Antigravity observations
 
-Use `temrax observe --antigravity-conversation <folder>` once per conversation belonging to
-this project. Give the absolute conversation folder ending in `brain/<conversation-id>`.
-Without the option, the host can supply the same folders as a path list in the observation
-namespace's `ANTIGRAVITY_CONVERSATIONS` variable. With neither, the source is off. The collector
-opens only `.system_generated/logs/transcript.jsonl` in each selected folder. It installs no hook
-and never searches for conversations or follows references to children.
+A conversation that left a [mark](client-hooks.md#marks-of-the-commands) in this project is read by
+itself, from the `brain` folder of the Antigravity app or its command line. The collector compares only
+the names of the other folders. `temrax observe --antigravity-conversation <folder>` adds one that left
+none. Give the absolute conversation folder ending in `brain/<conversation-id>`. The host can supply
+the same folders as a path list in the observation namespace's `ANTIGRAVITY_CONVERSATIONS` variable.
+Without a mark its usage belongs to no outcome. The collector opens only
+`.system_generated/logs/transcript.jsonl` in each folder. It installs no hook and follows no
+references to children.
 
 The `antigravity-transcript` adapter accepts a `USER_INPUT` step from `USER_EXPLICIT` in status `DONE`
 with an exact nonnegative safe integer `step_index` and a valid UTC `created_at`. It discards
 content and attachment metadata. A malformed input or an unexpected member gives a gap.
-The report masks unknown names. Model responses and tool calls supply no input or end.
+The report masks unknown names.
+
+Each `PLANNER_RESPONSE` gives one `usage` at its `created_at`, once per `step_index`. Its
+`input_tokens` leave cached input out, so `cache_read_tokens` are added. The effort stands behind the
+model's name, as in `gemini-4-neon-high`. A response without counts, with an unknown member or with
+two different readings of one step is a `usage` gap. A `CHECKPOINT` has counts and no model, so its
+cost is a gap (`cost/missing_cost`). How the client was signed in is not recorded. A conversation of
+a worker that `temrax route` started is left out, because the work result counts it.
 
 Each distinct input gives one version 2 `time_span` start in phase `input` at the recorded
 instant. The client is `antigravity` and `clientVersion` is `null`. The conversation ID yields
 the session pseudonym. Session and step determine the span and event identity, even for
 simultaneous inputs. Disagreeing times for one step in a transcript give a gap. The schema
 requires an activity (`work`, with no wait reason). The start has no matching end, work unit
-or Git window, so it contributes no elapsed time, waiting time or author cost. Session and
-turn durations remain unknown.
+or Git window, so it contributes no elapsed time, waiting time or author cost.
+
+The same steps give the turns, in phase `turn`. A turn starts with a prompt or with a `SYSTEM_MESSAGE`,
+which the client writes after a task in the background and when a conversation is opened again. It ends
+with the first `PLANNER_RESPONSE` that calls no tool or was cancelled. After an answer the owner was
+waited for until the next prompt. A step names only when it began, so the seconds of the last answer
+itself are missing. Any other turn ends with its last step before the next start, and nothing says who
+waited after it: a closed client leaves no other trace. A step without a readable time is a `time` gap
+(`missing_time`), and its turn lasts to the nearest step that has one. A call of
+`invoke_subagent` is a `usage` gap (`missing_usage`), because the helper's answers stand in its own
+conversation.
 
 ### What M2.O5 needs from event schema version 2
 

@@ -69,6 +69,45 @@ function append(
   );
 }
 
+// The line width of Prettier and Biome unless a project sets another one.
+const LINE_WIDTH = 80;
+
+/**
+ * Appends entries to a list of strings. A list on one line that would grow past the usual width is
+ * written one entry per line, as a formatter would write it, so that the project's own format check
+ * stays green. A file that is all on one line keeps that form.
+ */
+function appendEntries(text: string, list: Value, added: readonly string[]): string {
+  const inline = append(
+    text,
+    list,
+    added.map((value) => ({ value })),
+  );
+  const lineStart = text.lastIndexOf('\n', list.start - 1) + 1;
+  const onOneLine = !text.slice(list.start, list.end).includes('\n');
+  if (!onOneLine || list.entries.length === 0 || lineStart === 0) return inline;
+  const lineStop = text.indexOf('\n', list.end);
+  const line = text.slice(lineStart, lineStop < 0 ? text.length : lineStop).replace(/\r$/u, '');
+  if (line.length + inline.length - text.length <= LINE_WIDTH) return inline;
+  const lineEnd = text.includes('\r\n') ? '\r\n' : '\n';
+  const outer = /^[ \t]*/u.exec(line)![0];
+  const indent = outer + (/\n([ \t]+)\S/u.exec(text)?.[1] ?? '  ');
+  const entries = [
+    ...list.entries.map(({ value }) => text.slice(value.start, value.end)),
+    ...added.map((entry) => JSON.stringify(entry)),
+  ];
+  return (
+    text.slice(0, list.start) +
+    '[' +
+    lineEnd +
+    entries.map((entry) => indent + entry).join(',' + lineEnd) +
+    lineEnd +
+    outer +
+    ']' +
+    text.slice(list.end)
+  );
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -102,11 +141,7 @@ export function withDenied(text: string, deny: readonly string[]): string | null
   const place = named(root, 'permissions');
   const list = named(place, 'deny');
   const extended = list
-    ? append(
-        text,
-        list,
-        missing.map((value) => ({ value })),
-      )
+    ? appendEntries(text, list, missing)
     : place
       ? append(text, place, [{ key: 'deny', value: missing }])
       : append(text, root, [{ key: 'permissions', value: { deny: missing } }]);

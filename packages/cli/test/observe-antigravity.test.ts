@@ -109,6 +109,7 @@ test('only named transcripts are opened, without scanning the client home or pla
   const first = transcript(conversation, input, response);
   const sibling = transcript('unbound', input);
   const reads = t.mock.method(fs, 'readFileSync');
+  const opened = t.mock.method(fs, 'openSync');
   const listings = t.mock.method(fs, 'readdirSync');
   syncBuiltinESMExports();
   const belowBrain = (calls: readonly { arguments: readonly unknown[] }[]) =>
@@ -116,29 +117,38 @@ test('only named transcripts are opened, without scanning the client home or pla
   try {
     const off = await collect();
     assert.equal(off.source, undefined);
-    assert.deepEqual(belowBrain(reads.mock.calls), []);
+    assert.deepEqual(belowBrain([...reads.mock.calls, ...opened.mock.calls]), []);
     const on = await collect([option, first.directory], [sibling.directory]);
-    assert.deepEqual(belowBrain(reads.mock.calls), [first.file]);
+    assert.deepEqual(belowBrain([...reads.mock.calls, ...opened.mock.calls]), [first.file]);
     assert.deepEqual(belowBrain(listings.mock.calls), []);
     assert.deepEqual(on.source, {
       adapter,
       read: 1,
       refused: 0,
-      lines: 1,
+      lines: 2,
       outside: 0,
       outsideMembers: [],
     });
+    // The prompt, the response, the turn that the prompt began and the helper that was called.
     assert.deepEqual(
       on.events.map((event) => event.kind),
-      ['time_span'],
+      ['time_span', 'gap', 'time_span', 'gap'],
     );
     assert.deepEqual(Object.keys(on.events[0]!.context).sort(), ['client', 'session']);
     assert.deepEqual(on.report.run!.sessions, off.report.run!.sessions);
     assert.deepEqual(on.report.deliveries, off.report.deliveries);
-    assert.deepEqual(on.report.figures, off.report.figures);
+    // The response has no counts here, and its helper has them in another file. These are gaps beside
+    // the figures and change none of them.
+    const { unattributed, ...figures } = off.report.figures;
+    const gapEvents = { 'usage/missing_usage': 2 };
+    assert.deepEqual(on.report.figures, {
+      ...figures,
+      unattributed: { ...unattributed, gapEvents },
+    });
     assert.deepEqual(on.report.spec, off.report.spec);
   } finally {
     reads.mock.restore();
+    opened.mock.restore();
     listings.mock.restore();
     syncBuiltinESMExports();
   }
@@ -150,10 +160,15 @@ test('two bound conversations at the same instant stay distinct and replay adds 
   const second = transcript('second', input);
   const { events, source } = await collect([], [first.directory, second.directory]);
   assert.equal(source!.read, 2);
-  assert.equal(events.length, 2);
-  assert.notEqual(events[0]!.eventId, events[1]!.eventId);
-  assert.notEqual(events[0]!.context.session, events[1]!.context.session);
-  assert.notDeepEqual(events[0]!.payload, events[1]!.payload);
+  // Each one has its prompt and the start of a turn.
+  assert.equal(events.length, 4);
+  assert.equal(new Set(events.map((event) => event.eventId)).size, 4);
+  const sessions = Map.groupBy(events, (event) => event.context.session);
+  assert.deepEqual(
+    [...sessions.values()].map((own) => own.length),
+    [2, 2],
+  );
+  assert.equal(new Set(events.map((event) => JSON.stringify(event.payload))).size, 4);
   const again = await collect([option, second.directory, option, first.directory]);
   assert.equal(again.appended, 0);
   assert.deepEqual(again.events, events);
@@ -168,13 +183,14 @@ test('a missing or linked conversation is a refusal and cannot redirect the read
   const { source, events } = await collect([], [linked, join(brain, 'missing'), bound.directory]);
   assert.equal(source!.refused, 2);
   assert.equal(source!.read, 1);
-  assert.equal(events.length, 1);
+  assert.equal(new Set(events.map((event) => event.context.session)).size, 1);
 });
 
 test('private values and unknown keys stay out of the inbox, journal, names and output', async (t) => {
   const { folder, transcript, collect, checkPrivacy } = setup(t);
   const { directory } = transcript(conversation, input, response, { ...input, [prompt]: argument });
   const args = [option, directory];
+  const kinds = ['gap', 'gap', 'gap', 'time_span', 'time_span'];
   await collect();
   const held = acquireLock(folder, { retired: join(folder, 'retired-locks') });
   assert.equal(held.status, 'acquired');
@@ -184,7 +200,7 @@ test('private values and unknown keys stay out of the inbox, journal, names and 
     const queued = readdirSync(inbox)
       .map((name) => readObserverEvent(readFileSync(join(inbox, name), 'utf8')))
       .filter((event) => event.source.adapter === adapter);
-    assert.deepEqual(queued.map((event) => event.kind).sort(), ['gap', 'time_span']);
+    assert.deepEqual(queued.map((event) => event.kind).sort(), kinds);
     checkPrivacy();
   } finally {
     held.lease.release();
@@ -194,10 +210,10 @@ test('private values and unknown keys stay out of the inbox, journal, names and 
     adapter,
     read: 1,
     refused: 0,
-    lines: 2,
+    lines: 3,
     outside: 1,
     outsideMembers: ['(other)'],
   });
-  assert.deepEqual(events.map((event) => event.kind).sort(), ['gap', 'time_span']);
+  assert.deepEqual(events.map((event) => event.kind).sort(), kinds);
   checkPrivacy();
 });

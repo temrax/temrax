@@ -95,7 +95,7 @@ test('the recorded example gives each response once and the turn as a span', () 
   for (const event of events) {
     assert.deepEqual(event.source, {
       adapter: 'codex-rollout',
-      adapterVersion: 2,
+      adapterVersion: 3,
       formatVersion: 'structure-1',
       clientVersion: version,
     });
@@ -654,6 +654,47 @@ test('an event type not known to carry no usage breaks the chain; its type is ne
   assert.deepEqual(outsideOf(textOf(known)), []);
 });
 
+test('an answer of the reviewer of the client keeps the chain, in its measured shape only', () => {
+  const answer = {
+    type: 'raw_response_completed',
+    response_id: 'EXAMPLE_CANARY',
+    guardian: { parent_turn_id: 'toy', model: 'example-reviewer', incomplete_error: false },
+    token_usage: { input_tokens: 11, output_tokens: 7 },
+    usage_metadata: null,
+  };
+  const lineOf = (payload: object) =>
+    textOf(between({ timestamp: '2030-01-02T04:00:05.000Z', type: 'event_msg', payload }));
+  // One file cannot show that the reviewer's own rollout holds it, so it is a gap. No total is lost.
+  assert.deepEqual(usageTimes(read(lineOf(answer))), usageTimes(read(fixtureText(name))));
+  assert.deepEqual(clientGapsOf(read(lineOf(answer))), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(outsideOf(lineOf(answer)), []);
+  // An older reader lost the next total as well. Only that gap can retire here.
+  const readable = new Set<string>();
+  const text = lineOf(answer);
+  const caller = { ...unattributed, readable } as typeof unattributed;
+  readTelemetryRecord(codexRolloutSource, recordOf(text), caller);
+  const all = text.trimEnd().split('\n');
+  const at = all.findIndex((line) => line.includes('raw_response_completed'));
+  const next = all.findIndex((line, index) => index > at && line.includes('"token_count"'));
+  assert.deepEqual(
+    [...readable],
+    [next].map((index) => sha256(`codex-rollout\n${thread}\ngap\nusage\n${index}`)),
+  );
+  // An answer of the thread itself, or one in another form, may hold what nothing else records.
+  const { guardian, ...own } = answer;
+  for (const other of [
+    own,
+    { ...answer, response_id: null },
+    { ...answer, guardian: null },
+    { ...answer, extra: 1 },
+    { ...answer, guardian: { ...guardian, extra: 1 } },
+  ])
+    assert.deepEqual(clientGapsOf(read(lineOf(other))), [
+      gap('usage', 'invalid_record'),
+      gap('usage', 'missing_usage'),
+    ]);
+});
+
 test('an inter-agent line keeps the chain only in its measured shape, without a number', () => {
   const at = '2030-01-02T04:00:05.000Z';
   const counted = between({
@@ -705,4 +746,24 @@ test('a gap of several lines names no version; a failed rollout keeps its gap id
   // Twin: a change beyond the version is another reading, with another id.
   anonymous[0].payload.cwd = '/work/example-other';
   assert.notEqual(eventsOf(read(textOf(anonymous)))[0]!.eventId, first[0]!.eventId);
+});
+
+test("a helper's file repeats its caller's head and still counts its first answer", () => {
+  const [meta, ...rest] = rows();
+  const spawn = { parent_thread_id: 'example-caller', depth: 1 };
+  const own = {
+    ...meta,
+    payload: { ...meta.payload, source: { subagent: { thread_spawn: spawn } } },
+  };
+  const head = { ...meta, payload: { ...meta.payload, id: 'example-caller' } };
+  const expected = usageTimes(read(textOf([own, ...rest])));
+  assert.equal(expected.length, 2);
+  assert.deepEqual(usageTimes(read(textOf([own, head, ...rest]))), expected);
+  // Anywhere else, in another shape or in a file that is no helper's, it may stand for a lost count.
+  for (const lines of [
+    [own, ...rest.slice(0, 1), head, ...rest.slice(1)],
+    [own, { ...head, payload: { ...head.payload, example_count: 7 } }, ...rest],
+    [meta, head, ...rest],
+  ])
+    assert.equal(usageTimes(read(textOf(lines))).length, 1);
 });

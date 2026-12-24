@@ -1,18 +1,20 @@
 // Project validated store records to instants. None of the store's text is telemetry.
 import { evidenceSettings } from '@temrax/core/evidence';
 import { mergeGovernanceSettings, type EffectiveConfig } from '@temrax/core/config';
-import { activityGap, deliveryActivity, recordAdditions } from '@temrax/observer';
+import { activityGap, deliveryActivity } from '@temrax/observer';
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
 import {
   isConfirmation,
   PublishedStoreRefusal,
-  readPublishedApprovals,
-  readPublishedContracts,
-  readPublishedGovernanceStore,
   resolveChain,
   type GitRepository,
 } from '@temrax/verify';
 import type { BoundActivity } from './observe-records.ts';
+import {
+  readBatchedApprovals,
+  readBatchedContracts,
+  readBatchedGovernanceStore,
+} from './observe-store-reader.ts';
 
 export async function collectActivities(
   config: EffectiveConfig,
@@ -42,17 +44,8 @@ export async function collectActivities(
     gap('store', error);
     return events;
   }
-  async function times(tip: string | null) {
-    if (!tip) return new Map<string, string>();
-    try {
-      return await recordAdditions(repository, git.git, tip);
-    } catch {
-      return new Map<string, string>();
-    }
-  }
   try {
-    const { revisions, tip } = await readPublishedContracts({ ...git, ref: contractRef });
-    const added = await times(tip);
+    const { revisions, added } = await readBatchedContracts(git, contractRef);
     for (const delivery of new Set(revisions.map((item) => item.head.package))) {
       const chain = resolveChain(revisions, delivery, mergeGovernanceSettings(config).approvers);
       if (chain.outcome !== 'authorized') {
@@ -69,7 +62,7 @@ export async function collectActivities(
     gap('contracts', error);
   }
   try {
-    const { records } = await readPublishedApprovals({ ...git, ref: approvalRef });
+    const { records } = await readBatchedApprovals(git, approvalRef);
     for (const entry of records) {
       if (entry.kind !== 'plan-approval') continue;
       const approval = entry.record;
@@ -105,8 +98,7 @@ export async function collectActivities(
     );
     if (!matches.length) continue;
     try {
-      const { records, tip } = await readPublishedGovernanceStore(git, kind);
-      const added = await times(tip);
+      const { records, added } = await readBatchedGovernanceStore(git, kind);
       const valid = new Set(records.map((item) => item.digest));
       for (const { action, digest, delivery, contract } of matches) {
         const linked =

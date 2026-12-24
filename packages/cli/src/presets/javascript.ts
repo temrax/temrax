@@ -19,17 +19,20 @@ import {
   dependenciesOf,
   findConfigFile,
   findJsTestFile,
+  fitRefusalAdvice,
+  globToRegExp,
   hasConfigKey,
+  inspectNestedProjects,
   isRealTestScript,
   isRecord,
   manifestPath,
-  nestedProjectProblem,
   readManifest,
   refuse,
   scriptsOf,
   splitFlag,
   workspaceFolders,
   type Manifest,
+  type NestedProject,
   type PackageManager,
   type PlannedTarget,
   type ScriptContext,
@@ -40,10 +43,11 @@ import {
   DEV_FLAG,
   followScriptHop,
   inspectScriptLink,
+  nodePositionalArgs,
   resolveScript,
   splitAndChain,
 } from './javascript-scripts.ts';
-import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
@@ -255,24 +259,74 @@ function emitTarget(
   if (target.runner === 'bun') {
     return makeCommand('bun', ['test', '--reporter=junit', `--reporter-outfile=${file}`, ...args]);
   }
-  const pwConfig =
-    target.config ??
-    (member?.playwrightConfig ? `${target.scope}/${member.playwrightConfig}` : undefined);
+  const pwConfig = target.config ?? member?.playwrightConfig;
   const hasConfigArg = args.some(
     (arg) => arg === '--config' || arg === '-c' || arg.startsWith('--config='),
   );
   if (!isRoot && !pwConfig && !hasConfigArg) {
     return refuse(`Found @playwright/test in "${target.scope}" without a playwright.config file.`);
   }
-  return makeCommand('npx', [
-    '--no-install',
-    'playwright',
-    'test',
-    ...(!isRoot && pwConfig && !hasConfigArg ? [`--config=${pwConfig}`] : []),
-    ...args,
-    ...PLAYWRIGHT_FLAGS,
-    `--output={reports}/${name}`,
-  ]);
+  const configInCwd =
+    !isRoot && pwConfig && pwConfig.startsWith(`${target.scope}/`)
+      ? pwConfig.slice(target.scope.length + 1)
+      : pwConfig;
+  return {
+    ...(isRoot ? {} : { cwd: target.scope }),
+    ...makeCommand('npx', [
+      '--no-install',
+      'playwright',
+      'test',
+      ...(!isRoot && configInCwd && !hasConfigArg ? [`--config=${configInCwd}`] : []),
+      ...args,
+      ...PLAYWRIGHT_FLAGS,
+      `--output={reports}/${name}`,
+    ]),
+  };
+}
+
+const SEPARATE_PLAYWRIGHT_KEYS = ['playwright', 'e2e', 'test:e2e'] as const;
+const E2E_UNSUPPORTED = new Set(['cypress']);
+const CYPRESS_CONFIG = /^cypress\.config\.[cm]?[jt]s$/u;
+
+function separatePlaywrightScript(
+  member: WorkspaceMember,
+  rootScripts: Readonly<Record<string, string>>,
+): { readonly key: string; readonly file: string } | null {
+  const memberScripts = scriptsOf(member.manifest);
+  for (const key of SEPARATE_PLAYWRIGHT_KEYS) {
+    if (isRealTestScript(memberScripts[key])) {
+      return { key, file: manifestPath(member.folder) };
+    }
+  }
+  for (const key of SEPARATE_PLAYWRIGHT_KEYS) {
+    if (isRealTestScript(rootScripts[key])) {
+      return { key, file: 'package.json' };
+    }
+  }
+  return null;
+}
+
+function nodeArgReaches(pattern: string, file: string): boolean {
+  const clean = posix.normalize(pattern.replace(/^\.\/|\/+$/gu, ''));
+  if (!clean || clean === '..' || clean.startsWith('../') || clean.startsWith('/')) return false;
+  if (clean === '.') return true;
+  if (!/[*?]/u.test(clean)) return file === clean || file.startsWith(`${clean}/`);
+  const matcher = globToRegExp(clean);
+  if (matcher.test(file)) return true;
+  for (let slash = file.indexOf('/'); slash !== -1; slash = file.indexOf('/', slash + 1)) {
+    if (matcher.test(file.slice(0, slash))) return true;
+  }
+  return false;
+}
+
+function memberJsTestFiles(paths: readonly string[], member: string): string[] {
+  const prefix = `${member}/`;
+  return paths.filter(
+    (entry) =>
+      entry.startsWith(prefix) &&
+      !/(?:^|\/)node_modules\//u.test(entry) &&
+      JS_TEST_FILE.test(entry),
+  );
 }
 
 function scanExtraScripts(
@@ -283,6 +337,9 @@ function scanExtraScripts(
   read: PresetProject['read'],
   root: Manifest | null,
   memberMap: ReadonlyMap<string, WorkspaceMember>,
+  skippedMemberPlaywright: ReadonlySet<string>,
+  skippedRootScripts: ReadonlySet<string>,
+  notRun: NotRun[],
 ): boolean | string {
   let added = false;
 
@@ -350,6 +407,8 @@ function scanExtraScripts(
       ) {
         continue;
       }
+      if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
+      if (scope === '.' && skippedRootScripts.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
       const baseKey = /^(.+)[:_-]local$/u.exec(key)?.[1];
       if (
@@ -367,6 +426,16 @@ function scanExtraScripts(
       const resolved = resolveScript(ctx, scope, key, value, scripts, 0, [], true);
       if (Array.isArray(resolved)) {
         for (const target of resolved) {
+          const cfg = configArgFrom(target.args ?? []);
+          const targetsSkippedMember =
+            target.runner === 'playwright' &&
+            ((target.scope !== '.' && skippedMemberPlaywright.has(target.scope)) ||
+              (target.scope === '.' &&
+                cfg !== null &&
+                [...skippedMemberPlaywright].some((folder) => cfg.startsWith(`${folder}/`))));
+          if (targetsSkippedMember) {
+            continue;
+          }
           if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
             continue;
           }
@@ -391,9 +460,43 @@ function scanExtraScripts(
         }
         continue;
       }
-      for (const rawLink of links) {
+      const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
+      const resolvedLinkKinds = links.map((rawLink) => {
         const hop = followScriptHop(rawLink, key, scripts);
         const effective = hop?.value ?? rawLink;
+        return { rawLink, hop, effective, parsed: inspectScriptLink(effective) };
+      });
+      if (hasUnitTests && resolvedLinkKinds.length > 1) {
+        const tail = resolvedLinkKinds.at(-1)!;
+        const headNonTest = resolvedLinkKinds
+          .slice(0, -1)
+          .every(
+            ({ effective, parsed }) =>
+              parsed.kind === 'check' ||
+              (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective)),
+          );
+        if (headNonTest && tail.parsed.kind === 'runner' && tail.parsed.runner === 'playwright') {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Playwright in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+        if (
+          headNonTest &&
+          tail.parsed.kind === 'unsupported' &&
+          E2E_UNSUPPORTED.has(tail.parsed.runner)
+        ) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs ${tail.parsed.runner} in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+      }
+      for (const { hop, effective, parsed } of resolvedLinkKinds) {
         const hopLinks = hop && !RUNNER_MENTION.test(effective) ? splitAndChain(effective) : null;
         if (
           hopLinks?.every((part) => {
@@ -403,7 +506,6 @@ function scanExtraScripts(
         ) {
           continue;
         }
-        const parsed = inspectScriptLink(effective);
         if (
           parsed.kind === 'check' ||
           (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective))
@@ -411,6 +513,14 @@ function scanExtraScripts(
           continue;
         }
         if (parsed.kind === 'unsupported') {
+          if (hasUnitTests && E2E_UNSUPPORTED.has(parsed.runner)) {
+            notRun.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: `runs ${parsed.runner} in its separate "${key}" script, not in "test"`,
+            });
+            continue;
+          }
           return refuse(
             `Found test script "${key}" in ${manifestPath(scope)} using ${parsed.runner}.`,
           );
@@ -440,14 +550,10 @@ function scanExtraScripts(
           parsed.kind === 'runner' &&
           parsed.conflict &&
           DEV_FLAG.test(parsed.conflict) &&
-          (!parsed.coverage ||
-            planned.some(
-              (entry) => entry.scope === scope && entry.runner === parsed.runner && entry.coverage,
-            )) &&
           isCovered(
             parsed.runner,
             scope,
-            parsed.args.filter((arg) => arg !== parsed.conflict),
+            parsed.args.filter((arg) => !DEV_FLAG.test(arg)),
             false,
           )
         ) {
@@ -464,7 +570,92 @@ function scanExtraScripts(
   return added;
 }
 
-export function commands({ paths, read }: PresetProject): PresetAnswer {
+function detectAdviceRunner(
+  refusal: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  members: readonly WorkspaceMember[],
+  allDeps: ReadonlySet<string>,
+  pm: PackageManager | null,
+): TestRunner | 'generic' | null {
+  const scripts = [
+    ...Object.values(scriptsOf(root)),
+    ...members.flatMap((member) => Object.values(scriptsOf(member.manifest))),
+  ];
+  const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
+  const hasVitest =
+    allDeps.has('vitest') ||
+    Boolean(findConfigFile(paths, '.', VITEST_CONFIG)) ||
+    members.some((member) => Boolean(member.vitestConfig)) ||
+    mentions(/\bvitest\b/u);
+  const hasJest =
+    allDeps.has('jest') ||
+    Boolean(findConfigFile(paths, '.', JEST_CONFIG)) ||
+    root?.['jest'] !== undefined ||
+    members.some((member) => Boolean(member.jestConfig || member.manifest['jest'] !== undefined)) ||
+    mentions(/\bjest\b/u);
+  const hasPlaywright =
+    allDeps.has('@playwright/test') ||
+    Boolean(findConfigFile(paths, '.', PLAYWRIGHT_CONFIG)) ||
+    members.some((member) => Boolean(member.playwrightConfig)) ||
+    mentions(/\bplaywright\b/u);
+  const hasBun =
+    pm === 'bun' ||
+    allDeps.has('@types/bun') ||
+    allDeps.has('bun-types') ||
+    paths.includes('bunfig.toml') ||
+    mentions(/\bbun\s+test\b/u);
+  const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+
+  if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
+  if (/\bplaywright\b/iu.test(refusal) && hasPlaywright) return 'playwright';
+  if (/\bbun\b/iu.test(refusal) && hasBun) return 'bun';
+  if (/\bnode\s+[^\n]*--test\b/iu.test(refusal) && hasNode) return 'node';
+  if (/\bjest\b/iu.test(refusal) && hasJest) return 'jest';
+  if (hasVitest && !hasJest) return 'vitest';
+  if (hasJest && !hasVitest) return 'jest';
+  if (hasVitest) return 'vitest';
+  if (hasPlaywright) return 'playwright';
+  if (hasBun) return 'bun';
+  if (hasNode) return 'node';
+  if (/Temrax has no preset for .+ yet\./u.test(refusal)) return 'generic';
+  void read;
+  return null;
+}
+
+export function commands(project: PresetProject): PresetAnswer {
+  const { paths, read } = project;
+  const answer = planCommands(project);
+  if (typeof answer !== 'string') return answer;
+  const root = paths.includes('package.json') ? readManifest(read, 'package.json') : null;
+  const memberFolders = workspaceFolders(paths, read, root);
+  const pmResult = classifyPackageManager(paths, read, root, memberFolders);
+  const pm = typeof pmResult === 'string' ? null : pmResult.pm;
+  const allDeps = new Set(dependenciesOf(root));
+  const members: WorkspaceMember[] = [];
+  for (const folder of memberFolders) {
+    const manifest = readManifest(read, `${folder}/package.json`);
+    if (!manifest) continue;
+    const deps = dependenciesOf(manifest);
+    for (const dep of deps) allDeps.add(dep);
+    members.push({
+      folder,
+      name: typeof manifest['name'] === 'string' ? manifest['name'] : null,
+      manifest,
+      deps,
+      jestConfig: findConfigFile(paths, folder, JEST_CONFIG),
+      vitestConfig: findConfigFile(paths, folder, VITEST_CONFIG),
+      playwrightConfig: findConfigFile(paths, folder, PLAYWRIGHT_CONFIG),
+    });
+  }
+  return fitRefusalAdvice(
+    answer,
+    detectAdviceRunner(answer, paths, read, root, members, allDeps, pm),
+  );
+}
+
+function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
@@ -493,9 +684,12 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     });
   }
   const members = [...memberMap.values()];
-  const nested = nestedProjectProblem(paths, read, memberFolders);
-  if (nested) return nested;
-  const unsupported = UNSUPPORTED_RUNNERS.find((name) => allDeps.has(name));
+  const nestedScan = inspectNestedProjects(paths, read, memberFolders);
+  if (nestedScan.rootDenoRefusal) return nestedScan.rootDenoRefusal;
+  const { nested, mainTestFiles, nestedDirs } = nestedScan;
+  const unsupported = UNSUPPORTED_RUNNERS.find(
+    (name) => !E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
   if (unsupported) return refuse(`Temrax has no preset for ${unsupported} yet.`);
 
   const rootScripts = scriptsOf(root);
@@ -711,6 +905,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
   const rootPlaywrightCfgArg =
     singleRoot?.runner === 'playwright' ? configArgFrom(singleRoot.args ?? []) : null;
+  const notRun: NotRun[] = [];
+  const skippedMemberPlaywright = new Set<string>();
+  const skippedRootScripts = new Set<string>();
+  const hasOtherTests =
+    planned.length > 0 ||
+    [...memberOwnScripts.values()].some((targets) =>
+      targets.some((target) => target.runner !== 'playwright'),
+    );
   for (const member of playwrightMembers) {
     if (
       (member.playwrightConfig &&
@@ -724,11 +926,33 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       ?.find((target) => target.runner === 'playwright');
     if (ownPlaywright) {
       planned.push(ownPlaywright);
-    } else if (member.playwrightConfig) {
+      continue;
+    }
+    if (hasOtherTests) {
+      const separate = separatePlaywrightScript(member, rootScripts);
+      if (separate) {
+        notRun.push({
+          folder: member.folder,
+          file: separate.file,
+          reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
+        });
+        skippedMemberPlaywright.add(member.folder);
+        if (separate.file === 'package.json') skippedRootScripts.add(separate.key);
+      } else if (member.playwrightConfig) {
+        notRun.push({
+          folder: member.folder,
+          file: `${member.folder}/${member.playwrightConfig}`,
+          reason: 'is not reached by the project test script',
+        });
+        skippedMemberPlaywright.add(member.folder);
+      }
+      continue;
+    }
+    if (member.playwrightConfig) {
       planned.push({
         runner: 'playwright',
         scope: member.folder,
-        config: `${member.folder}/${member.playwrightConfig}`,
+        config: member.playwrightConfig,
       });
     } else if (!rootExpanded) {
       return refuse(
@@ -747,6 +971,16 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     }
   }
 
+  const rootNodeTargets = planned.filter(
+    (target) => target.runner === 'node' && target.scope === '.',
+  );
+  const rootNodePositionals: string[] = [];
+  for (const target of rootNodeTargets) {
+    const positionals = nodePositionalArgs(target.args ?? []);
+    if (positionals.length === 0) allCoveredBy.add('node');
+    else rootNodePositionals.push(...positionals);
+  }
+
   const coveredMembers = new Set(
     planned.filter((target) => target.scope !== '.').map((target) => target.scope),
   );
@@ -761,12 +995,66 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       }
     }
   }
+  for (const folder of skippedMemberPlaywright) coveredMembers.add(folder);
+  if (rootNodePositionals.length > 0 && !allCoveredBy.has('node')) {
+    for (const member of memberFolders) {
+      if (coveredMembers.has(member)) continue;
+      const testFiles = memberJsTestFiles(paths, member);
+      if (
+        testFiles.length > 0 &&
+        testFiles.every((file) => rootNodePositionals.some((arg) => nodeArgReaches(arg, file)))
+      ) {
+        coveredMembers.add(member);
+      }
+    }
+  }
 
   let addedExtra = false;
   if (planned.length > 0) {
-    const extraResult = scanExtraScripts(ctx, planned, allCoveredBy, paths, read, root, memberMap);
+    const extraResult = scanExtraScripts(
+      ctx,
+      planned,
+      allCoveredBy,
+      paths,
+      read,
+      root,
+      memberMap,
+      skippedMemberPlaywright,
+      skippedRootScripts,
+      notRun,
+    );
     if (typeof extraResult === 'string') return extraResult;
     addedExtra = extraResult;
+  }
+
+  const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
+  const e2eUnsupported = UNSUPPORTED_RUNNERS.filter(
+    (name) => E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
+  if (e2eUnsupported.length > 0) {
+    if (!hasUnitTests) {
+      return refuse(`Temrax has no preset for ${e2eUnsupported[0]!} yet.`);
+    }
+    const scopes: readonly [string, ReadonlySet<string>][] = [
+      ['.', rootDeps],
+      ...members.map((member) => [member.folder, member.deps] as [string, ReadonlySet<string>]),
+    ];
+    for (const runner of e2eUnsupported) {
+      for (const [scope, deps] of scopes) {
+        if (!deps.has(runner)) continue;
+        const alreadyNamed = notRun.some(
+          (entry) => entry.folder === scope && entry.reason.includes(runner),
+        );
+        if (alreadyNamed) continue;
+        const cfg = runner === 'cypress' ? findConfigFile(paths, scope, CYPRESS_CONFIG) : undefined;
+        const file = cfg ? (scope === '.' ? cfg : `${scope}/${cfg}`) : manifestPath(scope);
+        notRun.push({
+          folder: scope,
+          file,
+          reason: `declares ${runner} for separate browser tests, which Temrax does not run`,
+        });
+      }
+    }
   }
 
   const result: PresetCommand[] = [];
@@ -806,7 +1094,18 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
   if (!result.length) {
     if (!isRealTestScript(rawTestScript)) {
-      const testFile = findJsTestFile(paths);
+      if (depth === 0 && nested.length > 0) {
+        return planNestedSubprojects(
+          paths,
+          read,
+          nested,
+          mainTestFiles,
+          nestedDirs,
+          memberFolders,
+          notRun,
+        );
+      }
+      const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
       return testFile
         ? refuse(
             `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
@@ -821,10 +1120,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (memberFolders.length > 0 && !allCoveredBy.size && !rootSelectsScope) {
     for (const member of memberFolders) {
       if (coveredMembers.has(member)) continue;
-      const testFile = findJsTestFile(paths, `${member}/`);
-      if (testFile) {
+      const testFiles = memberJsTestFiles(paths, member);
+      const uncovered =
+        rootNodePositionals.length > 0
+          ? testFiles.find((file) => !rootNodePositionals.some((arg) => nodeArgReaches(arg, file)))
+          : testFiles[0];
+      if (uncovered) {
         return refuse(
-          `Found test files in workspace member "${member}" (${testFile}), but no test script or runner configuration covers it.`,
+          `Found test files in workspace member "${member}" (${uncovered}), but no test script or runner configuration covers it.`,
         );
       }
     }
@@ -837,6 +1140,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     const rootTestFile = paths.find(
       (entry) =>
         !memberFolders.some((member) => entry.startsWith(`${member}/`)) &&
+        ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
         !IGNORED_DIR.test(entry) &&
         JS_TEST_FILE.test(entry),
     );
@@ -844,6 +1148,19 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       return refuse(
         `Found root test file "${rootTestFile}" outside the Jest workspace members (${jestMembers.map((m) => m.folder).join(', ')}).`,
       );
+    }
+  }
+
+  if (nested.length > 0) {
+    const nestedTestFiles = nested.reduce((sum, entry) => sum + entry.testFiles, 0);
+    if (nestedTestFiles > mainTestFiles) {
+      const largest = [...nested].sort(
+        (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
+      )[0]!;
+      return largest.refusal;
+    }
+    for (const entry of nested) {
+      notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
     }
   }
 
@@ -862,5 +1179,126 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     commands: result,
     environment,
     keepAdapter: (pm === 'npm' || pm === 'pnpm') && fitsLegacy,
+    ...(notRun.length ? { notRun } : {}),
   };
+}
+
+function findMainJsTestFile(
+  paths: readonly string[],
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+): string | undefined {
+  for (const entry of paths) {
+    if (IGNORED_DIR.test(posix.dirname(entry)) || !JS_TEST_FILE.test(entry)) continue;
+    let bestDir: string | null = null;
+    let bestIsMember = false;
+    for (const member of members) {
+      if (entry.startsWith(`${member}/`) && (bestDir === null || member.length > bestDir.length)) {
+        bestDir = member;
+        bestIsMember = true;
+      }
+    }
+    for (const dir of nestedDirs) {
+      if (entry.startsWith(`${dir}/`) && (bestDir === null || dir.length > bestDir.length)) {
+        bestDir = dir;
+        bestIsMember = false;
+      }
+    }
+    if (bestDir === null || bestIsMember) return entry;
+  }
+  return undefined;
+}
+
+function planNestedSubprojects(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  nested: readonly NestedProject[],
+  mainTestFiles: number,
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+  notRun: NotRun[],
+): PresetAnswer {
+  const adopted: PresetCommand[] = [];
+  const environment: string[] = [];
+  const usedNames = new Set<string>();
+  let coveredTestFiles = 0;
+  const skipped: NestedProject[] = [];
+
+  for (const entry of nested) {
+    if (entry.kind !== 'package' || (!entry.hasRealTestScript && !entry.hasConfig)) {
+      skipped.push(entry);
+      continue;
+    }
+    const prefix = `${entry.folder}/`;
+    const subPaths = paths
+      .filter((path) => path.startsWith(prefix))
+      .map((path) => path.slice(prefix.length));
+    const subRead: PresetProject['read'] = (path) => read(`${entry.folder}/${path}`);
+    const subAnswer = planCommands({ paths: subPaths, read: subRead }, 1);
+    if (typeof subAnswer === 'string' || subAnswer.commands.length === 0) {
+      skipped.push(entry);
+      continue;
+    }
+    coveredTestFiles += entry.testFiles;
+    for (const name of subAnswer.environment) {
+      if (!environment.includes(name)) environment.push(name);
+    }
+    for (const command of subAnswer.commands) {
+      const cwd = command.cwd ? posix.join(entry.folder, command.cwd) : entry.folder;
+      const name = usedNames.has(command.name)
+        ? uniqueCommandName(command.name, entry.folder, usedNames)
+        : command.name;
+      usedNames.add(name);
+      adopted.push({ ...command, name, cwd });
+    }
+    for (const item of subAnswer.notRun ?? []) {
+      notRun.push({
+        folder: item.folder === '.' ? entry.folder : posix.join(entry.folder, item.folder),
+        file: posix.join(entry.folder, item.file),
+        reason: item.reason,
+      });
+    }
+  }
+
+  if (adopted.length > MAX_COMMANDS) {
+    return refuse(
+      `Found ${adopted.length} JavaScript test commands, and Temrax runs at most ${MAX_COMMANDS}.`,
+    );
+  }
+  const skippedTestFiles = mainTestFiles + skipped.reduce((sum, entry) => sum + entry.testFiles, 0);
+  if (adopted.length > 0 && coveredTestFiles >= skippedTestFiles) {
+    for (const entry of skipped) {
+      notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
+    }
+    if (mainTestFiles > 0) {
+      notRun.push({
+        folder: '.',
+        file: 'package.json',
+        reason:
+          'has root test files with no test script or runner; add them with --test-command and --test-reports',
+      });
+    }
+    return {
+      commands: adopted,
+      environment,
+      keepAdapter: false,
+      ...(notRun.length ? { notRun } : {}),
+    };
+  }
+  const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
+    const testFile = findMainJsTestFile(paths, nestedDirs, members);
+    if (testFile) {
+      return refuse(
+        `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
+      );
+    }
+  }
+  if (skipped.length > 0) {
+    const largest = [...skipped].sort(
+      (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
+    )[0]!;
+    return largest.refusal;
+  }
+  return { commands: [], environment: [] };
 }

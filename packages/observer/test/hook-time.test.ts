@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledCatalog } from '@temrax/pricing';
 import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
-import { analyze, defaultPredicate, journalLines } from '../src/index.ts';
+import { analyze, defaultPredicate, journalLines, type DeliveryFacts } from '../src/index.ts';
 import { event, sha256 } from './support/events.ts';
 
 const session = sha256('hook-session');
@@ -58,24 +58,23 @@ function pair(
 }
 
 function figures(extra: ObserverEvent[]) {
-  const { lines, refused } = journalLines(
-    null,
-    [
-      ...pair('delivery', 0, 60),
-      turn(55, 'end'),
-      turn(10, 'end'),
-      turn(0, 'start'),
-      turn(50, 'start'),
-      ...pair('review', 10, 50, null, 'TOY.2'),
-      ...extra,
-    ],
-    at(90),
-    false,
-  );
+  return analysed([
+    ...pair('delivery', 0, 60),
+    turn(55, 'end'),
+    turn(10, 'end'),
+    turn(0, 'start'),
+    turn(50, 'start'),
+    ...pair('review', 10, 50, null, 'TOY.2'),
+    ...extra,
+  ]);
+}
+
+function analysed(events: ObserverEvent[], merges: DeliveryFacts['merges'] = []) {
+  const { lines, refused } = journalLines(null, events, at(90), false);
   assert.equal(refused, 0);
   return analyze({
     journalLines: lines,
-    deliveries: [{ delivery, merges: [] }],
+    deliveries: [{ delivery, merges }],
     attribution: { attributed: [] },
     predicate: defaultPredicate,
     catalog: bundledCatalog,
@@ -110,4 +109,62 @@ test('intersecting review, CI and slot intervals consume each second of the gap 
   assert.deepEqual(result.waitSecondsByReason, { review: 10, ci: 10, slot: 5, owner: 15 });
   assert.equal(result.secondsByPhase.ci, 22);
   assert.equal(result.secondsByPhase.slot, 10);
+});
+
+// A turn, or a wait for the user, as the client's own file records it.
+const filed = (adapter: string, from: number, until: number, wait = false) =>
+  (['start', 'end'] as const).map((edge) =>
+    event(
+      'time_span',
+      {
+        span: sha256(adapter + from + wait),
+        phase: 'turn',
+        edge,
+        ...(wait
+          ? { activity: 'wait' as const, waitReason: 'owner' as const }
+          : { activity: 'work' as const, waitReason: null }),
+      },
+      { adapter, at: at(edge === 'start' ? from : until), context: { session } },
+    ),
+  );
+
+test("a client's own file times the turns until the first hook marks one", () => {
+  const file = [
+    ...filed('claude-transcript', 2, 8),
+    ...filed('claude-transcript', 8, 20, true),
+    ...filed('claude-transcript', 20, 30),
+    ...filed('claude-transcript', 30, 40, true),
+    ...filed('claude-transcript', 40, 45),
+  ];
+  const alone = analysed([...pair('delivery', 0, 60), ...file]);
+  assert.equal(alone.secondsByPhase.turn, 6 + 10 + 5);
+  assert.deepEqual(alone.waitSecondsByReason, { owner: 12 + 10 });
+  assert.equal(alone.coverage.sources['claude-hook'], false);
+  assert.equal(alone.processFacts.startedAt, at(2));
+  // The hook saw the last turn for 10 seconds. The file's 5 seconds of it are not added.
+  const both = analysed([...pair('delivery', 0, 60), ...file, turn(40, 'start'), turn(50, 'end')]);
+  assert.equal(both.secondsByPhase.turn, 6 + 10 + 10);
+  assert.deepEqual(both.waitSecondsByReason, { owner: 12 + 10 });
+  // Codex records its turns only. It waits from the end of one to the start of the next.
+  const codex = analysed([
+    ...pair('delivery', 0, 60),
+    ...filed('codex-rollout', 5, 15),
+    ...filed('codex-rollout', 25, 30),
+  ]);
+  assert.equal(codex.secondsByPhase.turn, 10 + 5);
+  assert.deepEqual(codex.waitSecondsByReason, { owner: 10 });
+});
+
+test('tests that start after the landing do not count for the outcome', () => {
+  const landing = {
+    delivery,
+    commit: 'a'.repeat(40),
+    base: 'b'.repeat(40),
+    tree: 'c'.repeat(40),
+    mergedAt: at(60),
+    pullRequest: 1,
+  };
+  const runs = [...pair('verification', 50, 58), ...pair('verification', 61, 75)];
+  assert.equal(analysed(runs, [landing]).secondsByPhase.verification, 8);
+  assert.equal(analysed(runs).secondsByPhase.verification, 8 + 14);
 });

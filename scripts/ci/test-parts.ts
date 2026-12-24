@@ -4,7 +4,7 @@
 // count within five percent of the best end, since the longest file bounds every count.
 
 export type Platform = 'linux' | 'windows';
-export const MAX_PARTS = { linux: 8, windows: 16 } as const;
+export const MAX_PARTS = { linux: 8, windows: 24 } as const;
 export const TIMES_FILE = {
   linux: 'scripts/ci/linux-times.json',
   windows: 'scripts/ci/windows-times.json',

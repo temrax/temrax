@@ -159,7 +159,7 @@ JSON object per line. The client writes no format version into a transcript; eac
 version of the client that wrote it, and that version is the attribute of the events read from the
 line: a message's `usage` (or its own gap) carries the version of its first copy, so a transcript
 read again after it grew under a newer client gives byte-equal events for its earlier messages. A
-gap that stands for several lines carries no version. Bound 64 MiB, a line 8 MiB. Unreadable lines and a last line still being written (no line feed) are a counted gap
+gap that stands for several lines carries no version. Bound 8 MiB for a line, none for the file. Unreadable lines and a last line still being written (no line feed) are a counted gap
 `source`/`invalid_record`; two session ids in one file refuse the record.
 
 Read are the session id (as `SHA-256("claude-session\n" + id)`) and, per assistant message, its id,
@@ -176,7 +176,7 @@ stable end. Prompts, answers, thinking, tool calls and results, paths and branch
 
 Adapter `codex-rollout`, version 1, read by structure: a Codex rollout, one JSON object per line;
 the first line is the session start and names the client version, which is the attribute of every
-event read from the rollout (`unversioned` when it names none). Bound 64 MiB, a line 8 MiB.
+event read from the rollout (`unversioned` when it names none). Bound 8 MiB for a line, none for the file.
 Read are the thread id (as `SHA-256("codex-thread\n" + id)`), the model of each turn, the cumulative
 token totals and the turn start and end. The lines read (session start, turn context, token counts, turn start and end) are read closed: only the members the reading names; lines not read (messages, tool calls) are not judged by their members. The members `agent_nickname`, `agent_path` and `forked_from_id` of the session start, `active_permission_profile` of a turn context, the times `started_at`, `completed_at` and `duration_ms` of a turn abort, and the line type `inter_agent_communication_metadata` were added after a check on recorded lines that none of them carries a count. The added members other than the turn times are read only while they hold no number at any depth; the inter-agent line keeps the chain of totals only in its measured shape (one flag, no number). The event types `item_completed` (the token count of one item's content, no usage total) and `thread_settings_applied` carry no usage total and are not read; an event of any other type breaks the chain. A line outside the reading is named by its unknown members, or as `type.(other)` or `event_msg.(other)` for a line or event of a type not known to be free of counts. A gap that stands for several lines carries no version.
 

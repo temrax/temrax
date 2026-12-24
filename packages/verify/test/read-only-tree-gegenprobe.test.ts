@@ -223,7 +223,7 @@ test('no configured filter, hook, attribute file or line-end setting runs or app
   const touch = (name: string) => `touch '${marker(name)}'`;
   // Drivers of the repository's own configuration, each leaving a marker when it runs.
   const settings: readonly [string, string][] = [
-    ['filter.marker.smudge', `${touch('smudge')}; sed s/clean/SMUDGED/`],
+    ['filter.marker.smudge', `${touch('smudge')}; LC_ALL=C sed s/clean/SMUDGED/`],
     ['filter.marker.clean', `${touch('clean')}; cat`],
     ['filter.marker.required', 'true'],
     ['filter.lfs.smudge', `${touch('lfs-smudge')}; cat`],

@@ -42,6 +42,8 @@ const MISSING = {
   missing_time: 'Records without a time',
   missing_source: 'Expected records that were not found',
   missing_cut: 'Usage without a known stage of work',
+  'attribution/missing_source':
+    'Work left out, because it may belong to a change that was merged before',
 };
 const FILTERS = { period: 'all', result: '', implementer: '', reviewer: '', search: '' };
 const SORT = { sort: 'landed', dir: 'descending' };
@@ -678,9 +680,10 @@ function each(row, amount) {
   if (row.verified < MINIMUM) return tooFew();
   return amount === null || amount.valued === 0 ? unknown() : money(amount);
 }
+const NO_SETUP = {
+  several: 'Several setups',
+  unused: 'Implementer not used',
+  null: 'Implementer not recorded',
+};
 const implementerName = ({ implementer }) =>
-  implementer === null
-    ? 'Implementer not recorded'
-    : implementer === 'several'
-      ? 'Several setups'
-      : setup(implementer);
+  isSetup(implementer) ? setup(implementer) : NO_SETUP[implementer];

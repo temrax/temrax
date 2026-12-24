@@ -126,9 +126,12 @@ names what the user has to know, at most 20 entries of each kind:
 
 The output of a command is not kept. To see a compiler error, run the command in the checkout.
 
-A repeated delivery of an unchanged head keeps its result under the rule of every project: only the
-first step of a run may have changed files in the checkout. When a later command writes there too,
-such as a second `target/`, the repeated delivery runs all commands again.
+When you repeat `deliver`, each test command may have written ignored files such as
+`target/` or `build/`. Temrax checks the whole passing run. Each command must have started
+with the files the previous command left, and the checkout must still match the last command's
+result. A later command may overwrite an earlier cache. Editing, adding or removing an ignored
+file after the run requires fresh tests. So does a gap in the recorded inputs. The tree, plan,
+contract, tools and environment must still match. This check applies only to local delivery.
 
 A step ends only when every process it started has ended. A compiler or build daemon therefore holds
 it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the

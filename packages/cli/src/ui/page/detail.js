@@ -70,13 +70,13 @@ const GAPS = { unused: 'not used', cost: 'cost not recorded', unrecorded: 'not r
 /** Why nothing says whether a role worked. */
 const UNSURE = {
   architect:
-    'No session is known to have planned this change. Temrax recognizes an architect only by a session in the main checkout.',
+    'No session of this change says what it worked as, so nothing shows whether one of them planned it.',
   implementer:
-    'No session could be tied to this change. Temrax ties one by the commands it ran for the change or by the folder it began in. Antigravity reports no tokens.',
+    'No session could be tied to this change. Temrax ties one by the commands it ran for the change or by the folder it began in.',
   advisor:
-    'Temrax cannot read the calls to an advisor yet, so a message with such a call is missing in the cost.',
+    'Not every session of this change is known and completely read, so a call to an advisor may be missing.',
   helper:
-    'Temrax does not tell the helpers of a session apart yet. What they used stands with the role that called them.',
+    'Not every session of this change is known and completely read. Older versions of Temrax counted a helper with the implementer.',
   demanded: 'The gate asked for this role, and no run of it is recorded.',
   keyless:
     'A run of this kind is recorded without the key of its role, so it may have been this one.',
@@ -94,11 +94,13 @@ const NO_SESSION_TIME =
   'No start and end of the work is recorded. Its session file was not found here or holds no times.';
 const FROM_GITHUB =
   'This time comes from GitHub. Temrax asks there only when temrax observe runs with --github-repository.';
+const LOCAL_GATE = 'The gate on this computer notes when it decided, not when it began.';
 /** Why the time of a step is missing. */
 const NO_STEP_TIME = {
   verification: 'No test run with a start and an end is recorded on this computer.',
   gate: FROM_GITHUB,
   queue: FROM_GITHUB,
+  ready_to_merge: FROM_GITHUB,
   'wait-owner': 'No session of this change recorded a pause that waited for you.',
 };
 /** Why a line has no cost, or `null` when nothing is missing or its words say it already. */
@@ -109,8 +111,9 @@ const PAYMENTS = { api: 'API', subscription: 'subscription' };
 function whyUnpaid({ client, cost }) {
   if (cost === null) return NO_RESULT;
   if (client === 'claude-code')
-    return 'The session file of Claude Code does not say what the session was paid by.';
-  if (client === 'codex') return 'Temrax does not read yet what a session of Codex was paid by.';
+    return 'The session file does not say it. Older versions of Claude Code do not write it, and no version writes it for a helper.';
+  if (client === 'codex') return 'The session file of Codex names no plan.';
+  if (client === 'antigravity') return 'Antigravity does not say what a conversation was paid by.';
   return 'The result of the run does not say what it was paid by.';
 }
 /** What the runs of a line were paid by. Its amount stays the API equivalent. */
@@ -293,18 +296,21 @@ const addReview = () => [
   ' to add it.',
 ];
 
+const UNFINISHED =
+  'A review that did not finish leaves no verdict, and only a verdict names the role, the round and the findings.';
 function evidenceOf({ verification, reviews, gate, merges }) {
+  const unknown = ({ status }) => missingWord('unknown', status === 'finished' ? null : UNFINISHED);
   const tables = [
     [
       'Reviews',
       ['Role', 'Reviewer', 'Round', 'Verdict', 'Findings', 'Result', 'Time'],
       reviews.map((item) => [
-        item.role ?? 'unknown',
+        item.role ?? unknown(item),
         item.reviewer === null ? 'unknown' : setup(item.reviewer),
-        item.round === null ? 'unknown' : String(item.round),
+        item.round === null ? unknown(item) : String(item.round),
         code(item.verdict ?? item.status),
         item.findings === null
-          ? 'unknown'
+          ? unknown(item)
           : Object.entries(item.findings)
               .map(([level, count]) => `${count} ${level}`)
               .join(', '),
@@ -373,14 +379,20 @@ function evidenceOf({ verification, reviews, gate, merges }) {
   );
 }
 
+/**
+ * What is known about the cost of a change. "unknown" also stands beside a change that nobody
+ * verified, so its sentence says nothing about the change itself.
+ */
+const MEASUREMENT = {
+  complete: 'No record of this change is known to be missing.',
+  partial: 'The amounts above may hold only a part of the cost.',
+  unknown:
+    'No usage with a price is recorded for this change, so its cost is unknown. Temrax reads model and cost from the sessions of Claude Code, Codex and Antigravity only.',
+};
+
 function measurementOfRow(outcome) {
   const gaps = Object.entries(outcome.missing);
   const free = Object.entries(outcome.cost.gaps);
-  const words = {
-    complete: 'No record of this change is known to be missing.',
-    partial: 'The amounts above may hold only a part of the cost.',
-    unknown: 'No usage with a price is recorded for this change, so its cost is unknown.',
-  };
   const unknown = linesOf(outcome, MATRIX).flatMap((line) => {
     const { entry } = line;
     const name = roleName(line.role);
@@ -397,7 +409,7 @@ function measurementOfRow(outcome) {
     h(
       'p',
       null,
-      words[measurementOf(outcome)],
+      MEASUREMENT[measurementOf(outcome)],
       gaps.length + free.length === 0 ? null : ' Missing:',
     ),
     gaps.length + free.length === 0
@@ -406,7 +418,12 @@ function measurementOfRow(outcome) {
           'ul',
           { class: 'ui-list' },
           gaps.map(([key, count]) =>
-            h('li', null, `${MISSING[key.split('/')[1]] ?? 'Records'}: ${count} `, code(key)),
+            h(
+              'li',
+              null,
+              `${MISSING[key] ?? MISSING[key.split('/')[1]] ?? 'Records'}: ${count} `,
+              code(key),
+            ),
           ),
           free.map(([key, count]) =>
             h(
@@ -430,14 +447,20 @@ function measurementOfRow(outcome) {
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */
-const STEPS = ['verification', 'gate', 'queue', 'wait-owner'];
+const STEPS = ['verification', 'gate', 'queue', 'ready_to_merge', 'wait-owner'];
 /** Phases that stand with the role that did them. */
 const OF_ROLES = ['turn', 'review', 'qa'];
 
 /** The rows of the roles with their times, and why a time is missing. */
 function roleTimes(outcome, long, at) {
   const lines = linesOf(outcome, MATRIX);
-  const implementers = lines.filter(({ role, entry }) => role === 'implementer' && entry);
+  const firsts = new Map(
+    lines
+      .filter(({ entry }) => entry)
+      .toReversed()
+      .map((line) => [line.role, line]),
+  );
+  const several = (role) => lines.filter((line) => line.role === role && line.entry).length > 1;
   return lines.map((line) => {
     const { role, entry } = line;
     const head = lineHead(line);
@@ -448,20 +471,20 @@ function roleTimes(outcome, long, at) {
       return { cells: [...head, inside, at(entry.from), at(entry.to)], ...absent };
     }
     // A session's working time is recorded for all of its models together.
-    const whole = role === 'implementer';
-    const seconds = whole ? outcome.secondsByPhase.turn : entry.seconds;
+    const whole = isOfSession(role);
+    const seconds = whole ? outcome.sessionSeconds[role] : entry.seconds;
     const known = seconds !== null && seconds !== undefined;
     const partly = !whole && known && entry.timed < entry.runs;
     const why = known && !partly ? null : whole ? NO_SESSION_TIME : NO_JOB_TIME;
     const time = [
       long(seconds, why),
       partly ? knownFor(entry.timed, entry.runs) : null,
-      whole && known && implementers.length > 1 ? sub('all sessions together') : null,
+      whole && known && several(role) ? sub('all sessions together') : null,
     ];
     return {
       cells: [
         ...head,
-        whole && line !== implementers[0] ? '' : time,
+        whole && line !== firsts.get(role) ? '' : time,
         at(entry.from, why),
         at(entry.to, why),
       ],
@@ -483,7 +506,8 @@ function stepTimes({ evidence, spans, direct, ...outcome }, long, at) {
     const seconds = known.get(key);
     if (key === 'queue' && direct)
       return { cells: [name, '', '', missingWord(GAPS.unused), '', ''], name, why: null };
-    const why = seconds === undefined ? NO_STEP_TIME[key] : null;
+    const reason = key === 'gate' && direct ? LOCAL_GATE : NO_STEP_TIME[key];
+    const why = seconds === undefined ? reason : null;
     if (seconds === undefined && end === null)
       return { cells: [name, '', '', long(seconds, why), '', ''], name, why };
     const [from, to] = spans[key.replace('wait-', '')] ?? [];

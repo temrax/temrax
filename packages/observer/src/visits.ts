@@ -115,6 +115,60 @@ const byTime = (a: Point, b: Point) => instant(a.at).localeCompare(instant(b.at)
 export const visitSpan = (session: string, digest: string, start: string) =>
   sha256(['git-work-window', session, digest, instant(start)].join('\n'));
 
+export const markSpan = (session: string, delivery: string | undefined, start: string) =>
+  sha256(['git-mark-window', session, delivery ?? '', instant(start)].join('\n'));
+
+type Edge = Extract<ObserverEvent, { kind: 'time_span' }>;
+
+// Marks made this window when its name says so, also when the marks themselves are gone.
+const isMarkWindow = ({ context: { session, delivery }, occurredAt, payload }: Edge) =>
+  !!session && payload.span === markSpan(session, delivery, occurredAt!);
+
+/** The work windows of the journal: their starts, and when each one ends so far. */
+function journaledWindows(events: readonly ObserverEvent[]) {
+  const windows = events.filter(
+    (event): event is Edge =>
+      event.kind === 'time_span' &&
+      event.source.adapter === 'git-work-window' &&
+      event.occurredAt !== null,
+  );
+  const ends = new Map<string, string>();
+  for (const edge of windows) {
+    if (edge.payload.edge !== 'end') continue;
+    const { span } = edge.payload;
+    const end = instant(edge.occurredAt!);
+    if (!ends.has(span) || end < ends.get(span)!) ends.set(span, end);
+  }
+  return { starts: windows.filter((edge) => edge.payload.edge === 'start'), ends };
+}
+
+const closing = (edge: Edge, until: string, observedAt: string) =>
+  ({
+    ...edge,
+    occurredAt: until,
+    observedAt,
+    eventId: sha256(['git-work-window', edge.payload.span, 'end', until].join('\n')),
+    payload: { ...edge.payload, edge: 'end' },
+  }) as ObserverEvent;
+
+/** Ends what other evidence says about a session where its marks begin to decide. */
+export function closuresAtMarks(
+  events: readonly ObserverEvent[],
+  since: ReadonlyMap<string, string>,
+  observedAt: string,
+): ObserverEvent[] {
+  if (!since.size) return [];
+  const { starts, ends } = journaledWindows(events);
+  return starts.flatMap((edge) => {
+    const limit = since.get(edge.context.session ?? '');
+    if (limit === undefined || isMarkWindow(edge)) return [];
+    const start = edge.occurredAt!;
+    const until = instant(start) < instant(limit) ? limit : start;
+    const end = ends.get(edge.payload.span);
+    return end !== undefined && end <= instant(until) ? [] : [closing(edge, until, observedAt)];
+  });
+}
+
 // A switch can arrive after the source file or the previous worktree has disappeared.
 // Shorten a previously journaled interval by appending its missing boundary. Never
 // extend it. In particular a late, contradictory marker cannot keep an old window open.
@@ -124,23 +178,10 @@ export function priorClosures(
   observedAt: string,
 ): ObserverEvent[] {
   if (!switches.size) return [];
-  const windows = events.filter(
-    (event) =>
-      event.kind === 'time_span' &&
-      event.source.adapter === 'git-work-window' &&
-      event.occurredAt !== null,
-  );
-  const ends = new Map<string, string>();
-  for (const edge of windows) {
-    if (edge.kind !== 'time_span' || edge.payload.edge !== 'end') continue;
-    const { span } = edge.payload;
-    const end = instant(edge.occurredAt!);
-    if (!ends.has(span) || end < ends.get(span)!) ends.set(span, end);
-  }
+  const { starts, ends } = journaledWindows(events);
   const closures: ObserverEvent[] = [];
-  for (const edge of windows) {
-    if (edge.schemaVersion !== 1 || edge.kind !== 'time_span' || edge.payload.edge !== 'start')
-      continue;
+  for (const edge of starts) {
+    if (edge.schemaVersion !== 1 || isMarkWindow(edge)) continue;
     const { session, client } = edge.context;
     const changes = session && switches.get(session);
     if (!changes) continue;
@@ -156,13 +197,7 @@ export function priorClosures(
       until = instant(start) < instant(first) ? first : start;
     }
     if (!until || (ends.has(span) && ends.get(span)! <= instant(until))) continue;
-    closures.push({
-      ...edge,
-      occurredAt: until,
-      observedAt,
-      eventId: sha256(['git-work-window', span, 'end', until].join('\n')),
-      payload: { ...edge.payload, edge: 'end' },
-    });
+    closures.push(closing(edge, until, observedAt));
   }
   return closures;
 }

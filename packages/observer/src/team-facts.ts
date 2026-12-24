@@ -7,6 +7,7 @@ import {
   readTeamEntry,
   ObserverEventRefusal,
 } from '@temrax/schema/observer-event';
+import type { EntryReader } from './journal.ts';
 import { analysisEvents, type UsageMeasurement } from './analysis.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
 import { sha256 } from './digest.ts';
@@ -145,10 +146,16 @@ export function teamFacts(
   stream: ObservationStream,
   lines: readonly string[],
   measurements: ReadonlyMap<string, UsageMeasurement>,
+  readEntry?: EntryReader,
 ): TeamEvent[] {
   // Exclude private points and their stored gaps before counting conflicts or deriving
   // further gaps. Only the usage measurements carry their attribution into this ref.
-  const { events, refused, conflicting } = analysisEvents(lines, ARCHITECT_SOURCE);
+  const { events, refused, conflicting } = analysisEvents(
+    lines,
+    ARCHITECT_SOURCE,
+    undefined,
+    readEntry,
+  );
   const facts: TeamEvent[] = [];
   const byDelivery = new Map<string, ObserverEvent[]>();
   for (const event of events) {

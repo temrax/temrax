@@ -6,6 +6,10 @@ Plan only: change nothing outside \`docs/plan/\`, build nothing, and start neith
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SPEC section still asks
 for a list of packages, this file wins.
 
+First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
+
 1. **Keep the source.** Leave out secrets. In a public repository, ask before you store the text;
    without a yes, keep only the plan. Save pasted input word for word as \`docs/plan/SOURCE.md\`,
    later input as \`SOURCE-2.md\` and so on; never overwrite a source. Link files that are already
@@ -46,9 +50,11 @@ for a list of packages, this file wins.
 6. **Write \`docs/plan/PLAN.md\`** in the form below. List no packages. DEFINE lists them for one
    milestone at a time, at the code as it stands then.
 7. **Hand over.** Open a draft pull request titled \`PLAN <topic>\` that holds only the plan
-   files. Show the owner the milestones and the owner decisions with your recommendation, then
-   stop. After the owner's yes, write the answers into the plan and land it like any change.
-   Next is DEFINE for the first open milestone.
+   files. Then run \`temrax observe session --role architect --pull-request <number>\` with its
+   number, so that this work counts for it, and go on whatever it answers. Show the owner the
+   milestones and the owner decisions with your recommendation, then stop. After the owner's yes,
+   write the answers into the plan and land it like any change. Next is DEFINE for the first open
+   milestone.
 
 When a plan exists, compare the new input with the agreed milestones and with the code. Add
 milestones for what is new. Where the input changes an agreed promise, get the owner's yes, then
@@ -93,6 +99,10 @@ has a draft that nobody is building, continue there. If somebody is building it,
 If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\` has no Temrax
 section, stop and name \`temrax init\`.
 
+First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
+
 ## A milestone, such as \`M2\`
 
 Read its entry and "For every milestone" in \`docs/plan/PLAN.md\`, the source sections it names and
@@ -119,8 +129,10 @@ title, complete it first. Then write \`docs/plan/M2.md\`.
 6. Publish the list before you stop; a list that is only in your worktree is lost. If several
    packages start at the same time, or an owner decision is open, land the file first in its own
    pull request, titled \`M2 packages\`. Otherwise open the draft pull request of the first package
-   with it; DEFINE and SHIP of that package continue there. Show the list. Ask the owner only
-   about owner decisions.
+   with it; DEFINE and SHIP of that package continue there. Each time this pull request is open or
+   changed, run \`temrax observe session --role architect --pull-request <number>\` with its number,
+   so that this work counts for it, and go on whatever it answers. Show the list. Ask the owner
+   only about owner decisions.
 
 The list binds the scope, the decisions and the real prerequisites. It does not bind the cut,
 the order beyond prerequisites or the wording. A package nobody needs any more keeps its ID and
@@ -135,7 +147,9 @@ and "Order", and go on with the first. A split needs no new order. Open the draf
 with a plan, the package ID stands first in the title. Write the user, the result and the check
 into the draft. For a public contract or a protective function, write the observable acceptance
 before building: the refusal with its reason and the nearest valid case. If the change touches a
-\`qa.required\` path, run \`temrax qa\`. Show the draft and stop.
+\`qa.required\` path, run \`temrax qa\`. Each time the draft is open or changed, run
+\`temrax observe session --role architect --pull-request <number>\` with its number, so that this
+work counts for it, and go on whatever it answers. Show the draft and stop.
 
 A request without a plan needs none. For one user the pull request is the order. A team starts
 with its authorized contract.
@@ -170,11 +184,24 @@ If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow it
 order given with this command. If the package already has a draft pull request, continue there. If
 the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
 
+First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
+
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
 its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
-product behaves today, \`main\` is right.`;
+product behaves today, \`main\` is right.
+
+\`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
+long as the tests take, and do not end it early.
+
+In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
+request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
+in the background:
+\`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
+Then go on, whatever it answers.`;
 
 const runs = 'Runs only when the user calls it.';
 const commands = [
@@ -192,12 +219,14 @@ const skill = (name: string, description: string, text: string, more = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
 
 /**
- * Claude Code reads `.claude/skills`, Codex and Antigravity read `.agents/skills`. Claude Code and
- * Codex each have a setting that keeps a command from starting by itself. Antigravity has none.
+ * Claude Code reads `.claude/skills`; Codex, Antigravity and most other clients read
+ * `.agents/skills`. The field `disable-model-invocation` keeps a command from starting by itself in
+ * Claude Code, GitHub Copilot in VS Code, opencode and, as seen with version 1.6.3, Antigravity.
+ * Codex has its own file for that. A client that knows neither has the rule in the description.
  */
 export const skillFiles = commands.flatMap(([name, description, text]) => [
   { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
-  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text) },
+  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
   {
     name: `.agents/skills/${name}/agents/openai.yaml`,
     text: 'policy:\n  allow_implicit_invocation: false\n',

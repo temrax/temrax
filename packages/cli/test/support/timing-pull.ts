@@ -8,6 +8,8 @@ export function store(
   ref: string,
   records: readonly string[],
   at = '2030-01-02T00:00:00Z',
+  /** The store as it was, when these records come on top of it. */
+  before?: string,
 ) {
   const write = (args: string[], input: string) =>
     execFileSync(testGit, args, { cwd: repository, input, encoding: 'utf8' }).trim();
@@ -16,8 +18,10 @@ export function store(
       '100644 blob ' + write(['hash-object', '-w', '--stdin'], text) + '\t' + sha(text) + '\n',
   );
   const tree = write(['mktree'], entries.join(''));
-  const commit = git(repository, at, 'commit-tree', tree, '-m', 'toy record');
+  const parent = before === undefined ? [] : ['-p', before];
+  const commit = git(repository, at, 'commit-tree', tree, ...parent, '-m', 'toy record');
   git(repository, null, 'update-ref', 'refs/temrax/' + ref, commit);
+  return commit;
 }
 
 // The VCS adapter reads a narrower, independent GraphQL answer for the same pull.

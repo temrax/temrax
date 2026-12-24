@@ -3,8 +3,8 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { temporary } from '../../packages/supervisor/test/support/temporary.ts';
 
 export const HOOKS_FOLDER = path.resolve(import.meta.dirname, '..');
 const TEST_AUTHOR_ADDRESS = '1+temrax-test@users.noreply.github.com';
@@ -25,7 +25,7 @@ export interface GitOptions {
 }
 
 export function createSandbox(): Sandbox {
-  const root = mkdtempSync(path.join(tmpdir(), 'temrax-test-'));
+  const root = mkdtempSync(path.join(temporary(), 'temrax-test-'));
   const repository = path.join(root, 'repository');
   mkdirSync(repository);
   const globalConfig = path.join(root, 'global.gitconfig');

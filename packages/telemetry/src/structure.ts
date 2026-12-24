@@ -1,8 +1,10 @@
 // What the structure readings of the client sources share (REQ-OBS-018): the client version as an
 // attribute, the closed reading of a holder's members, the names of members outside it, and a
 // record identity that no version decides. A client version never decides what is read.
+import { createHash } from 'node:crypto';
+import type { TelemetryFile, TelemetryRecord } from '@temrax/core/observation';
 import { ObserverEventRefusal, readObserverEvent } from '@temrax/schema/observer-event';
-import { sha256, textOf } from './record.ts';
+import { readJsonLines, textOf } from './record.ts';
 
 // Check the client attribute with the same shape and secret rules as the writer.
 const accepted = new Map<string, boolean>();
@@ -88,12 +90,14 @@ export const isInside = (
  * the identity, and so the id, of its gap.
  */
 export function versionFreeIdentity(
-  documents: readonly (Record<string, unknown> | null)[],
+  record: TelemetryRecord | TelemetryFile,
   withoutVersion: (document: Record<string, unknown>) => Record<string, unknown>,
 ): string {
-  return sha256(
-    documents
-      .map((document) => (document === null ? 'null' : JSON.stringify(withoutVersion(document))))
-      .join('\n'),
-  );
+  const hash = createHash('sha256');
+  let between = '';
+  readJsonLines(record, ({ json }) => {
+    hash.update(between + (json === null ? 'null' : JSON.stringify(withoutVersion(json.document))));
+    between = '\n';
+  });
+  return hash.digest('hex');
 }

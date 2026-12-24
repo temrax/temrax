@@ -12,7 +12,7 @@ import {
 } from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import type { TelemetryContext } from '@temrax/core/observation';
-import type { DeliveryMerge } from '@temrax/observer';
+import { observerProgram, type DeliveryMerge } from '@temrax/observer';
 import { githubPullSource, readTelemetryRecord } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
@@ -25,7 +25,32 @@ export const GITHUB_OBSERVATION_OPTIONS = {
   '--gh': 'value',
 } as const;
 
-export function githubObservation(host: Host, options: ParsedOptions, prefix: string) {
+export function observationGit(host: Host, options: ParsedOptions, repository: string): string {
+  const given = options.value('--git');
+  if (given !== undefined) return hostPath(host, given, '--git');
+  const git = observerProgram(repository, 'git');
+  if (git === undefined)
+    throw new CliRefusal('repository_unreadable', 'Git could not read the project folder.');
+  return git;
+}
+
+export function githubProgram(
+  host: Host,
+  options: ParsedOptions,
+  repository: string,
+): string | undefined {
+  const program = options.value('--gh');
+  return program === undefined
+    ? observerProgram(repository, 'gh')
+    : hostPath(host, program, '--gh');
+}
+
+export function githubObservation(
+  host: Host,
+  options: ParsedOptions,
+  prefix: string,
+  local: string,
+) {
   const repository =
     options.value('--github-repository') ?? host.environment[`${prefix}GITHUB_REPOSITORY`];
   const number = options.value('--github-pull-request');
@@ -43,13 +68,28 @@ export function githubObservation(host: Host, options: ParsedOptions, prefix: st
   return {
     repository,
     pullRequest: number === undefined ? null : Number(number),
-    program: program === undefined ? 'gh' : hostPath(host, program, '--gh'),
+    program: githubProgram(host, options, local),
+    git: observationGit(host, options, local),
   };
 }
 
 export type GitHubObservation = ReturnType<typeof githubObservation>;
 export type LandedPull = PullTarget & { readonly head: string };
 const callTimeoutMs = 10_000;
+/** What all questions of a background collection get together. */
+export const BACKGROUND_LIMIT_MS = 15_000;
+
+/** Answers nothing any more once the limit has passed. */
+function limited(runnerFor: (timeout: number) => GhRunner, limitMs: number): GhRunner {
+  const until = performance.now() + limitMs;
+  return {
+    async run(args, input, limit) {
+      const left = Math.min(callTimeoutMs, Math.floor(until - performance.now()));
+      if (left <= 0) return { exit: null, stdout: new Uint8Array() };
+      return runnerFor(left).run(args, input, limit);
+    },
+  };
+}
 
 const invalidAnswer = (error: unknown) =>
   error instanceof CiRefusal &&
@@ -62,13 +102,14 @@ async function* readFacts(
   runner: GhRunner,
   ci: CiChoice,
   local: string,
+  git: string,
   merge: DeliveryMerge,
 ) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
   const vcs = githubVcs({
     repository: target.repository,
     runner,
-    local: { repository: local, git: 'git' },
+    local: { repository: local, git },
     reports: {
       async add() {
         throw new Error('observation is read only');
@@ -115,6 +156,7 @@ export async function collectGitHub(
   telemetry: Omit<TelemetryContext, 'context'>,
   ci: CiChoice,
   local: string,
+  limitMs = Infinity,
 ) {
   const merge =
     source.pullRequest === null
@@ -132,10 +174,13 @@ export async function collectGitHub(
   let pull: LandedPull | null = null;
   const records: object[] = [];
   try {
-    const runner =
-      host.github?.(source.program) ??
-      ghCommand({ program: source.program, timeout: callTimeoutMs });
-    for await (const facts of readFacts(target, runner, ci, local, merge)) {
+    const { program } = source;
+    const runner = limited((timeout) => {
+      if (host.github) return host.github(program ?? '');
+      if (!program) throw new Error('GitHub CLI unavailable');
+      return ghCommand({ program, timeout });
+    }, limitMs);
+    for await (const facts of readFacts(target, runner, ci, local, source.git, merge)) {
       if (facts.kind === 'timing') {
         lines.push(
           ...groupTimes(

@@ -180,14 +180,25 @@ function verifyInstalledEntries(stage, consumer) {
     }
     if (folder === 'cli') {
       assert.match(packed.bin.temrax, /\.js$/);
+      // A user of its own, so that nothing of this computer is read.
+      const home = join(consumer, 'home');
+      const project = join(consumer, 'project');
+      const own = Object.entries(env).filter(([name]) => !/^TEMRAX_/iu.test(name));
+      const user = { ...Object.fromEntries(own), HOME: home, USERPROFILE: home };
       const invoke = (...args) =>
         execFileSync(
           windows ? 'cmd.exe' : join(consumer, 'node_modules/.bin/temrax'),
           windows ? ['/d', '/c', 'node_modules\\.bin\\temrax.cmd', ...args] : args,
-          { cwd: consumer, env, encoding: 'utf8' },
+          { cwd: consumer, env: user, encoding: 'utf8' },
         );
       invoke();
       assert.equal(invoke('--version'), source.version + '\n');
+      // The page needs its styles, scripts, fonts and logos from the package.
+      mkdirSync(home);
+      mkdirSync(project);
+      execFileSync('git', ['init', '--quiet', project], { env: user });
+      const { page } = JSON.parse(invoke('ui', '--no-open', '--repository', project));
+      assert.match(readFileSync(page, 'utf8'), /^<!doctype html>/u);
     }
   }
   return imports;

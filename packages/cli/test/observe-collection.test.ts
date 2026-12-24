@@ -421,12 +421,19 @@ test('the previous collection advances when a run appends nothing; a busy run co
   const lines = world.lines.slice(-3).map((line) => JSON.parse(line));
   assert.equal(lines[2].appended, 0);
   assert.equal(lines[2].staleness.previousCollection, lines[1].staleness.collectedAt);
-  // A collector that holds the lock makes this run busy: what it emitted stays in the inbox.
-  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  // The journal held every event of these runs, so none of them went through the inbox again.
+  assert.deepEqual(lines[2].emitted, {
+    ...{ written: 0, refused: 0, failed: 0 },
+    known: lines[0].emitted.written,
+  });
+  // A collector that holds the lock makes this run busy: what is new stays in the inbox.
+  const store = join(world.root, 'empty-store');
+  const stream = join(store, '.temrax', 'observation', 'operational');
+  mkdirSync(stream, { recursive: true });
   const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
   assert.equal(held.status, 'acquired');
   try {
-    assert.equal(await run(args(project), world.host), EXIT.domainBlocked);
+    assert.equal(await run(args({ ...project, store }), world.host), EXIT.domainBlocked);
     const busy = last(world);
     assert.equal(busy.collect, 'busy');
     const inbox = readdirSync(join(stream, 'inbox')).filter((name) => name.endsWith('.json'));
