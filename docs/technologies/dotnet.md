@@ -113,8 +113,10 @@ explicitly lists the project.
 
 Setup reads `global.json` in the detected project folder. Keep the runner
 selection there. A malformed file, unknown `test.runner`, missing native TRX
-support or a true or computed `TestingPlatformDotnetTestSupport` bridge
-setting in VSTest mode requires an explicit command.
+support, or a true or computed `TestingPlatformDotnetTestSupport`,
+`EnableNUnitRunner`, `EnableMSTestRunner`, or
+`UseMicrosoftTestingPlatformRunner` setting in VSTest mode requires an explicit
+command.
 
 For custom imports, computed targets or the older VSTest-to-platform bridge,
 supply explicit [test commands](../design/test-commands.md) with
