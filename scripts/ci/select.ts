@@ -28,7 +28,8 @@
 //     changed tests and every package test that reads a changed file, through any number of files,
 //     and the package tests that read the whole tree, and no proof. A test-side file that no
 //     package test names, or that a product file or a Windows script reads, keeps the full suite:
-//     there the search cannot say who is affected.
+//     there the search cannot say who is affected. That holds for a removed file as well. Beside
+//     such a change, a path that starts no Windows job on its own adds the tests that read it.
 // Every other change keeps the full suite; the plan names the tests it reaches, which is a
 // measurement and leaves nothing out.
 //
@@ -353,8 +354,10 @@ function testSideDoubt(
   const tracked = new Set(tree.files);
   for (const change of changes) {
     if (isBroad(change)) return change;
-    // A removed file has no readers left; a test that still named it fails on Linux too.
-    if (!tracked.has(change) || isRunnableTest(change)) continue;
+    // A changed test that still exists runs itself. A removed path is judged like any other: who
+    // still names it is affected, and where no package test does, the search cannot say what the
+    // removal took along.
+    if (tracked.has(change) && isRunnableTest(change)) continue;
     const reached = new Set([change]);
     let named = false;
     for (const file of reached) {
@@ -368,7 +371,8 @@ function testSideDoubt(
         reached.add(reader);
       }
     }
-    if (!named) return `${change}, which no package test names`;
+    if (!named)
+      return `${change}, ${tracked.has(change) ? 'which' : 'removed, which'} no package test names`;
   }
   return undefined;
 }
@@ -396,13 +400,15 @@ export function windowsChoice(changes: readonly string[], tree: RepositoryTree):
     return { kind: 'none', why: 'no changed path can alter a Windows result' };
   const doubt = testSideDoubt(testSide, tree, readers);
   if (doubt !== undefined) return full(doubt);
-  const reached = reachedTests(testSide, tree, readers);
+  // The other changed paths start no Windows job on their own, but a selection runs their
+  // readers too: every package test that reads a changed file.
+  const reached = reachedTests(weighed, tree, readers);
   // A test that reads every tracked file reads the changed ones too.
   const tracked = new Set(tree.files);
   const wholeTree = WHOLE_TREE_TESTS.filter((file) => PACKAGE_TEST.test(file) && tracked.has(file));
   const tests = reached.length === 0 ? [] : [...new Set([...reached, ...wholeTree])].sort();
   return tests.length === 0
-    ? { kind: 'none', why: 'the change removes test-side files and leaves no test to run' }
+    ? full('the change of the test side reaches no test')
     : { kind: 'tests', why: 'only the test side of the packages changed', tests };
 }
 

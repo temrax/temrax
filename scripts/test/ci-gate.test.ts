@@ -1,6 +1,10 @@
 // The plan and the gate of ci.yml: which jobs a run owes, and when `ci-gate` is green. The GitHub
 // answers are invented; no network, no Git. The workflow itself: ci-workflow.test.ts.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -384,6 +388,66 @@ test('plan and gate: a change of the test side alone runs the tests that read it
     readContract(JSON.stringify({ ...selected, windowsSelected: false })) as string,
     /exactly the contract fields/,
   );
+});
+
+test('plan to runner: the part script takes a selection only from a plan that marks it, and a short full plan never', async () => {
+  // The outputs of a real plan, handed to the part script as ci.yml maps them.
+  const outputOf = (contract: Contract, name: string) =>
+    outputLines(contract)
+      .find((line) => line.startsWith(name + '='))
+      ?.slice(name.length + 1) ?? '';
+  const folder = mkdtempSync(path.join(tmpdir(), 'plan-to-runner-'));
+  try {
+    for (const file of WINDOWS_SUITE) {
+      mkdirSync(path.join(folder, path.dirname(file)), { recursive: true });
+      writeFileSync(path.join(folder, file), '');
+    }
+    const script = path.resolve(import.meta.dirname, '..', 'ci', 'windows-parts.ts');
+    const part = (parts: string, selected: string) =>
+      spawnSync(process.execPath, [script, 'part', '1'], {
+        cwd: folder,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'merge_group',
+          WINDOWS_PARTS: parts,
+          WINDOWS_SELECTED: selected,
+        },
+      });
+    const toy = 'packages/toy/test/toy.test.ts';
+    const selected = await plan(
+      mergeGroupEvent(),
+      sources({ changes: [toy], base: baseConfiguration() }),
+    );
+    const ran = part(outputOf(selected, 'windows-parts'), outputOf(selected, 'windows-selected'));
+    assert.deepEqual([ran.status, ran.stdout], [0, toy + '\n']);
+    // The same list without the mark of its plan is a short full plan.
+    const unmarked = part(outputOf(selected, 'windows-parts'), '');
+    assert.notEqual(unmarked.status, 0);
+    assert.match(unmarked.stderr, /in no part/);
+    // A full plan runs as it is, and with one file removed from its list it does not.
+    const full = await plan(
+      mergeGroupEvent(),
+      sources({ changes: PRODUCT, base: baseConfiguration() }),
+    );
+    assert.equal(outputOf(full, 'windows-selected'), '');
+    assert.equal(part(outputOf(full, 'windows-parts'), '').status, 0);
+    const short = (JSON.parse(outputOf(full, 'windows-parts')) as string[][])
+      .map((files) => files.filter((file) => file !== toy))
+      .filter((files) => files.length > 0);
+    const lost = part(JSON.stringify(short), outputOf(full, 'windows-selected'));
+    assert.notEqual(lost.status, 0);
+    assert.match(lost.stderr, /in no part/);
+    // A marked list is still held to its files: one that is missing, one in two parts.
+    const missing = part(JSON.stringify([['packages/toy/test/gone.test.ts']]), 'true');
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /is not a test file of the suite/);
+    const twice = part(JSON.stringify([[toy], [toy]]), 'true');
+    assert.notEqual(twice.status, 0);
+    assert.match(twice.stderr, /is in parts 1 and 2/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('plan: a version change runs the release preflight in the group and nothing on the pull request', async () => {

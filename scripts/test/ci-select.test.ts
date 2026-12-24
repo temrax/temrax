@@ -243,22 +243,21 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
       ['packages/toy/test/job.test.ts', 'packages/toy/test/support/world.ts', NOTE, TIMES[1]!],
       ['packages/near/test/world.test.ts', 'packages/toy/test/job.test.ts'],
     ],
-    // A removed file beside a changed one: the removed one has no reader left.
-    [
-      [
-        'packages/toy/test/gone.test.ts',
-        'packages/toy/test/support/gone.ts',
-        'packages/toy/test/toy.test.ts',
-      ],
-      ['packages/toy/test/toy.test.ts'],
-    ],
   ] as const) {
     const choice = windowsChoice(changes, TOY);
     assert.deepEqual([choice.kind, choice.kind === 'tests' && choice.tests], ['tests', tests]);
   }
-  assert.equal(windowsChoice(['packages/toy/test/gone.test.ts'], TOY).kind, 'none');
-  // Any doubt keeps the full suite, and so does every change beyond the test side.
+  // Any doubt keeps the full suite, and so does every change beyond the test side. A removed
+  // path that no package test names is a doubt: nobody can say what it took along.
   for (const [changes, why] of [
+    [
+      ['packages/toy/test/gone.test.ts'],
+      'packages/toy/test/gone.test.ts, removed, which no package test names',
+    ],
+    [
+      ['packages/toy/test/toy.test.ts', 'packages/toy/test/support/gone.ts'],
+      'packages/toy/test/support/gone.ts, removed, which no package test names',
+    ],
     [
       ['packages/toy/test/support/orphan.ts'],
       'packages/toy/test/support/orphan.ts, which no package test names',
@@ -323,8 +322,29 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
     VIEW,
     'packages/toy/test/toy.test.ts',
   ]);
-  for (const changes of [TIMES, ['packages/toy/test/gone.test.ts']])
-    assert.equal(windowsChoice(changes, WITH_VIEW).kind, 'none', changes.join());
+  assert.equal(windowsChoice(TIMES, WITH_VIEW).kind, 'none');
+  // A removed file is judged by who still names it: the proof, product code, or a test.
+  const without = (gone: string): RepositoryTree => ({
+    files: TOY.files.filter((file) => file !== gone),
+    read: TOY.read,
+  });
+  for (const [gone, answer] of [
+    [
+      'packages/toy/test/support/job.ts',
+      ['full', 'packages/toy/test/support/job.ts, read by scripts/windows-proof/adapter.ts'],
+    ],
+    [
+      'packages/near/test/samples/one.json',
+      ['full', 'packages/near/test/samples/one.json, read by packages/near/src/sample.ts'],
+    ],
+    [
+      'packages/toy/test/fixtures/one.json',
+      ['tests', 'only the test side of the packages changed'],
+    ],
+  ] as const) {
+    const choice = windowsChoice([gone], without(gone));
+    assert.deepEqual([choice.kind, choice.why], answer, gone);
+  }
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {

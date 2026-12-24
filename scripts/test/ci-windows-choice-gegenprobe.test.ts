@@ -15,7 +15,8 @@
 //      a changed test-side file, directly or through any number of files that are not tests.
 //   6. Doubt keeps the full suite: a file nothing reads, a reader in product code, a reader among
 //      the Windows scripts, a manifest or compiler configuration on the test side.
-//   7. A removed path keeps the readers that still name it; where nobody does, nothing runs.
+//   7. A removed path keeps the readers that still name it; where no package test does, the
+//      full suite stays. A path that starts nothing on its own adds its readers to a selection.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -254,7 +255,8 @@ const CASES: readonly (readonly [string, readonly string[], Expected])[] = [
   ['a test in a nested folder', [S_ECHO], tests(S_ECHO)],
   ['a test, the times and a document', [L_AUDIT, LINUX_TIMES, DOC_PLAIN], tests(L_AUDIT)],
   // The document's reader is not on the changed test side, so it is left to Linux.
-  ['a test and a document another test reads', [L_AUDIT, DOC_OF_TEST], tests(L_AUDIT)],
+  // The document starts nothing on its own; beside a selection its reader runs too.
+  ['a test and a document another test reads', [L_AUDIT, DOC_OF_TEST], tests(L_AUDIT, L_TOTALS)],
   ['support read in two packages', [L_BANK], tests(L_ENTRY, L_TOTALS, S_PROMPT)],
   ['support behind other support', [L_COINS], tests(L_ENTRY, L_TOTALS, S_PROMPT)],
   [
@@ -293,16 +295,17 @@ const CASES: readonly (readonly [string, readonly string[], Expected])[] = [
   ['a compiler configuration on the test side', [S_TEST_TSCONFIG], FULL],
   ['doubtful data beside readable support', [L_RATES, L_BANK], FULL],
   // Rule 7: removed paths.
-  ['removed support', [GONE_SUPPORT], NONE],
-  ['a removed test', [GONE_TEST], NONE],
-  ['removed data', [GONE_DATA], NONE],
+  // A removed path that no package test names keeps the full suite: nobody can say what it took.
+  ['removed support', [GONE_SUPPORT], FULL],
+  ['a removed test', [GONE_TEST], FULL],
+  ['removed data', [GONE_DATA], FULL],
   // A removed path keeps the readers that still name it: exactly those tests must run.
   ['removed support that a test still imports', [GONE_BUT_NAMED], tests(P_GRAMMAR)],
   ['removed data below a folder a test names', [GONE_BELOW_NAMED_FOLDER], tests(L_TOTALS)],
-  ['removed support and the times', [GONE_SUPPORT, LINUX_TIMES], NONE],
-  ['removed support and a removed test', [GONE_SUPPORT, GONE_TEST], NONE],
-  ['removed support and a test that stays', [GONE_SUPPORT, P_GRAMMAR], tests(P_GRAMMAR)],
-  ['a removed test and support that stays', [GONE_TEST, S_PIPES], tests(S_ECHO, S_PIPES_TEST)],
+  ['removed support and the times', [GONE_SUPPORT, LINUX_TIMES], FULL],
+  ['removed support and a removed test', [GONE_SUPPORT, GONE_TEST], FULL],
+  ['removed support and a test that stays', [GONE_SUPPORT, P_GRAMMAR], FULL],
+  ['a removed test and support that stays', [GONE_TEST, S_PIPES], FULL],
   ['removed support and product code', [GONE_SUPPORT, `${L}/src/entry.ts`], FULL],
 ];
 
@@ -549,10 +552,7 @@ const SELECTED: readonly (readonly [readonly string[], readonly string[]])[] = [
     [P_ALPHABET, LINUX_TIMES, DOC_PLAIN],
     [L_ENTRY, L_TOTALS, P_GRAMMAR, P_SCAN, S_PROMPT],
   ],
-  [
-    [GONE_TEST, S_PIPES],
-    [S_ECHO, S_PIPES_TEST],
-  ],
+  [[GONE_BUT_NAMED], [P_GRAMMAR]],
 ];
 
 test('plan and gate: the test side alone runs its readers on Windows, without the proof', async () => {
@@ -585,8 +585,6 @@ const NOTHING: readonly (readonly string[])[] = [
   [LINUX_TIMES, WINDOWS_TIMES],
   [DOC_PLAIN],
   [WINDOWS_TIMES, DOC_OF_TEST],
-  [GONE_SUPPORT],
-  [GONE_TEST, LINUX_TIMES],
 ];
 
 test('plan and gate: a change that starts nothing on Windows requires neither Windows job', async () => {
