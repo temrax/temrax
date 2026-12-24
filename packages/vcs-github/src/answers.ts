@@ -598,6 +598,10 @@ function protectedBranch(
   const isLinear =
     limits.includes('requiresLinearHistory') ||
     rules.some(({ type }) => type === 'REQUIRED_LINEAR_HISTORY');
+  // GitHub signs a squash and a merge commit. The commits of a rebase it writes without a signature.
+  const isSigned =
+    limits.includes('requiresCommitSignatures') ||
+    rules.some(({ type }) => type === 'REQUIRED_SIGNATURES');
   return {
     tip: oidOf(nested(branch, 'target')),
     protection: {
@@ -611,6 +615,7 @@ function protectedBranch(
         .filter(
           (method) =>
             !(isLinear && method === 'merge') &&
+            !(isSigned && method === 'rebase') &&
             rules.every(
               ({ methods }) => methods === null || methods.includes(method.toUpperCase()),
             ),

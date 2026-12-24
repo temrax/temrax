@@ -63,7 +63,7 @@ export const cures = {
   verified: ({ target, base, head, merge }: Verified) =>
     `Nothing has landed yet. The rules of ${target} let only GitHub land a change, so Temrax has tested and judged it and changed nothing. ${
       merge === null
-        ? 'They allow no way to merge that Temrax knows: merge the pull request on GitHub yourself.'
+        ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
         : 'Run the command "merge" under "next" once: it merges exactly this commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.'
     } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,

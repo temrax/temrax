@@ -180,7 +180,9 @@ branch and the merge methods that are allowed, and sends nothing. All other chec
 stale base, another head or another tree is refused as before a landing.
 
 - The methods are those that the repository allows, in the order squash, merge commit, rebase, less those
-  that a `PULL_REQUEST` rule does not name and the merge commit under a linear history. Rules that this account
+  that a `PULL_REQUEST` rule does not name, the merge commit under a linear history and the rebase where
+  signed commits are asked, because GitHub
+  [does not sign the commits of a rebase](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#signature-verification-for-rebase-and-merge). Rules that this account
   cannot see can forbid one more. GitHub refuses it then.
 - The gate prints the first one as `gh pr merge` with `--match-head-commit`, never with an option that passes over a
   rule or merges later. GitHub takes no expected base: a base that moves before the merge is the

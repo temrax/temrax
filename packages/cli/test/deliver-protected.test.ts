@@ -116,7 +116,7 @@ test('the command takes the first way to merge that is allowed, and there may be
     const [, given = null] = / --(\w+) --match-head-commit /u.exec(String(next.merge)) ?? [];
     assert.equal(given, method, JSON.stringify([rules, merges]));
     assert.equal(next.merge === null, method === null);
-    assert.equal(/merge the pull request on GitHub yourself/u.test(hint), method === null);
+    assert.equal(/They leave no way to merge that Temrax can name/u.test(hint), method === null);
     assert.doesNotMatch(JSON.stringify(at.world.last()), /--admin|--auto/u);
   }
   assert.deepEqual(at.service.advances(), []);

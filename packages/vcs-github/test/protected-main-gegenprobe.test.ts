@@ -47,6 +47,9 @@ function oracle({ rules, unlisted, classic, settings }: Row): string {
   const linear =
     asked.includes('requiresLinearHistory') ||
     rules.some((rule) => rule.type === 'REQUIRED_LINEAR_HISTORY');
+  const signed =
+    asked.includes('requiresCommitSignatures') ||
+    rules.some((rule) => rule.type === 'REQUIRED_SIGNATURES');
   const lists = rules
     .filter((rule) => rule.type === 'PULL_REQUEST')
     .map((rule) => rule.parameters?.allowedMergeMethods ?? null);
@@ -54,6 +57,7 @@ function oracle({ rules, unlisted, classic, settings }: Row): string {
     (method) =>
       settings.includes(method) &&
       !(linear && method === 'merge') &&
+      !(signed && method === 'rebase') &&
       lists.every((list) => list === null || list.includes(method.toUpperCase())),
   );
   return `hands over: ${methods.join(' ') || 'no method'}`;
@@ -145,6 +149,7 @@ function methodRows(): Row[] {
   const pulls = (...allowed: readonly (readonly string[] | null)[]) =>
     allowed.map((list) => rule('PULL_REQUEST', { allowedMergeMethods: list }));
   const linear = rule('REQUIRED_LINEAR_HISTORY');
+  const signed = rule('REQUIRED_SIGNATURES');
   // No, one and two rules that ask for a pull request.
   const some = [pulls(), pulls(null), pulls(['MERGE']), pulls(['REBASE', 'MERGE'])];
   const two = [
@@ -153,7 +158,8 @@ function methodRows(): Row[] {
     pulls(['SQUASH'], ['REBASE']),
   ];
   return [
-    // Every setting of the repository, without a linear history and with one asked for in each way.
+    // Every setting of the repository, without a linear history and with one asked for in each way, and
+    // with signed commits.
     ...subsets(ORDER).flatMap((settings) => [
       ...[pulls(), ...lists.map((list) => pulls(list)), ...two].map((rules) =>
         row({ settings, rules }),
@@ -162,6 +168,9 @@ function methodRows(): Row[] {
         row({ settings, rules: [...rules, linear] }),
         row({ settings, rules, classic: ['requiresLinearHistory'] }),
       ]),
+      row({ settings, rules: [signed] }),
+      row({ settings, rules: [signed, linear] }),
+      row({ settings, classic: ['requiresCommitSignatures'] }),
     ]),
     // Any two lists where the repository allows all three.
     ...lists.flatMap((one, index) =>

@@ -228,7 +228,8 @@ the outcome `verified` and exit 0:
 ```
 
 - `next.merge` lets GitHub merge exactly the checked commit, in the first way that the repository and its
-  rules allow: a squash, a merge commit, a rebase. It is `null` when they allow none that Temrax knows.
+  rules allow: a squash, a merge commit, a rebase. It is `null` when they leave none. A linear history rules out the merge commit, and signed
+  commits the rebase.
 - Run it once. GitHub refuses while an approval or a check is missing, and says why. When it is there, run
   `temrax deliver` again: it repeats no test for the same change and gives the command again.
 - The result holds for the head and the base in the answer alone. When one of them has moved, run
