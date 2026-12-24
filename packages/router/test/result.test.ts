@@ -288,6 +288,7 @@ test('the report state stands first or with its label directly below an opening 
     ['another state right behind it', 'State: finished, blocked jobs are listed below.', null],
     ['another state with a reason', 'State: finished, owner_needed for the licence.', null],
     ['its word in the next sentence', 'State: finished. Nothing is blocked.', 'finished'],
+    ['its word on the next line', 'State: finished\nblocked goals come last.', 'finished'],
     ['the choices line by line', 'State: finished\nowner_needed\nblocked', null],
     [
       'the choices with their meaning',
@@ -360,6 +361,10 @@ test('the report state stands first or with its label directly below an opening 
     ['code with a text at its end', '```\na\n``` b\n\nState: blocked\n\n```\nc\n```'],
     ['code with marks far in', '```\na\n    ```\n```\n\nState: blocked\n\n```\nb\n```'],
     ['code that nothing closes', '```text\na\n\nState: blocked'],
+    ['code on one line and a block', '```a```\n\nState: blocked\n\n```\nb\n```'],
+    ['a language and a block', '```\na\n```text\nb\n```\n\nState: blocked\n\n```\nc\n```'],
+    ['fewer marks and a block', '````\na\n```\nb\n````\n\nState: blocked\n\n````\nc\n````'],
+    ['an item far in below a text', 'Rows:\n\n    - State: blocked'],
   ] as const)
     for (const [first, spoken] of [
       ['State: finished\n\n', line],
