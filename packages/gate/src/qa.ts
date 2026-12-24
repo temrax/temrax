@@ -33,9 +33,14 @@ export async function qaBaseMoved(
   if (!moved.length) return false;
   if (coveredPaths([QA_CONCEPT_PATH], moved).length) return true;
   const bound = (await baseConfiguration(git, base)).config;
+  const draftChanged = await changedPaths(git, base, subject.head);
   for (const { role } of config.qa.required) {
     const rule = qaRule(config, role);
     if (!rule || !isDeepStrictEqual(qaRule(bound, role), rule)) return true;
+    if (!coveredPaths(rule.paths, draftChanged).length) {
+      if (coveredPaths(rule.paths, moved).length) return true;
+      continue;
+    }
     const affected = await qaInputs(git, base, subject.head, rule.paths);
     if (await affected(moved)) return true;
   }

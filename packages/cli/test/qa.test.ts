@@ -353,3 +353,38 @@ for (const movedFile of [
       assert.equal(w.calls().length, 1);
     },
   );
+
+test(
+  'QA refuses an empty draft before calling the model when main changed a file in the QA scope',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const base = w.row.base;
+    w.local('switch', '-qC', 'feature', base);
+    w.local('commit', '--allow-empty', '-qm', 'Empty draft');
+    w.row.head = w.local('rev-parse', 'HEAD');
+
+    // Moving a file outside the QA scope still lets the empty draft plan cleanly.
+    w.local('switch', '-qc', 'upstream', base);
+    w.row.base = w.commit('docs/note.md', 'UPSTREAM-DOCS');
+    w.local('switch', '-q', 'feature');
+    await w.finish();
+    assert.equal(w.calls().length, 1);
+
+    // Moving a file inside the QA scope refuses before calling the model.
+    w.local('switch', '-q', 'upstream');
+    w.row.base = w.commit('src/a.ts', 'UPSTREAM-SRC');
+    w.local('switch', '-q', 'feature');
+    const blocked = await w.invoke('qa');
+    assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));
+    assert.equal(blocked.line.refusal, 'base_moved_in_view');
+    assert.match(blocked.line.message, /merge main first/iu);
+    assert.equal(w.calls().length, 1);
+
+    // Merging main into the empty draft clears the refusal.
+    w.local('merge', '--no-edit', 'upstream');
+    w.row.head = w.local('rev-parse', 'HEAD');
+    await w.finish();
+    assert.equal(w.calls().length, 2);
+  },
+);

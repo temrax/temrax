@@ -147,7 +147,8 @@ decides, including after restoring a previous order. QA can start on an empty dr
 Find the files the pull request changes from its current merge base and keep the ones
 covered by the QA role. Compare the plan's bound base with the protected branch tip.
 An upstream change to `.temrax/test-concept.md`, to one of those files, or to a direct
-import on either side of the change (matched case-insensitively on QA imports) invalidates
+import on either side of the change (matched case-insensitively with trailing dots and
+spaces removed per segment on QA imports) invalidates
 the plan. Include deleted imports and targets outside the role's paths. Use the
 [review import rules](verdict-record.md#validity). When any judged file uses a language or
 import form whose direct imports cannot all be resolved (such as Java, Rust, TypeScript

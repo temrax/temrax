@@ -107,7 +107,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
   since the plan's base, falling back to the base-path rule whenever a judged file's
-  imports cannot all be read. It does not rebuild the plan under today's provider release
+  imports cannot all be read. Any import of an external JavaScript or TypeScript package
+  (such as `react`, `vitest`, or `lodash`) currently counts as unresolved and falls back
+  to the base-path rule. It does not rebuild the plan under today's provider release
   or reject omitted base files. Replan after restricting access. Keep QA inputs
   within the permissions of every provider that could receive the plan in a review.
   A file filter on the review checkout alone cannot protect text in the prompt.
