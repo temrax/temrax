@@ -763,6 +763,15 @@ export function reviewEnvironment(
   return { ...Object.fromEntries(kept), TEMP: folder, TMP: folder, TMPDIR: folder };
 }
 
+/** A new folder below the temporary folder of this process, or `not_created` when it refuses one. */
+function ownTemporaryFolder(): { readonly path: string } | 'not_created' {
+  try {
+    return { path: mkdtempSync(join(tmpdir(), 'temrax-review-')) };
+  } catch {
+    return 'not_created';
+  }
+}
+
 /** Removes the review's own folder. A folder that a program still holds stays and is named. */
 export function removedFolder(folder: string): 'removed' | { readonly left: string } {
   try {
@@ -1853,15 +1862,13 @@ async function review(args: readonly string[]): Promise<number> {
   const runStartedAt = new Date().toISOString();
   write({ slot: taken.record, runStartedAt });
   let exit = 4;
-  // An empty folder of this review alone, removed with whatever the client left in it.
-  const ownFolder = prepared.ownTemporaryFolder
-    ? mkdtempSync(join(tmpdir(), 'temrax-review-'))
-    : null;
+  // An empty folder of this review alone, removed with whatever the client left in it. A Google
+  // review that cannot have one does not start: it would run in the folder all programs share.
+  const folder = prepared.ownTemporaryFolder ? ownTemporaryFolder() : null;
   try {
-    exit =
-      ownFolder === null
-        ? child(prepared.argv)
-        : child(prepared.argv, reviewEnvironment(process.env, ownFolder));
+    if (folder === null) exit = child(prepared.argv);
+    else if (folder !== 'not_created')
+      exit = child(prepared.argv, reviewEnvironment(process.env, folder.path));
   } finally {
     const slot = await releaseSlot(taken);
     write({
@@ -1870,8 +1877,11 @@ async function review(args: readonly string[]): Promise<number> {
       endedAt: new Date().toISOString(),
       exit,
       failure: failure(exit),
-      ...(ownFolder === null ? {} : { temporaryFolder: removedFolder(ownFolder) }),
+      ...(folder === null
+        ? {}
+        : { temporaryFolder: folder === 'not_created' ? folder : removedFolder(folder.path) }),
     });
+    if (folder === 'not_created') line({ starter: 'temporary_folder_not_created' });
     if (failure(exit) !== null) line({ starter: 'review_path_failed', exit });
   }
   return exit;
