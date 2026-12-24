@@ -1,5 +1,6 @@
-import { isAbsolute } from 'node:path';
-import { isSupervised } from '@temrax/supervisor/execution';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
+import { isSupervised, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { launcherBinding } from '../launchers/index.ts';
 import { RouterRefusal } from '../refusal.ts';
@@ -82,15 +83,16 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
     throw new TypeError('agy-cli: absolute executable and native supervisor required');
   // No inherited account, endpoint, cloud authentication or API billing selectors.
   const environment = childEnvironment(options.environment, (name) =>
-    /^(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY)_/iu.test(name),
+    /^(?:(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY)_|TEMP$|TMP$|TMPDIR$)/iu.test(name),
   );
 
   async function attempt(request: AttemptRequest) {
-    const { checkout, profiles, viewSha256 } = request.release;
+    const { checkout, profiles } = request.release;
     const slug = slugFor(request.model, request.effort);
+    if (!slug)
+      return { ...report('invalid_response', { detail: 'unsupported_model' }), modelCall: false };
     if (
       request.operation !== 'review' ||
-      !slug ||
       !checkout ||
       request.credential !== null ||
       request.spend ||
@@ -98,10 +100,31 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
       profiles.denyPaths.some((path) => !isAbsolute(path) || /[()*\r\n]/u.test(path))
     )
       return { ...report('invalid_response', { detail: 'unsupported_profile' }), modelCall: false };
+    // Whatever the settings say, agy lets its model read below the folder that TEMP names. The user's
+    // own holds the files of every other program, so each attempt gets an empty one.
+    const scratch = await mkdtemp(join(dirname(checkout), 'temp-'));
+    const remove = () => rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      const answer = await reviewed(request, { checkout, slug, scratch });
+      await remove();
+      return answer;
+    } catch (error) {
+      // A client whose end is unknown may still use it.
+      if (!(error instanceof UnconfirmedEnd)) await remove();
+      throw error;
+    }
+  }
+
+  async function reviewed(
+    request: AttemptRequest,
+    place: { readonly checkout: string; readonly slug: string; readonly scratch: string },
+  ) {
+    const { checkout, slug, scratch } = place;
+    const { profiles, viewSha256 } = request.release;
     const common = {
       executable,
       cwd: checkout,
-      env: environment,
+      env: { ...environment, TEMP: scratch, TMP: scratch, TMPDIR: scratch },
       signal: request.signal,
       deadline: request.deadline,
     };

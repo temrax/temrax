@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   agyCliProvider,
@@ -106,9 +106,16 @@ async function run(s: Scenario) {
       AGY_ADC_AUTH: 'true',
       TEMRAX_TEST: 'test',
       GOOGLE_APPLICATION_CREDENTIALS: 'test',
+      Temp: tmpdir(),
+      TMP: tmpdir(),
+      TMPDIR: tmpdir(),
     },
     launch: supervisedFixture(async (command) => {
       commands.push(command);
+      // The folder that TEMP names is empty and lies beside the view, not in it.
+      const scratch = command.env.TEMP!;
+      assert.equal(dirname(scratch), dirname(command.cwd));
+      assert.deepEqual(readdirSync(scratch), []);
       if (command.args[0] === 'login') {
         events.push('login');
         return ran('', { code: s.login === false ? 1 : 0 });
@@ -150,6 +157,8 @@ async function run(s: Scenario) {
         },
       },
     );
+    // Neither the view nor the folder beside it stays.
+    assert.deepEqual(readdirSync(root), []);
     return { ...result, events, commands };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -172,11 +181,13 @@ test('the subscription goes straight to the selected read-only client at every s
       assert.equal(a.amountPaidUsd, null);
       // 40 fresh, 60 cached and 10 outputs at the upper input rate.
       assert.equal(a.apiEquivalentCostUsd, model === neon ? 0.000309 : 0.000412);
+      const client = commands[1]!;
+      const scratch = client.env.TEMP!;
+      const own = { TEMP: scratch, TMP: scratch, TMPDIR: scratch };
       assert.deepEqual(
         commands.map((c) => c.env),
-        [{}, {}],
+        [own, own],
       );
-      const client = commands[1]!;
       const option = (name: string) => client.args[client.args.indexOf(name) + 1]!;
       assert.equal(option('--model'), model + '-' + level);
       const settings = JSON.parse(option('--settings'));

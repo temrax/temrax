@@ -288,6 +288,8 @@ outcomes per operation after which the job may switch to the same provider's sub
   requires the full read profile, passes literal deny paths and denies commands, writes,
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
+  It lets the model read below the folder that `TEMP` names even with access outside the
+  workspace turned off (seen with 1.6.3), so each attempt gets an empty folder of its own.
   The probe checks the allowed read and both refusals. A second message in the same probe
   asks for the three lines after a soft denial. The review itself has a single turn.
   The final cumulative counters give the API equivalent. Add cache reads to fresh input
