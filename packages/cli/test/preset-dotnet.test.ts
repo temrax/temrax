@@ -239,7 +239,6 @@ test('only explicit native platform selection with a TRX extension gets platform
     'net10.0',
     '--no-restore',
     '-p:UseSharedCompilation=false',
-    '-p:BuildInParallel=false',
     '--results-directory',
     '{reports}',
     '--report-trx',
@@ -401,7 +400,10 @@ test('a mixed checkout keeps the Node test and the service-relative C# project',
   });
   const stack = JSON.parse(settings).evidence.stack;
   assert.ok(
-    stack.environment.includes('NUGET_PACKAGES') && stack.environment.includes('DOTNET_ROOT'),
+    stack.environment.includes('NUGET_PACKAGES') &&
+      stack.environment.includes('DOTNET_ROOT') &&
+      stack.environment.includes('MSBUILDDISABLENODEREUSE') &&
+      stack.environment.includes('DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER'),
   );
   assert.equal(stack.commands.length, 2);
   assert.deepEqual(

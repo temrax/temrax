@@ -37,6 +37,8 @@ const environment = [
   'NUGET_PACKAGES',
   'APPDATA',
   'ProgramFiles',
+  'MSBUILDDISABLENODEREUSE',
+  'DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER',
 ];
 
 class Unclear extends Error {
@@ -777,9 +779,7 @@ function testCommand(name: string, file: string, target: string, native: boolean
       '-f',
       target,
       '--no-restore',
-      ...(native
-        ? ['-p:UseSharedCompilation=false', '-p:BuildInParallel=false']
-        : ['--disable-build-servers']),
+      native ? '-p:UseSharedCompilation=false' : '--disable-build-servers',
       '--results-directory',
       '{reports}',
       ...(native

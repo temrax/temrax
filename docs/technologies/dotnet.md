@@ -25,11 +25,15 @@ twice. Each command writes one required TRX file in its own fresh directory.
   [TRX reporting](https://learn.microsoft.com/en-us/dotnet/core/testing/microsoft-testing-platform-test-reports),
   for example through the default MSTest.Sdk profile or an explicit
   `Microsoft.Testing.Extensions.TrxReport` reference. Temrax uses `--project`,
-  `--report-trx` and `-p:UseSharedCompilation=false`.
+  `--report-trx` and `-p:UseSharedCompilation=false`. Because `dotnet test --project`
+  does not accept `--disable-build-servers`, set `MSBUILDDISABLENODEREUSE=1` in
+  your environment (passed through by this preset) so MSBuild worker nodes exit
+  promptly after the build.
 
 Both modes build with `--no-restore`. The preset adds `DOTNET_ROOT`,
 `DOTNET_ROOT_X64`, `DOTNET_ROOT_X86`, `DOTNET_ROOT_ARM64`, `DOTNET_CLI_HOME`,
-`NUGET_PACKAGES`, `APPDATA` and `ProgramFiles` to the platform environment.
+`NUGET_PACKAGES`, `APPDATA`, `ProgramFiles`, `MSBUILDDISABLENODEREUSE`, and
+`DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER` to the platform environment.
 It passes no NuGet credentials through arguments
 or environment variables. Project code still has the user's file access.
 
