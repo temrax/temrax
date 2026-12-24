@@ -239,8 +239,14 @@ for (const [what, change] of [
   test(`${what} while the watch waits for its sign refuses the checkout and leaves nothing`, async (t) => {
     const parent = ownFolder(t);
     // Some file systems count time in steps. The second sign comes a step later.
-    const during = system({ missed: 1, beforeSign: change });
+    let changed = false;
+    const beforeSign = (root: string) => {
+      change(root);
+      changed = true;
+    };
+    const during = system({ missed: 1, beforeSign });
     await assert.rejects(openCheckout(await smallView(), parent, during.watch), CheckoutRefusal);
+    assert.ok(changed);
     assert.equal(during.open(), 0, 'every watcher is closed');
     assert.ok(during.clock() < 1_000, `for the change and not for the limit: ${during.clock()}`);
     await expectOnly([], parent, during);
@@ -251,13 +257,16 @@ test('a parent folder replaced while the watch waits refuses the checkout', asyn
   const parent = join(outer, 'parent');
   const gone = join(outer, 'gone');
   mkdirSync(parent);
+  let replaced = false;
   const during = system({
     beforeSign() {
       renameSync(parent, gone);
       cpSync(gone, parent, { recursive: true, preserveTimestamps: true });
+      replaced = true;
     },
   });
   await assert.rejects(openCheckout(await smallView(), parent, during.watch), CheckoutRefusal);
+  assert.ok(replaced);
   assert.equal(during.open(), 0);
   assert.ok(during.clock() < 1_000, `for the change and not for the limit: ${during.clock()}`);
   // What somebody carried off is theirs. Where the checkout was written nothing stays.
@@ -483,16 +492,19 @@ for (const [when, platform] of [
     const parent = join(middle, 'parent');
     mkdirSync(parent, { recursive: true });
     // The checkout and its parent stay the same folders. Only the one above them is another one.
+    let replaced = false;
     const replace = () => {
       if (!existsSync(gone)) renameSync(middle, gone);
       mkdirSync(middle, { recursive: true });
       renameSync(join(gone, 'parent'), parent);
+      replaced = true;
     };
     const during = when === 'during the wait';
     const quiet = system({ platform, ...(during ? { beforeSign: replace } : {}) });
     const opening = openCheckout(await smallView(), parent, quiet.watch);
     if (during) {
       await assert.rejects(opening, CheckoutRefusal);
+      assert.ok(replaced);
       assert.ok(quiet.clock() < 1_000, `for the change and not for the limit: ${quiet.clock()}`);
       return;
     }
