@@ -788,7 +788,12 @@ function jobCure(cause: string, provider: string): string | null {
 }
 
 /** What to say when the reviewer did not pass the check of its reading; `null` for every other end. */
-export async function checkFailure(job: Pick<JobRun, 'probes' | 'result'>, places: Places) {
+export async function checkFailure(
+  job: Pick<JobRun, 'probes' | 'result'>,
+  places: Places,
+  allowed: readonly ModelProfile[] = [],
+  role: string | null = null,
+) {
   const failed = job.probes.findLast(({ passed }) => !passed);
   if (!failed || job.result.status !== 'blocked' || job.result.cause !== 'probe_failed')
     return null;
@@ -797,7 +802,17 @@ export async function checkFailure(job: Pick<JobRun, 'probes' | 'result'>, place
     failed.channel === 'codex-cli' ? await passedChecks(places.qualifications, Date.now()) : {};
   const passed = Object.keys(ages).toSorted((a, b) => ages[a]! - ages[b]!);
   const unit = SUGGESTED[providerOf(failed.provider ?? '')?.family ?? ''];
-  return failedCheck(failed, { passed, suggested: unit ? `${unit.model}:${unit.effort}` : null });
+  const other = allowed.find(({ provider }) => provider !== failed.provider);
+  return failedCheck(
+    failed,
+    { passed, suggested: unit ? `${unit.model}:${unit.effort}` : null },
+    other === undefined
+      ? null
+      : {
+          options: `${role === null ? '' : `--role ${role} `}--profile ${other.id}`,
+          unit: `${other.model}:${other.effort}`,
+        },
+  );
 }
 
 const UNFINISHED =
@@ -1685,7 +1700,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     deny: job.deny,
     ...(warnings.length ? { warnings } : {}),
   };
-  const check = await checkFailure(job, places);
+  // Who names a reviewer wants this one.
+  const allowed = target.profile === null ? assigned.eligible.map(({ profile }) => profile) : [];
+  const isNamed = options.value('--role') !== undefined;
+  const check = await checkFailure(job, places, allowed, isNamed ? target.role : null);
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined) {
     const cause = job.result.status === 'blocked' ? job.result.cause : null;
     const cure = here === null || cause === null ? null : jobCure(cause, profiles[0]!.provider);

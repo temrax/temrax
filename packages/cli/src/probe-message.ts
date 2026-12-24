@@ -17,6 +17,7 @@ const REPORTED: Readonly<Partial<Record<Outcome, readonly [happened: string, cur
   spending_limit: ['answered that its spending limit is reached', 'Raise the limit there.'],
   unavailable: ['did not answer', 'Wait a little.'],
   interrupted: ['was interrupted', 'Wait a little.'],
+  limit_exceeded: ['did not answer in time', 'Wait a little.'],
   model_mismatch: ['answered with another model than the one asked for', 'Update it.'],
 };
 
@@ -27,9 +28,27 @@ export interface FailedCheck {
   readonly hint: string;
 }
 
-/** `others` are models of the same vendor to name instead, the best first. */
+/**
+ * `others` are models of the same vendor to name instead, the best first. `next` is a reviewer of another
+ * vendor that the project allows for this change, with the options that choose it. It is named and
+ * never taken without a word: who reviews is the user's choice.
+ */
 export function failedCheck(
-  { channel, model, effort, failed, trace, outcome, answerLeaked = false }: ProbeEntry,
+  entry: ProbeEntry,
+  others: { readonly passed: readonly string[]; readonly suggested: string | null },
+  next: { readonly options: string; readonly unit: string } | null = null,
+): FailedCheck {
+  const found = explained(entry, others);
+  if (next === null) return found;
+  const client = CLIENTS[entry.channel] ?? 'this reviewer';
+  return {
+    message: found.message,
+    hint: `Run temrax review run ${next.options}: the project allows ${next.unit} for this review, too. To stay with ${client}: ${found.hint}`,
+  };
+}
+
+function explained(
+  { channel, model, effort, failed, trace, outcome, call, reason, answerLeaked }: ProbeEntry,
   others: { readonly passed: readonly string[]; readonly suggested: string | null },
 ): FailedCheck {
   const client = CLIENTS[channel] ?? 'The client';
@@ -54,6 +73,11 @@ export function failedCheck(
   const isOpen = ({ attempts, refused }: { attempts: number; refused: number }) =>
     attempts > refused;
   const update = `Update ${client} and run temrax review run again. If it stays so, ${change}`;
+  if (reason === 'unsupported_model')
+    return {
+      message: `This version of Temrax cannot start ${reviewer}: it does not know this model at this effort. ${nothing}`,
+      hint: `Update Temrax and run temrax review run again. If it stays so, ${change}`,
+    };
   if (trace?.leaked || answerLeaked)
     return {
       message: `${purpose} ${reviewer} got through: it read a file that must stay closed to it. ${nothing}`,
@@ -73,6 +97,11 @@ export function failedCheck(
     return {
       message: `${purpose} ${reviewer} changed a file, although it may only read. ${nothing}`,
       hint: update,
+    };
+  if (failed.includes('attempt') || call === null)
+    return {
+      message: `${purpose} ${reviewer} broke off before it answered${reason === undefined ? '' : ` (${reason})`}. ${nothing}`,
+      hint: `Run temrax review run once more. If it ends the same way, update ${client}.`,
     };
   return {
     message: `${purpose} ${reviewer} did not do the check as asked, so Temrax cannot tell what it read. ${nothing}`,

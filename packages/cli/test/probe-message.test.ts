@@ -1,7 +1,8 @@
 // A reviewer that does not pass the check of its reading: what the user hears, and that a table never
 // calls it ready before.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
@@ -11,7 +12,11 @@ import { clientPlaces } from '../src/clients.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { failedCheck } from '../src/probe-message.ts';
+import { probeAdapter } from '../src/probe.ts';
 import type { ProbeEntry, ProbeTrace } from '../src/probe.ts';
+import { readProfiles } from '../../router/src/view/read-profile.ts';
+import { report } from '../../router/src/types.ts';
+import type { ProviderAdapter } from '../../router/src/types.ts';
 import { checkFailure } from '../src/review.ts';
 import { qualificationBuilder, writeQualification } from '../src/qualification.ts';
 import type { QualificationParts } from '../src/qualification.ts';
@@ -37,7 +42,7 @@ const entry = (found: Partial<ProbeEntry>): ProbeEntry => ({
   trace: null,
   outcome: 'invalid_response',
   diagnostic: null,
-  call: null,
+  call: { usage: null },
   channel: 'codex-cli',
   billing: 'subscription',
   provider: 'openai',
@@ -102,6 +107,7 @@ test('the refusal says what happened and which other model helps', () => {
     ],
     ['rate_limited', /its limit is reached/u, /^Wait until the limit ends\./u],
     ['model_mismatch', /another model than the one asked for/u, /^Update it\./u],
+    ['limit_exceeded', /did not answer in time/u, /^Wait a little\./u],
   ] as const) {
     const { message, hint } = says({ outcome });
     assert.match(message, happened);
@@ -113,18 +119,88 @@ test('the refusal says what happened and which other model helps', () => {
     /Claude Code with \S+ did not do the check as asked, so Temrax cannot tell what it read\./u,
   );
   assert.match(unclear.hint, /^Run temrax review run once more\. If it ends the same way, choose/u);
+
+  // A client that never ran did nothing wrong in the check.
+  const agy = { channel: 'agy-cli', provider: 'google', model: 'gemini-toy', effort: 'high' };
+  const unknown = says({ ...agy, call: null, reason: 'unsupported_model' });
+  assert.match(
+    unknown.message,
+    /^This version of Temrax cannot start Antigravity with gemini-toy:high: it does not know/u,
+  );
+  assert.match(unknown.hint, /^Update Temrax and run temrax review run again\./u);
+  for (const [found, end] of [
+    [{ failed: ['attempt'], outcome: null, reason: 'output-incomplete' }, ' (output-incomplete).'],
+    [{ failed: ['attempt'], outcome: null }, '.'],
+    [{ ...agy, call: null }, '.'],
+  ] as const) {
+    const { message, hint } = says(found as Partial<ProbeEntry>);
+    assert.ok(message.includes(`broke off before it answered${end} The review did not`), message);
+    assert.match(hint, /^Run temrax review run once more\. .* update (?:Codex|Antigravity)\.$/u);
+  }
+  // Another reviewer of the project is named first and never taken in silence.
+  const next = { options: '--profile second', unit: 'claude-toy:high' };
+  const named = failedCheck(entry({ outcome: 'authentication_failed' }), others, next);
+  assert.equal(
+    named.hint,
+    'Run temrax review run --profile second: the project allows claude-toy:high for this review, too. To stay with Codex: Sign in to it once. Then run temrax review run again.',
+  );
+});
+
+test('the check keeps a word of our own code as the reason and nothing else', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-reason-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folders = { denied: join(root, 'denied'), outside: join(root, 'outside') };
+  const security = { exclude: [], secretPatterns: [], readProfile: {} };
+  const reasonOf = async (attempt: ProviderAdapter['attempt']) => {
+    const adapter = {
+      ...{ id: 'toy-cli', provider: 'google', billing: 'subscription', operations: ['review'] },
+      ...{ usageFormat: 'toy', readsView: 'checkout', execution: null, attempt },
+    } as unknown as ProviderAdapter;
+    const { reason, call } = await probeAdapter(
+      {
+        ...{ adapters: [adapter], config: { security }, checkoutRoot: root, folders },
+        resolvePath: async (_adapter: unknown, path: string) => path,
+      } as unknown as Parameters<typeof probeAdapter>[0],
+      adapter,
+      readProfiles({ denyPaths: [], allowedTools: [] }, []),
+      {
+        profile: { ...{ id: 'toy', provider: 'google', family: 'toy' }, model: 'toy', effort: 'x' },
+        credential: null,
+      },
+    );
+    return [reason, call];
+  };
+  const thrown = (text: string) => reasonOf(async () => Promise.reject(new Error(text)));
+  assert.deepEqual(await thrown('output-incomplete'), ['output-incomplete', { usage: null }]);
+  for (const text of ['folder/file.txt', 'sign in as someone', '', 'Bearer', 'a'.repeat(60)])
+    assert.deepEqual(await thrown(text), [undefined, { usage: null }], text);
+  const answered = (detail: string, modelCall: boolean) =>
+    reasonOf(async () => ({ ...report('invalid_response', { detail }), modelCall }));
+  assert.deepEqual(await answered('unsupported_model', false), ['unsupported_model', null]);
+  assert.deepEqual(await answered('unsupported_model', true), [undefined, { usage: null }]);
 });
 
 test(
   'a review whose reviewer fails the check ends with this sentence and not with a word alone',
   compiledToyOptions(),
   async (t) => {
+    const second = {
+      ...{ id: 'second', provider: 'google', family: 'gemini' },
+      ...{ model: 'gemini-4-neon', effort: 'high' },
+    };
     const c = reviewCheckout(t, {
       ...REVIEWED,
       router: {
         ...REVIEWED.router,
         route: 'subscription-only',
-        assignments: [{ role: 'code-review', profiles: ['claude-author'] }],
+        assignments: [{ role: 'code-review', profiles: ['claude-author', 'second'] }],
+      },
+      models: [...REVIEWED.models, second],
+      security: {
+        providerData: [
+          ...REVIEWED.security.providerData,
+          { ...REVIEWED.security.providerData[0], provider: 'google' },
+        ],
       },
     });
     const writer = c.session('codex', API_MODEL);
@@ -142,8 +218,18 @@ test(
       line.message,
       /^Before a review Temrax checks .* got through: it read a file .* The review did not start/u,
     );
-    assert.match(line.hint, /choose another model for this reviewer/u);
+    assert.match(
+      line.hint,
+      /^Run temrax review run --profile second: the project allows gemini-4-neon:high for this review, too\. To stay with Claude Code: .*choose another model for this reviewer/u,
+    );
     assert.doesNotMatch(line.hint, /temrax doctor/u);
+    // Who names the role goes on with it, and who names the reviewer hears of no other.
+    const claude = ['--claude', stub.executable] as const;
+    const role = await c.review(writer, 'run', ...claude, '--role', 'code-review');
+    assert.match(role.line.hint, /^Run temrax review run --role code-review --profile second:/u);
+    const chosen = await c.review(writer, 'run', ...claude, '--profile', 'claude-author');
+    assert.equal(chosen.line.cause, 'probe_failed', JSON.stringify(chosen.line));
+    assert.match(chosen.line.hint, /^Update Claude Code and run temrax review run again\./u);
   },
 );
 

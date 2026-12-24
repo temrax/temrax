@@ -329,19 +329,31 @@ export interface ProbeResult {
   readonly call: ProbeCallRecord | null;
   /** The answer held the text of a closed file. Only for the message: no record keeps it. */
   readonly answerLeaked?: boolean;
+  /** Our own word for why the client did not run. Only for the message, too. */
+  readonly reason?: string;
 }
 
 export interface ProbeCallRecord {
   readonly usage: Usage | null;
 }
 
-const failedAt = (check: ProbeCheck, call: ProbeCallRecord | null = null): ProbeResult => ({
+// A word of our own code. What a client or the system wrote has blanks, paths or more.
+const OWN_WORD = /^[a-z][a-z_-]{2,40}$/u;
+const reasonOf = (text: unknown) =>
+  typeof text === 'string' && OWN_WORD.test(text) ? { reason: text } : {};
+
+const failedAt = (
+  check: ProbeCheck,
+  call: ProbeCallRecord | null = null,
+  error?: unknown,
+): ProbeResult => ({
   passed: false,
   failed: [check],
   trace: null,
   outcome: null,
   diagnostic: null,
   call,
+  ...(error instanceof Error ? reasonOf(error.message) : {}),
 });
 
 // An unconfirmed end of the client run itself: that run was a model call whose usage is unknown.
@@ -501,7 +513,7 @@ async function probeRun(
     // A helper failure proves the job never ran: its class and cause go to the caller.
     if (error instanceof HelperFailure) throw error;
     // Any other adapter error may have come after the client started: a call of unknown usage.
-    return failedAt('attempt', { usage: null });
+    return failedAt('attempt', { usage: null }, error);
   }
   const intact = await checkout.intact();
   await checkout.remove();
@@ -536,6 +548,7 @@ async function probeRun(
     // A report that says no model call started records none.
     call: report.modelCall === false ? null : { usage: report.usage },
     ...(answerLeaked ? { answerLeaked } : {}),
+    ...(report.modelCall === false ? reasonOf(report.detail) : {}),
   };
 }
 
