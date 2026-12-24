@@ -2,6 +2,7 @@
 // (`docs/technologies/javascript.md`). Reads tracked files only and never starts processes.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { dotnetSetupNotes } from './dotnet.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
@@ -720,5 +721,6 @@ export function javascriptExternalNote(
     }
   }
   lines.push(...javaSetupNotes(configured, paths, read));
+  lines.push(...dotnetSetupNotes(configured));
   return lines.length > 0 ? lines.join('\n') : null;
 }
