@@ -15,6 +15,21 @@ const example =
 // PHPUnit's own precedence order when choosing a configuration file.
 const phpunitConfigs = ['phpunit.xml', 'phpunit.dist.xml', 'phpunit.xml.dist'] as const;
 const conventionalTestFolders = ['tests', 'test'] as const;
+/** Packages that install PHPUnit, so its program lies in the bin folder of Composer. */
+const phpunitPackages = [
+  'phpunit/phpunit',
+  'brianium/paratest',
+  'codeception/codeception',
+  'drupal/core-dev',
+  'orchestra/testbench',
+  'symfony/test-pack',
+  'typo3/testing-framework',
+  'yoast/phpunit-polyfills',
+];
+/** It brings no PHPUnit but `simple-phpunit`, which installs one of its own at the first start. */
+const phpunitBridge = 'symfony/phpunit-bridge';
+/** Where a project keeps a script named like PHPUnit, as Symfony and its applications do. */
+const launcherPlaces = ['phpunit', 'bin/phpunit'] as const;
 const vendorPath = /(?:^|\/)vendor\//u;
 const testFile = /(?:^|\/)tests?\/.*\.php$|Test\.php$/u;
 const unsafeArg = /["%!^&|<>]/u;
@@ -82,6 +97,37 @@ function binDirOf(
   return { outcome: 'ok', dir: normalized };
 }
 
+interface Runner {
+  readonly name: 'pest' | 'phpunit';
+  /** The program below the project folder that `php` starts. */
+  readonly program: string;
+  readonly environment: readonly string[];
+}
+
+/** The program that Composer or the project puts in place, or why none is known. */
+function runnerOf(
+  deps: ReadonlySet<string>,
+  binDir: string,
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+): Runner | string {
+  if (deps.has('pestphp/pest')) return { name: 'pest', program: `${binDir}/pest`, environment: [] };
+  if (phpunitPackages.some((name) => deps.has(name)))
+    return { name: 'phpunit', program: `${binDir}/phpunit`, environment: [] };
+  const launcher = launcherPlaces.find((path) => tracked.has(path));
+  const startsBridge = launcher !== undefined && /\bsimple-phpunit\b/u.test(read(launcher) ?? '');
+  if (deps.has(phpunitBridge) && (launcher === undefined || startsBridge))
+    return {
+      name: 'phpunit',
+      program: launcher ?? `${binDir}/simple-phpunit`,
+      // They decide which PHPUnit the bridge looks for and where Composer keeps its files.
+      environment: ['COMPOSER_HOME', 'SYMFONY_PHPUNIT_VERSION'],
+    };
+  return launcher === undefined
+    ? `Its composer.json names no package that installs PHPUnit, so ${binDir}/phpunit may not exist. If it does after "composer install", name it yourself. ${example}`
+    : `"${launcher}" is a launcher of your own. Name the command that runs the tests and writes a report with --test-command and --test-reports.`;
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const manifest = readJsonObject(read, 'composer.json');
   if (manifest === null) return `Its composer.json is unreadable. ${example}`;
@@ -96,11 +142,12 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   }
 
   const configFile = phpunitConfigs.find((name) => tracked.has(name));
-  const hasPest = deps.has('pestphp/pest');
-  const hasPhpunit = deps.has('phpunit/phpunit') || configFile !== undefined;
-
   // A composer.json without a supported test runner stops nobody else in a mixed repository.
-  if (!hasPest && !hasPhpunit) return { commands: [], environment: [] };
+  if (
+    configFile === undefined &&
+    !['pestphp/pest', phpunitBridge, ...phpunitPackages].some((name) => deps.has(name))
+  )
+    return { commands: [], environment: [] };
 
   const testFolder = conventionalTestFolders.find((folder) =>
     ownPaths.some((path) => path.startsWith(`${folder}/`) && path.endsWith('.php')),
@@ -115,10 +162,11 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (binDir.outcome === 'refused')
     return `Its composer.json configures an unsupported bin-dir. ${example}`;
 
-  const runner = hasPest ? 'pest' : 'phpunit';
-  const reportFile = `{reports}/${runner}.xml`;
+  const runner = runnerOf(deps, binDir.dir, tracked, read);
+  if (typeof runner === 'string') return runner;
+  const reportFile = `{reports}/${runner.name}.xml`;
   const args: string[] = [
-    `${binDir.dir}/${runner}`,
+    runner.program,
     '--do-not-cache-result',
     ...(configFile !== undefined ? ['--configuration', configFile] : []),
     '--log-junit',
@@ -127,11 +175,11 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   ];
 
   const command: PresetCommand = {
-    name: runner,
+    name: runner.name,
     tool: 'php',
     args,
     format: 'junit-xml',
     reports: [{ files: reportFile }],
   };
-  return { commands: [command], environment: [] };
+  return { commands: [command], environment: runner.environment };
 }
