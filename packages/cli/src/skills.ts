@@ -194,6 +194,9 @@ package's own line; change other lines of the plan only for a split. A package i
 its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
 product behaves today, \`main\` is right.
 
+\`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
+long as the tests take, and do not end it early.
+
 In Antigravity, run this after the merge, with the repository and the number of the pull request, and
 read its answer. Its sandbox ends the collection that \`temrax deliver\` starts in the background:
 \`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
