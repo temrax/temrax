@@ -2629,4 +2629,47 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(nodeStarRes.exit, EXIT.passed, JSON.stringify(nodeStarRes.answer));
   assert.equal(nodeStarOnly.stack().commands![0]!.tool, 'node');
   assert.ok(nodeStarOnly.stack().commands![0]!.args!.includes('test/*.test.mjs'));
+
+  // Separate Playwright test:* script whose --config declares webServer goes to notRun alongside unit tests (memos shape),
+  // while a separate Playwright test:* script without webServer stays a command.
+  const pwWebServer = project(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@10.33.0',
+      scripts: {
+        test: 'vp test run',
+        'test:drawings': 'playwright test --config tests/browser/playwright.config.ts',
+      },
+      devDependencies: { 'vite-plus': '0.1.0', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'tests/browser/playwright.config.ts':
+      'export default { webServer: { command: "pnpm exec vite", url: "http://localhost:3074" } };\n',
+  });
+  const pwWebServerRes = await pwWebServer.init();
+  assert.equal(pwWebServerRes.exit, EXIT.passed, JSON.stringify(pwWebServerRes.answer));
+  assert.equal(pwWebServer.stack().commands!.length, 1);
+  assert.deepEqual(pwWebServerRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason:
+        'runs Playwright with a webServer in its separate "test:drawings" script, not in "test"',
+    },
+  ]);
+
+  const pwNoServer = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:drawings': 'playwright test --config tests/browser/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/browser/playwright.config.ts': 'export default { testDir: "." };\n',
+  });
+  const pwNoServerRes = await pwNoServer.init();
+  assert.equal(pwNoServerRes.exit, EXIT.passed, JSON.stringify(pwNoServerRes.answer));
+  assert.equal(pwNoServer.stack().commands!.length, 2);
 });

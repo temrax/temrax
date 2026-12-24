@@ -525,6 +525,17 @@ function scanExtraScripts(
           if (targetsSkippedMember) {
             continue;
           }
+          if (hasUnitTests && target.runner === 'playwright' && cfg !== null) {
+            const cfgPath = target.scope === '.' ? cfg : posix.normalize(`${target.scope}/${cfg}`);
+            if (hasConfigKey(read(cfgPath), 'webServer')) {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `runs Playwright with a webServer in its separate "${key}" script, not in "test"`,
+              });
+              continue;
+            }
+          }
           if (!isRealTestScript(scripts['test'])) {
             const syntheticIndex = planned.findIndex(
               (entry) =>
