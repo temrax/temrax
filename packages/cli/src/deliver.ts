@@ -46,7 +46,7 @@ import { ownCheckout } from './checkout-owner.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure } from './cures.ts';
+import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
