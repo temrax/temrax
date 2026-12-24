@@ -51,10 +51,11 @@ selector cannot place. Documents, settings
 and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
 
 Two changes run less on Windows, because no other test reads them. A change of the measured
-times in `scripts/ci/` alone starts no Windows job. A change of the test side of the packages
+times in `scripts/ci/` alone starts no Windows job, as long as no package and no Windows script
+names them. A change of the test side of the packages
 alone (`packages/<name>/test/`) runs the changed tests and every package test that reads a
 changed file, without the proof. A test-side file, also a removed one, that no package test names, or that product code or a
-Windows script reads, keeps the full suite. For every other change the plan's summary names how
+Windows script reads, keeps the full suite, and so does a manifest, a compiler configuration or a dot file there. For every other change the plan's summary names how
 many Windows test files the change reaches. That line is a measurement and leaves nothing out.
 
 The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half

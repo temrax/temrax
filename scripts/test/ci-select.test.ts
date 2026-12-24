@@ -345,6 +345,37 @@ test('rules: a merge group runs on Windows only the tests that read a change of 
     const choice = windowsChoice([gone], without(gone));
     assert.deepEqual([choice.kind, choice.why], answer, gone);
   }
+  // A dot file acts by where it lies, whoever names it: also one a test names, and a folder.
+  const dotted: RepositoryTree = {
+    files: [...TOY.files, 'packages/toy/test/.gitattributes', 'packages/toy/test/.cache/one.json'],
+    read: (file) =>
+      file === 'packages/toy/test/toy.test.ts'
+        ? FILES[file] + "read('./.gitattributes'); read('./.cache/');\n"
+        : (FILES[file] ?? ''),
+  };
+  for (const change of ['packages/toy/test/.gitattributes', 'packages/toy/test/.cache/one.json']) {
+    const choice = windowsChoice([change], dotted);
+    assert.deepEqual([choice.kind, choice.why], ['full', change]);
+  }
+  // The times start nothing only while the planner alone names them.
+  for (const [reader, text] of [
+    [
+      'packages/toy/test/weights.test.ts',
+      "read(new URL('../../../scripts/ci/windows-times.json', import.meta.url));\n",
+    ],
+    ['scripts/windows-proof/weights.ts', "read('scripts/ci/windows-times.json');\n"],
+  ] as const) {
+    const named: RepositoryTree = {
+      files: [...TOY.files, reader, 'scripts/ci/windows-times.json'].sort(),
+      read: (file) => (file === reader ? text : (FILES[file] ?? '')),
+    };
+    const choice = windowsChoice(['scripts/ci/windows-times.json'], named);
+    assert.deepEqual(
+      [choice.kind, choice.why],
+      ['full', `scripts/ci/windows-times.json, read by ${reader}`],
+    );
+    assert.equal(windowsChoice(['scripts/ci/linux-times.json'], named).kind, 'none');
+  }
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {

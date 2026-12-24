@@ -23,12 +23,14 @@
 // is left to Linux, which reads the same bytes and runs its full suite in every group.
 //
 // Two changes cannot alter the result of a test that does not read them, so they run less:
-//   - The measured times (TIMES_FILE) only deal the tests into parts. They start no Windows job.
+//   - The measured times (TIMES_FILE) only deal the tests into parts. They start no Windows job,
+//     as long as no package and no Windows script names them.
 //   - The test side of a package (`packages/<name>/test/`) is read by tests alone. Windows runs the
 //     changed tests and every package test that reads a changed file, through any number of files,
 //     and the package tests that read the whole tree, and no proof. A test-side file that no
 //     package test names, or that a product file or a Windows script reads, keeps the full suite:
-//     there the search cannot say who is affected. That holds for a removed file as well. Beside
+//     there the search cannot say who is affected. That holds for a removed file as well, and a
+//     manifest, a compiler configuration or a dot file there always keeps the full suite. Beside
 //     such a change, a path that starts no Windows job on its own adds the tests that read it.
 // Every other change keeps the full suite; the plan names the tests it reaches, which is a
 // measurement and leaves nothing out.
@@ -353,7 +355,9 @@ function testSideDoubt(
 ): string | undefined {
   const tracked = new Set(tree.files);
   for (const change of changes) {
-    if (isBroad(change)) return change;
+    // A manifest, a compiler configuration and a dot file act on the files around them by where
+    // they lie, not by who names them.
+    if (isBroad(change) || /(?:^|\/)\.[^/]*(?:\/|$)/.test(change)) return change;
     // A changed test that still exists runs itself. A removed path is judged like any other: who
     // still names it is affected, and where no package test does, the search cannot say what the
     // removal took along.
@@ -384,16 +388,22 @@ function testSideDoubt(
 export function windowsChoice(changes: readonly string[], tree: RepositoryTree): WindowsChoice {
   if (changes.length === 0) return { kind: 'full', why: 'the change set is empty', reach: null };
   const weighed = changes.filter((change) => !TIMES_FILES.has(change));
-  if (weighed.length === 0)
-    return { kind: 'none', why: 'only the measured test times changed, which run no test' };
   const readers = groupReaders(tree);
-  const testSide = weighed.filter((change) => TEST_SIDE.test(change));
-  const others = weighed.filter((change) => !TEST_SIDE.test(change));
   const full = (why: string): WindowsChoice => ({
     kind: 'full',
     why,
     reach: reachedTests(weighed, tree, readers),
   });
+  // The times count as dealing only while the planner alone names them: a package or a Windows
+  // script that names one reads it for something else.
+  for (const times of changes.filter((change) => TIMES_FILES.has(change)))
+    for (const reader of readers.of(times, false))
+      if (packageOf(reader) !== undefined || WINDOWS_CODE.test(reader))
+        return full(`${times}, read by ${reader}`);
+  if (weighed.length === 0)
+    return { kind: 'none', why: 'only the measured test times changed, which run no test' };
+  const testSide = weighed.filter((change) => TEST_SIDE.test(change));
+  const others = weighed.filter((change) => !TEST_SIDE.test(change));
   const reason = others.length === 0 ? undefined : affectsWindows(others, tree, readers);
   if (reason !== undefined) return full(reason);
   if (testSide.length === 0)
