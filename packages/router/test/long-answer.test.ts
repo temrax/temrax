@@ -18,6 +18,7 @@ const asking = whole([reasoning, call('call-1', 'read_file', '{"path":"src/examp
 const event = (type: string, fields: object = {}) =>
   `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}`;
 const finished = (body: unknown = answer) => event('response.completed', { response: body });
+const delta = event('response.output_text.delta', { delta: 'VERDICT: APPROVE' });
 const ALIVE = event('keepalive', { sequence_number: 1 });
 
 /** One review over the API alone. `replies` answer its response requests in order. */
@@ -239,7 +240,6 @@ test('openai-agents-api: a stream is read however its pieces are cut, and only t
     assert.deepEqual(run.attempt.usage, { inputTokens: 1000, outputTokens: 200 });
   }
   // A text that already arrived is no answer until the final event does, and that needs its empty line.
-  const delta = event('response.output_text.delta', { delta: 'VERDICT: APPROVE' });
   const broken = () => {
     const pieces = [ALIVE, delta];
     const stream = new ReadableStream<Uint8Array>({
@@ -280,8 +280,9 @@ test("openai-agents-api: a failure inside the stream ends by its code, as unavai
         response: whole([], { status: 'failed', usage: null, extra: { error: failure } }),
       }),
     ]) {
-      const run = await review([() => eventStream([ALIVE, last, finished()])]);
+      const run = await review([() => eventStream([ALIVE, delta, last, finished()])]);
       assert.equal(run.cause, cause, last);
+      assert.equal(run.text, null);
       assert.equal(run.attempt.apiEquivalentCostUsd, null);
     }
 });

@@ -272,9 +272,10 @@ outcomes per operation after which the job may switch to the same provider's sub
   An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
   A 402 with `RESOURCE_EXHAUSTED` can switch to the personal plan at the same model and effort.
   A 429, a missing key, a login failure or a local budget stop cannot trigger that switch.
-  The answer is not streamed. When it takes longer than five minutes, Node ends the call and the
-  attempt is `interrupted` with an unknown cost. The attempt also ends after 45 minutes when the job
-  allows more. The subscription (`agy-cli`) has neither limit.
+  The answer is not streamed. When the model needs longer than five minutes for one answer, Node ends the
+  call: the job stops with the cause `interrupted`, and what the answer cost is unknown. A lower effort
+  helps, or the subscription through the Antigravity client (`agy-cli`), which has no such limit. An
+  attempt over the API also ends after 45 minutes when the job allows more.
 
   The result keeps measured and billable tokens separately. Unknown charges and unexpected
   service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
