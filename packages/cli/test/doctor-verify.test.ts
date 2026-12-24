@@ -268,6 +268,8 @@ test('doctor asks no adapter in a checkout that a verification owns, and owns it
     ['verify.runners', 'passed', null],
   ]);
   assert.ok(starts > 0);
+  // It lets the checkout go when it has asked.
+  assert.equal(await ownCheckout(host, repository, async () => 'started'), 'started');
 });
 
 test('a project the adapter cannot plan whole is not reported ready', async (t) => {

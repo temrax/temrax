@@ -232,6 +232,11 @@ test(
     const asked = ({ args }: { args: readonly string[] }) => args.includes('--model');
     assert.ok(limited.stub.calls().some(asked));
     assert.deepEqual(paid.stub.calls().filter(asked), []);
+    // It did not move to the subscription either.
+    assert.deepEqual(
+      (await paid.records()).map(({ profile }) => profile.switches),
+      [[]],
+    );
   },
 );
 
@@ -269,9 +274,11 @@ test(
     assert.ok(!('unusableAnswer' in again.line.results[0]));
     assert.ok((await w.records()).some(({ state }) => state === 'finished'));
     await w.judge();
-    // After the order, so that nothing in it can speak last.
-    for (const { input } of w.calls())
-      assert.ok(input.indexOf(STATE_FORMAT) > input.lastIndexOf('BODY-MARK'), input);
+    // At the end, so that nothing in the order can speak last.
+    for (const { input } of w.calls()) {
+      assert.ok(input.includes('BODY-MARK'));
+      assert.ok(input.trimEnd().endsWith(STATE_FORMAT.trimEnd()), input);
+    }
   },
 );
 

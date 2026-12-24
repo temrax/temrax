@@ -26,6 +26,7 @@ import { slotJobRoot, type Slots } from '@temrax/slots';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
+import { inspectJobDirectory } from '../src/job-directories.ts';
 import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { makeHost } from './support/world.ts';
@@ -126,6 +127,11 @@ test('a job without a confirmed end blocks its checkout and no other', async (t)
   const run = basename(jobs).split('-')[2]!;
   const reports = join(dirname(jobRoot), `reports-${run.slice(0, 8)}-left`);
   mkdirSync(reports);
+  // On Windows a look could end it, so `doctor` takes not even a copy there.
+  const snapshot = join(root, 'snapshot');
+  mkdirSync(snapshot);
+  const looked = inspectJobDirectory(join(jobs, 'adapter'), 'win32', snapshot);
+  assert.deepEqual([looked.state, readdirSync(snapshot)], ['not_inspected', []]);
   const blocked = {
     name: 'CliRefusal',
     code: 'end_unconfirmed',
@@ -460,7 +466,7 @@ test(
   {
     skip:
       process.platform === 'win32' &&
-      'on Windows a look into the folder ends its job; verify-at-once.test.ts has this case there',
+      'the job is one of the POSIX supervisor; verify-at-once.test.ts has this case on Windows',
   },
   async (t) => {
     const { host, home, checkout, own } = world(t);

@@ -53,7 +53,8 @@ test('a red step names its first twenty failed tests and the report with their m
   assert.equal(exit, EXIT.domainBlocked);
   assert.deepEqual([line.reason, line.hint], ['red_evidence', cures.redTest]);
   assert.equal(line.failures.length, 1);
-  const [{ failed, details }] = line.failures;
+  const [{ step, failed, details }] = line.failures;
+  assert.equal(step, 'node');
   assert.deepEqual(failed, names.slice(0, 20));
   assert.ok(isAbsolute(details) && relative(repository, details).startsWith('..'), details);
   // The report has all of them.

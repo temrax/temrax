@@ -213,6 +213,7 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     ['unsafe_git_configuration', shown],
   );
   assert.ok(!JSON.stringify([lines, output]).includes(canary));
+  assert.deepEqual(holding(world.world.home, canary), []);
   git(world.work, ['config', '--unset', key]);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');

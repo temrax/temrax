@@ -36,7 +36,9 @@ function project(t: TestContext, files: Files) {
     shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
-      const exit = await run(['init', '--repository', folder, ...options], host);
+      // Setup looks at the files and starts nothing.
+      const execution = () => assert.fail('setup started a job');
+      const exit = await run(['init', '--repository', folder, ...options], { ...host, execution });
       return { exit, answer: JSON.parse(lines.at(-1)!) };
     },
     /** Commits what setup wrote and verifies a change on top of it. */
@@ -169,6 +171,7 @@ test('setup names what keeps the project from being verified and still sets it u
     ['a command on PATH', {}, make('git version'), undefined],
     ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
   ];
+  const said: Record<string, readonly [string, string]> = {};
   for (const [label, files, options, hint] of rows) {
     const world = project(t, files);
     const { exit, answer } = await world.init(...options);
@@ -182,11 +185,13 @@ test('setup names what keeps the project from being verified and still sets it u
     const first = await world.verify('run');
     assert.equal(first.exit, EXIT.domainBlocked, label);
     assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
+    said[label] = [first.line.reason, first.line.hint === undefined ? 'detail.hint' : 'hint'];
     if (label !== 'a test tool that is not installed') continue;
     // Planning alone cannot list the tests of such a tool, either.
     const { line } = await world.verify('plan');
     assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
   }
+  assert.deepEqual(said, {});
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.
   const other = project(t, { ...NODE, ...script('mocha') });

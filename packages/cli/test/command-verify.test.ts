@@ -197,6 +197,9 @@ test('a command that is stopped leaves what it had printed until then', async (t
   assert.equal(readFileSync(output, 'utf8'), 'Compiling\nstill waiting\n');
   const state = join(world.home, '.temrax', 'state');
   assert.ok(isAbsolute(output) && !relative(state, output).startsWith('..'), output);
+  assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
+  const asked = join(world.repository, 'plan.json');
+  assert.deepEqual(holding(world.repository, 'still waiting'), [asked]);
 });
 
 test('a red report on standard output is kept as it was written, and the log has it with the rest', async (t) => {
@@ -564,6 +567,11 @@ test('a base without a usable setup says what is missing and where to change it'
   const missing = JSON.parse(lines.at(-1)!);
   assert.equal(missing.refusal, 'configuration_refused');
   assert.match(missing.message, /has no temrax\.config\.json\. Run temrax init, /u);
+  // Planning alone keeps its own exit code and says the same.
+  const plan = ['verify', 'plan', '--repository', repository, '--base', base];
+  assert.equal(await run(plan, host), EXIT.domainBlocked);
+  const planned = JSON.parse(lines.at(-1)!);
+  assert.deepEqual([planned.reason, planned.detail.hint], [missing.refusal, missing.message]);
   assert.equal(await run([...verify, 'a'.repeat(40)], host), EXIT.refused);
   const unknown = JSON.parse(lines.at(-1)!);
   assert.equal(unknown.refusal, 'base_unresolved');

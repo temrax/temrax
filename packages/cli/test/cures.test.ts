@@ -64,14 +64,14 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       'red_evidence',
       [],
       undefined,
-      /only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
+      /may need a variable .* only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
       [tests],
     ],
     [
       'red_evidence',
       [],
       [command(['adds'])],
-      /"evidence\.stack\.environment" .* on the default branch\.$/u,
+      /may need a variable .* "evidence\.stack\.environment" .* on the default branch\.$/u,
     ],
     [null, [], undefined, null],
   ];

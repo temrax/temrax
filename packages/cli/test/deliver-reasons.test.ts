@@ -60,7 +60,8 @@ test('a test that passed only on its second attempt is named, and its delivery l
   assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
   const { outcome, retried } = world.last();
   assert.equal(outcome, 'merged');
-  assert.deepEqual([retried.length, retried[0].failed], [1, ['fails once']]);
+  assert.equal(retried.length, 1);
+  assert.deepEqual([retried[0].step, retried[0].failed], ['node', ['fails once']]);
   assert.match(readFileSync(retried[0].details, 'utf8'), /Error: failed/u);
   assert.deepEqual(shown, [`stderr: ${passedOnSecond(retried)}\n`]);
   assert.ok(!JSON.stringify(service.calls).includes('fails once'));

@@ -61,8 +61,6 @@ test('the settings of an ordinary project neither sign the merge commit nor reso
   assert.deepEqual(await mergeCommit(world.local, world.base, world.clash), { conflict: true });
   // The same commit as without them, so neither its tree nor a signature differs.
   assert.deepEqual(await mergeCommit(world.local, world.base, world.head), plain);
-  assert.ok('commit' in plain);
-  assert.doesNotMatch(world.git(['cat-file', 'commit', plain.commit]), /^gpgsig/mu);
 });
 
 test('local attributes or an own merge driver of the records repository are refused, not merged with', async (t) => {

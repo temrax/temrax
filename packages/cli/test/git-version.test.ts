@@ -93,7 +93,12 @@ test(
     assert.equal((await verify(WITH_CRLF, false)).exit, EXIT.passed);
     assert.equal((await verify({}, true)).exit, EXIT.passed);
 
-    const { world, hostFor, row, service } = await setup(t);
+    const { world, hostFor, row, service, target: first } = await setup(t);
+    // The older one delivers as well what does not need more.
+    const enough = { ...first.repo, git: olderGit(world.world.root) };
+    const landed = await deliverProject(hostFor([row]), { ...first, repo: enough });
+    assert.equal(landed, EXIT.passed, JSON.stringify(world.last()));
+    assert.equal(service.advances().length, 1);
     row.head = commitAll(world.work, WITH_CRLF);
     git(world.work, ['checkout', '--quiet', '--', '.']);
     const host = hostFor([row]);
@@ -116,7 +121,7 @@ test(
       code: 'git_failed',
       message: /computed: the repository has attributes of its own\.$/u,
     });
-    assert.deepEqual(service.advances(), []);
+    assert.equal(service.advances().length, 1);
   },
 );
 

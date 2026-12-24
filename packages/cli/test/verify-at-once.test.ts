@@ -99,22 +99,31 @@ function project(t: TestContext) {
   };
 }
 
+const RED = {
+  'test/red.test.mjs':
+    "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
+};
+/** What an answer says of its own run. */
+const told = ({ exit, answer }: { readonly exit: number; readonly answer: any }) => {
+  const { outcome, reason, stopped, counts, failures = [] } = answer;
+  const failed = failures.map((step: { failed: unknown }) => step.failed);
+  return { exit, outcome, reason, stopped, counts, failed };
+};
+
 test('two worktrees of one repository verify at the same moment, each with its own result', async (t) => {
   const p = project(t);
-  const [left, right] = [p.worktree('left'), p.worktree('right')];
+  const [left, right] = [p.worktree('left'), p.worktree('right', RED)];
   const both = Promise.all([p.verify(left.folder), p.verify(right.folder)]);
   // Both tests have begun before either may end.
   await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
   p.letGo();
   const results = await both;
-  assert.deepEqual(
-    results.map(({ exit, answer }) => [exit, answer.outcome]),
-    [
-      [EXIT.passed, 'passed'],
-      [EXIT.passed, 'passed'],
-    ],
-  );
-  assert.notEqual(results[0].answer.green, results[1].answer.green);
+  const [green, red] = results.map(told);
+  assert.partialDeepStrictEqual(green, { exit: EXIT.passed, outcome: 'passed', failed: [] });
+  assert.partialDeepStrictEqual(red, { reason: 'red_evidence', failed: [['red']] });
+  // Alone each of them says the same.
+  assert.deepEqual(told(await p.verify(left.folder)), green);
+  assert.deepEqual(told(await p.verify(right.folder)), red);
   // Nothing piles up: only the record of the owners stays.
   assert.deepEqual(p.jobs(), ['owners']);
 });
@@ -123,10 +132,7 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
   const p = project(t);
   p.letGo();
   const left = p.worktree('left');
-  const right = p.worktree('right', {
-    'test/red.test.mjs':
-      "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
-  });
+  const right = p.worktree('right', RED);
   // A job of the left one works where its adapter does, until the right one is through.
   const [held, release] = [join(p.root, 'held'), join(p.root, 'release')];
   const hold = `
@@ -146,11 +152,6 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
   const red = await p.verify(right.folder);
   writeFileSync(release, '');
   const green = await waiting;
-  const told = ({ exit, answer }: typeof red) => {
-    const { outcome, reason, stopped, counts, failures = [] } = answer;
-    const failed = failures.map((step: { failed: unknown }) => step.failed);
-    return { exit, outcome, reason, stopped, counts, failed };
-  };
   assert.partialDeepStrictEqual(told(green), { exit: EXIT.passed, outcome: 'passed', failed: [] });
   assert.partialDeepStrictEqual(told(red), {
     ...{ exit: EXIT.domainBlocked, reason: 'red_evidence' },
