@@ -73,6 +73,12 @@ is no pull request does no harm. The observer itself fetches none of them, and t
 no object into the clone. While it works out a squash, Git can set the time of existing object files to now, so a backup that goes by time
 can copy them again. When Git cannot read these references, the report counts it as refused by `git-merge`.
 
+A change whose delivery was refused has not landed. A later delivery can still land it, and then its windows are other
+ones. So each collection works out anew what belongs to such a change, by the marks of its sessions, and the journal
+holds nothing of it. The report and the page show it until the change lands. A decision of the gate names its pull
+request. A test run does not: the collection that `temrax deliver` starts asks GitHub for the head of the pull request
+and keeps the answer beside the journal, in `attempts.json`.
+
 The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of
 the decision. When its branch had merged the main line before, the first parents of the main line lead along that
 branch from then on. The base of the decision still names what the main line was, so the earlier landings stay.

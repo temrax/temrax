@@ -95,6 +95,18 @@ const invalidAnswer = (error: unknown) =>
   error instanceof CiRefusal &&
   (error.code === 'invalid_response' || error.code === 'too_many_entries');
 
+const pullReader = (repository: string, runner: GhRunner, local: string, git: string) =>
+  githubVcs({
+    repository,
+    runner,
+    local: { repository: local, git },
+    reports: {
+      async add() {
+        throw new Error('observation is read only');
+      },
+    },
+  });
+
 // Only the two platform identifiers and the expected commit reach the runner side. If the
 // pull request listing is malformed the group listing can still stand on its own.
 async function* readFacts(
@@ -106,17 +118,7 @@ async function* readFacts(
   merge: DeliveryMerge,
 ) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
-  const vcs = githubVcs({
-    repository: target.repository,
-    runner,
-    local: { repository: local, git },
-    reports: {
-      async add() {
-        throw new Error('observation is read only');
-      },
-    },
-  });
-  const pull = await vcs.read(target.pullRequest);
+  const pull = await pullReader(target.repository, runner, local, git).read(target.pullRequest);
   if (pull.state !== 'merged' || pull.head !== head || (merge.base && pull.base !== merge.base))
     throw new CiRefusal('invalid_response');
   yield { kind: 'timeline' as const, head, ...timeline };
@@ -148,6 +150,22 @@ async function* readFacts(
   }
 }
 
+/** The head of the pull request the call names, while that one is open. */
+async function openPull(
+  { repository, pullRequest, git }: NonNullable<GitHubObservation>,
+  runner: GhRunner,
+  local: string,
+) {
+  if (pullRequest === null) return null;
+  try {
+    const { state, head } = await pullReader(repository, runner, local, git).read(pullRequest);
+    return state === 'merged' ? null : { pullRequest, head };
+  } catch {
+    // Without an answer nothing is known of it.
+    return null;
+  }
+}
+
 // A failed call ends this source alone with one gap. Keep any earlier complete answers.
 export async function collectGitHub(
   host: Pick<Host, 'github'>,
@@ -163,7 +181,18 @@ export async function collectGitHub(
       ? merges.at(-1)
       : merges.find((entry) => entry.pullRequest === source.pullRequest);
   const adapter = githubPullSource.adapter;
-  if (!merge) return { adapter, lines: [], read: 0, refused: 1, pull: null };
+  const { program } = source;
+  const runner = limited((timeout) => {
+    if (host.github) return host.github(program ?? '');
+    if (!program) throw new Error('GitHub CLI unavailable');
+    return ghCommand({ program, timeout });
+  }, limitMs);
+  if (!merge) {
+    // `temrax deliver` may have refused it. Then it is still open, and its head says what was refused.
+    const open = await openPull(source, runner, local);
+    const [read, refused] = open === null ? [0, 1] : [1, 0];
+    return { adapter, lines: [], read, refused, pull: null, open };
+  }
   const { pullRequest, commit, delivery } = merge;
   const target = { repository: source.repository, pullRequest, commit };
   const input = { ...telemetry, delivery };
@@ -174,12 +203,6 @@ export async function collectGitHub(
   let pull: LandedPull | null = null;
   const records: object[] = [];
   try {
-    const { program } = source;
-    const runner = limited((timeout) => {
-      if (host.github) return host.github(program ?? '');
-      if (!program) throw new Error('GitHub CLI unavailable');
-      return ghCommand({ program, timeout });
-    }, limitMs);
     for await (const facts of readFacts(target, runner, ci, local, source.git, merge)) {
       if (facts.kind === 'timing') {
         lines.push(
@@ -223,8 +246,8 @@ export async function collectGitHub(
     } catch (error) {
       // Even a delivery word that cannot form a safe event context is only a source refusal.
       if (!(error instanceof TypeError)) throw error;
-      return { adapter, lines, read, refused: 1, pull };
+      return { adapter, lines, read, refused: 1, pull, open: null };
     }
   }
-  return { adapter, lines, read, refused, pull };
+  return { adapter, lines, read, refused, pull, open: null };
 }

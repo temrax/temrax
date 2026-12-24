@@ -48,6 +48,7 @@ import {
 import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
 import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
+import { refusedWindows, type RefusedInput } from './refused.ts';
 import { squashMemory, type SquashMemory } from './squash-memory.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
@@ -58,6 +59,8 @@ export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
 
 export interface CollectResult {
+  /** What belongs to the refused changes, as lines of a journal. The journal does not hold them. */
+  readonly refusedLines?: readonly string[];
   readonly sessions?: { readonly placed: number; readonly unplaced: number };
   readonly status: CollectStatus;
   /** Entries written: accepted events and the gaps that disclose refused records. */
@@ -110,6 +113,10 @@ export interface CollectOptions {
       worktree: string | null;
     }[];
     readonly roots: ReadonlyMap<string, string | null>;
+    /** The changes whose delivery was refused, their commits, and what else was read for them. */
+    readonly refused?: Pick<RefusedInput, 'refused' | 'commits'> & {
+      readonly lines: readonly string[];
+    };
   };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
@@ -132,6 +139,7 @@ const temporaryAge = 60 * 60 * 1000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 interface InboxRead {
+  readonly ofRefused: ObserverEvent[];
   sessions?: NonNullable<CollectResult['sessions']>;
   readonly events: ObserverEvent[];
   readonly consumed: string[];
@@ -202,6 +210,7 @@ async function readInbox(
   }
   const read: InboxRead = {
     events: [],
+    ofRefused: [],
     consumed: [],
     duplicates: 0,
     refused: 0,
@@ -423,6 +432,17 @@ async function readInbox(
     for (const gap of byMarks.doubts) if (!known.has(gap.eventId)) add(gap);
     for (const note of readLaterNotes(stored, byMarks.settled, observedAt))
       if (!known.has(note.eventId)) add(note);
+    if (placement.refused) {
+      const { refused, commits, lines } = placement.refused;
+      const more = await refusedWindows(placement.repository, marked, {
+        ...{ refused, commits, merges: placement.merges, visits: found.visits },
+        ...{ events: [...stored, ...read.events], stream, observedAt },
+      });
+      for (const line of [...lines, ...more]) {
+        const filtered = filterEvent(readObserverEvent(line), settings);
+        if (filtered.status === 'kept') read.ofRefused.push(filtered.event);
+      }
+    }
     read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
     const all = [...stored, ...read.events];
     for (const edge of [
@@ -533,6 +553,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       return {
         status: 'collected',
         ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
+        refusedLines: journalLines(null, inbox.ofRefused, now.toISOString(), freeText).lines,
         appended: lines.length,
         duplicates: inbox.duplicates,
         refused: inbox.refused,

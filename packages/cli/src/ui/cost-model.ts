@@ -112,7 +112,8 @@ export interface Tokens {
 export interface Outcome {
   readonly id: string;
   readonly pullRequest: number | null;
-  readonly state: 'verified' | 'not_verified' | 'open';
+  /** `refused`: it has not landed, and the tests or the gate stopped its last delivery. */
+  readonly state: 'verified' | 'not_verified' | 'refused' | 'open';
   /** What was green, where a stored merge decision shows it. */
   readonly level: 'tests' | 'tests + review' | null;
   /**
@@ -125,6 +126,8 @@ export interface Outcome {
   readonly reasons: readonly string[];
   /** When it landed, or `null` for work that is still open. */
   readonly landedAt: string | null;
+  /** When its last delivery was refused, for a change that is in this state. */
+  readonly refusedAt: string | null;
   readonly lastUsageAt: string | null;
   readonly cost: Amount;
   readonly work: readonly Work[];
@@ -556,7 +559,7 @@ function decisionsOf(
  */
 function allDecisions(
   landing: Evidence['gate'],
-  landed: JournalView['deliveries'][number]['merges'],
+  landed: readonly { readonly pullRequest: number | null }[],
   stored: ReadonlyMap<number, JournalView['decisions']>,
 ): Evidence['gate'] {
   const known = new Set(landing.map(({ digest }) => digest));
@@ -891,6 +894,7 @@ export function costModel(
     if (!decisionsByHeadVerify.has(key)) decisionsByHeadVerify.set(key, item);
   }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
+  const refusals = new Map(view.refused.map((item) => [String(item.pullRequest), item]));
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
     const own = evidence.get(id) ?? [];
@@ -905,7 +909,8 @@ export function costModel(
       level === 'tests + review' && !recorded.some((entry) => entry.role === 'review')
         ? [...recorded, UNKNOWN_REVIEW]
         : recorded;
-    const pullRequest = landed.at(-1)?.pullRequest ?? null;
+    const refusal = landed.length === 0 ? refusals.get(id) : undefined;
+    const pullRequest = landed.at(-1)?.pullRequest ?? refusal?.pullRequest ?? null;
     const cost = amountOfAll(usages);
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
@@ -917,13 +922,20 @@ export function costModel(
     return {
       id,
       pullRequest,
-      state: checked ? 'verified' : landed.length > 0 ? 'not_verified' : 'open',
+      state: checked
+        ? 'verified'
+        : landed.length > 0
+          ? 'not_verified'
+          : refusal
+            ? 'refused'
+            : 'open',
       level: level ?? null,
       queued: checked && queued.has(id),
       direct:
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
-      reasons: [...reasons],
+      reasons: [...(refusal?.reasons ?? reasons)],
       landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      refusedAt: refusal?.at ?? null,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,
       work,
@@ -954,7 +966,7 @@ export function costModel(
         reviews,
         gate: allDecisions(
           gateOf(own, judged, landed, decisionsByHeadVerify),
-          landed,
+          refusal ? [refusal] : landed,
           decisionsByPull,
         ),
         merges: landed.map((merge) => ({

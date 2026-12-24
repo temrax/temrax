@@ -3,6 +3,7 @@ const COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
   not_verified: ['tx-warn', '!', 'Not verified'],
+  refused: ['tx-error', '✕', 'Refused'],
   open: ['', '○', 'Open'],
 };
 const ROLES = {
@@ -24,6 +25,53 @@ const REASONS = {
   review_order_unknown: 'Which review was the last before the merge is unknown.',
   review_not_approved: 'The last review before the merge did not approve.',
   pinned_approval_missing: 'No approving review is recorded here.',
+};
+/** Why a delivery was refused. */
+const REFUSALS = {
+  red_evidence: 'A test failed.',
+  // The tests could not be run or counted.
+  adapter_refused: 'Temrax could not work out the tests of this project.',
+  dirty_tree: 'The folder held changes that were not committed.',
+  dirty_tree_line_endings: 'Files in the folder have other line endings than in the commit.',
+  growth_unapproved: 'More tests than approved would have to run.',
+  interrupted: 'The test run was interrupted.',
+  inventory_missing: 'Temrax could not list the tests of this project.',
+  no_results: 'The tests ran without a result that Temrax could read.',
+  runner_unqualified:
+    'A program that the tests need is missing or is not the one this project uses.',
+  selection_unknown: 'Temrax could not tell which tests the change needs.',
+  stale_plan: 'The approved test plan no longer fits the change.',
+  unbound_plan: 'The tests did not follow the approved plan.',
+  uncovered: 'No test covers a part of the change.',
+  window_missing: 'The computer had no room for the tests at that time.',
+  // The gate said no.
+  acceptance_missing: 'Somebody has to look at the changed screens and accept them first.',
+  acceptance_stale: 'The change is no longer the one that was accepted.',
+  acceptance_unlisted: 'The person who accepted it may not do so in this project.',
+  assignment_missing: 'A review or check that the project requires is missing.',
+  binding_mismatch: 'Its review belongs to another pull request.',
+  changes_requested: 'A review asked for changes.',
+  content_omitted: 'Its review did not see everything that changed.',
+  contract_unauthorized: 'The order for this change is not approved.',
+  contract_unknown: 'The order for this change could not be read.',
+  family_ineligible: 'Its reviewer was not independent enough of the author.',
+  first_review_missing: 'The review that has to come first is missing.',
+  gate_unconfigured: 'The project has no settings for the gate.',
+  image_changed: 'The changed screens look different from those that were accepted.',
+  kinds_mixed: 'The records of one reviewer contradict each other.',
+  non_strict_review: 'Its review ran with fewer limits than the project allows.',
+  qa_order_unreadable: 'The text of the pull request could not be read.',
+  record_stale: 'It was changed after its review.',
+  result_blocked: 'A required check could not finish.',
+  result_owner_needed: 'A required check left a question that a person has to answer.',
+  role_unconfigured: 'The project names no reviewer for a required review.',
+  round_conflict: 'Two reviews claim the same round.',
+  state_unknown: 'The answer of a review could not be read.',
+  validity_unknown: 'Nothing shows whether its review still fits the change.',
+  verify_contract_mismatch: 'The tests ran for another order.',
+  verify_missing: 'No passed test run is recorded for it.',
+  verify_observing: 'The project only watches its tests and does not require them.',
+  verify_stale: 'It has to be tested again, because the main branch moved.',
 };
 const UNPRICED = {
   model_not_in_catalog: 'no list price for the model',
@@ -160,6 +208,7 @@ function arrow(direction) {
 
 /** A reason in words. A missing approval says what the recorded reviews answered instead. */
 function reasonOf(name, item) {
+  if (item.state === 'refused') return REFUSALS[name] ?? null;
   const reviews = name === 'pinned_approval_missing' ? reviewsOf(item) : null;
   if (reviews === null) return REASONS[name] ?? null;
   if (reviews.some(({ verdict }) => verdict === 'approve'))
@@ -184,13 +233,20 @@ const COLUMNS = [
           ? null
           : h('span', { class: 'ui-own-id' }, item.id),
         state(item.state),
+        item.state === 'refused'
+          ? item.reasons.map((name) => h('span', { class: 'ui-reason' }, reasonOf(name, item)))
+          : null,
       ),
   },
   {
     key: 'landed',
     label: 'Landed (UTC)',
     number: true,
-    value: (item) => (item.landedAt === null ? null : Date.parse(item.landedAt)),
+    // A refused change stands where its delivery ended, not after all that landed.
+    value: (item) => {
+      const at = item.landedAt ?? item.refusedAt;
+      return at === null ? null : Date.parse(at);
+    },
     cell: (item) => (item.landedAt === null ? missingWord('not landed') : utc(item.landedAt)),
   },
 ];
