@@ -37,6 +37,7 @@ function system(played: {
   /** Follows the first report of the sign at once. */
   readonly afterSign?: (root: string, inside: Listener, ancestor: Listener) => void;
   readonly onSignWatch?: (parent: string) => void;
+  readonly onFirstWatch?: (root: string) => void;
   /** This watcher fails while it is being closed. */
   readonly failsAtClose?: number;
   /** The checkout itself is reported right after its watch has started. */
@@ -47,6 +48,7 @@ function system(played: {
   let open = 0;
   let closed = 0;
   let signs = 0;
+  let writes = 0;
   let forSignOnly: Listener | undefined;
   // A clock of its own: no test waits for the ten seconds. It stands while the sign is held back.
   let clock = 0;
@@ -55,6 +57,7 @@ function system(played: {
   const watch: WatchSystem['watch'] = (folder, { recursive }, listener) => {
     open += 1;
     const root = listeners[0]?.folder;
+    if (root === undefined) played.onFirstWatch?.(folder);
     let look: NodeJS.Timeout | undefined;
     // The watch for the sign is the second one over the parent of the checkout.
     const forSign =
@@ -78,6 +81,8 @@ function system(played: {
             (name) => statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0,
           ),
         );
+        // Each write adds one character.
+        writes = Math.max(writes, written);
         if (written <= (played.missed ?? 0)) return;
         if (first)
           try {
@@ -94,6 +99,7 @@ function system(played: {
         else if (played.sign !== 'silent') for (const name of signsThere) listener('rename', name);
         if (following) played.afterSign?.(root, of(root, true), of(folder, false));
       }, 1);
+      look.unref();
     } else {
       listeners.push({ folder, recursive, listener });
       if (played.reportAtStart && listeners.length === 2) listener('rename', basename(root!));
@@ -143,6 +149,7 @@ function system(played: {
     waits: () => forSignOnly !== undefined,
     open: () => open,
     signs: () => signs,
+    writes: () => writes,
   };
 }
 
@@ -203,6 +210,14 @@ for (const [what, change] of [
       const file = join(root, 'candidate', 'a.txt');
       chmodSync(file, 0o644);
       writeFileSync(file, 'other\n');
+      chmodSync(file, 0o444);
+    },
+  ],
+  [
+    'a change of mode and its reversal',
+    (root: string) => {
+      const file = join(root, 'candidate', 'a.txt');
+      chmodSync(file, 0o644);
       chmodSync(file, 0o444);
     },
   ],
@@ -274,13 +289,16 @@ test('without a report of the sign the checkout is refused and nothing stays ope
 });
 
 test('a sign that the system missed is written again', async (t) => {
+  const parent = ownFolder(t);
   const missing = system({
     missed: 3,
     beforeSign: (_root, inside) => inside('rename', 'candidate/a.txt'),
   });
-  const checkout = await openCheckout(await smallView(), checkoutRoot(), missing.watch);
-  t.after(() => checkout.remove());
+  const checkout = await openCheckout(await smallView(), parent, missing.watch);
+  assert.ok(missing.writes() >= 4, `${missing.writes()} writes`);
   assert.equal(await checkout.intact(), true);
+  await expectOnly([basename(checkout.path)], parent, missing);
+  await checkout.remove();
 });
 
 test('of two checkouts opened below one parent the sign of the first opens only the first', async (t) => {
@@ -390,26 +408,50 @@ for (const platform of ['linux', 'win32', 'darwin'] as const)
     });
   }
 
-test('a checkout whose watcher fails in use is not intact, whichever watcher it is', async () => {
+test('a watcher that fails while the checkout waits is not forgotten when the sign arrives', async (t) => {
+  const parent = ownFolder(t);
   let watchers = 1;
   for (let at = 0; at < watchers; at += 1) {
-    const failing = system({});
-    const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
-    assert.equal(await checkout.intact(), true);
-    failing.fail(at);
-    assert.equal(await checkout.intact(), false, `watcher ${at}`);
-    await checkout.remove();
+    let failed = false;
+    const failing: ReturnType<typeof system> = system({
+      beforeSign: () => {
+        failing.fail(at);
+        failed = true;
+      },
+    });
+    await assert.rejects(
+      openCheckout(await smallView(), parent, failing.watch),
+      CheckoutRefusal,
+      `watcher ${at}`,
+    );
+    assert.ok(failed);
+    assert.equal(failing.open(), 0);
+    await expectOnly([], parent, failing);
     watchers = failing.watchers();
   }
 });
 
-for (const silent of [false, true])
-  test(`a checkout replaced by an equal one after the wait is noticed${silent ? ' without a report' : ''}`, async (t) => {
+for (const platform of ['linux', 'win32', 'darwin'] as const)
+  test(`a checkout whose watcher fails in use is not intact, whichever watcher it is (${platform})`, async () => {
+    let watchers = 1;
+    for (let at = 0; at < watchers; at += 1) {
+      const failing = system({ platform });
+      const checkout = await openCheckout(await smallView(), checkoutRoot(), failing.watch);
+      assert.equal(await checkout.intact(), true);
+      failing.fail(at);
+      assert.equal(await checkout.intact(), false, `watcher ${at}`);
+      await checkout.remove();
+      watchers = failing.watchers();
+    }
+  });
+
+for (const silent of [null, 'darwin', 'linux'] as const)
+  test(`a checkout replaced by an equal one in use is noticed${silent ? ` without a report (${silent})` : ''}`, async (t) => {
     const outer = ownFolder(t);
     const checkout = await openCheckout(
       await smallView(),
       outer,
-      silent ? system({}).watch : undefined,
+      silent ? system({ platform: silent }).watch : undefined,
     );
     const gone = join(outer, 'gone');
     assert.equal(await checkout.intact(), true);
@@ -427,8 +469,12 @@ for (const silent of [false, true])
     assert.equal(intact, false);
   });
 
-for (const when of ['during', 'after'] as const)
-  test(`a folder of the path replaced ${when} the wait is noticed without a report`, async (t) => {
+for (const [when, platform] of [
+  ['during the wait', 'darwin'],
+  ['in use', 'darwin'],
+  ['in use', 'linux'],
+] as const)
+  test(`a folder of the path replaced ${when} is noticed without a report (${platform})`, async (t) => {
     const outer = ownFolder(t);
     const middle = join(outer, 'middle');
     const gone = join(outer, 'gone');
@@ -440,9 +486,10 @@ for (const when of ['during', 'after'] as const)
       mkdirSync(middle, { recursive: true });
       renameSync(join(gone, 'parent'), parent);
     };
-    const quiet = system(when === 'during' ? { beforeSign: replace } : {});
+    const during = when === 'during the wait';
+    const quiet = system({ platform, ...(during ? { beforeSign: replace } : {}) });
     const opening = openCheckout(await smallView(), parent, quiet.watch);
-    if (when === 'during') return assert.rejects(opening, /changed before its use/u);
+    if (during) return assert.rejects(opening, /changed before its use/u);
     const checkout = await opening;
     replace();
     const intact = await checkout.intact();
@@ -461,12 +508,24 @@ test('Linux and Windows count a report from the first moment on', async (t) => {
 
 test('Linux and Windows ask for no sign, and every event since the start counts', async (t) => {
   for (const platform of ['linux', 'win32'] as const) {
-    const direct = system({ platform });
-    const checkout = await openCheckout(await smallView(), checkoutRoot(), direct.watch);
-    t.after(() => checkout.remove());
+    const parent = ownFolder(t);
+    // A file that comes and goes beside the checkout moves the time of the folder that holds it.
+    const time = () => statSync(parent, { bigint: true }).mtimeNs;
+    let before = 0n;
+    const onFirstWatch = () => {
+      before = time();
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+    };
+    const direct = system({ platform, onFirstWatch });
+    const checkout = await openCheckout(await smallView(), parent, direct.watch);
+    assert.equal(time(), before, 'nothing was written beside the checkout');
     assert.equal(direct.signs(), 0);
+    assert.equal(direct.clock(), 0, 'it did not wait');
+    assert.equal(await checkout.intact(), true);
+    await expectOnly([basename(checkout.path)], parent, direct);
     direct.inside('candidate/a.txt');
     assert.equal(await checkout.intact(), false);
+    await checkout.remove();
   }
 });
 
