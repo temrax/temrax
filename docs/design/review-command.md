@@ -220,6 +220,13 @@ changed any of those QA inputs since the branch's merge base and refuses with
 `base_moved_in_view` (telling the author to merge `main` first) instead of writing an
 immediately stale plan.
 
+A finished plan is part of every later review request, so `temrax qa` asks the router's
+rule for a request about the plan before recording it: a diff header or secret-like content,
+also an invented example. A plan with such text is not recorded. The QA role is told once which
+row or line held what kind of text, never the text, and plans again. If that plan is caught as
+well, the command ends with `plan_refused` and records nothing. A review request that is
+refused for the same rule names the prompt file or the QA plan as the place.
+
 On covered changes the selected review provider receives a matching report, checked
 by digest, only if its review release includes the base side and permits every file
 in the plan's view. Otherwise the prompt says "No current QA plan." This disclosure
