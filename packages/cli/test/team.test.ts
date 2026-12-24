@@ -128,15 +128,23 @@ function fixture(
   ) => {
     writeFileSync(event, JSON.stringify(payload));
     const lines: string[] = [];
+    let githubCalls = 0;
     const exit = await run(['team', step], {
       ...world.host,
+      github: () => {
+        githubCalls++;
+        throw Error('unexpected GitHub client');
+      },
       environment: { ...environment, ...extra },
       write: (line) => lines.push(line),
       execution: (slot) => (slot.endsWith('adapter') ? adapter : world.host.execution(slot)),
     });
+    assert.equal(githubCalls, 0);
     assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines[0]!, /[\r\n]/u);
     const line = JSON.parse(lines[0]!);
     assert.equal(line.exit, exit);
+    assert.equal(exit !== 0, line.outcome === 'blocked');
     return line;
   };
   return {
@@ -177,8 +185,9 @@ test('a compiler failure retains only the tail and no report cannot pass', async
   assert.equal(answer.outcome, 'blocked');
   assert.doesNotMatch(JSON.stringify(answer), /compiler error at line/u);
   const text = readFileSync(f.summary, 'utf8');
-  assert.match(text, /compiler error at line 7/u);
-  assert.ok(text.length < 12000);
+  const tail = /x+compiler error at line 7\n/u.exec(text)?.[0];
+  assert.ok(tail);
+  assert.equal(Buffer.byteLength(tail), 8192);
 });
 test('initial setup and manual trials run without the protected workflow source', async (t) => {
   const f = fixture(t, undefined, project('workflow-queue', 'setup'));
@@ -352,6 +361,18 @@ test('identical verification base and head run both commands including a wrapper
   assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
   assert.deepEqual(answer.runs, { base: 1, change: 1 });
   assert.deepEqual(f.calls().sort(), ['first false', 'original false', 'second false']);
+  const text = readFileSync(f.summary, 'utf8');
+  for (const fact of [
+    f.head,
+    f.commit,
+    f.base,
+    'base / original',
+    'change / first',
+    'change / second',
+  ])
+    assert.ok(text.includes(fact), fact);
+  assert.match(text, /Temrax \d+\.\d+\.\d+/u);
+  assert.ok(!text.includes('keeps'));
   assert.deepEqual(
     answer.commands.map((entry: { outcome: string }) => entry.outcome),
     ['passed', 'passed', 'passed'],
