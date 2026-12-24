@@ -1,31 +1,41 @@
 # Remove Temrax from a project
 
-Temrax installs no Git hook, changes no Git setting, starts no service and pushes nothing but your
-own branch to GitHub. Removing it means three things: the files of `temrax init` in the repository,
+Temrax installs no Git hook, changes no Git setting, starts no service and pushes no refs of its
+own. A delivery merges your pull request into the default branch on GitHub; those merges stay, like
+any other merge. Removing Temrax means three things: the files of `temrax init` in the repository,
 a few refs in your clone, and one folder in your home.
 
 The commands on this page were run on Linux with bash. Where a step was not run, the text says so.
+No command here touches a file that Temrax did not write or extend.
 
 ## Setup is not committed yet
 
-`temrax init` lists every file it wrote or extended under `changed`. To get back:
-
-```sh
-git restore .
-```
-
-This takes Temrax's part out of the files that existed before (`AGENTS.md`, `CLAUDE.md`,
-`.claude/settings.json`). The new files are untracked. Delete them by name:
+`temrax init` lists every file it wrote or extended under `changed`. Nine of them are always new,
+and so is `temrax.config.json`. Delete them by name:
 
 ```sh
 rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define .claude/skills/temrax-ship \
   .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
 ```
 
-If `AGENTS.md`, `CLAUDE.md` or `.claude/settings.json` did not exist before, they are new files as
-well. `git clean -fd` removes all new files, together with every other untracked file you have. Use
-it only when `git status` shows nothing of your own. `temrax init` creates nothing outside the
-repository.
+Three files may have existed before. Ask Git which ones did:
+
+```sh
+git status --short --untracked-files=all AGENTS.md CLAUDE.md .claude/settings.json
+```
+
+- A line that starts with `M` names a file of yours that setup extended. Take Temrax's part out
+  with one command for that file, for example `git restore AGENTS.md`. This sets the one file back
+  to its last commit. Setup only extends a file that has no uncommitted change, so nothing but
+  Temrax's part goes, unless you wrote into that file after setup.
+- A line that starts with `??` names a file that setup created. Delete it, for example
+  `rm CLAUDE.md`.
+- A file without a line was not touched.
+
+Empty folders such as `.claude/skills` or `.agents/skills` may remain. Git does not track them.
+
+Do not use `git restore .` or `git clean` for this: both also take uncommitted work in other files,
+and setup runs beside such work. `temrax init` creates nothing outside the repository.
 
 ## Setup is committed
 
@@ -58,7 +68,8 @@ Three files remain that Temrax extended or created.
   reading secrets and do no harm without Temrax. Keep them, or delete them by hand. If the file
   holds nothing else, Temrax created it and you can delete it.
 
-This script does the first two. Save it as `remove-temrax-sections.cjs` in the repository root, run
+This script does the first two and changes no other file. It deletes one of the two files only
+when nothing but blank lines is left in it. Save it as `remove-temrax-sections.cjs` in the repository root, run
 `node remove-temrax-sections.cjs`, then delete it:
 
 ```js
@@ -91,7 +102,8 @@ stay ordinary pull requests.
 ### 2. The refs in your clone
 
 Verification and delivery keep their records in refs below `refs/temrax/`. They exist only in the
-clone that ran Temrax and are never pushed. See them, then delete them (bash or Git Bash):
+clone that ran Temrax and are never pushed. See them, then delete them (bash or Git Bash). The second
+command deletes these refs and no other:
 
 ```sh
 git for-each-ref refs/temrax
@@ -112,7 +124,9 @@ a collection runs for a few seconds and ends by itself.
 rm -rf ~/.temrax
 ```
 
-The folder serves all projects on this computer. Delete it only when no other project uses Temrax.
+This takes the records of every project on this computer, and `keys.env` with them. Delete the
+folder only when no other project uses Temrax, and move `keys.env` away first if you want to keep
+the keys you put there.
 
 On Windows the folder is `.temrax` in your user profile. The [places](../../packages/cli/README.md#places)
 of the command name one more file on Windows, the personal-host mark of `temrax host`, which exists

@@ -123,7 +123,7 @@ For the [tested cases](docs/requirements/claims.md), the verdict is
 **mechanics proven, effect not yet measured**. These trials don't establish whether Temrax
 improves quality, saves time or reduces cost.
 
-[Guarantees and exclusions][guarantees] · [Known gaps](docs/delivery/gaps.md) · [Remove Temrax](docs/delivery/remove.md) · [Architecture decisions](docs/architecture/README.md) · [Requirements](docs/requirements/README.md)
+[Guarantees and exclusions][guarantees] · [Known gaps](docs/delivery/gaps.md) · [Architecture decisions](docs/architecture/README.md) · [Requirements](docs/requirements/README.md)
 
 ## Contributing
 
