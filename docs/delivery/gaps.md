@@ -23,9 +23,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases of a red
-  command but does not show its output.
+  requires that check. The separate `teamCheck` workflow can run project commands
+  with `operation.mode` set to `single-user`.
+- **Output of a red test command.** Local delivery names failed cases and discards command
+  output. The runner's step summary includes the end of the output.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
