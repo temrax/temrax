@@ -234,10 +234,7 @@ function isTestFileForTechnology(
       );
     case 'Python':
       return (
-        (/(?:^|\/)(?:test_[^/]*|[^/]*_test|tests)\.py$/u.test(relPath) &&
-          !/(?:^|\/)(?:__init__|conftest)\.py$/u.test(relPath)) ||
-        (/(?:^|\/)tests?\/.*\.py$/u.test(relPath) &&
-          !/(?:^|\/)(?:__init__|conftest)\.py$/u.test(relPath)) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u.test(relPath) ||
         /(?:^|\/)features\/.*\.feature$/u.test(relPath) ||
         /\.robot$/u.test(relPath)
       );
@@ -393,7 +390,11 @@ export function recognizedCommands(
       paths: below(project.folder, paths),
       read,
     });
-    return { project, order, answer, testFiles: projectTestFileCount(project, paths, read) };
+    const testFiles =
+      typeof answer !== 'string' && answer.testFiles !== undefined
+        ? answer.testFiles
+        : projectTestFileCount(project, paths, read);
+    return { project, order, answer, testFiles };
   });
   const refused = found.filter(
     (
