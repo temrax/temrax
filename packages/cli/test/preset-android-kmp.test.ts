@@ -309,6 +309,23 @@ test('V1.114 C6: flavored Android projects without variant test folders run test
   assert.ok(typeof unreadableApplied === 'string');
   assert.match(unreadableApplied, /"flavors\.gradle"/u);
 
+  // READING-597 P2 (Genymobile/scrcpy shape): `$project.rootDir`, `${project.rootDir}`,
+  // `$rootProject.rootDir`, and `${rootProject.rootDir}` resolve tracked scripts without refusing.
+  for (const expr of [
+    '"$project.rootDir/config/android-checkstyle.gradle"',
+    '"${project.rootDir}/config/android-checkstyle.gradle"',
+    '"$rootProject.rootDir/config/android-checkstyle.gradle"',
+    '"${rootProject.rootDir}/config/android-checkstyle.gradle"',
+  ]) {
+    const scrcpy: Files = {
+      'settings.gradle': "include ':server'",
+      'config/android-checkstyle.gradle': 'apply plugin: "checkstyle"\n',
+      'server/build.gradle': `plugins { id "com.android.application" }\napply from: ${expr}\n`,
+      'server/src/test/java/x/ServerTest.java': '@Test void ok() {}',
+    };
+    assert.equal(answerOf(scrcpy).commands[0]!.args!.at(-1), 'testDebugUnitTest', expr);
+  }
+
   // READING-597 S4: `init` prints a note explaining that `test` runs every variant and reports
   // each test class once per variant.
   const s4Notes = javaSetupNotes(

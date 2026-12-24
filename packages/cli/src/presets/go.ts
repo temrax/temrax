@@ -311,13 +311,20 @@ const excludedSuiteRootOf = (
   relPath: string,
 ): { readonly root: string; readonly kind: 'e2e' | 'bench' } | null => {
   const parts = posix.dirname(relPath).split('/');
-  const index = parts.findIndex((segment) => {
-    const lower = segment.toLowerCase();
-    return lower === 'e2e' || lower === 'bench';
-  });
-  if (index === -1) return null;
-  const kind = parts[index]!.toLowerCase() as 'e2e' | 'bench';
-  return { root: parts.slice(0, index + 1).join('/'), kind };
+  for (let i = 0; i < parts.length; i += 1) {
+    const lower = parts[i]!.toLowerCase();
+    if (lower === 'e2e') {
+      return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
+    }
+    if (
+      lower === 'bench' &&
+      i === 1 &&
+      (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests')
+    ) {
+      return { root: parts.slice(0, i + 1).join('/'), kind: 'bench' };
+    }
+  }
+  return null;
 };
 
 const isAncestorOf = (dir: string, target: string) =>

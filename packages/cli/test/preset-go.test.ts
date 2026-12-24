@@ -303,7 +303,8 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
   ]);
 
   // Valid counterpart: when the embedded path IS tracked, no -tags flag is added; standard OS/arch
-  // build tags still count as default unit tests.
+  // build tags still count as default unit tests; and `cmd/bench` (READING-597 P1, ollama shape)
+  // stays inside `./...` because only `test/bench` / `tests/bench` are excluded.
   const trackedEmbed = setupFiles({
     'go.mod': 'module example.com/app\n',
     'web/embed.go': '//go:build !noweb\n\npackage web\n//go:embed dist\nvar EmbedFS embed.FS\n',
@@ -311,6 +312,7 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
     'web/dist/index.html': '<html/>',
     'pkg/unix_test.go':
       '//go:build linux || darwin\n\npackage pkg\nfunc TestUnix(t *testing.T) {}\n',
+    'cmd/bench/bench_test.go': 'package bench\nfunc TestBenchCmd(t *testing.T) {}\n',
   });
   if (typeof trackedEmbed === 'string') assert.fail(trackedEmbed);
   assert.deepEqual(trackedEmbed.commands[0]!.args, testArgs);

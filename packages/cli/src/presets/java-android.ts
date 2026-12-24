@@ -380,14 +380,19 @@ function analyzeVariants(
     let rel = quoted.trim();
     let baseFolder = fileCall?.[1] === 'rootProject' ? '.' : ownerFolder;
     const rootVar =
-      /^(?:\$rootDir|\$\{rootDir\}|\$rootProject\.projectDir|\$\{rootProject\.projectDir\})\/(.+)$/u.exec(
+      /^(?:\$rootDir|\$\{rootDir\}|\$project\.rootDir|\$\{project\.rootDir\}|\$rootProject\.rootDir|\$\{rootProject\.rootDir\}|\$rootProject\.projectDir|\$\{rootProject\.projectDir\})\/(.+)$/u.exec(
         rel,
       );
     if (rootVar) {
       rel = rootVar[1]!;
       baseFolder = '.';
-    } else if (/^\$\{?projectDir\}?\/(.+)$/u.test(rel)) {
-      rel = rel.replace(/^\$\{?projectDir\}?\//u, '');
+    } else if (
+      /^(?:\$\{?projectDir\}?|\$project\.projectDir|\$\{project\.projectDir\})\/(.+)$/u.test(rel)
+    ) {
+      rel = rel.replace(
+        /^(?:\$\{?projectDir\}?|\$project\.projectDir|\$\{project\.projectDir\})\//u,
+        '',
+      );
     } else if (rel.includes('$')) {
       return null;
     }
