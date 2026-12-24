@@ -27,6 +27,7 @@ import {
   inspectNestedProjects,
   isRealTestScript,
   isRecord,
+  isStaticPlaywrightConfig,
   manifestPath,
   readManifest,
   refuse,
@@ -111,7 +112,11 @@ function reportFlags(target: PlannedTarget, file: string, name: string): string[
       `--outputFile=${file}`,
     ];
   }
-  if (target.runner === 'jest') return [...passthrough, ...JEST_FLAGS, `--outputFile=${file}`];
+  if (target.runner === 'jest') {
+    const omitCi = (target.args ?? []).some((arg) => arg === '--ci=false' || arg === '--no-ci');
+    const jestFlags = omitCi ? JEST_FLAGS.filter((flag) => flag !== '--ci') : JEST_FLAGS;
+    return [...passthrough, ...jestFlags, `--outputFile=${file}`];
+  }
   if (target.runner === 'playwright') {
     return [...passthrough, ...PLAYWRIGHT_FLAGS, `--output={reports}/${name}`];
   }
@@ -1339,6 +1344,13 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     }
   }
 
+  const rootPlaywrightConfigs = paths.filter(
+    (entry) => !entry.includes('/') && PLAYWRIGHT_CONFIG.test(entry),
+  );
+  const rootPlaywrightStatic =
+    rootPlaywrightConfigs.length <= 1 &&
+    (rootPlaywrightConfigs.length === 0 ||
+      isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
   const fitsLegacy =
     !rootExpanded &&
     !addedExtra &&
@@ -1352,7 +1364,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         (target.scriptKey === undefined || target.scriptKey === 'test') &&
         /^(?:node|playwright)$/u.test(target.runner) &&
         !target.wrapped &&
-        (target.runner === 'node' || (!target.args?.length && !target.addRun)),
+        (target.runner === 'node' ||
+          (!target.args?.length && !target.addRun && rootPlaywrightStatic)),
     );
   return {
     commands: result,

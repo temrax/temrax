@@ -3,9 +3,9 @@
 `temrax init` configures JavaScript and TypeScript projects through
 [project test commands](../design/test-commands.md). Existing single-package npm
 (`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without `pnpm-workspace.yaml`) projects
-that use `node --test` or Playwright keep the
-[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest and workspace projects
-always write explicit test commands.
+that use `node --test` or a static Playwright config keep the
+[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest, dynamic Playwright
+configs (such as `process.env`), and workspace projects always write explicit test commands.
 
 ## Running project scripts through the package manager
 
@@ -36,7 +36,8 @@ local database or services still set up cleanly and fail loudly until those prer
 
 ### Runner flags and empirical fallbacks
 
-- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`.
+- **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --json --outputFile={reports}/<name>.json`
+  (omitting `--ci` when the script explicitly passes `--ci=false` or `--no-ci`).
 - **Vitest (`junit-xml`):** appends `--run` (when the script omits it), `--reporter=junit`, and
   `--outputFile={reports}/<name>.xml`.
 - **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
@@ -101,8 +102,8 @@ precedence) support:
 
 `temrax init` refuses unsupported setups early with a copyable `--test-command` example:
 
-- **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `--outputFile`,
-  `--reporter`, `--test-reporter`, `--update-snapshots=all`).
+- **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
+  `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).
 - **Unhandled orchestrators:** `nx` and `yarn workspace` / `yarn workspaces` (pass
   `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in

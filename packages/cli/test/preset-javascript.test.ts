@@ -3233,4 +3233,72 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(s6PrepRes.exit, EXIT.passed, JSON.stringify(s6PrepRes.answer));
   assert.equal(s6PrepHop.stack().commands!.length, 1);
   assert.ok(s6PrepHop.stack().commands![0]!.args!.includes('test'));
+
+  // V1.115 F5: jest --ci=false / --no-ci omits --ci so snapshot libraries do not break.
+  for (const script of ['jest --ci=false', 'jest --no-ci'] as const) {
+    const noCi = project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: script },
+        devDependencies: { jest: '30.5.2' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const noCiRes = await noCi.init();
+    assert.equal(noCiRes.exit, EXIT.passed, `${script}: ${JSON.stringify(noCiRes.answer)}`);
+    const args = noCi.stack().commands![0]!.args!;
+    assert.ok(!args.includes('--ci'), `${script}: should omit --ci`);
+    assert.ok(args.includes('--json'), `${script}: keeps --json`);
+  }
+
+  // V1.115 F6: jest --bail / -b refuses cleanly so red runs never lose their JSON report; --bail=false / --bail=0 pass.
+  for (const script of ['jest --bail', 'jest -b', 'jest --bail=1'] as const) {
+    const bail = project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: script },
+        devDependencies: { jest: '30.5.2' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const bailRes = await bail.init();
+    assert.equal(bailRes.exit, EXIT.refused, `${script}: ${JSON.stringify(bailRes.answer)}`);
+    assert.match(String(bailRes.answer.message), /(?:-b|--bail).*contradicts/u, script);
+  }
+  for (const script of ['jest --bail=false', 'jest --bail=0'] as const) {
+    const noBail = project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: script },
+        devDependencies: { jest: '30.5.2' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const noBailRes = await noBail.init();
+    assert.equal(noBailRes.exit, EXIT.passed, `${script}: ${JSON.stringify(noBailRes.answer)}`);
+  }
+
+  // V1.115 F7: dynamic playwright.config.* (process.env, external import, testMatch) uses explicit command adapter instead of legacy stack: "node".
+  for (const [label, configText] of [
+    [
+      'process.env in playwright.config.ts',
+      "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ retries: process.env.CI ? 2 : 0 });\n",
+    ],
+    [
+      'external import in playwright.config.ts',
+      "import path from 'node:path';\nexport default { testDir: path.join('.', 'tests') };\n",
+    ],
+    ['testMatch in playwright.config.ts', "export default { testMatch: '**/*.spec.ts' };\n"],
+  ] as const) {
+    const dynPw = project(t, {
+      'package.json': JSON.stringify({
+        scripts: { test: 'playwright test' },
+        devDependencies: { '@playwright/test': '1.66.1' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'playwright.config.ts': configText,
+    });
+    const dynRes = await dynPw.init();
+    assert.equal(dynRes.exit, EXIT.passed, `${label}: ${JSON.stringify(dynRes.answer)}`);
+    assert.equal(dynPw.stack().adapter, 'command', label);
+    assert.equal(dynPw.stack().commands![0]!.reports, 'stdout', label);
+    assert.ok(dynPw.stack().environment!.includes('PLAYWRIGHT_BROWSERS_PATH'), label);
+  }
 });

@@ -57,7 +57,7 @@ const BUILTIN_COMMANDS = new Set([
 const CONFLICTS: Record<TestRunner, RegExp> = {
   node: /^--(?:watch|test-reporter(?:-destination)?(?:=.*)?)$/u,
   bun: /^(?:--watch|-u|--update-snapshots|--reporter(?:-outfile)?(?:=.*)?)$/u,
-  jest: /^(?:--watch|--watchAll|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?)$/u,
+  jest: /^(?:--watch|--watchAll|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?|-b|--bail(?:=(?!false$|0$).*)?)$/u,
   vitest:
     /^(?:--watch(?:=true)?|--watchAll|--ui|--open|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
   playwright:
