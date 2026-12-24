@@ -443,3 +443,24 @@ test('each suite’s written counts are given in document order, null where abse
     { tests: null, failures: null, errors: null, skipped: null },
   ]);
 });
+
+test('V1.115 F4b: allowExtraSuiteTests permits testsuite tests above testcase count while still refusing fewer tests or default mismatch', () => {
+  const xml = bytes(
+    '<testsuites name="pytest tests">' +
+      '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">' +
+      '<testcase classname="a" name="one"/>' +
+      '</testsuite></testsuites>',
+  );
+  assert.throws(() => readJUnit(xml), refusal('invalid_report'));
+  const report = readJUnit(xml, { allowExtraSuiteTests: true });
+  assert.equal(report.cases.length, 1);
+  assert.equal(report.suiteCounts[0]?.tests, 5);
+
+  const fewer = bytes(
+    '<testsuites name="pytest tests">' +
+      '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0">' +
+      '<testcase classname="a" name="one"/>' +
+      '</testsuite></testsuites>',
+  );
+  assert.throws(() => readJUnit(fewer, { allowExtraSuiteTests: true }), refusal('invalid_report'));
+});

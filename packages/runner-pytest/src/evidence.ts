@@ -139,8 +139,11 @@ function caseCount(entries: readonly JUnitCase[]): Count | PytestEvidenceRefusal
 }
 
 /**
- * pytest writes one suite holding every case, with its counts exactly: `tests` the written
- * entries, `failures`, `errors` and `skipped` the entries with each mark (pytest's own tally).
+ * pytest writes one suite holding every case, with its counts: `failures`, `errors` and `skipped`
+ * match the marked entries exactly, while `tests` is at least the written `<testcase>` count
+ * (pytest 9's built-in subtests plugin increments `tests` for passing `unittest.TestCase.subTest`
+ * calls without emitting extra `<testcase>` elements; missing or extra cases are still caught by
+ * exact matching against the listing).
  */
 function countsAgree(report: JUnitReport): boolean {
   if (report.suites !== 1 || report.cases.some((testcase) => testcase.suites.length !== 1))
@@ -150,7 +153,8 @@ function countsAgree(report: JUnitReport): boolean {
     report.cases.filter((testcase) => testcase.outcome === outcome).length;
   return (
     counts !== undefined &&
-    counts.tests === report.cases.length &&
+    counts.tests !== null &&
+    counts.tests >= report.cases.length &&
     counts.failures === marked('failed') &&
     counts.errors === marked('errored') &&
     counts.skipped === marked('skipped')
@@ -169,7 +173,7 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
   if (listing.outcome === 'refused') return refused('unreadable_listing');
   let report: JUnitReport;
   try {
-    report = readJUnit(input.report);
+    report = readJUnit(input.report, { allowExtraSuiteTests: true });
   } catch (error) {
     if (error instanceof JUnitRefusal) return refused('unreadable_report');
     throw error;
