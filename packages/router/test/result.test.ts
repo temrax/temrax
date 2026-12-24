@@ -346,6 +346,7 @@ test('the report state stands first or with its label directly below an opening 
     ['a state in underscores', 'State: __blocked__'],
     ['a state with its reason', 'State: blocked (owner needed)'],
     ['a state in bold before a word', '**Status: blocked** by A3'],
+    ['a reason with all three words', 'State: blocked, not finished: owner needed'],
     ['a numbered heading', '## 1.2 State: blocked'],
     ['a list by letters', 'a) State: blocked'],
     ['a final state', 'Final state: blocked'],
