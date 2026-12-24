@@ -14,14 +14,14 @@ import {
 } from '../src/qa-plan-check.ts';
 import { memoryObjects } from '../../router/test/support/objects.ts';
 
-async function view(): Promise<ReviewView> {
+async function view(secretPatterns: readonly string[] = []): Promise<ReviewView> {
   const objects = memoryObjects();
   const commit = objects.commit({ 'src/app.ts': 'export const answer = 41;\n' });
   return buildView({
     objects,
     base: commit,
     candidate: commit,
-    security: { exclude: [], secretPatterns: [] },
+    security: { exclude: [], secretPatterns },
     baseOnly: true,
   });
 }
@@ -41,7 +41,13 @@ test('a match in a table line is placed by its row and line, elsewhere by its li
   assert.equal(inRow?.objection.kind, KIND);
   assert.equal(placedObjection(review, plan(`See ${address}`))?.place, 'line 6');
   // A first cell that holds the match itself is never used as the row's name.
-  assert.equal(placedObjection(review, plan(`| ${header} | x |`))?.place, 'line 6');
+  const configured = ['INTERNAL', '123456'].join('-');
+  const strict = await view(['INTERNAL-[0-9]{6}']);
+  assert.equal(placedObjection(strict, plan(`| ${configured} | x |`))?.place, 'line 6');
+  assert.equal(
+    placedObjection(strict, plan(`| B14c | ${configured} |`))?.place,
+    'row B14c (line 6)',
+  );
   assert.equal(
     placedObjection(review, ['Bearer', 'z'.repeat(24)].join('\n'))?.place,
     'several lines together',
