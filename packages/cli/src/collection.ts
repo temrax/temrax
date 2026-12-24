@@ -8,6 +8,9 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import type { Host } from './host.ts';
+import { rememberDefaultBranch } from './observe-root.ts';
+
+export { rememberDefaultBranch };
 
 /** Where Windows itself stands. No variable is asked for it. */
 const WINDOWS = 'C:\\Windows';
@@ -84,6 +87,7 @@ export function backgroundEnvironment(
 export function startCollection(host: Host, delivered: Delivered): void {
   try {
     const { checkout, name, pullRequest, main, git, gh } = delivered;
+    if (main !== undefined) rememberDefaultBranch(host, checkout, main);
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
     const environment = backgroundEnvironment(host, git);
     if (environment === null) return;

@@ -181,8 +181,10 @@ A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
 For an unprotected GitHub branch without a queue, a base advance can land without a
-local merge when it is disjoint, has no test impact and GitHub confirms the exact
-merge tree and both parents. If the base affects tests, include it and verify again.
+local merge only when it is disjoint, has no test impact, and GitHub's recorded pull
+request base already names the new tip (which in practice happens after a push that
+includes it) and confirms the exact merge tree and both parents. If the base affects
+tests or GitHub still records an older base, include the default branch and deliver again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 

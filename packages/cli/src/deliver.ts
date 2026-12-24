@@ -29,15 +29,18 @@ import { collectsAfterDelivery } from '@temrax/core/observation';
 import {
   baseChangeImpact,
   checkProvenance,
+  gitEnvironment,
   githubCheckout,
+  gitSettings,
   changedPaths,
   mergeBase,
   repositoryHead,
+  untrustedConfigurationKeys,
   verifierLocation,
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { startCollection } from './collection.ts';
+import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
@@ -104,9 +107,9 @@ function githubProgram(host: Host) {
   return gh;
 }
 
-function readGit(git: string, root: string, args: readonly string[]): string | null {
-  const result = spawnSync(git, ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+function readCheckedGit(repo: GitRepository, args: readonly string[]): string | null {
+  const result = spawnSync(repo.git, ['-C', repo.repository, ...gitSettings, ...args], {
+    env: gitEnvironment(),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 16 * 1024 * 1024,
@@ -115,36 +118,40 @@ function readGit(git: string, root: string, args: readonly string[]): string | n
   return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
 }
 
-function checkoutRefusalMessage(git: string, root: string): string {
-  const top = readGit(git, root, ['rev-parse', '--show-toplevel']);
+async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
+  const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
   if (top === null)
     return 'This folder is not a Git repository. Clone your GitHub repository first, then run "temrax deliver" in its root folder.';
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
+    if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
       return 'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.';
   } catch {
-    /* Fall through to remote checks. */
+    /* Fall through to configuration and remote checks. */
   }
-  const remotes = (readGit(git, root, ['remote']) ?? '')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (!remotes.includes('origin'))
-    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and run "temrax deliver" again.';
-  if (remotes.length > 1)
-    return 'This repository has more than one remote; temrax deliver needs a single GitHub "origin" remote, or run "temrax verify run" locally.';
-  const urls = (readGit(git, root, ['config', '--get-all', 'remote.origin.url']) ?? '')
+  try {
+    const untrusted = await untrustedConfigurationKeys(repo);
+    if (untrusted.length > 0) {
+      const shown = untrusted.slice(0, 5).map((key) => JSON.stringify(key));
+      const more = untrusted.length > 5 ? ` and ${untrusted.length - 5} more` : '';
+      return `This repository has Git settings that Temrax does not trust yet: ${shown.join(', ')}${more}. Remove them from .git/config or move them to your global Git configuration with "git config --global", then run "temrax deliver" again.`;
+    }
+  } catch {
+    /* Fall through to remote and branch checks. */
+  }
+  const urls = (readCheckedGit(repo, ['config', '--local', '--get-all', 'remote.origin.url']) ?? '')
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
   // Never echo the remote URL itself in case it contains credentials.
-  if (urls.length !== 1)
+  if (urls.length === 0)
+    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and run "temrax deliver" again.';
+  if (urls.length > 1)
     return 'The "origin" remote has multiple URLs; temrax deliver needs one GitHub repository URL on "origin", or run "temrax verify run" locally.';
   if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!))
     return 'The "origin" remote is not a GitHub repository. temrax deliver works only with repositories on github.com; run "temrax verify run" locally.';
-  if (readGit(git, root, ['symbolic-ref', '--short', 'HEAD']) === null)
+  if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
     return 'This checkout is on a detached HEAD, not a branch. Run "git switch <branch>" or "git switch -c <branch>", then run "temrax deliver" again.';
-  return 'The "origin" remote does not name a valid GitHub repository. Point "origin" to https://github.com/<owner>/<repo>.git or run "temrax verify run" locally.';
+  return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
 }
 
 export async function project(host: Host, root: string, gh = githubProgram(host)) {
@@ -168,7 +175,7 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
-  throw new CliRefusal('checkout_refused', checkoutRefusalMessage(git, root));
+  throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
@@ -483,6 +490,7 @@ async function decide(
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
     // Fetching the base again does not cure what it says about test commands.
     if (
@@ -496,10 +504,11 @@ async function decide(
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
-  if (!configuration || !base || base === head)
+  if (!configuration || !base) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+  if (base === head)
     throw new CliRefusal(
       'base_changed',
-      'Fetch the current base, include it in this branch and verify again.',
+      `This branch has no commits ahead of ${pull.main}. Commit your changes and run "temrax deliver" again.`,
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||

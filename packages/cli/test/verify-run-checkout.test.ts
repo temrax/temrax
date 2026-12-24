@@ -208,7 +208,10 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   assert.equal(badBaseExit, EXIT.refused);
   const badBase = w.line();
   assert.equal(badBase.refusal, 'invalid_option');
-  assert.match(badBase.message, /40-character commit SHA.*git rev-parse origin\/main/u);
+  assert.match(
+    badBase.message,
+    /40-character commit SHA.*default branch.*git rev-parse origin\/<default-branch>/u,
+  );
 
   assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
   const approval = w.line().approval;

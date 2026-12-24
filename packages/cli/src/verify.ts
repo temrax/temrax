@@ -44,6 +44,8 @@ import {
   countCases,
   environmentProfileDigest,
   deliveryGreen,
+  gitEnvironment,
+  gitSettings,
   isWorkingTreeClean,
   localAggregateRefusal,
   localEvidenceStore,
@@ -314,7 +316,7 @@ function verifyRequest(
   if (!OBJECT_ID.test(base))
     throw new CliRefusal(
       'invalid_option',
-      'Option --base needs a 40-character commit SHA, not a branch name. Run "git rev-parse origin/main" and pass that commit to --base.',
+      'Option --base needs a 40-character commit SHA, not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
     );
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
@@ -532,9 +534,9 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
 function dirtyTreeHint(git: string, repository: string): string {
   const result = spawnSync(
     git,
-    ['-C', repository, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z'],
+    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
     {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: gitEnvironment(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,

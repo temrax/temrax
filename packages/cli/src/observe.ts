@@ -129,7 +129,13 @@ import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
-import { checkoutOf, insideCheckout, rootState } from './observe-root.ts';
+import {
+  checkoutOf,
+  insideCheckout,
+  mainCheckoutFolder,
+  readRememberedDefaultBranch,
+  rootState,
+} from './observe-root.ts';
 import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords, type StoredRuns } from './observe-records.ts';
@@ -330,18 +336,26 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
   let chosenMain = main;
   let mainNote: string | null = null;
   if (chosenMain === undefined) {
-    const recorded = await originDefault(repository);
-    const git = await workingGit(host, options, repository);
-    const hasOriginMain =
-      git !== null &&
-      (await resolveCommit({ repository, git }, DEFAULT_MAIN).catch(() => null)) !== null;
-    if (hasOriginMain) {
-      chosenMain = DEFAULT_MAIN;
-      if (recorded !== null && recorded !== DEFAULT_MAIN) {
-        mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} or run "git remote set-head origin --auto" if another branch is the default.`;
-      }
+    const mainPath = await readWorktrees(repository)
+      .then((list) => list[0] ?? mainCheckoutFolder(repository))
+      .catch(() => mainCheckoutFolder(repository));
+    const remembered = readRememberedDefaultBranch(host, mainPath);
+    if (remembered !== null) {
+      chosenMain = remembered;
     } else {
-      chosenMain = recorded ?? DEFAULT_MAIN;
+      const recorded = await originDefault(repository);
+      const git = await workingGit(host, options, repository);
+      const hasOriginMain =
+        git !== null &&
+        (await resolveCommit({ repository, git }, DEFAULT_MAIN).catch(() => null)) !== null;
+      if (hasOriginMain) {
+        chosenMain = DEFAULT_MAIN;
+        if (recorded !== null && recorded !== DEFAULT_MAIN) {
+          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default, or run "temrax deliver" once so Temrax remembers GitHub's default branch.`;
+        }
+      } else {
+        chosenMain = recorded ?? DEFAULT_MAIN;
+      }
     }
   }
   return { ...base, main: chosenMain, mainNote };

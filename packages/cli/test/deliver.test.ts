@@ -565,12 +565,29 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   mkdirSync(sub, { recursive: true });
   await expectMsg(sub, gitPath(), /root folder.*not a subfolder/u);
 
-  // 4. Detached HEAD
+  // 4. Untrusted Git setting in .git/config names the key (never falsely blames origin)
+  git(world.work, ['config', '--local', 'pull.rebase', 'true']);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.match(msg, /"pull\.rebase".*\.git\/config.*git config --global/u);
+    assert.doesNotMatch(msg, /valid GitHub repository/u);
+    return true;
+  });
+  git(world.work, ['config', '--local', '--unset', 'pull.rebase']);
+
+  // 4b. A second remote (e.g. upstream in a fork) refuses nothing
+  git(world.work, ['remote', 'add', 'upstream', 'https://github.com/example-org/upstream.git']);
+  const withUpstream = await project(world.host, world.work, gitPath());
+  assert.equal(withUpstream.name, NAME);
+  git(world.work, ['remote', 'remove', 'upstream']);
+
+  // 5. Detached HEAD
   git(world.work, ['checkout', '--detach', 'HEAD']);
   await expectMsg(world.work, gitPath(), /detached HEAD.*git switch/u);
   git(world.work, ['checkout', '-']);
 
-  // 5. Multiple URLs on origin
+  // 6. Multiple URLs on origin
   git(world.work, [
     'config',
     '--add',

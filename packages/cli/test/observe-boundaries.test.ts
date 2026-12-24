@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { fileDestination, streamLayout } from '@temrax/observer';
 import { intervention } from '../../observer/test/support/world.ts';
 import { run } from '../src/cli.ts';
+import { rememberDefaultBranch } from '../src/observe-root.ts';
 import { insideCheckout } from '../src/observe-root.ts';
 import { INBOX_NAME, STREAM } from './support/claim-7.ts';
 import { git, MAIN, observed, verificationFact } from './support/observed.ts';
@@ -212,6 +213,25 @@ test('observe reads the default branch a clone recorded for origin, before origi
     w.output.stderr,
     /Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)/u,
   );
+
+  // Git-flow: once `deliver` remembers GitHub's default branch (`develop`), standalone `observe`
+  // (and `ui` via `observeBase`) uses `origin/develop` even when `origin/main` also exists.
+  const devBranch = 'refs/remotes/origin/develop';
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'develop-remembered' })),
+  );
+  git(repository, '2030-01-08T00:00:00Z', 'commit', '-qam', 'Develop config');
+  git(repository, null, 'update-ref', devBranch, 'HEAD');
+  git(repository, null, 'checkout', '--quiet', mainCommit);
+  rememberDefaultBranch(w.host, repository, devBranch);
+  const rememberedStore = join(w.root, 'develop-remembered-store');
+  mkdirSync(rememberedStore);
+  assert.equal(
+    await run(['observe', '--repository', repository, '--root', rememberedStore], w.host),
+    0,
+  );
+  assert.equal(existsSync(join(rememberedStore, '.temrax', 'develop-remembered')), true);
 });
 
 test('emit uses the default main ref and never writes below a checkout', async (t) => {

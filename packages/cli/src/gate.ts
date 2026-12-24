@@ -406,6 +406,12 @@ async function judgeAndMerge(
   return writeMerge(out, step, run.pull, tree, main);
 }
 
+function staleBaseMergeMessage(main?: string): string {
+  if (main !== undefined)
+    return `GitHub's recorded pull request base is behind ${main}. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'GitHub\'s recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
+}
+
 function writeMerge(
   out: GateOut,
   step: MergeRun,
@@ -413,6 +419,10 @@ function writeMerge(
   tree: string | null,
   main?: string,
 ): ExitCode {
+  const message =
+    step.outcome === 'merge_refused' && step.reason === 'stale_base'
+      ? staleBaseMergeMessage(main)
+      : undefined;
   return out(step.exit, {
     outcome: step.outcome,
     base: pull.base,
@@ -421,6 +431,7 @@ function writeMerge(
     decision: 'answer' in step && step.answer ? decisionSummary(step.answer, main) : null,
     report: 'report' in step ? (step.report ?? null) : null,
     merge: mergeSummary(step),
+    ...(message === undefined ? {} : { message }),
     ...(step.outcome === 'refused' ? { reason: step.reason } : {}),
     judgements: step.judgements,
   });

@@ -429,8 +429,8 @@ test('T22c: pre-check evaluates the merge tree (not HEAD) and cleans up its work
   remote.tip = undefined;
 });
 
-test('T23: verify_stale gets recovery sentence on base move (deliver & plain gate), neutral mid-test move still lands, broken receipt gets no false hint', async (t) => {
-  const { world, hostFor, row, service, onRead } = await setup(t, 'counted', 'develop');
+test('T23: verify_stale and stale_base get recovery sentences on base move, neutral move lands when GitHub records new base, broken receipt gets no false hint', async (t) => {
+  const { world, hostFor, row, remote, service, onRead } = await setup(t, 'counted', 'develop');
   const { work } = world;
   const h0 = hostFor([row]);
   assert.equal(await deliverProject(h0, await project(h0, work, gitPath())), EXIT.passed);
@@ -510,7 +510,8 @@ test('T23: verify_stale gets recovery sentence on base move (deliver & plain gat
   );
   assert.doesNotMatch(racingLine.decision.message, /&&/u);
 
-  // (c) `deliver` with test-neutral move on `develop` DURING tests -> still lands (exit 0, merged)!
+  // (c1) Neutral move on `develop` DURING tests when GitHub's recorded PR base also reflects the
+  // new tip -> still lands (exit 0, merged).
   const neutralBase = world.commitOn(
     world.base,
     { 'docs/other.md': 'Neutral move during tests.\n' },
@@ -518,8 +519,10 @@ test('T23: verify_stale gets recovery sentence on base move (deliver & plain gat
   );
   git(work, ['checkout', '--quiet', row.branch]);
   row.base = world.base;
+  remote.tip = world.base;
   onRead(() => {
     row.base = neutralBase;
+    remote.tip = neutralBase;
   });
   const neutralHost = hostFor([row]);
   const neutralExit = await deliverProject(
@@ -531,6 +534,54 @@ test('T23: verify_stale gets recovery sentence on base move (deliver & plain gat
   assert.equal(neutralExit, EXIT.passed, JSON.stringify(neutralLine));
   assert.equal(neutralLine.outcome, 'merged');
   assert.equal(service.advances().length, 2);
+
+  // (c2) Real GitHub behavior: neutral move on `develop` DURING tests moves `remote.tip` while
+  // GitHub's recorded PR base (`row.base`) stays old -> passes recheck, landing refuses `stale_base`
+  // with an actionable recovery sentence naming `develop` (no `&&`).
+  row.base = world.base;
+  remote.tip = world.base;
+  onRead(() => {
+    remote.tip = neutralBase;
+  });
+  const staleNeutralHost = hostFor([row]);
+  const staleNeutralExit = await deliverProject(
+    staleNeutralHost,
+    await project(staleNeutralHost, work, gitPath()),
+  );
+  const staleNeutralLine = world.last();
+  onRead();
+  assert.equal(staleNeutralExit, EXIT.domainBlocked, JSON.stringify(staleNeutralLine));
+  assert.equal(staleNeutralLine.outcome, 'merge_refused');
+  assert.deepEqual(staleNeutralLine.merge, { refused: 'stale_base' });
+  assert.match(
+    staleNeutralLine.message,
+    /recorded pull request base is behind develop.*git fetch origin", then "git merge origin\/develop".*temrax deliver/u,
+  );
+  assert.doesNotMatch(staleNeutralLine.message, /&&/u);
+  assert.equal(service.advances().length, 2);
+
+  // (c3) Unfetched move on `develop` DURING tests -> gate stops with `pull_changed` naming `develop`.
+  row.base = world.base;
+  remote.tip = world.base;
+  onRead(() => {
+    remote.tip = '2'.repeat(40);
+  });
+  const unfetchedDuringHost = hostFor([row]);
+  await assert.rejects(
+    deliverProject(unfetchedDuringHost, await project(unfetchedDuringHost, work, gitPath())),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, 'pull_changed');
+      const msg = (error as Error).message;
+      assert.match(
+        msg,
+        /default branch develop moved during verification.*git fetch origin", then "git merge origin\/develop".*temrax deliver/u,
+      );
+      assert.doesNotMatch(msg, /&&/u);
+      return true;
+    },
+  );
+  onRead();
+  remote.tip = undefined;
 
   // (d) Broken receipt (non-base-move verify_stale): keeps verify_stale with NO false base-moved hint.
   row.base = world.base;
@@ -1216,14 +1267,22 @@ test('T24: existing behind-base refusals preserved on non-main default branch (w
   const { work } = world;
   const startsFile = join(world.world.root, 'starts');
 
-  // 1. Unfetched base SHA (PR `.base.sha` stays at world.base, default branch tip moved) -> exit 3 base_changed.
+  // 1. Unfetched base SHA (PR `.base.sha` stays at world.base, default branch tip moved) -> exit 3
+  // base_changed with the full staleBaseHint naming `develop` and exact PowerShell-safe commands.
   row.base = world.base;
   remote.tip = '1'.repeat(40);
   const unfetchedHost = hostFor([row]);
   await assert.rejects(
     deliverProject(unfetchedHost, await project(unfetchedHost, work, gitPath())),
-    {
-      code: 'base_changed',
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, 'base_changed');
+      const msg = (error as Error).message;
+      assert.match(
+        msg,
+        /behind develop .*git fetch origin", then "git merge origin\/develop".*temrax deliver/u,
+      );
+      assert.doesNotMatch(msg, /&&/u);
+      return true;
     },
   );
 
