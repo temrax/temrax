@@ -58,19 +58,19 @@ const BUILTIN_COMMANDS = new Set([
 ]);
 
 const CONFLICTS: Record<TestRunner, RegExp> = {
-  node: /^--(?:watch|test-reporter(?:-destination)?(?:=.*)?)$/u,
-  bun: /^(?:--watch|-u|--update-snapshots|--reporter(?:-outfile)?(?:=.*)?)$/u,
-  jest: /^(?:--watch|--watchAll|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?|-b|--bail(?:=(?!false$|0$).*)?)$/u,
+  node: /^--(?:watch|inspect(?:-brk)?(?:=.*)?|debug(?:-brk)?(?:=.*)?|test-reporter(?:-destination)?(?:=.*)?)$/u,
+  bun: /^(?:--watch|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--update-snapshots|--reporter(?:-outfile)?(?:=.*)?)$/u,
+  jest: /^(?:--watch|--watchAll|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?|-b|--bail(?:=(?!false$|0$).*)?)$/u,
   vitest:
-    /^(?:--watch(?:=true)?|--watchAll|--ui|--open|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
+    /^(?:--watch(?:=true)?|--watchAll|--ui|--open|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
   playwright:
-    /^(?:--ui|--headed|--debug|--watch|-u|--last-failed|--output(?:=.*)?|--reporter(?:=.*)?|--update-snapshots(?:=(?!none$).*)?)$/u,
+    /^(?:--ui|--headed|--debug(?:=.*)?|--watch|--inspect(?:-brk)?(?:=.*)?|-u|--last-failed|--output(?:=.*)?|--reporter(?:=.*)?|--update-snapshots(?:=(?!none$).*)?)$/u,
   mocha:
-    /^(?:--|-w|--watch(?:=true)?|--watch-files(?:=.*)?|--watch-ignore(?:=.*)?|--dry-run|--list-interfaces|--list-reporters|--pass-on-failing-test-suite|-O|--reporter-options?(?:=.*)?)$/u,
+    /^(?:--|-w|--watch(?:=true)?|--watch-files(?:=.*)?|--watch-ignore(?:=.*)?|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|--dry-run|--list-interfaces|--list-reporters|--pass-on-failing-test-suite|-O|--reporter-options?(?:=.*)?)$/u,
 };
 
 export const DEV_FLAG =
-  /^(?:watch|-w|--watch|--watchAll|--ui|--open|--headed|--debug|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=.*)?)$/u;
+  /^(?:watch|inspect|-w|--watch(?:=true)?|--watchAll|--ui|--open|--headed|--debug(?:=.*)?|--debug-brk(?:=.*)?|--inspect(?:=.*)?|--inspect-brk(?:=.*)?|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=(?!none$).*)?)$/u;
 
 const TASK_BOOL_FLAG =
   /^-(?:s|p|i|v|W)$|^--(?:continue|parallel|no-cache|force|no-daemon|if-present|silent|recursive|no-bail|stream|worktree)$/u;
@@ -490,6 +490,7 @@ function expandPnpmScriptRegex(
 }
 
 function inspectMochaConflict(args: readonly string[]): string | null {
+  if (args[0] === 'inspect') return 'inspect';
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (CONFLICTS.mocha.test(arg)) return arg;
@@ -801,11 +802,17 @@ export function inspectScriptLink(link: string) {
       /(?:^|\/)node_modules\/jest\/bin\/jest\.js$/u.test(arg.replaceAll('\\', '/')),
     );
     if (jestBinIndex >= 0) {
+      const nodePrefix = args.slice(0, jestBinIndex);
       const jestArgs = args.slice(jestBinIndex + 1);
+      const nodeConflict =
+        nodePrefix.find((arg) => /^--(?:inspect(?:-brk)?|debug(?:-brk)?)(?:=.*)?$/u.test(arg)) ??
+        null;
+      const base = matchedRunner('jest', jestArgs, {
+        coverage: jestArgs.includes('--coverage'),
+      });
       return {
-        ...matchedRunner('jest', jestArgs, {
-          coverage: jestArgs.includes('--coverage'),
-        }),
+        ...base,
+        conflict: nodeConflict ?? base.conflict,
         wrapped: true,
       };
     }

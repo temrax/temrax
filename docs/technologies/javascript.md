@@ -105,19 +105,23 @@ precedence) support:
   skipped check is named together in one `notRun` line; build or generation links (`tsc` without
   `--noEmit`, `webpack`, `rollup`, `vite build`, `prisma generate`, `dist`) are never skipped. A
   project's own test launcher refuses directly without offering an unrelated Jest command.
-- **Secondary `test:*` scripts, side runners, and Vitest browser projects:** dev-only scripts
-  (`--watch`, `--ui`, `-u`), `:local` duplicates, and pure-check scripts (`eslint`, `tsc --noEmit`)
-  are skipped when the main suite covers them; secondary type/build scripts (`test-dts`), separate
-  Vitest scripts selecting browser/E2E projects or chaining a build (`test-e2e`), unhandled
-  secondary test scripts, and declared runners that no planned script starts (including unused
-  unsupported runners or an unstarted `mocha` dependency) are named under `notRun` rather than
-  blocking a working main suite;
-  where a Vitest configuration defines all inline projects statically with a separate browser
-  project, `temrax init` selects the unit project script (`test-unit` / `test:unit`, when it covers
-  every unit project) or unit `--project` flags and names every omitted project under `notRun`;
-  `test:coverage` replaces the base command when the runner config sets coverage thresholds;
-  uncovered runnable suites (`test:integration`, `test:e2e`, or sibling `test:*` scripts in
-  packages without a root `test` script) are emitted as additional commands.
+- **Secondary `test:*` scripts, side runners, and Vitest browser projects:** every test-like
+  script (matching `test`, `spec`, `e2e`, `integration`, `cypress`, `playwright` or mentioning a
+  runner anywhere in its text) is either run by a command covering the same files or named under
+  `notRun`—never skipped silently. Interactive, watch, or debugger scripts (`--watch`, `--ui`,
+  `--headed`, `--debug`, `--inspect`, `--inspect-brk`, `mocha inspect`, `cypress open`), `:local`
+  variants, check/build scripts (`test-dts`, `test:lint`), separate Vitest scripts selecting
+  browser/E2E projects or chaining a build (`test-e2e`), unhandled secondary test scripts, and
+  declared runners that no planned script starts are named under `notRun` rather than emitted as
+  commands or blocking a working main suite. Standalone config files without a script or
+  dependency (such as an unreferenced `vitest.e2e.config.ts`) and unconventional script names
+  outside the test-like list remain outside automatic discovery. Where a Vitest configuration
+  defines all inline projects statically with a separate browser project, `temrax init` selects the
+  unit project script (`test-unit` / `test:unit`, when it covers every unit project) or unit
+  `--project` flags and names every omitted project under `notRun`; `test:coverage` replaces the
+  base command when the runner config sets coverage thresholds; uncovered runnable suites
+  (`test:integration`, `test:e2e`, or sibling `test:*` scripts in packages without a root `test`
+  script) are emitted as additional commands.
 - **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
   `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
   switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.

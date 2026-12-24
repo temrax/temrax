@@ -469,7 +469,9 @@ function isTargetCovered(
     if (runner === 'vitest' && projects.length > 0) {
       const existingProjects = vitestProjectArgs(existingArgs);
       if (existingProjects.length > 0) {
-        return existingProjects.join('\0') === projects.join('\0');
+        return projects.every((project) =>
+          existingProjects.some((pattern) => globToRegExp(pattern).test(project)),
+        );
       }
     }
     if (runner === 'jest' || runner === 'vitest') {
@@ -577,6 +579,9 @@ function scanExtraScripts(
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
       if (scope === '.' && skippedRootScripts.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
+      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+        continue;
+      }
       const value = scripts[key]!;
       const valueLinks = splitAndChain(value);
       if (
@@ -584,6 +589,13 @@ function scanExtraScripts(
         !RUNNER_MENTION.test(value) &&
         valueLinks.every((part) => isPureCheckLink(part, key, scripts, 0))
       ) {
+        if (planned.length > 0) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs check tools in its separate "${key}" script, not in unit tests`,
+          });
+        }
         continue;
       }
       const baseKey = /^(.+)[:_-]local$/u.exec(key)?.[1];
@@ -596,6 +608,11 @@ function scanExtraScripts(
               (baseKey === 'test:e2e' && entry.runner === 'playwright')),
         )
       ) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `has a separate local "${key}" script that Temrax does not run automatically`,
+        });
         continue;
       }
       const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
@@ -756,15 +773,12 @@ function scanExtraScripts(
         const effective = hop?.value ?? rawLink;
         return { rawLink, hop, effective, parsed: inspectScriptLink(effective) };
       });
-      if (
-        resolvedLinkKinds.some(
-          ({ rawLink, hop, parsed }) =>
-            (parsed.kind === 'runner' &&
-              Boolean(parsed.conflict && DEV_FLAG.test(parsed.conflict))) ||
-            Boolean(hop?.extra.some((arg) => DEV_FLAG.test(arg))) ||
-            Boolean(commandWords(rawLink)?.some((arg) => arg !== 'watch' && DEV_FLAG.test(arg))),
-        )
-      ) {
+      if (isInteractiveScript(value, key, scripts)) {
+        if (hasMain) {
+          noteExtra(
+            `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+          );
+        }
         continue;
       }
       if (hasUnitTests && resolvedLinkKinds.length > 1) {
@@ -1095,7 +1109,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       m.deps.has('mocha') ||
       memberHasRunner(m, 'mocha') ||
       Object.entries(scriptsOf(m.manifest)).some(
-        ([k, v]) => /^test[:_-]/u.test(k) && /\bmocha\b/u.test(v),
+        ([k, v]) => /^test(?:[:_-]|$)/u.test(k) && /\bmocha\b/u.test(v),
       ),
   );
 
@@ -1237,7 +1251,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const membersHoldMocha =
       mochaMembers.length > 0 &&
       !isRealTestScript(rawTestScript) &&
-      findMainJsTestFile(paths, nestedDirs, memberFolders) === undefined;
+      !hasRootJsTestFile(paths, nestedDirs, memberFolders);
     if (
       !hasPlanned('mocha', '.') &&
       ((rootHasMocha && !membersHoldMocha) ||
@@ -1668,6 +1682,29 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
         );
       }
+      // Point 1(c): never claim `withoutTests` while any test-like script exists in root or members.
+      const unrunScopes: readonly [string, Manifest | null][] = [
+        ['.', root],
+        ...members.map((member) => [member.folder, member.manifest] as [string, Manifest]),
+      ];
+      for (const [scope, manifest] of unrunScopes) {
+        const scripts = scriptsOf(manifest);
+        for (const key of Object.keys(scripts).sort()) {
+          const value = scripts[key];
+          if (!isRealTestScript(value) || !isTestLikeScript(key, value)) continue;
+          const links = splitAndChain(value);
+          if (
+            links &&
+            !scriptMentionsTestCommand(value) &&
+            links.every((part) => isPureCheckLink(part, key, scripts, 0))
+          ) {
+            continue;
+          }
+          return refuse(
+            `Found test script "${key}" in ${manifestPath(scope)} that Temrax does not run.`,
+          );
+        }
+      }
       const hasProjectContent = root !== null && Object.keys(root).length > 0;
       return {
         commands: [],
@@ -1768,8 +1805,28 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   };
 }
 
+function hasRootJsTestFile(
+  paths: readonly string[],
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+): boolean {
+  return paths.some(
+    (entry) =>
+      !members.some((member) => entry.startsWith(`${member}/`)) &&
+      ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
+      !IGNORED_DIR.test(posix.dirname(entry)) &&
+      JS_TEST_FILE.test(entry),
+  );
+}
+
 const TEST_LIKE_SCRIPT_NAME =
   /(?:^|[^a-zA-Z])(?:tests?|specs?|e2e|integration|cypress|playwright)(?:$|[^a-zA-Z])|^(?:tests?|specs?|e2e|integration|cypress|playwright)(?=[A-Z])|(?:Tests?|Specs?|E2e|Integration|Cypress|Playwright)(?:$|[^a-z])/u;
+
+const TEST_RUNNER_ANYWHERE =
+  /\b(?:jest|vitest|playwright|mocha|cypress|ava|karma|jasmine|tap|webdriverio|wdio|nightwatch|testcafe|codeceptjs|cucumber-js|uvu|tape|qunit|web-test-runner|react-scripts\s+test|ng\s+test|hardhat\s+test|detox\s+test|tsx\s+--test|ts-node\s+--test|node\s+--test|bun\s+test|vp\s+test)\b|(?:^|\s)(?:test|e2e)(?:\s|$)/iu;
+
+const PLAYWRIGHT_INSTALL_ONLY =
+  /^\s*(?:(?:npx|pnpm|yarn|bunx)\s+(?:(?:--no-install|exec|-s|--silent)\s+)*)?playwright\s+install\b/u;
 
 const KNOWN_DEV_RUNNERS: readonly (readonly [string, TestRunner])[] = [
   ['jest', 'jest'],
@@ -1778,9 +1835,11 @@ const KNOWN_DEV_RUNNERS: readonly (readonly [string, TestRunner])[] = [
   ['@playwright/test', 'playwright'],
 ];
 
-function scriptStartsRunner(value: string): boolean {
+function scriptMentionsTestCommand(value: string): boolean {
+  if (PLAYWRIGHT_INSTALL_ONLY.test(value)) return false;
+  if (RUNNER_MENTION.test(value) || TEST_RUNNER_ANYWHERE.test(value)) return true;
   const links = splitAndChain(value);
-  if (!links) return RUNNER_MENTION.test(value);
+  if (!links) return false;
   return links.some((raw) => {
     const unwrapped = stripCoverageWrapper(raw) ?? raw;
     const parsed = inspectScriptLink(unwrapped);
@@ -1788,7 +1847,16 @@ function scriptStartsRunner(value: string): boolean {
   });
 }
 
-function scriptHasDevFlag(
+function isTestLikeScript(key: string, value: string): boolean {
+  return TEST_LIKE_SCRIPT_NAME.test(key) || scriptMentionsTestCommand(value);
+}
+
+/**
+ * Whether a script runs an interactive/watch/debugger mode of a known runner (never emitted as a
+ * command, always named in `notRun`). Never mistakes Mocha's `-u`/`--ui` interface flag or an
+ * unknown tool's `-u`/`--debug` flag for an interactive runner mode.
+ */
+function isInteractiveScript(
   value: string,
   key: string,
   scripts: Readonly<Record<string, string>>,
@@ -1805,19 +1873,26 @@ function scriptHasDevFlag(
       ((effectiveWords[0] === 'cypress' && effectiveWords[1] === 'open') ||
         (effectiveWords[1] === 'cypress' && effectiveWords[2] === 'open')),
     );
-    return (
-      isCypressOpen ||
-      (parsed.kind === 'runner' && Boolean(parsed.conflict && DEV_FLAG.test(parsed.conflict))) ||
-      Boolean(hop?.extra.some((arg) => DEV_FLAG.test(arg))) ||
-      Boolean(commandWords(rawLink)?.some((arg) => arg !== 'watch' && DEV_FLAG.test(arg)))
-    );
+    if (isCypressOpen) return true;
+    if (parsed.kind === 'runner') {
+      if (parsed.conflict && DEV_FLAG.test(parsed.conflict)) return true;
+      if (hop?.extra.length) {
+        const extraConflict = hop.extra.find((arg) => {
+          if (parsed.runner === 'mocha' && (arg === '-u' || arg === '--ui')) return false;
+          return DEV_FLAG.test(arg);
+        });
+        if (extraConflict) return true;
+      }
+      return false;
+    }
+    return false;
   });
 }
 
 /**
  * End-of-preset audit: lists every test-like script, every project of a parsed Vitest config,
- * and every declared test runner in active manifests. Anything neither run by a planned command
- * nor already named under `notRun` receives an explicit `notRun` entry so nothing vanishes silently.
+ * and every declared test runner in active manifests. Every test-like entry has only two answers:
+ * run by a planned command (covering the same files) or named under `notRun`.
  */
 function accountForTests(
   ctx: ScriptContext,
@@ -1841,11 +1916,15 @@ function accountForTests(
   const scopes: readonly [string, Manifest | null][] = [
     ['.', root],
     ...members
-      .filter((member) => !excludedMembers.has(member.folder))
+      .filter(
+        (member) =>
+          !excludedMembers.has(member.folder) ||
+          !notRun.some((entry) => entry.folder === member.folder),
+      )
       .map((member) => [member.folder, member.manifest] as [string, Manifest]),
   ];
 
-  // 1. Account for every test-like script (by name or by runner in body).
+  // 1. Account for every test-like script (by name or by runner/test command anywhere in body).
   for (const [scope, manifest] of scopes) {
     const scripts = scriptsOf(manifest);
     const scopeTestRan = scope === '.' ? rootTestRan : memberOwnScripts.has(scope);
@@ -1861,7 +1940,7 @@ function accountForTests(
       ) {
         continue;
       }
-      if (!TEST_LIKE_SCRIPT_NAME.test(key) && !scriptStartsRunner(value)) continue;
+      if (!isTestLikeScript(key, value)) continue;
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
@@ -1876,14 +1955,26 @@ function accountForTests(
       ) {
         continue;
       }
-      if (scriptHasDevFlag(value, key, scripts)) continue;
+      if (isInteractiveScript(value, key, scripts)) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+        });
+        continue;
+      }
 
       const links = splitAndChain(value);
       if (
         links &&
-        !RUNNER_MENTION.test(value) &&
+        !scriptMentionsTestCommand(value) &&
         links.every((part) => isPureCheckLink(part, key, scripts, 0))
       ) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `runs check tools in its separate "${key}" script, not in unit tests`,
+        });
         continue;
       }
 
@@ -1897,6 +1988,11 @@ function accountForTests(
               (baseKey === 'test:e2e' && entry.runner === 'playwright')),
         )
       ) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `has a separate local "${key}" script that Temrax does not run automatically`,
+        });
         continue;
       }
 
