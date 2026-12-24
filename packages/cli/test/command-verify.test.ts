@@ -265,6 +265,8 @@ test(
 );
 
 test('a process that outlives its command is named while the step waits for it', async (t) => {
+  // On macOS nobody can tell whose a process is that has left its group.
+  if (process.platform === 'darwin') return t.skip('macOS does not name such a process');
   const file = join(makeHost(t).root, 'left.txt');
   const world = commandWorld(
     t,

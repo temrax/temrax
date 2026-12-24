@@ -22,16 +22,17 @@ import {
   fitRefusalAdvice,
   globToRegExp,
   hasConfigKey,
+  inspectNestedProjects,
   isRealTestScript,
   isRecord,
   manifestPath,
-  nestedProjectProblem,
   readManifest,
   refuse,
   scriptsOf,
   splitFlag,
   workspaceFolders,
   type Manifest,
+  type NestedProject,
   type PackageManager,
   type PlannedTarget,
   type ScriptContext,
@@ -284,6 +285,8 @@ function emitTarget(
 }
 
 const SEPARATE_PLAYWRIGHT_KEYS = ['playwright', 'e2e', 'test:e2e'] as const;
+const E2E_UNSUPPORTED = new Set(['cypress']);
+const CYPRESS_CONFIG = /^cypress\.config\.[cm]?[jt]s$/u;
 
 function separatePlaywrightScript(
   member: WorkspaceMember,
@@ -336,6 +339,7 @@ function scanExtraScripts(
   memberMap: ReadonlyMap<string, WorkspaceMember>,
   skippedMemberPlaywright: ReadonlySet<string>,
   skippedRootScripts: ReadonlySet<string>,
+  notRun: NotRun[],
 ): boolean | string {
   let added = false;
 
@@ -456,9 +460,43 @@ function scanExtraScripts(
         }
         continue;
       }
-      for (const rawLink of links) {
+      const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
+      const resolvedLinkKinds = links.map((rawLink) => {
         const hop = followScriptHop(rawLink, key, scripts);
         const effective = hop?.value ?? rawLink;
+        return { rawLink, hop, effective, parsed: inspectScriptLink(effective) };
+      });
+      if (hasUnitTests && resolvedLinkKinds.length > 1) {
+        const tail = resolvedLinkKinds.at(-1)!;
+        const headNonTest = resolvedLinkKinds
+          .slice(0, -1)
+          .every(
+            ({ effective, parsed }) =>
+              parsed.kind === 'check' ||
+              (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective)),
+          );
+        if (headNonTest && tail.parsed.kind === 'runner' && tail.parsed.runner === 'playwright') {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Playwright in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+        if (
+          headNonTest &&
+          tail.parsed.kind === 'unsupported' &&
+          E2E_UNSUPPORTED.has(tail.parsed.runner)
+        ) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs ${tail.parsed.runner} in its separate "${key}" script, not in "test"`,
+          });
+          continue;
+        }
+      }
+      for (const { hop, effective, parsed } of resolvedLinkKinds) {
         const hopLinks = hop && !RUNNER_MENTION.test(effective) ? splitAndChain(effective) : null;
         if (
           hopLinks?.every((part) => {
@@ -468,7 +506,6 @@ function scanExtraScripts(
         ) {
           continue;
         }
-        const parsed = inspectScriptLink(effective);
         if (
           parsed.kind === 'check' ||
           (parsed.kind === 'unknown' && !RUNNER_MENTION.test(effective))
@@ -476,6 +513,14 @@ function scanExtraScripts(
           continue;
         }
         if (parsed.kind === 'unsupported') {
+          if (hasUnitTests && E2E_UNSUPPORTED.has(parsed.runner)) {
+            notRun.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: `runs ${parsed.runner} in its separate "${key}" script, not in "test"`,
+            });
+            continue;
+          }
           return refuse(
             `Found test script "${key}" in ${manifestPath(scope)} using ${parsed.runner}.`,
           );
@@ -505,14 +550,10 @@ function scanExtraScripts(
           parsed.kind === 'runner' &&
           parsed.conflict &&
           DEV_FLAG.test(parsed.conflict) &&
-          (!parsed.coverage ||
-            planned.some(
-              (entry) => entry.scope === scope && entry.runner === parsed.runner && entry.coverage,
-            )) &&
           isCovered(
             parsed.runner,
             scope,
-            parsed.args.filter((arg) => arg !== parsed.conflict),
+            parsed.args.filter((arg) => !DEV_FLAG.test(arg)),
             false,
           )
         ) {
@@ -614,7 +655,7 @@ export function commands(project: PresetProject): PresetAnswer {
   );
 }
 
-function planCommands({ paths, read }: PresetProject): PresetAnswer {
+function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
@@ -643,9 +684,12 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
     });
   }
   const members = [...memberMap.values()];
-  const nested = nestedProjectProblem(paths, read, memberFolders);
-  if (nested) return nested;
-  const unsupported = UNSUPPORTED_RUNNERS.find((name) => allDeps.has(name));
+  const nestedScan = inspectNestedProjects(paths, read, memberFolders);
+  if (nestedScan.rootDenoRefusal) return nestedScan.rootDenoRefusal;
+  const { nested, mainTestFiles, nestedDirs } = nestedScan;
+  const unsupported = UNSUPPORTED_RUNNERS.find(
+    (name) => !E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
   if (unsupported) return refuse(`Temrax has no preset for ${unsupported} yet.`);
 
   const rootScripts = scriptsOf(root);
@@ -977,9 +1021,40 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
       memberMap,
       skippedMemberPlaywright,
       skippedRootScripts,
+      notRun,
     );
     if (typeof extraResult === 'string') return extraResult;
     addedExtra = extraResult;
+  }
+
+  const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
+  const e2eUnsupported = UNSUPPORTED_RUNNERS.filter(
+    (name) => E2E_UNSUPPORTED.has(name) && allDeps.has(name),
+  );
+  if (e2eUnsupported.length > 0) {
+    if (!hasUnitTests) {
+      return refuse(`Temrax has no preset for ${e2eUnsupported[0]!} yet.`);
+    }
+    const scopes: readonly [string, ReadonlySet<string>][] = [
+      ['.', rootDeps],
+      ...members.map((member) => [member.folder, member.deps] as [string, ReadonlySet<string>]),
+    ];
+    for (const runner of e2eUnsupported) {
+      for (const [scope, deps] of scopes) {
+        if (!deps.has(runner)) continue;
+        const alreadyNamed = notRun.some(
+          (entry) => entry.folder === scope && entry.reason.includes(runner),
+        );
+        if (alreadyNamed) continue;
+        const cfg = runner === 'cypress' ? findConfigFile(paths, scope, CYPRESS_CONFIG) : undefined;
+        const file = cfg ? (scope === '.' ? cfg : `${scope}/${cfg}`) : manifestPath(scope);
+        notRun.push({
+          folder: scope,
+          file,
+          reason: `declares ${runner} for separate browser tests, which Temrax does not run`,
+        });
+      }
+    }
   }
 
   const result: PresetCommand[] = [];
@@ -1019,7 +1094,18 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
   }
   if (!result.length) {
     if (!isRealTestScript(rawTestScript)) {
-      const testFile = findJsTestFile(paths);
+      if (depth === 0 && nested.length > 0) {
+        return planNestedSubprojects(
+          paths,
+          read,
+          nested,
+          mainTestFiles,
+          nestedDirs,
+          memberFolders,
+          notRun,
+        );
+      }
+      const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
       return testFile
         ? refuse(
             `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
@@ -1054,6 +1140,7 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
     const rootTestFile = paths.find(
       (entry) =>
         !memberFolders.some((member) => entry.startsWith(`${member}/`)) &&
+        ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
         !IGNORED_DIR.test(entry) &&
         JS_TEST_FILE.test(entry),
     );
@@ -1061,6 +1148,19 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
       return refuse(
         `Found root test file "${rootTestFile}" outside the Jest workspace members (${jestMembers.map((m) => m.folder).join(', ')}).`,
       );
+    }
+  }
+
+  if (nested.length > 0) {
+    const nestedTestFiles = nested.reduce((sum, entry) => sum + entry.testFiles, 0);
+    if (nestedTestFiles > mainTestFiles) {
+      const largest = [...nested].sort(
+        (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
+      )[0]!;
+      return largest.refusal;
+    }
+    for (const entry of nested) {
+      notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
     }
   }
 
@@ -1081,4 +1181,124 @@ function planCommands({ paths, read }: PresetProject): PresetAnswer {
     keepAdapter: (pm === 'npm' || pm === 'pnpm') && fitsLegacy,
     ...(notRun.length ? { notRun } : {}),
   };
+}
+
+function findMainJsTestFile(
+  paths: readonly string[],
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+): string | undefined {
+  for (const entry of paths) {
+    if (IGNORED_DIR.test(posix.dirname(entry)) || !JS_TEST_FILE.test(entry)) continue;
+    let bestDir: string | null = null;
+    let bestIsMember = false;
+    for (const member of members) {
+      if (entry.startsWith(`${member}/`) && (bestDir === null || member.length > bestDir.length)) {
+        bestDir = member;
+        bestIsMember = true;
+      }
+    }
+    for (const dir of nestedDirs) {
+      if (entry.startsWith(`${dir}/`) && (bestDir === null || dir.length > bestDir.length)) {
+        bestDir = dir;
+        bestIsMember = false;
+      }
+    }
+    if (bestDir === null || bestIsMember) return entry;
+  }
+  return undefined;
+}
+
+function planNestedSubprojects(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  nested: readonly NestedProject[],
+  mainTestFiles: number,
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+  notRun: NotRun[],
+): PresetAnswer {
+  const adopted: PresetCommand[] = [];
+  const environment: string[] = [];
+  const usedNames = new Set<string>();
+  let coveredTestFiles = 0;
+  const skipped: NestedProject[] = [];
+
+  for (const entry of nested) {
+    if (entry.kind !== 'package' || (!entry.hasRealTestScript && !entry.hasConfig)) {
+      skipped.push(entry);
+      continue;
+    }
+    const prefix = `${entry.folder}/`;
+    const subPaths = paths
+      .filter((path) => path.startsWith(prefix))
+      .map((path) => path.slice(prefix.length));
+    const subRead: PresetProject['read'] = (path) => read(`${entry.folder}/${path}`);
+    const subAnswer = planCommands({ paths: subPaths, read: subRead }, 1);
+    if (typeof subAnswer === 'string' || subAnswer.commands.length === 0) {
+      skipped.push(entry);
+      continue;
+    }
+    coveredTestFiles += entry.testFiles;
+    for (const name of subAnswer.environment) {
+      if (!environment.includes(name)) environment.push(name);
+    }
+    for (const command of subAnswer.commands) {
+      const cwd = command.cwd ? posix.join(entry.folder, command.cwd) : entry.folder;
+      const name = usedNames.has(command.name)
+        ? uniqueCommandName(command.name, entry.folder, usedNames)
+        : command.name;
+      usedNames.add(name);
+      adopted.push({ ...command, name, cwd });
+    }
+    for (const item of subAnswer.notRun ?? []) {
+      notRun.push({
+        folder: item.folder === '.' ? entry.folder : posix.join(entry.folder, item.folder),
+        file: posix.join(entry.folder, item.file),
+        reason: item.reason,
+      });
+    }
+  }
+
+  if (adopted.length > MAX_COMMANDS) {
+    return refuse(
+      `Found ${adopted.length} JavaScript test commands, and Temrax runs at most ${MAX_COMMANDS}.`,
+    );
+  }
+  const skippedTestFiles = mainTestFiles + skipped.reduce((sum, entry) => sum + entry.testFiles, 0);
+  if (adopted.length > 0 && coveredTestFiles >= skippedTestFiles) {
+    for (const entry of skipped) {
+      notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
+    }
+    if (mainTestFiles > 0) {
+      notRun.push({
+        folder: '.',
+        file: 'package.json',
+        reason:
+          'has root test files with no test script or runner; add them with --test-command and --test-reports',
+      });
+    }
+    return {
+      commands: adopted,
+      environment,
+      keepAdapter: false,
+      ...(notRun.length ? { notRun } : {}),
+    };
+  }
+  const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
+    const testFile = findMainJsTestFile(paths, nestedDirs, members);
+    if (testFile) {
+      return refuse(
+        `Found JavaScript or TypeScript tests (${testFile}), but no recognized test runner or script in package.json.`,
+      );
+    }
+  }
+  if (skipped.length > 0) {
+    const largest = [...skipped].sort(
+      (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
+    )[0]!;
+    return largest.refusal;
+  }
+  return { commands: [], environment: [] };
 }

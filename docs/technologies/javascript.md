@@ -92,13 +92,20 @@ precedence) support:
 - **Other runners and syntax:** Mocha, AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
   QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
   `||`/`;`/`|` shell operators, more than 32 commands, and nested non-workspace `package.json`
-  projects with tests.
+  projects when they hold more test files than the configured main project.
 
 ## Discovery limits
 
-- Folders holding dependencies, examples, or test data (`node_modules/`, `vendor/`, `third_party/`,
-  `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when looking for nested
-  JavaScript projects.
+- Folders holding dependencies, examples, CI helpers, or test data (`node_modules/`, `vendor/`,
+  `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`, `.github/`), bare
+  `package.json` markers without `name`, `scripts`, dependencies or runner config (such as
+  `{"type": "module"}`), and nested folders without test files, test scripts or runner configs are
+  skipped.
+- Separate nested JavaScript projects outside declared workspaces do not block the main project
+  when the configured part holds at least as many test files; they are listed under `notRun` with
+  their folder, file, reason, and `--test-command ... --test-folder <dir>` line. When the root
+  `package.json` has no tests of its own, a runnable nested project is configured in its folder
+  (`cwd`).
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
 

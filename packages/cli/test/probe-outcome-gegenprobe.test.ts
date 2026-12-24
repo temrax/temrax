@@ -20,7 +20,6 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -30,6 +29,7 @@ import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { probeFolders, profileProbe } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
 import { removeAll } from './support/world.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const MODEL = 'invented-model';
 const KEY_NAME = 'TEMRAX_EXAMPLE_PROBE_KEY';
@@ -330,7 +330,7 @@ function adapterFor(facts: Facts, billing: 'api' | 'subscription'): ProviderAdap
 }
 
 function setUp(t: test.TestContext, row: Row) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-oracle-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-oracle-'));
   t.after(() => removeAll(root));
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts);
