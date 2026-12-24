@@ -407,18 +407,12 @@ function geminiReadsAgents(root: string): boolean {
  * import: it has the file or the folder of that client, or the client is installed here. A link in
  * the place of the file already leads somewhere, and settings that name `AGENTS.md` need no file.
  */
-function needsGeminiImport(
-  root: string,
-  paths: readonly string[],
-  clients: readonly string[],
-  agents: string,
-): boolean {
+function needsGeminiImport(root: string, clients: readonly string[], agents: string): boolean {
   const entry = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   const used =
     clients.includes('gemini') ||
     entry(GEMINI_FILE) !== undefined ||
-    entry(GEMINI_FOLDER) !== undefined ||
-    paths.some((path) => path === GEMINI_FILE || path.startsWith(GEMINI_FOLDER + '/'));
+    entry(GEMINI_FOLDER) !== undefined;
   if (!used || agents !== 'AGENTS.md') return false;
   return !entry(GEMINI_FILE)?.isSymbolicLink() && !geminiReadsAgents(root);
 }
@@ -696,7 +690,7 @@ export async function init(argv: readonly string[], host: Host) {
     ...(claude === agents.name
       ? []
       : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
-    ...(needsGeminiImport(root, files.paths, clients, agents.name)
+    ...(needsGeminiImport(root, clients, agents.name)
       ? [prepare(root, GEMINI_FILE, '@./AGENTS.md', true, style.eol, style.licenceHeader)]
       : []),
     ...(restrictions ? [restrictions] : []),
