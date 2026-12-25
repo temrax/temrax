@@ -49,12 +49,15 @@ class Unclear extends Error {
   }
 }
 
+type StepCondition = 'active' | 'inactive' | 'unknown';
+
 type PropertyStep =
   | {
       readonly kind: 'property';
       readonly name: string;
       readonly raw: string;
-      readonly conditional: boolean;
+      readonly condition: StepCondition;
+      readonly osDependent: boolean;
     }
   | { readonly kind: 'parent-import'; readonly levels: number }
   | { readonly kind: 'file-import'; readonly project: string }
@@ -119,12 +122,52 @@ function literalImportTarget(
   return pathByLower.get(resolved.toLowerCase()) ?? null;
 }
 
-function propertyStepsOf(source: string): readonly PropertyStep[] {
+function parseOsToken(raw: string): 'os' | 'windows' | null {
+  const trimmed = raw.trim();
+  const quoted =
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'));
+  if (!quoted || trimmed.length < 2) return null;
+  const inner = trimmed.slice(1, -1);
+  if (/^\$\(OS\)$/iu.test(inner)) return 'os';
+  if (/^Windows_NT$/iu.test(inner)) return 'windows';
+  return null;
+}
+
+/**
+ * Evaluates only plain MSBuild OS conditions of the form `'$(OS)' == 'Windows_NT'` and
+ * `'$(OS)' != 'Windows_NT'` (either operand order, single or double quotes) for the host OS.
+ * Every other condition stays `'unknown'` so setup keeps refusing it.
+ */
+function evaluateOsCondition(condition: string, isWindows: boolean): StepCondition {
+  const match = /^\s*([^=!]+?)\s*(==|!=)\s*([^=!]+?)\s*$/u.exec(condition);
+  if (!match) return 'unknown';
+  const left = parseOsToken(match[1]!);
+  const right = parseOsToken(match[3]!);
+  if (left === null || right === null || left === right) return 'unknown';
+  const active = match[2] === '==' ? isWindows : !isWindows;
+  return active ? 'active' : 'inactive';
+}
+
+function combineCondition(
+  parent: StepCondition,
+  own: StepCondition,
+  inChoose: boolean,
+): StepCondition {
+  if (inChoose) return 'unknown';
+  if (parent === 'inactive' || own === 'inactive') return 'inactive';
+  if (parent === 'unknown' || own === 'unknown') return 'unknown';
+  return 'active';
+}
+
+function propertyStepsOf(source: string, isWindows: boolean): readonly PropertyStep[] {
   const steps: PropertyStep[] = [];
   const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
   const stack: {
     readonly name: string;
-    readonly conditional: boolean;
+    readonly condition: StepCondition;
+    readonly osDependent: boolean;
+    readonly inChoose: boolean;
     readonly contentStart: number;
     hasChildren: boolean;
   }[] = [];
@@ -144,14 +187,17 @@ function propertyStepsOf(source: string): readonly PropertyStep[] {
           kind: 'property',
           name: frame.name,
           raw: decodeXmlText(source.slice(frame.contentStart, start)).trim(),
-          conditional: frame.conditional,
+          condition: frame.condition,
+          osDependent: frame.osDependent,
         });
       }
       continue;
     }
     const parent = stack.at(-1);
     if (parent) parent.hasChildren = true;
-    const parentConditional = parent?.conditional ?? false;
+    const parentCondition = parent?.condition ?? 'active';
+    const parentInChoose = parent?.inChoose ?? false;
+    const parentConditional = parentCondition !== 'active' || parentInChoose;
     if (local === 'import') {
       const projectAttr = attributeValue(attrs, 'Project');
       const condition = attributeValue(attrs, 'Condition');
@@ -166,14 +212,35 @@ function propertyStepsOf(source: string): readonly PropertyStep[] {
         steps.push({ kind: 'unread-import' });
       }
     }
-    const conditional = parentConditional || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
+    const inChoose = parentInChoose || local === 'choose';
+    const hasConditionAttr = /\bCondition\s*=/iu.test(attrs);
+    const conditionAttr = hasConditionAttr ? attributeValue(attrs, 'Condition') : undefined;
+    const ownCondition: StepCondition =
+      local === 'choose'
+        ? 'unknown'
+        : !hasConditionAttr
+          ? 'active'
+          : conditionAttr === undefined
+            ? 'unknown'
+            : evaluateOsCondition(conditionAttr, isWindows);
+    const ownOsDependent =
+      !inChoose && hasConditionAttr && conditionAttr !== undefined && ownCondition !== 'unknown';
+    const condition = combineCondition(parentCondition, ownCondition, inChoose);
+    const osDependent = (parent?.osDependent ?? false) || ownOsDependent;
     if (selfClosing) {
       if (parent?.name === 'propertygroup') {
-        steps.push({ kind: 'property', name: local, raw: '', conditional });
+        steps.push({ kind: 'property', name: local, raw: '', condition, osDependent });
       }
       continue;
     }
-    stack.push({ name: local, conditional, contentStart: end, hasChildren: false });
+    stack.push({
+      name: local,
+      condition,
+      osDependent,
+      inChoose,
+      contentStart: end,
+      hasChildren: false,
+    });
   }
   return steps;
 }
@@ -264,7 +331,14 @@ function resolveTargetProperties(
         for (const key of env.keys()) tainted.add(key);
         continue;
       }
-      if (step.conditional) {
+      if (step.osDependent && env.has('os')) {
+        env.set(step.name, '?');
+        deps.delete(step.name);
+        tainted.delete(step.name);
+        continue;
+      }
+      if (step.condition === 'inactive') continue;
+      if (step.condition === 'unknown') {
         env.set(step.name, '?');
         deps.delete(step.name);
         tainted.delete(step.name);
@@ -283,7 +357,9 @@ function resolveTargetProperties(
   const lateNames = new Set(
     (late?.steps ?? [])
       .filter(
-        (step): step is Extract<PropertyStep, { kind: 'property' }> => step.kind === 'property',
+        (step): step is Extract<PropertyStep, { kind: 'property' }> =>
+          step.kind === 'property' &&
+          (step.condition !== 'inactive' || (step.osDependent && env.has('os'))),
       )
       .map((entry) => entry.name),
   );
@@ -436,6 +512,7 @@ interface ProjectIndex {
   readonly pathSet: ReadonlySet<string>;
   readonly pathByLower: ReadonlyMap<string, string>;
   readonly declarationsCache: Map<string, ParsedDeclarations>;
+  readonly isWindows: boolean;
   nativePlatform?: boolean;
 }
 
@@ -542,7 +619,7 @@ function parentLevels(root: XmlElement): number {
 
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
-function declarations(text: string) {
+function declarations(text: string, isWindows: boolean) {
   const root = readXml(Buffer.from(text));
   if (root.name !== 'Project') throw new Unclear('Project');
   const sdk = root.attributes.get('Sdk')?.toLowerCase().split('/')[0];
@@ -584,7 +661,7 @@ function declarations(text: string) {
     sdk,
     packages,
     values,
-    steps: propertyStepsOf(source),
+    steps: propertyStepsOf(source, isWindows),
     testReference,
     parent: parentLevels(root),
   };
@@ -598,7 +675,7 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
     }
     const text = project.read(file);
     if (!text) throw new Unclear(file);
-    const parsed = { file, ...declarations(text) };
+    const parsed = { file, ...declarations(text, index.isWindows) };
     if (cache) index.declarationsCache.set(file, parsed);
     return parsed;
   };
@@ -761,7 +838,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
   const framework = targets.find((target) => frameworkTargets.has(target));
-  if (framework && (native || process.platform !== 'win32'))
+  if (framework && (native || !index.isWindows))
     throw new Unclear(framework + ' requires Windows and VSTest');
   return { native, targets };
 }
@@ -806,7 +883,10 @@ function sourceCountsByProjectDir(
   return counts;
 }
 
-export function commands(project: PresetProject): PresetAnswer {
+export function commands(
+  project: PresetProject,
+  options?: { readonly platform?: NodeJS.Platform },
+): PresetAnswer {
   const pathByLower = new Map<string, string>();
   for (const path of project.paths) {
     const key = path.toLowerCase();
@@ -816,6 +896,7 @@ export function commands(project: PresetProject): PresetAnswer {
     pathSet: new Set(project.paths),
     pathByLower,
     declarationsCache: new Map(),
+    isWindows: (options?.platform ?? process.platform) === 'win32',
   };
   const listed = solutionListedProjects(project);
   const solution = solutionMembership(project, index);
