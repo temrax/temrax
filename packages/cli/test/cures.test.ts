@@ -1,8 +1,20 @@
 // Which sentence stands beside which stop. A wrong one sends a user the wrong way, so each reason is
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
+import {
+  baseCure,
+  cures,
+  deliveryMergedMessage,
+  mayNeedEnvironment,
+  passedOnSecond,
+  runCure,
+} from '../src/cures.ts';
+import { commandFailuresMayNeedEnvironment, failuresMayNeedEnvironment } from '../src/red-steps.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -33,7 +45,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       [command([])],
       /"problems" says why.*"output".*dependencies are installed and built.*temrax\.config\.json/u,
     ],
-    ['red_evidence', [], undefined, /^A test failed: .* under "failures"/u, [typecheck, tests]],
+    ['red_evidence', [], undefined, /^A test failed; .* under "failures"/u, [typecheck, tests]],
     // No test ran, and nothing holds the message of the compiler.
     [
       'red_evidence',
@@ -42,7 +54,19 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       /^The step typecheck failed .* Run the same tool/u,
       [typecheck],
     ],
-    ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
+    [
+      'red_evidence',
+      [],
+      [command([]), command(['adds'], '/state/output')],
+      /its name stands under "failed", and the file under "output"/u,
+    ],
+    // When a failing command prints nothing to stdout/stderr, do not point to an absent "output" field.
+    [
+      'red_evidence',
+      [],
+      [{ ...command([], '/state/output'), exit: 0 }, command(['adds'])],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\./u,
+    ],
     ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
     // What a green neighbour printed says nothing about the red one.
@@ -64,20 +88,6 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['interrupted', [], undefined, /one run may take 1\.5 seconds\./u, [], 1500],
     // Somebody stopped it, or it did not start: more time is no cure.
     ['interrupted', [], undefined, null],
-    // A variable of the shell is named where the project can name it.
-    [
-      'red_evidence',
-      [],
-      undefined,
-      /in your own shell, it may need a variable .* only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
-      [tests],
-    ],
-    [
-      'red_evidence',
-      [],
-      [command(['adds'])],
-      /in your own shell, it may need a variable .* "evidence\.stack\.environment" .* on the default branch\.$/u,
-    ],
     [null, [], undefined, null],
   ];
   for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
@@ -86,6 +96,15 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     if (expected === null) assert.equal(cure, null, what);
     else assert.match(cure ?? '', expected, what);
   }
+  // Separate environment hints keep the configuration advice where a failure looks env-dependent.
+  assert.match(
+    cures.redTestEnvironment,
+    /only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
+  );
+  assert.match(
+    cures.redTestOfCommandEnvironment,
+    /"evidence\.stack\.environment" .* on the default branch\.$/u,
+  );
 });
 
 test('each stop at the base names what is wrong there, and an unknown one nothing', () => {
@@ -136,5 +155,287 @@ test('a project that cannot be planned hears what to add or to change', () => {
   assert.match(
     cures.notFound(['vitest']),
     /find the test tool vitest: install .*lock.* has to name the tool/u,
+  );
+});
+
+test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 5, skipped: 0 },
+      head: '6c09133abcdef0123456789abcdef0123456789a',
+      pullRequest: 1,
+      branch: 'main',
+    }),
+    'All 5 tests passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 1, skipped: 0 },
+      head: 'abcdef1234567890abcdef1234567890abcdef12',
+      pullRequest: 7,
+      branch: 'main',
+    }),
+    '1 test passed on commit abcdef1. Pull request #7 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 4, skipped: 2 },
+      head: '1234567890abcdef1234567890abcdef12345678',
+      pullRequest: 3,
+      branch: 'release',
+    }),
+    '4 tests passed (2 skipped) on commit 1234567. Pull request #3 is merged into release.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: null,
+      head: '9876543210abcdef9876543210abcdef98765432',
+      pullRequest: 9,
+      branch: 'main',
+    }),
+    'Tests passed on commit 9876543. Pull request #9 is merged into main.',
+  );
+});
+
+test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separates env-dependent failures', () => {
+  assert.equal(
+    cures.redTest,
+    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+  );
+  assert.doesNotMatch(cures.redTest, /variable|evidence\.stack/iu);
+  assert.doesNotMatch(cures.redTestOfSilentCommand, /"output"/u);
+  assert.equal(runCure('red_evidence', [], [command(['adds'])]), cures.redTestOfSilentCommand);
+  assert.equal(
+    runCure('red_evidence', [], [command(['adds'], '/state/output')]),
+    cures.redTestOfCommand,
+  );
+  assert.match(cures.redTestEnvironment, /--test-environment/u);
+  assert.match(cures.redTestOfCommandEnvironment, /evidence\.stack\.environment/u);
+
+  for (const plain of [
+    "AssertionError: expected '7,10' to be '7.10'",
+    'Error: failed',
+    "TypeError: Cannot read properties of undefined (reading 'total')",
+    'expected 0 to strictly equal 1',
+    "thread 'tests::parses_flag' panicked at src/lib.rs:42:5:\nassertion `left == right` failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+  ]) {
+    assert.equal(mayNeedEnvironment(plain), false, plain);
+  }
+  for (const envError of [
+    'Error: DATABASE_URL is not set',
+    'Error: missing required STRIPE_SECRET',
+    'TypeError: process.env.API_TOKEN is undefined',
+    "KeyError: 'REDIS_HOST'",
+    'Error: connect ECONNREFUSED 127.0.0.1:5432',
+    'Missing environment variable for test database',
+    "thread 'tests::needs_key' panicked at src/lib.rs:10:5:\ncalled `Result::unwrap()` on an `Err` value: NotPresent (std::env::var)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+  ]) {
+    assert.equal(mayNeedEnvironment(envError), true, envError);
+  }
+});
+
+test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to failed cases only', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-env-scope-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Real Node JUnit XML reports: an unrelated passing case naming DATABASE_URL must not trigger.
+  const runNodeJUnit = (name: string, script: string) => {
+    const scriptFile = join(dir, `${name}.test.mjs`);
+    const reportFile = join(dir, `${name}.xml`);
+    writeFileSync(scriptFile, script);
+    const childEnv = { ...process.env };
+    delete childEnv['NODE_TEST_CONTEXT'];
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          '--test',
+          '--test-reporter=junit',
+          `--test-reporter-destination=${reportFile}`,
+          scriptFile,
+        ],
+        { stdio: 'pipe', env: childEnv },
+      );
+    } catch {
+      // Expected non-zero exit because the test fails.
+    }
+    return reportFile;
+  };
+
+  const plainPassingAndFailing = runNodeJUnit(
+    'plain',
+    "import test from 'node:test';\ntest('parser', () => {});\ntest('wrong sum', () => { throw new Error('bad sum'); });\n",
+  );
+  const envNamedPassingPlainFailing = runNodeJUnit(
+    'env-passing',
+    "import test from 'node:test';\ntest('DATABASE_URL parser', () => {});\ntest('wrong sum', () => { throw new Error('bad sum'); });\n",
+  );
+  const plainPassingEnvFailing = runNodeJUnit(
+    'env-failing',
+    "import test from 'node:test';\ntest('parser', () => {});\ntest('wrong sum', () => { throw new Error('DATABASE_URL is not set'); });\n",
+  );
+  assert.equal(failuresMayNeedEnvironment([plainPassingAndFailing]), false);
+  assert.equal(failuresMayNeedEnvironment([envNamedPassingPlainFailing]), false);
+  assert.equal(failuresMayNeedEnvironment([plainPassingEnvFailing]), true);
+
+  // Jest JSON: passing assertion naming DATABASE_URL stays false; failed assertion triggers true.
+  const jestPassingEnv = join(dir, 'jest-pass.json');
+  writeFileSync(
+    jestPassingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            { title: 'DATABASE_URL parser', status: 'passed', failureMessages: [] },
+            { title: 'wrong sum', status: 'failed', failureMessages: ['Error: bad sum'] },
+          ],
+        },
+      ],
+    }),
+  );
+  const jestFailingEnv = join(dir, 'jest-fail.json');
+  writeFileSync(
+    jestFailingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            { title: 'parser', status: 'passed', failureMessages: [] },
+            {
+              title: 'connects',
+              status: 'failed',
+              failureMessages: ['Error: DATABASE_URL is not set'],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(failuresMayNeedEnvironment([jestPassingEnv]), false);
+  assert.equal(failuresMayNeedEnvironment([jestFailingEnv]), true);
+
+  // Go test -json: passing TestDATABASE_URLParser output stays false; failed test output triggers true.
+  const goPassingEnv = join(dir, 'go-pass.jsonl');
+  writeFileSync(
+    goPassingEnv,
+    [
+      { Action: 'start', Package: 'example.com/a' },
+      { Action: 'run', Package: 'example.com/a', Test: 'TestDATABASE_URLParser' },
+      {
+        Action: 'output',
+        Package: 'example.com/a',
+        Test: 'TestDATABASE_URLParser',
+        Output: 'DATABASE_URL ok\n',
+      },
+      { Action: 'pass', Package: 'example.com/a', Test: 'TestDATABASE_URLParser' },
+      { Action: 'run', Package: 'example.com/a', Test: 'TestWrongSum' },
+      { Action: 'output', Package: 'example.com/a', Test: 'TestWrongSum', Output: 'bad sum\n' },
+      { Action: 'fail', Package: 'example.com/a', Test: 'TestWrongSum' },
+      { Action: 'fail', Package: 'example.com/a' },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n') + '\n',
+  );
+  assert.equal(failuresMayNeedEnvironment([goPassingEnv]), false);
+
+  // TRX: passing UnitTestResult naming DATABASE_URL stays false; failed ErrorInfo triggers true.
+  const trxPassingEnv = join(dir, 'pass.trx');
+  writeFileSync(
+    trxPassingEnv,
+    '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>' +
+      '<UnitTestResult testName="DATABASE_URL_Parser" outcome="Passed"><Output><StdOut>DATABASE_URL</StdOut></Output></UnitTestResult>' +
+      '<UnitTestResult testName="WrongSum" outcome="Failed"><Output><ErrorInfo><Message>bad sum</Message></ErrorInfo></Output></UnitTestResult>' +
+      '</Results></TestRun>',
+  );
+  assert.equal(failuresMayNeedEnvironment([trxPassingEnv]), false);
+
+  // Command reports with failure text suppress noisy stdout logs naming passing tests.
+  const noisyLog = join(dir, 'output.log');
+  writeFileSync(noisyLog, 'PASS DATABASE_URL parser\nFAIL wrong sum\n');
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      {
+        ...command(['wrong sum'], noisyLog),
+        reports: [envNamedPassingPlainFailing],
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      {
+        ...command(['wrong sum'], noisyLog),
+        reports: [plainPassingEnvFailing],
+      },
+    ]),
+    true,
+  );
+
+  // Large (>4 MiB) Jest JSON reports and truncated structured JSON reports never fall back to raw
+  // text naming passing cases (V1.127 A long-report parity with execution.ts 64 MiB limit).
+  const fillerPassing = Array.from({ length: 35_000 }, (_, i) => ({
+    title: `ordinary passing assertion number ${i} with descriptive text padding to exceed four megabytes in size`,
+    status: 'passed',
+    failureMessages: [],
+  }));
+  const largeJestPassingEnv = join(dir, 'jest-large-pass.json');
+  const largePayload = JSON.stringify({
+    success: false,
+    testResults: [
+      {
+        status: 'failed',
+        assertionResults: [
+          { title: 'wrong sum', status: 'failed', failureMessages: ['Error: bad sum'] },
+          { title: 'DATABASE_URL parser', status: 'passed', failureMessages: [] },
+          ...fillerPassing,
+        ],
+      },
+    ],
+  });
+  assert.ok(largePayload.length > 4 * 1024 * 1024);
+  writeFileSync(largeJestPassingEnv, largePayload);
+  assert.equal(failuresMayNeedEnvironment([largeJestPassingEnv]), false);
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['wrong sum'], noisyLog), reports: [largeJestPassingEnv] },
+    ]),
+    false,
+  );
+
+  const largeJestFailingEnv = join(dir, 'jest-large-fail.json');
+  writeFileSync(
+    largeJestFailingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            {
+              title: 'wrong sum',
+              status: 'failed',
+              failureMessages: ['Error: DATABASE_URL is not set'],
+            },
+            ...fillerPassing,
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(failuresMayNeedEnvironment([largeJestFailingEnv]), true);
+
+  // Truncated structured Jest JSON prefix must never fall back to raw text of passing cases.
+  const truncatedJest = join(dir, 'jest-truncated.json');
+  writeFileSync(truncatedJest, largePayload.slice(0, 4096));
+  assert.equal(failuresMayNeedEnvironment([truncatedJest]), false);
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['wrong sum'], noisyLog), reports: [truncatedJest] },
+    ]),
+    false,
   );
 });

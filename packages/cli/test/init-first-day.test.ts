@@ -12,7 +12,7 @@ import fs, {
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { withDenied } from '../src/claude-settings.ts';
@@ -243,6 +243,80 @@ test('setup in a subfolder says so before it looks for a project there', async (
       /from the root folder of your Git repository, not a subfolder/u,
     );
   });
+});
+
+test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origin, and 1.0.0 upgrade note each give a clear next step', async (t) => {
+  // 1. Outside a Git repository says so before stack_unknown.
+  const p = repository(t);
+  const outside = join(dirname(p.dir), 'not-a-git-repo');
+  mkdirSync(outside);
+  await inFolder(outside, async () => {
+    assert.equal(await run(['init'], p.client), EXIT.refused);
+    assert.equal(p.answer().refusal, 'checkout_refused');
+    assert.match(p.answer().message, /not a Git repository.*git init.*temrax init/u);
+  });
+
+  // 2. Remaining conflict() callers (e.g. non-directory --repository, modified template file) give a plain user next step.
+  assert.equal(
+    await run(['init', '--repository', join(dirname(p.dir), 'missing-dir')], p.client),
+    EXIT.refused,
+  );
+  assert.equal(p.answer().refusal, 'init_conflict');
+  assert.match(p.answer().message, /pass an existing project folder to --repository/u);
+  assert.doesNotMatch(p.answer().message, /block markers/u);
+
+  const editedSkill = repository(t);
+  mkdirSync(editedSkill.path('.agents/skills/temrax-ship'), { recursive: true });
+  writeFileSync(editedSkill.path('.agents/skills/temrax-ship/SKILL.md'), 'custom skill\n');
+  editedSkill.commit('Custom skill file');
+  assert.equal(await editedSkill.init(), EXIT.refused);
+  assert.equal(editedSkill.answer().refusal, 'init_conflict');
+  assert.match(
+    editedSkill.answer().message,
+    /review, back up, or remove it, then run temrax init again/u,
+  );
+
+  // 6. Non-GitHub origin names github.com and gives temrax verify run as next step.
+  const gitlab = repository(t);
+  writeFileSync(gitlab.path('package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  writeFileSync(gitlab.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  gitlab.commit('Node project');
+  git(gitlab.dir, ['remote', 'add', 'origin', 'https://gitlab.example/team/app.git']);
+  await inFolder(gitlab.dir, async () => {
+    assert.equal(await run(['init'], gitlab.client), EXIT.refused);
+    assert.equal(gitlab.answer().refusal, 'checkout_refused');
+    assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
+  });
+
+  // READING-602 Should 2: existing 1.0.0 standard node config stays untouched and prints one note when preset now emits commands.
+  const legacy = repository(t);
+  writeFileSync(
+    legacy.path('package.json'),
+    JSON.stringify({
+      scripts: { test: 'vitest run --reporter=verbose' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  );
+  writeFileSync(legacy.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  writeFileSync(
+    legacy.path('temrax.config.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 7,
+        operation: { mode: 'single-user' },
+        evidence: { verify: { effectLevel: 'required' } },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  legacy.commit('Legacy 1.0.0 node config on Vitest with extra flag');
+  assert.equal(await legacy.init(), EXIT.passed, JSON.stringify(legacy.answer()));
+  assert.match(
+    legacy.shown.join('\n'),
+    /kept your existing temrax\.config\.json.*delete temrax\.config\.json and run temrax init again/u,
+  );
 });
 
 test(

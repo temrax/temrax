@@ -174,9 +174,7 @@ function projectWithRecords(
     baseArgs[4] = main;
     assert.equal(await run([...baseArgs, '--root', project.store, ...options], host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(project.store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const journal = await readJournal(
       fileDestination(streamLayout(project.store, { namespace: 'observation' }, 'operational')),
     );

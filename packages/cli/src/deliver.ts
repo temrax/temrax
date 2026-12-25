@@ -48,10 +48,11 @@ import {
 import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { ownCheckout } from './checkout-owner.ts';
-import { baseCure, cures, gateCure } from './cures.ts';
+import { baseCure, cures, deliveryMergedMessage, gateCure } from './cures.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
+import type { VerifiedCases } from './red-steps.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -641,9 +642,11 @@ async function decide(
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
+  host.terminal?.()?.show(cures.deliveryStartNotice);
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
+  let originalCases: VerifiedCases | null = null;
   let line = '{}';
   const verification = await verifyMerge(
     host,
@@ -651,15 +654,27 @@ async function decide(
     base,
     repositoryHead(),
     python,
-    (digest) => {
+    (digest, cases) => {
       original = digest;
+      originalCases = cases;
     },
     (written) => {
       line = written;
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands, retried, skippedCommands } =
+  const {
+    stage,
+    stopped,
+    reason,
+    detail,
+    hint,
+    environmentHint,
+    failures,
+    commands,
+    retried,
+    skippedCommands,
+  } =
     JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
@@ -685,6 +700,7 @@ async function decide(
         // JSON leaves out what verification did not say.
         detail,
         hint,
+        ...(environmentHint === undefined ? {} : { environmentHint }),
         failures,
         ...found,
       }),
@@ -700,12 +716,57 @@ async function decide(
     planners: fromVersion8(config) ? rolesOf(config.qa?.required ?? []) : [],
     reviewers: rolesOf(reviewSettings(config).required),
   };
+  let verifiedCases: VerifiedCases | null = originalCases;
+  if (verifiedCases === null && verification?.execution?.outcome === 'executed') {
+    let passed = 0;
+    let skipped = 0;
+    let counted = false;
+    for (const entry of verification.execution.obligations) {
+      if ('cases' in entry && entry.cases !== null) {
+        passed += entry.cases.passed;
+        skipped += entry.cases.skipped;
+        counted = true;
+      }
+    }
+    if (counted) verifiedCases = { passed, skipped };
+  }
   const answering: Host = {
     ...host,
-    write: (line) => {
-      const answer = JSON.parse(line);
-      const cure = answer.decision ? gateCure(answer.decision, duties) : null;
-      host.write(JSON.stringify({ ...answer, ...found, ...(cure === null ? {} : { hint: cure }) }));
+    write: (answer) => {
+      const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const cure = parsed['decision']
+        ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
+        : null;
+      const message =
+        parsed['outcome'] === 'merged'
+          ? deliveryMergedMessage({
+              cases: verifiedCases,
+              head,
+              pullRequest: pull.number,
+              branch: pull.main,
+            })
+          : undefined;
+      const rawReport = parsed['report'];
+      const report =
+        rawReport !== null &&
+        typeof rawReport === 'object' &&
+        !Array.isArray(rawReport) &&
+        'status' in rawReport &&
+        (rawReport.status === 'reported' || rawReport.status === 'repeated')
+          ? {
+              ...rawReport,
+              where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
+            }
+          : rawReport;
+      host.write(
+        JSON.stringify({
+          ...(message === undefined ? {} : { message }),
+          ...parsed,
+          ...(rawReport === undefined ? {} : { report }),
+          ...found,
+          ...(cure === null ? {} : { hint: cure }),
+        }),
+      );
     },
   };
   return gateVerified(answering, repo, name, gh, pull, green);

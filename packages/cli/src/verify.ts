@@ -91,7 +91,15 @@ import { placesOf } from './places.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { redSteps, retriedSteps, timeWasUp } from './red-steps.ts';
+import {
+  commandFailuresMayNeedEnvironment,
+  failuresMayNeedEnvironment,
+  greenCaseCounts,
+  redSteps,
+  retriedSteps,
+  timeWasUp,
+  type VerifiedCases,
+} from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -675,8 +683,24 @@ async function causeView(
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
             : null,
         );
+  const needsEnvironment =
+    cure === cures.redTest
+      ? failuresMayNeedEnvironment(
+          (red.failures ?? [])
+            .map(({ details }) => details)
+            .filter((file): file is string => file !== undefined),
+        )
+      : cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand
+        ? commandFailuresMayNeedEnvironment(answer.commands ?? [])
+        : false;
+  const environmentHint = needsEnvironment
+    ? cure === cures.redTest
+      ? cures.redTestEnvironment
+      : cures.redTestOfCommandEnvironment
+    : null;
   return {
     ...(cure === null ? {} : { hint: cure }),
+    ...(environmentHint === null ? {} : { environmentHint }),
     ...red,
     ...answer,
   };
@@ -1105,7 +1129,7 @@ export async function verifyMerge(
   base: string,
   contract: ContractHead,
   python?: string,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
   onLine?: (line: string) => void,
 ): Promise<Verification | null> {
   const options = parseOptions(
@@ -1143,7 +1167,7 @@ async function verifyOperation(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   // Refuse before preparing any local run state. A base that cannot be read is refused below.
   if (request.operation === 'aggregate') {
@@ -1185,7 +1209,7 @@ async function operateIn(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   let profile: Profile = { environment, tools: request.tools };
@@ -1310,7 +1334,7 @@ async function operateIn(
         ),
       );
       if (digest) {
-        onOriginal(digest);
+        onOriginal(digest, await greenCaseCounts(places.evidence, digest));
         if (skipped.length) host.write(JSON.stringify(omissions));
         return EXIT.passed;
       }

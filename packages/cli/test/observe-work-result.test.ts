@@ -126,7 +126,7 @@ function setup(t: test.TestContext, source?: string) {
     ];
     assert.equal(await run(args, world.host), EXIT.passed);
     const { reportJson, appended } = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(readFileSync(join(root, reportJson), 'utf8'));
+    const report: ObservationReport = JSON.parse(readFileSync(reportJson, 'utf8'));
     const gaps = report.gaps
       .filter((gap) => gap.adapter === 'router-work-result')
       .map((gap) => gap.key)

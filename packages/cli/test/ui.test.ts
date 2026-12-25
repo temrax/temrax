@@ -1019,3 +1019,19 @@ test('the page carries the brand files unchanged', () => {
       name,
     );
 });
+
+test('V1.119: unreadable config banner tells the user how to fix temrax.config.json and rerun temrax ui', () => {
+  const html = renderPage({
+    ...FACTS,
+    journal: {
+      state: 'unreadable',
+      code: 'config_refused',
+      message: 'invalid syntax',
+      lastCollection: null,
+    },
+  });
+  assert.match(
+    html,
+    /Temrax could not read temrax\.config\.json on the default branch[\s\S]*Fix temrax\.config\.json on the default branch, commit it, and run[\s\S]*temrax ui/u,
+  );
+});
