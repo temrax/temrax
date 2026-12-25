@@ -91,9 +91,7 @@ test('claim 8 at `--verify-results`: a folder that is missing, relative or linke
   // The valid twin: the real folder is read, the result of the merged head is one outcome.
   assert.equal(await run(argv(results), world.host), EXIT.passed);
   assert.equal(existsSync(namespace), true);
-  const report = JSON.parse(
-    readFileSync(join(project.store, last(world).reportJson as string), 'utf8'),
-  );
+  const report = JSON.parse(readFileSync(last(world).reportJson as string, 'utf8'));
   assert.deepEqual(
     report.run.sources.find((source: { adapter: string }) => source.adapter === 'verify-result'),
     { adapter: 'verify-result', read: 1, refused: 0, lines: 0, outside: 0, outsideMembers: [] },

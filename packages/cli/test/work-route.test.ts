@@ -65,7 +65,7 @@ describe('Work command results and continuation', { concurrency: 2 }, () => {
         ),
         0,
       );
-      const report = JSON.parse(readFileSync(join(root, JSON.parse(lines[0]!).reportJson), 'utf8'));
+      const report = JSON.parse(readFileSync(JSON.parse(lines[0]!).reportJson, 'utf8'));
       assert.deepEqual(
         report.deliveries.map(
           (item: { delivery: string; process: { roles: { role: string }[] } }) => [

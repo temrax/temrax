@@ -291,9 +291,7 @@ function projectWithHooks() {
     );
     privateValuesAbsent(target);
     const result = JSON.parse(world.lines.pop()!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(target, result.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(result.reportJson, 'utf8'));
     const destination = fileDestination(streamLayout(target, observationDefaults, 'operational'));
     const { entries, invalid, outOfChain } = await readJournal(destination);
     assert.deepEqual([invalid, outOfChain], [0, 0]);

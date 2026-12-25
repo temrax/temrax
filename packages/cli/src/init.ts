@@ -43,7 +43,9 @@ import {
   GENERAL_COMMAND_HINT,
   hintForTechnology,
   isBelowRepositoryRoot,
+  isOutsideRepository,
   lowercaseFirst,
+  NOT_A_REPOSITORY_ADVICE,
   runGit,
   SUBFOLDER_ADVICE,
   uncommittedPaths,
@@ -195,11 +197,16 @@ function checkDestination(root: string, name: string) {
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
     if (!folder) break;
-    if (!folder.isDirectory()) conflict(name.slice(0, at));
+    if (!folder.isDirectory())
+      conflict(
+        name.slice(0, at),
+        'remove or rename that file or link so Temrax can create the folder, then run temrax init again',
+      );
   }
   const file = join(root, name);
   const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
+  if (stat && (!stat.isFile() || stat.nlink !== 1))
+    conflict(name, 'replace it with a regular file or remove it, then run temrax init again');
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
   return { file, stat, previous };
 }
@@ -220,7 +227,7 @@ function prepare(
     const same =
       prevLines === nextLines ||
       (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines);
-    if (!same) conflict(name);
+    if (!same) conflict(name, 'review, back up, or remove it, then run temrax init again');
   }
   const write = append
     ? addition(name, previous, content, eol, header)
@@ -577,11 +584,17 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
   }
   if (committed && own === 'unknown') throw unknownProject(paths);
-  return { ...standard, notCovered, notRun, files };
+  const upgradeSetupNote =
+    setup && isSetUp
+      ? 'Temrax kept your existing temrax.config.json, though it can now configure this project with explicit test commands. To switch to the new setup, delete temrax.config.json and run temrax init again.'
+      : null;
+  return { ...standard, notCovered, notRun, files, upgradeSetupNote };
 }
 
 /** Writes one prepared change. A file that changed since it was read stops the write. */
 function writeChange({ file, name, write, previous, stat, whole }: PreparedChange): void {
+  const changedDuringWrite =
+    'the file changed while Temrax was writing it. Check git status and run temrax init again';
   if (previous === undefined) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, write, { flag: 'wx' });
@@ -592,7 +605,8 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
     try {
       writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
       const current = lstatSync(file);
-      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
+      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous)
+        conflict(name, changedDuringWrite);
       renameSync(draft, file);
     } finally {
       rmSync(draft, { force: true });
@@ -609,7 +623,7 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
       current.nlink !== 1 ||
       readFileSync(fd, 'utf8') !== previous
     )
-      conflict(name);
+      conflict(name, changedDuringWrite);
     writeFileSync(fd, write);
   } finally {
     closeSync(fd);
@@ -630,8 +644,14 @@ export async function init(argv: readonly string[], host: Host) {
   const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
-  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  // A subfolder holds another project than the repository, so this comes before any look at it.
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
+    conflict(
+      'repository',
+      'pass an existing project folder to --repository and run temrax init again',
+    );
+  // A folder outside Git or below the root holds another project than the repository, so check first.
+  if (arg === undefined && isOutsideRepository(host, root))
+    throw new CliRefusal('checkout_refused', NOT_A_REPOSITORY_ADVICE);
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
   const selected = await stackSettings(host, root, options);
@@ -639,6 +659,7 @@ export async function init(argv: readonly string[], host: Host) {
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
+  const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
   const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
@@ -680,9 +701,17 @@ export async function init(argv: readonly string[], host: Host) {
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
   const restrictions = prepareSettings(root, style.eol);
   const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
-  if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
+  if (claudeSkills.kind === 'conflict')
+    conflict(
+      CLAUDE_SKILLS,
+      'check or remove it so Temrax can link .claude/skills to .agents/skills, then run temrax init again',
+    );
   const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
-  if (agentsSkills.kind === 'conflict') conflict(AGENTS_SKILLS);
+  if (agentsSkills.kind === 'conflict')
+    conflict(
+      AGENTS_SKILLS,
+      'check or remove it so Temrax can link .agents/skills to .claude/skills, then run temrax init again',
+    );
   const notInstalled: string[] = [];
   const skippedClaude: string[] = [];
   const skippedAgents: string[] = [];
@@ -804,7 +833,10 @@ export async function init(argv: readonly string[], host: Host) {
   const notes = [
     ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(stack === COMMAND_STACK
-      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      ? notCovered.map(
+          ({ technology, folder }) =>
+            `${technology} in "${folder}": Temrax found no test file and no test script.`,
+        )
       : notCovered.length > 0
         ? [
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
@@ -819,6 +851,7 @@ export async function init(argv: readonly string[], host: Host) {
       : []),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
+    ...(upgradeSetupNote ? [upgradeSetupNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,

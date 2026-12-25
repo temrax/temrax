@@ -54,9 +54,7 @@ export async function delivery(
   ];
   assert.equal(await run(argv, world.host), EXIT.passed);
   const line = JSON.parse(world.lines.at(-1)!) as Record<string, any>;
-  const report = JSON.parse(
-    readFileSync(join(project.store, line.reportJson as string), 'utf8'),
-  ) as ObservationReport;
+  const report = JSON.parse(readFileSync(line.reportJson as string, 'utf8')) as ObservationReport;
   const toy = report.deliveries.find((entry) => entry.delivery === 'TOY.1')!;
   return {
     state: toy.state,
