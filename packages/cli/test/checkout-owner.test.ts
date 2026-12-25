@@ -295,7 +295,8 @@ test('the note of a step goes when its slot has let it go, whatever that leaves 
     const hold = await noted.acquire({ request: 'load' }, { label: 'test' });
     // Records that prove no end, as a removal leaves them that another program disturbed.
     mkdirSync(records, { recursive: true });
-    const notes = () => readdirSync(places.jobs);
+    // Beside the note of who started the verification.
+    const notes = () => readdirSync(places.jobs).filter((name) => name !== 'starter');
     await assert.rejects(hold.release());
     assert.deepEqual(notes(), [`step-${acquisition}-default`]);
     confirmed = true;

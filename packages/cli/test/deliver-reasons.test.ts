@@ -1,6 +1,7 @@
 // What a delivery that stops says: where, why and what to do next.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   appendFileSync,
   existsSync,
@@ -12,7 +13,10 @@ import {
 } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
-import { ownCheckout } from '../src/checkout-owner.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { hostSupervisor } from '@temrax/supervisor/host';
+import { ENDED_EARLIER, ownCheckout } from '../src/checkout-owner.ts';
 import { cures, passedOnSecond } from '../src/cures.ts';
 import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -152,4 +156,64 @@ test('a delivery names what holds its checkout, sends nothing, and lands once it
   assert.equal(service.advances().length, 1);
   // The delivery verified and judged in more than one checkout. Nothing of them stays.
   assert.deepEqual(readdirSync(dirname(jobs)), ['owners']);
+});
+
+test('a delivery ends what a stopped command left in its checkout, says so once and lands', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  const source = (path: string) =>
+    JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', path)).href);
+  // A verification of another process starts a job in this checkout and is then ended hard.
+  const program = `
+    import { mkdirSync } from 'node:fs';
+    import { join } from 'node:path';
+    const { ownCheckout } = await import(${source('src/checkout-owner.ts')});
+    const { processHost } = await import(${source('src/host.ts')});
+    const { hostSupervisor } = await import(${source('../supervisor/src/host.ts')});
+    const [work, home] = process.argv.slice(1);
+    await ownCheckout({ ...processHost(), home }, work, async ({ jobs }) => {
+      const slot = join(jobs, 'listing');
+      mkdirSync(slot, { recursive: true });
+      const job = { executable: process.execPath, cwd: home, timeoutMs: 180000 };
+      // One mark every 100 ms while it lives.
+      const beat = "setInterval(() => require('node:fs').appendFileSync(process.argv[1], 'x'), 100)";
+      const ticket = await hostSupervisor.start(slot, { ...job, args: ['-e', beat, join(home, 'beat')] });
+      process.stdout.write(JSON.stringify(ticket));
+      await new Promise(() => setInterval(() => {}, 1000));
+    });`;
+  const stopped = spawn(
+    process.execPath,
+    ['--input-type=module', '--eval', program, world.work, world.host.home],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  t.after(() => stopped.kill('SIGKILL'));
+  const [bytes] = (await once(stopped.stdout, 'data')) as [Buffer];
+  const ticket = JSON.parse(bytes.toString('utf8')) as Parameters<typeof hostSupervisor.inspect>[0];
+  t.after(() => {
+    try {
+      hostSupervisor.cancel(ticket);
+    } catch {
+      // Its records went with its folder.
+    }
+  });
+  stopped.kill('SIGKILL');
+  await once(stopped, 'exit');
+  assert.equal(hostSupervisor.inspect(ticket).state, 'running');
+
+  let said = '';
+  const host = {
+    ...hostFor([row]),
+    output: (channel: 'stdout' | 'stderr', text: Uint8Array) => {
+      if (channel === 'stderr') said += Buffer.from(text).toString('utf8');
+    },
+  };
+  assert.equal(await deliverProject(host, target), EXIT.passed);
+  assert.equal(said, ENDED_EARLIER + '\n');
+  assert.equal(service.advances().length, 1);
+  // The job was ended: it leaves no further mark.
+  const marks = () => readFileSync(join(world.host.home, 'beat')).length;
+  const after = marks();
+  assert.ok(after > 0);
+  await delay(1000);
+  assert.equal(marks(), after);
+  assert.deepEqual(readdirSync(dirname(dirname(ticket.slot))), ['owners']);
 });
