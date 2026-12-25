@@ -133,11 +133,32 @@ function missingReport(text: string | null): string {
   return `${profile} writes no JUnit report that Temrax can read, and Temrax does not change a file you committed. ${change}. Commit the file and run temrax init again.`;
 }
 
-function packageCommand(
+function workspaceMemberSelection(
+  folder: string,
   name: string,
+  defaults: readonly string[],
+  nightlyNames: readonly string[],
+): readonly string[] {
+  if (folder !== '.') return ['--manifest-path', `${folder}/Cargo.toml`];
+  if (defaults.length === 0 || (defaults.length === 1 && matchesFolder('.', defaults)))
+    return ['--manifest-path', 'Cargo.toml'];
+  // When `[workspace].default-members` selects other folders, `--manifest-path Cargo.toml`
+  // would target those defaults instead of the root package; `--workspace -E package(=<name>)`
+  // still avoids `-p <name>` ambiguity against crates.io namesakes while excluding nightly crates.
+  if (nightlyNames.length <= 25)
+    return [
+      '--workspace',
+      ...nightlyNames.flatMap((member) => ['--exclude', member]),
+      '-E',
+      `package(=${name})`,
+    ];
+  return ['-p', name];
+}
+
+function packageCommand(
+  selection: readonly string[],
   index: number,
   locked: boolean,
-  inWorkspace: boolean,
   { name: profileName, report }: ReportProfile,
 ): PresetCommand {
   return {
@@ -153,7 +174,7 @@ function packageCommand(
       '--no-tests',
       'fail',
       '--ignore-default-filter',
-      ...(inWorkspace ? ['-p', name] : []),
+      ...selection,
     ],
     format: 'junit-xml',
     reports: [{ files: report }],
@@ -619,7 +640,11 @@ export function commands(project: PresetProject): PresetAnswer {
 
   const selected = new Map<string, string>();
   const memberFolders = new Set<string>();
-  const nightlyMembers: { readonly folder: string; readonly file: string }[] = [];
+  const nightlyMembers: {
+    readonly folder: string;
+    readonly file: string;
+    readonly name: string;
+  }[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
   const outsiders: string[] = [];
@@ -699,7 +724,7 @@ export function commands(project: PresetProject): PresetAnswer {
           ))
         : null;
     if (nightlyFile !== null) {
-      nightlyMembers.push({ folder, file: nightlyFile });
+      nightlyMembers.push({ folder, file: nightlyFile, name });
       continue;
     }
     notRun.push(...leftOutOf(tests, { folder, manifest: file, prefix }));
@@ -751,11 +776,19 @@ export function commands(project: PresetProject): PresetAnswer {
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
   if (reporting === null && selected.size > 0)
     return `${missingReport(configuration)} ${prepareNextest(locked)}`;
+  const nightlyNames = nightlyMembers.map(({ name }) => name);
   const commands =
     reporting === null
       ? []
-      : [...selected.values()].map((name, index) =>
-          packageCommand(name, index + 1, locked, workspace !== null, reporting),
+      : [...selected.entries()].map(([folder, name], index) =>
+          packageCommand(
+            workspace === null
+              ? []
+              : workspaceMemberSelection(folder, name, defaults, nightlyNames),
+            index + 1,
+            locked,
+            reporting,
+          ),
         );
   return {
     commands,
