@@ -371,36 +371,43 @@ test('openai-agents-api: a text that already arrived is no answer until the fina
 });
 
 // The provider's last word is read. What the connection does afterwards takes nothing of it back.
-test('openai-agents-api: a connection that fails or hangs after the final event loses nothing', async () => {
-  const failure = event('error', { code: 'credit_balance_exhausted' });
-  for (const [last, outcome, text] of [
-    [finished(), 'completed', 'VERDICT: APPROVE'],
-    [failure, 'credit_exhausted', null],
-  ] as const)
-    for (const after of ['open', 'fails', 'hangs']) {
-      let isClosed = false;
-      const pieces = [ALIVE, last];
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          const piece = pieces.shift();
-          if (piece !== undefined) controller.enqueue(new TextEncoder().encode(`${piece}\n\n`));
-          else if (after === 'fails') controller.error(new TypeError('terminated'));
-        },
-        cancel() {
-          isClosed = true;
-          return after === 'hangs' ? new Promise(() => {}) : undefined;
-        },
-      });
-      const run = await attempt([
-        () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
-      ]);
-      assert.equal(run.outcome, outcome, after);
-      assert.equal(run.text, text);
-      assert.deepEqual(run.usage, last === failure ? null : usage);
-      // The attempt keeps no connection. One that failed is closed already.
-      assert.equal(isClosed, after !== 'fails');
-    }
-});
+test(
+  'openai-agents-api: a connection that fails or hangs after the final event loses nothing',
+  { timeout: 30_000 },
+  async () => {
+    const failure = event('error', { code: 'credit_balance_exhausted' });
+    for (const [last, outcome, text] of [
+      [finished(), 'completed', 'VERDICT: APPROVE'],
+      [failure, 'credit_exhausted', null],
+    ] as const)
+      for (const after of ['open', 'fails', 'hangs', 'the user ends']) {
+        const user = new AbortController();
+        let isClosed = false;
+        const pieces = [ALIVE, last];
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            const piece = pieces.shift();
+            if (piece !== undefined) controller.enqueue(new TextEncoder().encode(`${piece}\n\n`));
+            else if (after === 'fails') controller.error(new TypeError('terminated'));
+          },
+          cancel() {
+            isClosed = true;
+            if (after === 'the user ends') user.abort();
+            return after === 'hangs' ? new Promise(() => {}) : undefined;
+          },
+        });
+        const headers = { 'content-type': 'text/event-stream' };
+        const run = await attempt([() => new Response(stream, { headers })], {
+          signal: user.signal,
+        });
+        assert.equal(run.outcome, outcome, after);
+        assert.equal(run.text, text);
+        assert.deepEqual(run.usage, last === failure ? null : usage);
+        // The attempt keeps no connection. One that failed is closed already.
+        assert.equal(isClosed, after !== 'fails');
+      }
+  },
+);
 
 test("openai-agents-api: a failure inside the stream ends by its code, as unavailable where it is the provider's own", async () => {
   for (const [failure, outcome] of [
@@ -486,6 +493,16 @@ test('openai-agents-api: a final event counts only for the status it names, and 
     assert.equal(run.bodies.length, 1);
   }
   assert.equal((await attempt([() => Response.json(answer)])).text, 'VERDICT: APPROVE');
+  // An error status decides before the stream, whatever type the answer names.
+  for (const [status, code, outcome] of [
+    [401, 'invalid_api_key', 'authentication_failed'],
+    [429, 'credit_balance_exhausted', 'credit_exhausted'],
+  ] as const) {
+    const body = JSON.stringify({ error: { code } });
+    const headers = { 'content-type': 'text/event-stream' };
+    const run = await attempt([() => new Response(body, { status, headers })]);
+    assert.equal(run.outcome, outcome);
+  }
 });
 
 test('an answer cut off at its output limit says so, and another limit does not', async () => {
