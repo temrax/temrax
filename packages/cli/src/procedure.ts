@@ -151,19 +151,28 @@ export const previousProcedures = [
   planningProcedure,
 ];
 
-// The sentence on agents is paid for with words elsewhere: the whole text keeps to 500.
+// The sentence on agents and default-branch wording are paid for with words elsewhere: the whole text keeps to 500.
 const ship = firstStable
   .slice(0, firstStable.indexOf('## SPEC'))
+  .replace(
+    'only those files to unprotected main.',
+    'only those files to the unprotected default branch.',
+  )
   .replace(
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
   )
+  .replace('include current main.', 'include its base.')
   .replace('from a different family than the authors', 'from another family than the authors')
   .replace(
+    'If the base or head changes, refresh both and verify again.',
+    'Verify again if base or head changes.',
+  )
+  .replace(
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
-    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
   )
   .replace(
     `For Python, activate a trusted external \`venv --copies\` with pytest.

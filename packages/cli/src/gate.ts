@@ -179,13 +179,14 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
 }
 
 // The pull request as the adapter holds it now.
-function readPull(host: Host, delivery: Delivery) {
+function readPull(host: Host, delivery: Delivery, main?: string) {
   return readAdapterPull(
     host,
     delivery.adapter,
     delivery.repository,
     delivery.name,
     delivery.number,
+    main,
   );
 }
 
@@ -303,8 +304,46 @@ async function gateInput(
 
 type Decided = Extract<GateAnswer, { status: 'decided' }>;
 
-function decisionSummary(answer: Decided) {
+const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
+  'base_not_ancestor',
+  'moved_own_path',
+  'rule_path_moved',
+  'configuration_changed',
+  'adapter_refused',
+  'test_impact',
+]);
+
+/** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
+export function staleBaseHint(main?: string): string {
+  if (main !== undefined)
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
+}
+
+function decisionSummary(answer: Decided, main?: string) {
   const { decision } = answer;
+  const qaMessage = answer.judgement.required.assignments.some(
+    (assignment) =>
+      assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
+  )
+    ? decision.reasons.some(
+        (reason) =>
+          (reason.code === 'record_stale' || reason.code === 'assignment_missing') &&
+          answer.judgement.required.assignments.some(
+            (assignment) => assignment.qa && assignment.role === reason.role,
+          ),
+      )
+      ? 'Merge main first if the base moved, then run temrax qa for the current order before delivering.'
+      : 'Run temrax qa for the current order before delivering.'
+    : undefined;
+  const staleMessage =
+    qaMessage === undefined &&
+    decision.reasons.some((reason) => reason.code === 'verify_stale') &&
+    answer.recheckReason !== undefined &&
+    BASE_MOVED_REASONS.has(answer.recheckReason)
+      ? staleBaseHint(main)
+      : undefined;
+  const message = qaMessage ?? staleMessage;
   return {
     // Each record whose validity is unknown, with the step that failed and its own message.
     views: answer.unknownValidity ?? [],
@@ -314,22 +353,7 @@ function decisionSummary(answer: Decided) {
     repeated: answer.repeated,
     current: answer.current,
     reasons: decision.reasons,
-    ...(answer.judgement.required.assignments.some(
-      (assignment) =>
-        assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
-    )
-      ? {
-          message: decision.reasons.some(
-            (reason) =>
-              (reason.code === 'record_stale' || reason.code === 'assignment_missing') &&
-              answer.judgement.required.assignments.some(
-                (assignment) => assignment.qa && assignment.role === reason.role,
-              ),
-          )
-            ? 'Merge main first if the base moved, then run temrax qa for the current order before delivering.'
-            : 'Run temrax qa for the current order before delivering.',
-        }
-      : {}),
+    ...(message === undefined ? {} : { message }),
     disclosures: decision.disclosures,
     required: decision.required,
   };
@@ -368,6 +392,7 @@ async function judgeAndMerge(
   },
   merge: string,
   out: GateOut,
+  main?: string,
 ): Promise<ExitCode> {
   await checkCheckout(checkout, merge);
   return ownCheckout(host, checkout.repository, async (verifying) => {
@@ -388,8 +413,14 @@ async function judgeAndMerge(
       tips: () => refTips(delivery.repository, refs),
       judge: () => judgeGate(input),
     });
-    return writeMerge(out, step, run.pull, tree);
+    return writeMerge(out, step, run.pull, tree, main);
   });
+}
+
+function staleBaseMergeMessage(main?: string): string {
+  if (main !== undefined)
+    return `GitHub's recorded pull request base is behind ${main}. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'GitHub\'s recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
 }
 
 function writeMerge(
@@ -397,15 +428,21 @@ function writeMerge(
   step: MergeRun,
   pull: PullRequest,
   tree: string | null,
+  main?: string,
 ): ExitCode {
+  const message =
+    step.outcome === 'merge_refused' && step.reason === 'stale_base'
+      ? staleBaseMergeMessage(main)
+      : undefined;
   return out(step.exit, {
     outcome: step.outcome,
     base: pull.base,
     head: pull.head,
     tree,
-    decision: 'answer' in step && step.answer ? decisionSummary(step.answer) : null,
+    decision: 'answer' in step && step.answer ? decisionSummary(step.answer, main) : null,
     report: 'report' in step ? (step.report ?? null) : null,
     merge: mergeSummary(step),
+    ...(message === undefined ? {} : { message }),
     ...(step.outcome === 'refused' ? { reason: step.reason } : {}),
     judgements: step.judgements,
   });
@@ -426,6 +463,7 @@ async function decideOnPlatform(
   },
   configuration: BaseConfiguration,
   out: GateOut,
+  main?: string,
 ): Promise<ExitCode> {
   let merged: Awaited<ReturnType<typeof mergeCommit>>;
   try {
@@ -466,6 +504,7 @@ async function decideOnPlatform(
       { ...run, green },
       merged.commit,
       (exit, fields) => out(exit, { ...fields, green }),
+      main,
     );
   });
 }
@@ -691,7 +730,8 @@ export async function preliminaryOutcome(
   return { answer, exit };
 }
 
-type ExpectedPull = { number: number; base: string; head: string };
+/** `main` is the default branch the delivery was bound to before it was verified. */
+type ExpectedPull = { number: number; base: string; head: string; main: string };
 
 /** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
 export function gateVerified(
@@ -750,20 +790,26 @@ async function decide(
           git: source.repository.git,
         }
       : null;
-  const { vcs, pull, capabilities } = await readPull(host, source);
+  const { vcs, pull, capabilities } = await readPull(host, source, expected?.main);
   const delivery: GateDelivery = {
     ...source,
     qaOrder: orderReader(host, source.adapter, source.name, vcs),
   };
   if (expected) {
-    const same = pull.state === 'ready' && pull.head === expected.head;
-    if (!same || pull.base !== expected.base)
+    if (pull.state !== 'ready' || pull.head !== expected.head)
       throw new CliRefusal(
         'pull_changed',
-        same
-          ? 'The main branch moved. Run "git fetch origin", "git merge origin/main" and "git push", then start temrax deliver again.'
-          : 'The verified pull request changed. Start delivery again.',
+        'The verified pull request changed. Start delivery again.',
       );
+    if (pull.base !== expected.base) {
+      const knownBase =
+        (await resolveCommit(delivery.repository, pull.base).catch(() => null)) === pull.base;
+      if (!knownBase)
+        throw new CliRefusal(
+          'pull_changed',
+          `The default branch ${expected.main} moved during verification. Run "git fetch origin", then "git merge origin/${expected.main}" if needed, push the branch, and run "temrax deliver" again.`,
+        );
+    }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
     if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
@@ -840,9 +886,23 @@ async function decide(
         return stopped(error, delivery.repository);
       }
       const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
-      return decideOnPlatform(host, delivery, { vcs: direct, pull, green }, configuration, out);
+      return decideOnPlatform(
+        host,
+        delivery,
+        { vcs: direct, pull, green },
+        configuration,
+        out,
+        expected?.main,
+      );
     }
-    return decideOnPlatform(host, delivery, { vcs, pull, green }, configuration, out);
+    return decideOnPlatform(
+      host,
+      delivery,
+      { vcs, pull, green },
+      configuration,
+      out,
+      expected?.main,
+    );
   }
   if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
   if (checkout === null) throw new CliRefusal('missing_option', 'option --checkout is required');

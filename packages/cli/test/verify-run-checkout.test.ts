@@ -126,7 +126,10 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     assert.doesNotMatch(JSON.stringify(refused), /git clone -c core\.autocrlf=false/u);
     if (reason === 'dirty_tree_line_endings')
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
-    else assert.match(refused.hint, /staged, modified and untracked/u);
+    else {
+      assert.match(refused.hint, /"test\/a\.test\.mjs"/u);
+      assert.match(refused.hint, /git status.*temrax verify run/u);
+    }
   }
   assert.equal(
     await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
@@ -198,7 +201,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.equal(
     w.line().hint,
-    'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run temrax verify run again.',
   );
   writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
@@ -229,4 +232,71 @@ test('two first runs keep a new Node project clean and foreign files still block
     assert.equal(status(), '?? ' + path);
     unlinkSync(foreign);
   }
+});
+
+test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to three changed files on dirty_tree', async (t) => {
+  const w = verifyWorld(t, { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } });
+  const badBaseExit = await run(
+    ['verify', 'run', '--repository', w.repository, '--base', 'main'],
+    w.host,
+  );
+  assert.equal(badBaseExit, EXIT.refused);
+  const badBase = w.line();
+  assert.equal(badBase.refusal, 'invalid_option');
+  assert.match(
+    badBase.message,
+    /40-character commit SHA.*default branch.*git rev-parse origin\/<default-branch>/u,
+  );
+
+  // Tracked modified files (including a path with spaces) list up to three paths via dirtyTreeHint
+  // even under poisoned user Git config, while untracked files use untrackedCure.
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  execFileSync(gitPath(), ['-C', w.repository, 'add', 'a file.txt', 'b.txt', 'c.txt', 'd.txt']);
+  execFileSync(gitPath(), [
+    '-C',
+    w.repository,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@temrax.invalid',
+    'commit',
+    '-qm',
+    'Add tracked files for dirty_tree check',
+  ]);
+  assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
+  const approval = w.line().approval;
+  const poisonedCfg = join(w.root, 'poisoned.gitconfig');
+  writeFileSync(poisonedCfg, '[status]\n\tshowUntrackedFiles = no\n');
+  const poisonedHost = {
+    ...w.host,
+    environment: { ...w.host.environment, GIT_CONFIG_GLOBAL: poisonedCfg },
+  };
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'dirty\n');
+  }
+  const dirtyExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(dirtyExit, EXIT.domainBlocked);
+  const dirty = w.line();
+  assert.equal(dirty.reason, 'dirty_tree');
+  assert.match(dirty.hint, /"a file\.txt", "b\.txt", "c\.txt" and 1 more/u);
+  assert.doesNotMatch(dirty.hint, /"d\.txt"/u);
+  assert.match(dirty.hint, /git status.*temrax verify run/u);
+
+  // Untracked file under poisoned user config still reports via untrackedCure.
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  writeFileSync(join(w.repository, 'u file.txt'), 'untracked\n');
+  const untrackedExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(untrackedExit, EXIT.domainBlocked);
+  assert.equal(w.line().reason, 'dirty_tree');
+  assert.equal(w.line().hint, cures.untracked(['u file.txt']));
 });

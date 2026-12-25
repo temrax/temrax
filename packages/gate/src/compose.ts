@@ -159,6 +159,8 @@ export type GateAnswer =
       readonly report: string;
       /** Each record whose validity is unknown, with why; the composition always names them. */
       readonly unknownValidity?: readonly UnknownValidity[];
+      /** Closed recheck reason when verification was stale, so callers can guide recovery. */
+      readonly recheckReason?: string;
     }
   | {
       readonly status: 'refused';
@@ -450,7 +452,17 @@ async function readAndJudge(input: GateInput) {
     },
     config,
   );
-  return { configuration, refs, before, judged, changed, judgement, unknownValidity };
+  const recheckReason = verify?.recheck.outcome === 'stale' ? verify.recheck.reason : undefined;
+  return {
+    configuration,
+    refs,
+    before,
+    judged,
+    changed,
+    judgement,
+    unknownValidity,
+    recheckReason,
+  };
 }
 
 export async function judgeGate(input: GateInput): Promise<GateAnswer> {
@@ -488,8 +500,16 @@ export async function judgePreliminary(input: GateInput): Promise<PreliminaryJud
 
 async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
   const { git } = input;
-  const { configuration, refs, before, judged, changed, judgement, unknownValidity } =
-    await readAndJudge(input);
+  const {
+    configuration,
+    refs,
+    before,
+    judged,
+    changed,
+    judgement,
+    unknownValidity,
+    recheckReason,
+  } = await readAndJudge(input);
   const { config } = configuration;
   const built = decisionRecord({
     judgement,
@@ -534,5 +554,6 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
       selectCommands(configuration.settings.stack, changed).skipped,
     ),
     unknownValidity,
+    ...(recheckReason === undefined ? {} : { recheckReason }),
   };
 }

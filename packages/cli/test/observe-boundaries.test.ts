@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { fileDestination, streamLayout } from '@temrax/observer';
 import { intervention } from '../../observer/test/support/world.ts';
 import { run } from '../src/cli.ts';
+import { rememberDefaultBranch } from '../src/observe-root.ts';
 import { insideCheckout } from '../src/observe-root.ts';
 import { INBOX_NAME, STREAM } from './support/claim-7.ts';
 import { git, MAIN, observed, verificationFact } from './support/observed.ts';
@@ -163,6 +164,74 @@ test('an absent configuration on main cannot enable a working-tree note', async 
   assert.equal(w.output.stderr, 'observe emit: config_refused\n');
   assert.deepEqual(w.listing(store), before);
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).payload.note, 'uncommitted note');
+});
+
+test('observe resolves origin/HEAD, prefers origin/main when both exist unless a default branch was remembered', async (t) => {
+  const w = makeWorld(t);
+  const { repository, store } = observed(w, config({ namespace: 'main-watch' }));
+  const branch = 'refs/remotes/origin/release/2.x';
+  const emit = async (...more: string[]) => {
+    const kind = ['--kind', 'intervention', '--class', 'correction', '--count', '1'];
+    const target = ['--repository', repository, '--root', store, ...more];
+    const exit = await run(['observe', 'emit', ...target, ...kind], w.host);
+    return [exit, w.output.stderr.split('\n').at(-2) ?? ''] as const;
+  };
+  const inbox = join(store, '.temrax', 'main-watch', 'operational', 'inbox');
+  const events = () => (existsSync(inbox) ? readdirSync(inbox).length : 0);
+  // Without `origin/HEAD` the ref is `origin/main`, which this repository does not have.
+  const before = await emit();
+  assert.equal(events(), 0, before.join(' '));
+  git(repository, null, 'update-ref', branch, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', branch);
+  assert.equal((await emit())[0], 0);
+  assert.equal(events(), 1);
+  // A record that leads out of `origin` is not taken, and a named ref still wins.
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', MAIN);
+  await emit();
+  assert.equal(events(), 1);
+  assert.equal((await emit('--main', branch))[0], 0);
+  assert.equal(events(), 2);
+
+  // When both `origin/main` and a stale `origin/HEAD` (e.g. `origin/master`) exist,
+  // standalone `observe` prefers `origin/main` and reports the choice on stderr.
+  const master = 'refs/remotes/origin/master';
+  git(repository, null, 'update-ref', master, MAIN);
+  git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', master);
+  const mainCommit = git(repository, null, 'rev-parse', MAIN);
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'main-preferred' })),
+  );
+  git(repository, '2030-01-07T00:00:00Z', 'commit', '-qam', 'Rename default to main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repository, null, 'checkout', '--quiet', mainCommit);
+  const obsRoot = join(w.root, 'main-preferred-store');
+  mkdirSync(obsRoot);
+  assert.equal(await run(['observe', '--repository', repository, '--root', obsRoot], w.host), 0);
+  assert.equal(existsSync(join(obsRoot, '.temrax', 'main-preferred')), true);
+  assert.match(
+    w.output.stderr,
+    /Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)/u,
+  );
+
+  // Git-flow: once `deliver` remembers GitHub's default branch (`develop`), standalone `observe`
+  // (and `ui` via `observeBase`) uses `origin/develop` even when `origin/main` also exists.
+  const devBranch = 'refs/remotes/origin/develop';
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(config({ namespace: 'develop-remembered' })),
+  );
+  git(repository, '2030-01-08T00:00:00Z', 'commit', '-qam', 'Develop config');
+  git(repository, null, 'update-ref', devBranch, 'HEAD');
+  git(repository, null, 'checkout', '--quiet', mainCommit);
+  rememberDefaultBranch(w.host, repository, devBranch);
+  const rememberedStore = join(w.root, 'develop-remembered-store');
+  mkdirSync(rememberedStore);
+  assert.equal(
+    await run(['observe', '--repository', repository, '--root', rememberedStore], w.host),
+    0,
+  );
+  assert.equal(existsSync(join(rememberedStore, '.temrax', 'develop-remembered')), true);
 });
 
 test('emit uses the default main ref and never writes below a checkout', async (t) => {
