@@ -160,6 +160,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
   parents of main lead along that branch. A collection that sees the project for the first time then does not
   show the changes that landed before. A journal that holds them keeps their cost, but not their result
   and their time.
+- **A branch that took in another one after the gate and was pushed by hand.** The gate let an earlier head of it
+  through, so the change has a name. The work of the other branch came to main with the push and belongs to no
+  change, and the change that took it in does not say so.
 - **An issue number at the end of a commit message.** "Rebase and merge" on GitHub keeps the messages. The
   observer takes a number in parentheses at the end for a pull request, so a commit "Fix the total (#7)" shows
   up as a change 7.

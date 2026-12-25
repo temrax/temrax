@@ -1649,6 +1649,77 @@ test('a change says so when the next one was built on it only after main had it'
   assert.deepEqual(doubted(shown), ['20']);
 });
 
+test('both changes say so when it shows only later that a session began on the lower one', async (t) => {
+  const {
+    repository,
+    at,
+    main,
+    session,
+    says,
+    change,
+    writes,
+    mark,
+    squash,
+    fetched,
+    landed,
+    report,
+  } = byHand(t);
+  const lower = change('lower', at('09:50'), main());
+  const first = git(lower, null, 'rev-parse', 'HEAD');
+  const upper = join(dirname(repository), 'upper');
+  git(repository, at('10:01'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+  await mark(upper, '10:02', session(1));
+  fetched(20, lower);
+  squash(lower, at('10:03'), 20);
+  says(session(1), { '10:00': 1 });
+  // Until the session goes on, it can have looked at the lower change.
+  const early = await report();
+  assert.deepEqual([costsOf(early), doubted(early)], [{ 20: [priceOf(1), 0], none: 0 }, []]);
+  squash(writes('others', '10:04', 'others.txt', 'Others'), at('10:04'), 40);
+  const onto = git(repository, null, 'rev-parse', `${first}^`);
+  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
+  git(
+    upper,
+    at('10:06'),
+    '-c',
+    'commit.gpgSign=false',
+    'rebase',
+    '--quiet',
+    '--force-rebase',
+    onto,
+  );
+  await mark(upper, '10:06', session(1));
+  landed('Bring it (#21)', '10:07', 'upper');
+  fetched(21, upper);
+  says(session(1), { '10:00': 1, '10:05': 2 });
+  const shown = await report();
+  // The journal keeps the first answer.
+  assert.deepEqual(costsOf(shown), {
+    ...{ 20: [priceOf(1), 0], 21: [priceOf(2), 0], none: 0 },
+  });
+  assert.deepEqual(doubted(shown).toSorted(), ['20', '21']);
+});
+
+test('the next change says so when main took the branch below without its number', async (t) => {
+  const { repository, at, main, session, says, change, mark, landed, squash, fetched, report } =
+    byHand(t);
+  const lower = change('lower', at('09:50'), main());
+  const upper = join(dirname(repository), 'upper');
+  git(repository, at('10:01'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+  await mark(upper, '10:02', session(1));
+  landed('Bring it', '10:03', 'lower', git(lower, null, 'rev-parse', 'HEAD'));
+  git(upper, at('10:04'), 'reset', '--quiet', '--hard', main());
+  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
+  await mark(upper, '10:06', session(1));
+  fetched(21, upper);
+  squash(upper, at('10:07'), 21);
+  says(session(1), { '10:00': 1, '10:05': 2 });
+  const shown = await report();
+  // Main moved at 10:03, so what was read before stays open.
+  assert.equal(costsOf(shown).none, priceOf(1));
+  assert.deepEqual(doubted(shown), ['21']);
+});
+
 test('every change that may have brought a commit says so, until one whose files prove it', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, fetched, remove, report } =
     byHand(t);
@@ -1703,11 +1774,16 @@ for (const gone of [false, true])
     const branch = change('branch', at('10:00'), main());
     await mark(branch, '10:01', session(1));
     decided(12, branch, '10:02');
-    const more = commit(branch, at('10:03'), 'more.txt', 'More');
-    await mark(branch, '10:04', session(1));
+    // Another session goes on in the folder, and writes its commit anew.
+    commit(branch, at('10:03'), 'more.txt', 'More');
+    await mark(branch, '10:04', session(2));
+    git(branch, at('10:05'), 'commit', '--amend', '--quiet', '--no-gpg-sign', '-m', 'Better');
+    await mark(branch, '10:05', session(2));
+    const more = git(branch, null, 'rev-parse', 'HEAD');
     git(repository, null, 'update-ref', 'refs/remotes/origin/main', more);
     if (gone) remove(branch);
-    says(session(1), { '10:00': 1, '10:03': 2 });
+    says(session(1), { '10:00': 1 });
+    says(session(2), { '10:03': 2 });
     const shown = await report();
     assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], none: priceOf(2) });
     assert.deepEqual(doubted(shown), ['12']);
