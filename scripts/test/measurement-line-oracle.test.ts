@@ -147,34 +147,42 @@ test('collection uses package names only when the verified tool accepts a patter
   const repository = mkdtempSync(join(world.folder, 'repo-'));
   write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
   protectProject(repository);
-  for (const [name, options] of [
-    ['old', {}],
-    ['flag', { '--delivery-pattern': 'flag' }],
-    ['current', { '--delivery-pattern': 'value' }],
+  const { '--delivery-pattern': patternOption, ...withoutPattern } = SOURCE_OPTIONS;
+  assert.equal(patternOption, 'value');
+  for (const [name, exported, options, accepts] of [
+    ['old', 'OBSERVE_OPTIONS', {}, false],
+    ['flag', 'OBSERVE_OPTIONS', { '--delivery-pattern': 'flag' }, false],
+    ['current', 'OBSERVE_OPTIONS', { '--delivery-pattern': 'value' }, true],
+    ['source', 'SOURCE_OPTIONS', SOURCE_OPTIONS, true],
+    ['source-without-pattern', 'SOURCE_OPTIONS', withoutPattern, false],
+    ['source-flag', 'SOURCE_OPTIONS', { ...withoutPattern, '--delivery-pattern': 'flag' }, false],
   ] as const) {
     const tool = world.tool(name, 'export {};');
     write(
       join(tool, 'packages/cli/src/observe.ts'),
-      'export const OBSERVE_OPTIONS = ' + JSON.stringify(options),
+      `export const ${exported} = ${JSON.stringify(options)};`,
     );
     const calls: string[][] = [];
-    await collect(['--repository', repository, '--tool', tool], {
+    const exit = await collect(['--repository', repository, '--tool', tool], {
       verifiedTool: () => true,
       environment: world.environment,
-      run(_command, args) {
-        calls.push(args.slice(1));
+      run(command, args) {
+        assert.equal(command, process.execPath);
+        calls.push([...args]);
         return { status: 0, stdout: '{}' };
       },
     });
+    assert.equal(exit, 0);
     const pattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
     assert.deepEqual(calls, [
       [
+        join(tool, 'packages/cli/src/main.ts'),
         'observe',
         '--repository',
         repository,
         '--root',
         world.root,
-        ...(name === 'current' ? ['--delivery-pattern', pattern] : []),
+        ...(accepts ? ['--delivery-pattern', pattern] : []),
       ],
     ]);
   }
