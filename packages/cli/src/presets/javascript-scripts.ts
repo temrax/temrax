@@ -773,7 +773,7 @@ export function inspectScriptLink(link: string) {
     rest.some((token) => /^\/.+\/[a-z]*$/u.test(token)) &&
     !rest.some((token) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(token))
   ) {
-    return { kind: 'pnpm-regex' as const, rest };
+    return { kind: 'pnpm-regex' as const, rest, wrapped };
   }
   const skippedOrchestrator = unsupportedOrchestrator(rest);
   if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
@@ -787,7 +787,7 @@ export function inspectScriptLink(link: string) {
     ) {
       return { kind: 'check' as const, label: rest.join(' '), pure: false };
     }
-    return { kind: 'task' as const, taskRunner };
+    return { kind: 'task' as const, taskRunner, wrapped };
   }
 
   const matchedRunner = (
@@ -1588,9 +1588,20 @@ function resolveSingleLink(
   if (parsed.kind === 'orchestrator')
     return fail(`uses "${parsed.tool}", which Temrax does not expand.`);
   if (parsed.kind === 'check') return fail(`includes build or check step "${parsed.label}".`);
-  if (parsed.kind === 'task')
+  if (parsed.kind === 'task') {
+    if (parsed.wrapped) {
+      return fail(
+        `uses environment values or a loader in front of "${parsed.taskRunner.tool}", which would be lost when Temrax expands its member commands. Move those values into each member's test script instead.`,
+      );
+    }
     return expandTaskRunner(ctx, scope, key, parsed.taskRunner, depth, passthrough, visited);
+  }
   if (parsed.kind === 'run-all') {
+    if (parsed.wrapped) {
+      return fail(
+        'uses environment values or a loader in front of a script runner, which would be lost when Temrax expands its scripts. Move those values into each called test script instead.',
+      );
+    }
     if (depth >= 2) return fail('nests script runners too deeply.');
     const names = expandRunAll(parsed.rest, key, scripts);
     if (!names) return fail(`references unexpanded pattern "${text}".`);
@@ -1666,6 +1677,11 @@ function resolveSingleLink(
     return fail(`references unexpanded pattern "${text}".`);
   }
   if (parsed.kind === 'pnpm-regex') {
+    if (parsed.wrapped) {
+      return fail(
+        'uses environment values or a loader in front of a script pattern, which would be lost when Temrax expands its scripts. Move those values into each matched test script instead.',
+      );
+    }
     if (depth >= 2) return fail('nests script runners too deeply.');
     const expanded = expandPnpmScriptRegex(parsed.rest, key, scripts);
     if (!expanded || expanded.keys.length === 0) {
