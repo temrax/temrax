@@ -468,6 +468,8 @@ test('setup names the tests a build leaves out, and stops only when no other tes
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unknown');
   assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.match(refused.answer.message, /build skips tests, enable them.*temrax init/u);
+  assert.doesNotMatch(refused.answer.message, /mvn --batch-mode verify/u);
   assert.ok(alone.untouched());
   const running = project(t, java('<project/>'));
   assert.equal((await running.init()).answer.notRun, undefined);
@@ -776,11 +778,8 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.equal(zigRes.exit, EXIT.refused);
   assert.equal(zigRes.answer.refusal, 'stack_unknown');
   assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
-  assert.match(
-    zigRes.answer.message,
-    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
-  );
-  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+  assert.match(zigRes.answer.message, /--test-command.*JUnit XML.*--test-reports/u);
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b|<command>|<path/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
@@ -914,5 +913,5 @@ test('init prints the finished pytest line for a project with Python tests only'
   }
   // A name that pytest does not look for is no Python test.
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
-  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+  assert.match((await plain.init()).answer.message, /--test-command.*--test-reports/u);
 });
