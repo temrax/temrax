@@ -113,7 +113,9 @@ Do no local work that repeats CI.
   Required server verification installs from the frozen lock and runs the release
   consistency test. The main audit checks the landed revision.
 - The final tag builds once. Each consumer checks the manifest digest from that build.
-  The packed suites and Windows installs run on Node 24.12 and 26. Only after all pass
+  The packed suites and Windows installs run on Node 24.12 and 26. The suite of each line runs in
+  four parts at the same time; each part deals the test files of its checkout the same way, so the
+  parts together run every file once, and the workflow rules hold the four parts. Only after all pass
   can `publish` request the protected `npm-release` deployment. It checks the exact
   tarballs against that manifest. Only this job gets `id-token: write`.
 - After publication, `registry` on Windows x64 waits up to ten minutes for npm.

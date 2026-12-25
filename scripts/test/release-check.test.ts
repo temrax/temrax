@@ -130,12 +130,15 @@ function sample(id: number) {
   };
   const names = [
     'build',
-    'suite (26)',
-    'suite (24.12)',
+    'suite (26, part 1 of 4)',
+    'suite (24.12, part 1 of 4)',
     'windows-install (24.12)',
     'windows-install (26)',
   ];
   if (!candidate) names.push('publish');
+  // The other parts of the suite follow, so that the positions above stay as the tests name them.
+  for (const part of [2, 3, 4])
+    names.push(`suite (26, part ${part} of 4)`, `suite (24.12, part ${part} of 4)`);
   const jobs = names.map((name, i) => ({
     ...(name === 'publish' ? outcome : success),
     name,
@@ -547,7 +550,11 @@ test('only a spent patch whose deployment never ran can precede a new version', 
     head_branch: failed.head_branch,
     status: 'completed',
     conclusion:
-      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+      job.name === 'publish'
+        ? 'skipped'
+        : job.name === 'suite (26, part 1 of 4)'
+          ? 'failure'
+          : 'success',
     steps: [],
   }));
   records.set(
@@ -559,7 +566,7 @@ test('only a spent patch whose deployment never ran can precede a new version', 
   const inspect = (tag: string) => checkHistory(api, parseCheck(['inspect', '42', sha, tag]).cut);
   assert.equal(inspect('v1.2.4'), '1.2.2');
   assert.throws(() => inspect('v1.2.3'), /already used/);
-  jobs.at(-1)!.conclusion = 'failure';
+  jobs.find((job) => job.name === 'publish')!.conclusion = 'failure';
   assert.throws(() => inspect('v1.2.4'), /publication may have started/);
   failed.run_attempt = 2;
   assert.throws(() => inspect('v1.2.4'), /unresolved prior release/);
@@ -568,7 +575,7 @@ test('only a spent patch whose deployment never ran can precede a new version', 
 function published(pair: ReturnType<typeof examples>) {
   const { records, final } = pair;
   Object.assign(final.run, success);
-  const publish = final.jobs.at(-1)!;
+  const publish = final.jobs.find((job) => job.name === 'publish')!;
   Object.assign(publish, success);
   const result = { ...publish, id: 707, name: 'registry' };
   records.set('actions/runs/14/attempts/1/jobs', list('jobs', [...final.jobs, result]));
@@ -720,7 +727,11 @@ test('a failed minor proof spends the version and the next patch follows it', ()
     ...job,
     status: 'completed',
     conclusion:
-      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+      job.name === 'publish'
+        ? 'skipped'
+        : job.name === 'suite (26, part 1 of 4)'
+          ? 'failure'
+          : 'success',
     steps: [],
   }));
   records.set(
@@ -733,7 +744,7 @@ test('a failed minor proof spends the version and the next patch follows it', ()
   assert.equal(inspect('v1.3.1'), '1.2.2');
   assert.throws(() => inspect('v1.3.0'), /already used/);
   assert.throws(() => inspect('v1.4.0'), /unresolved prior release/);
-  jobs.at(-1)!.conclusion = 'failure';
+  jobs.find((job) => job.name === 'publish')!.conclusion = 'failure';
   assert.throws(() => inspect('v1.3.1'), /publication may have started/);
 });
 
@@ -843,7 +854,7 @@ function transition() {
     );
   function completed() {
     Object.assign(final.run, success);
-    const deployment = final.jobs.at(-1)!;
+    const deployment = final.jobs.find((job) => job.name === 'publish')!;
     Object.assign(deployment, success);
     records.set(
       'actions/runs/14/attempts/1/jobs',
@@ -1069,15 +1080,15 @@ function repeated(
             'Build, pack and check every shipped file',
             'Run actions/upload-artifact@' + '7'.repeat(40),
           ]
-        : i < 3
+        : job.name.startsWith('suite (')
           ? suiteSteps
-          : i < 5
+          : job.name.startsWith('windows-install (')
             ? installSteps
             : [];
     return {
       ...job,
       status: 'completed',
-      conclusion: i === index ? 'cancelled' : i === 5 ? 'skipped' : 'success',
+      conclusion: i === index ? 'cancelled' : job.name === 'publish' ? 'skipped' : 'success',
       started_at: '2029-12-31T23:57:00Z',
       steps: trace(names, i === index ? stop : -1),
     };
@@ -1086,7 +1097,7 @@ function repeated(
   for (const [i, job] of second.entries()) {
     job.id += 200;
     job.run_attempt = 2;
-    if (i === index || i === 5) {
+    if (i === index || job.name === 'publish') {
       const { status, conclusion } = sample.jobs[i]!;
       Object.assign(job, { status, conclusion });
       job.started_at = '2030-01-01T00:02:00Z';
@@ -1135,7 +1146,7 @@ test('only the enumerated setup positions can interrupt a proof before any produ
     first[4]!.steps[2]!.conclusion = reason;
     assert.equal(check().recovered, 'windows-install (26)');
   }
-  assert.equal(repeated('candidate', 1, 4).check().recovered, 'suite (26)');
+  assert.equal(repeated('candidate', 1, 4).check().recovered, 'suite (26, part 1 of 4)');
   assert.throws(repeated('waiting', 0, 0).check, /build cannot repeat/);
 });
 
