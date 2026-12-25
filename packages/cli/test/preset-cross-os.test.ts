@@ -328,4 +328,98 @@ let package = Package(
   const soloAnswer = JSON.parse(soloIos.lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(soloAnswer.refusal, 'stack_unknown');
   assert.match(soloAnswer.message, /Package\.swift.*Apple device platforms \(iOS\)/u);
+
+  // Valid twins (Codex 2 V1.155 findings): uncertain/non-literal platform lists or quoted text
+  // outside Package(...) must never falsely exclude a valid Swift package.
+  const validNonExcluded: ReadonlyArray<readonly [string, string]> = [
+    [
+      'constant-macOS-element',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let desktop: SupportedPlatform = .macOS(.v12)
+let package = Package(
+  name: "MixedConst",
+  platforms: [.iOS(.v15), desktop],
+  targets: [.target(name: "MixedConst"), .testTarget(name: "MixedConstTests", dependencies: ["MixedConst"])]
+)
+`,
+    ],
+    [
+      'earlier-quoted-platforms-with-mixed-package',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let doc = "platforms: [.iOS(.v15)]"
+let package = Package(
+  name: "QuotedBeforeMixed",
+  platforms: [.iOS(.v15), .macOS(.v12)],
+  targets: [.target(name: "App"), .testTarget(name: "AppTests", dependencies: ["App"])]
+)
+`,
+    ],
+    [
+      'earlier-quoted-platforms-without-package-platforms',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let doc = #"platforms: [.iOS(.v15)]"#
+let package = Package(
+  name: "QuotedOnly, platforms: [.iOS(.v15)], end",
+  targets: [.target(name: "App"), .testTarget(name: "AppTests", dependencies: ["App"])]
+)
+`,
+    ],
+    [
+      'concatenated-platforms-list',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let extra: [SupportedPlatform] = [.macOS(.v12)]
+let package = Package(
+  name: "Concat",
+  platforms: [.iOS(.v15)] + extra,
+  targets: [.target(name: "App"), .testTarget(name: "AppTests", dependencies: ["App"])]
+)
+`,
+    ],
+    [
+      'mutated-package-platforms',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+  name: "Mutated",
+  platforms: [.iOS(.v15)],
+  targets: [.target(name: "App"), .testTarget(name: "AppTests", dependencies: ["App"])]
+)
+package.platforms?.append(.macOS(.v12))
+`,
+    ],
+    [
+      'element-with-trailing-expr',
+      `// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+  name: "TrailingExpr",
+  platforms: [.iOS(.v15) ?? .macOS(.v12)],
+  targets: [.target(name: "App"), .testTarget(name: "AppTests", dependencies: ["App"])]
+)
+`,
+    ],
+  ];
+
+  for (const [label, manifest] of validNonExcluded) {
+    const files: Files = {
+      'Package.swift': manifest,
+      'Tests/AppTests/AppTests.swift': 'import XCTest\n',
+    };
+    const preset = swiftCommands(projectOf(files));
+    assert.ok(typeof preset !== 'string', label);
+    assert.equal(preset.commands.length, 1, label);
+    assert.equal(preset.commands[0]!.tool, 'swift', label);
+    assert.equal(preset.notRun, undefined, label);
+
+    const repo = initRepo(t, `swift-valid-${label}`, files);
+    assert.equal(
+      await run(['init', '--repository', repo.folder], repo.host),
+      EXIT.passed,
+      `${label}: ${repo.lines.at(-1)}`,
+    );
+  }
 });

@@ -23,77 +23,182 @@ const xcodeTestTarget = /com\.apple\.product-type\.bundle\.(?:unit-test|ui-testi
 const swiftTestFile = /(?:^|\/)Tests\/.*\.swift$/u;
 const appleDevicePlatforms = new Set(['iOS', 'tvOS', 'watchOS', 'visionOS', 'macCatalyst']);
 
-/** Strips Swift line and block comments so commented targets never count. */
-function stripComments(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//gu, '')
-    .split('\n')
-    .map((line) => line.replace(/^\s*\/\/.*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
-    .join('\n');
+/**
+ * Replaces Swift comments (line `//` and nested block comments) and string literals
+ * (`"..."`, `"""..."""`, and raw `#*"..."#*`) with spaces while preserving newlines, so text
+ * inside comments or strings can never be mistaken for `Package(...)` arguments or targets.
+ */
+function stripSwiftNoise(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    // Line comment.
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out.push(' ');
+        i += 1;
+      }
+      continue;
+    }
+    // Nested Swift block comment.
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      out.push(' ', ' ');
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') {
+          depth += 1;
+          out.push(' ', ' ');
+          i += 2;
+        } else if (text[i] === '*' && text[i + 1] === '/') {
+          depth -= 1;
+          out.push(' ', ' ');
+          i += 2;
+        } else {
+          out.push(text[i] === '\n' ? '\n' : ' ');
+          i += 1;
+        }
+      }
+      continue;
+    }
+    // String literal (regular, multiline `"""`, or raw `#*"..."#*`).
+    let hashes = 0;
+    if (ch === '#') {
+      let k = i;
+      while (text[k] === '#') k += 1;
+      if (text[k] === '"') hashes = k - i;
+    }
+    if (ch === '"' || hashes > 0) {
+      for (let h = 0; h < hashes; h += 1) out.push(' ');
+      i += hashes;
+      const multiline = text.slice(i, i + 3) === '"""';
+      const delimLen = multiline ? 3 : 1;
+      for (let d = 0; d < delimLen; d += 1) out.push(' ');
+      i += delimLen;
+      const closing = '"'.repeat(delimLen) + '#'.repeat(hashes);
+      const escapePrefix = '\\' + '#'.repeat(hashes);
+      while (i < text.length) {
+        if (text.startsWith(escapePrefix, i) && i + escapePrefix.length < text.length) {
+          for (let e = 0; e <= escapePrefix.length; e += 1) {
+            out.push(text[i + e] === '\n' ? '\n' : ' ');
+          }
+          i += escapePrefix.length + 1;
+          continue;
+        }
+        if (text.startsWith(closing, i)) {
+          for (let c = 0; c < closing.length; c += 1) out.push(' ');
+          i += closing.length;
+          break;
+        }
+        out.push(text[i] === '\n' ? '\n' : ' ');
+        i += 1;
+      }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+/** Finds the matching closing delimiter index for an opening `(`, `[`, or `{` at `openIndex`. */
+function matchingClose(text: string, openIndex: number, open: string, close: string): number {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    if (text[i] === open) depth += 1;
+    else if (text[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** Splits a cleaned Swift argument or array body by top-level commas. */
+function splitTopLevelCommas(body: string): string[] | null {
+  const parts: string[] = [];
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (ch === '(') paren += 1;
+    else if (ch === ')') {
+      if (paren === 0) return null;
+      paren -= 1;
+    } else if (ch === '[') bracket += 1;
+    else if (ch === ']') {
+      if (bracket === 0) return null;
+      bracket -= 1;
+    } else if (ch === '{') brace += 1;
+    else if (ch === '}') {
+      if (brace === 0) return null;
+      brace -= 1;
+    } else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (paren !== 0 || bracket !== 0 || brace !== 0) return null;
+  parts.push(body.slice(start));
+  return parts;
 }
 
 /**
- * Extracts top-level platform names from a `platforms: [...]` argument in `Package.swift`.
- * Returns `null` when no `platforms` array is declared or when parsing is uncertain.
+ * Extracts a complete, certain package-level `platforms: [...]` literal list from `Package(...)`.
+ * Returns `null` whenever no package-level list exists, any element is non-literal (e.g. a
+ * variable/constant reference or `+` expression), conditional compilation appears, or parsing is
+ * uncertain — so valid desktop/cross-OS packages are never falsely moved to `notRun`.
  */
 function declaredPlatforms(manifestText: string): readonly string[] | null {
-  const cleaned = stripComments(manifestText);
-  const match = /\bplatforms\s*:\s*\[/u.exec(cleaned);
-  if (!match) return null;
-  let index = match.index + match[0].length;
-  let bracketDepth = 1;
-  let parenDepth = 0;
-  let inString = false;
-  let escaped = false;
-  const start = index;
-  while (index < cleaned.length && bracketDepth > 0) {
-    const ch = cleaned[index]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === '[') {
-      bracketDepth += 1;
-    } else if (ch === ']') {
-      bracketDepth -= 1;
-    }
-    index += 1;
+  const cleaned = stripSwiftNoise(manifestText);
+  // Post-construction mutation such as `package.platforms = ...` or `package.platforms?.append(...)`.
+  if (/\.\s*platforms\b/u.test(cleaned)) return null;
+
+  const packageCalls = [...cleaned.matchAll(/\bPackage\s*\(/gu)];
+  if (packageCalls.length !== 1) return null;
+  const call = packageCalls[0]!;
+  const openParen = call.index! + call[0].length - 1;
+  const closeParen = matchingClose(cleaned, openParen, '(', ')');
+  if (closeParen < 0) return null;
+
+  const packageBody = cleaned.slice(openParen + 1, closeParen);
+  if (/^\s*#if\b/mu.test(packageBody)) return null;
+
+  const args = splitTopLevelCommas(packageBody);
+  if (args === null) return null;
+  const platformArgs = args
+    .map((arg) => arg.trim())
+    .map((arg) => /^platforms\s*:\s*([\s\S]*)$/u.exec(arg))
+    .filter((m): m is RegExpExecArray => m !== null);
+  if (platformArgs.length !== 1) return null;
+
+  const value = platformArgs[0]![1]!.trim();
+  if (!value.startsWith('[') || matchingClose(value, 0, '[', ']') !== value.length - 1) {
+    return null;
   }
-  if (bracketDepth !== 0) return null;
-  const body = cleaned.slice(start, index - 1);
+  const arrayBody = value.slice(1, -1).trim();
+  if (arrayBody.length === 0) return null;
+
+  const rawElements = splitTopLevelCommas(arrayBody);
+  if (rawElements === null) return null;
+  // Allow one optional trailing comma (e.g. `[.iOS(.v15),]`).
+  if (rawElements.length > 1 && rawElements.at(-1)!.trim() === '') rawElements.pop();
+
   const platforms: string[] = [];
-  inString = false;
-  escaped = false;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === '(') {
-      parenDepth += 1;
-      continue;
-    }
-    if (ch === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-      continue;
-    }
-    if (parenDepth === 0 && ch === '.') {
-      const token = /^\.\s*([A-Za-z_]\w*)\s*\(/u.exec(body.slice(i));
-      if (token) {
-        platforms.push(token[1]!);
-        i += token[0].length - 1;
-        parenDepth += 1;
-      }
-    }
+  for (const raw of rawElements) {
+    const elem = raw.trim();
+    const match =
+      /^(?:(?:PackageDescription\s*\.\s*)?SupportedPlatform\s*)?\.\s*([A-Za-z_]\w*)\s*\(/u.exec(
+        elem,
+      );
+    if (!match) return null;
+    const elemOpen = match[0].length - 1;
+    if (matchingClose(elem, elemOpen, '(', ')') !== elem.length - 1) return null;
+    platforms.push(match[1]!);
   }
   return platforms.length > 0 ? platforms : null;
 }
@@ -109,7 +214,7 @@ function appleDeviceOnlyPlatforms(manifestText: string): readonly string[] | nul
 const hasSwiftTestTarget = ({ paths, read }: PresetProject) =>
   paths.some(
     (path) =>
-      swiftManifest.test(path) && /\.\s*testTarget\s*\(/u.test(stripComments(read(path) ?? '')),
+      swiftManifest.test(path) && /\.\s*testTarget\s*\(/u.test(stripSwiftNoise(read(path) ?? '')),
   );
 
 /** Xcode projects below the folder whose `project.pbxproj` declares unit or UI test targets. */
