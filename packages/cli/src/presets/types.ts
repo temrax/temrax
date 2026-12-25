@@ -37,6 +37,8 @@ export type PresetAnswer =
       /** Project-relative folders left out because they have no tests. */
       readonly withoutTests?: readonly string[];
       readonly notRun?: readonly NotRun[];
+      /** Number of test files this preset actually represents when it knows better than generic filename heuristics. */
+      readonly testFiles?: number;
     }
   | string;
 

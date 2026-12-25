@@ -1156,6 +1156,68 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(bazelEmptyRes.answer.refusal, 'stack_unknown');
   assert.match(bazelEmptyRes.answer.message, /Found Bazel in the repository root, but no test/u);
   assert.doesNotMatch(bazelEmptyRes.answer.message, /C or C\+\+/u);
+
+  // Codex 2 Major 1: helper modules inside tests/ never tip Rule 1 (1 real test + helper vs 2 Ruby
+  // tests still refuses), while a second real test file (2 vs 2) passes; preset-reported testFiles
+  // wins over generic filename heuristics.
+  const helperNotATest = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'tests/test_x.py': 'def test_x():\n    assert True\n',
+    'tests/helpers.py': 'import unittest.mock\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const helperRes = await helperNotATest.init();
+  assert.equal(helperRes.exit, EXIT.refused, JSON.stringify(helperRes.answer));
+  assert.equal(helperRes.answer.refusal, 'stack_unsupported');
+  assert.match(helperRes.answer.message, /Found Ruby in "side"\./u);
+
+  const twoRealTests = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'tests/test_x.py': 'def test_x():\n    assert True\n',
+    'tests/test_y.py': 'def test_y():\n    assert True\n',
+    'tests/helpers.py': 'import unittest.mock\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const twoRealRes = await twoRealTests.init();
+  assert.equal(twoRealRes.exit, EXIT.passed, JSON.stringify(twoRealRes.answer));
+  assert.equal(twoRealRes.answer.notRun?.length, 1);
+
+  const customPreset = (count: number) => ({
+    title: 'Python',
+    markers: ['pytest.ini'],
+    commands: () => ({ commands: [pythonCommand], environment: [], testFiles: count }),
+  });
+  const rubyRefused = {
+    title: 'Ruby',
+    markers: ['Gemfile'],
+    commands: () => 'Found Minitest tests.',
+  };
+  const customPaths = [
+    'pytest.ini',
+    'check_a.py',
+    'check_b.py',
+    'side/Gemfile',
+    'side/test/a_test.rb',
+    'side/test/b_test.rb',
+  ];
+  const presetTied = recognizedCommands('.', customPaths, null, [
+    { preset: customPreset(2), folder: '.' },
+    { preset: rubyRefused, folder: 'side' },
+  ]);
+  assert.equal(presetTied.setup?.commands.length, 1);
+  assert.equal(presetTied.notRun?.length, 1);
+  assert.throws(
+    () =>
+      recognizedCommands('.', customPaths, null, [
+        { preset: customPreset(1), folder: '.' },
+        { preset: rubyRefused, folder: 'side' },
+      ]),
+    /Found Ruby in "side"\./u,
+  );
 });
 
 test('init tailors the 64-command hint to the technology', async (t) => {
@@ -1275,6 +1337,40 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
 });
 
+test('init prints preset notes to the terminal for both kept-adapter and command-stack setups', async (t) => {
+  for (const [label, setupResult] of [
+    ['kept adapter', null],
+    ['command stack', { commands: [pythonCommand], environment: [] }],
+  ] as const) {
+    const { root, host: plain } = makeHost(t);
+    const dir = join(root, 'init-notes-' + label.replace(' ', '-'));
+    mkdirSync(dir);
+    git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+    commitAll(dir, {
+      'pyproject.toml': '[project]\nname = "demo"\n',
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const shown: string[] = [];
+    const terminalHost = {
+      ...plain,
+      terminal: () => ({
+        show: (text: string) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const exit = await init(['--repository', dir], terminalHost, () => ({
+      setup: setupResult,
+      notCovered: [],
+      notes: [`Preset note for ${label}.`],
+      notRun: [],
+    }));
+    assert.equal(exit, EXIT.passed, label);
+    assert.ok(
+      shown.some((text) => text.includes(`Preset note for ${label}.`)),
+      `expected init to print preset note for ${label}, got: ${shown.join('\n')}`,
+    );
+  }
+});
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
   // Real Stirling-PDF shape: Java project alongside .github/scripts/package.json and other helpers.
   const javaWithGithub = project(t, {
@@ -1407,39 +1503,4 @@ test('init prints the finished pytest line for a project with Python tests only'
   // A name that pytest does not look for is no Python test.
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
   assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
-});
-
-test('init prints preset notes to the terminal for both kept-adapter and command-stack setups', async (t) => {
-  for (const [label, setupResult] of [
-    ['kept adapter', null],
-    ['command stack', { commands: [pythonCommand], environment: [] }],
-  ] as const) {
-    const { root, host: plain } = makeHost(t);
-    const dir = join(root, 'init-notes-' + label.replace(' ', '-'));
-    mkdirSync(dir);
-    git(dir, ['init', '--quiet', '--initial-branch', 'main']);
-    commitAll(dir, {
-      'pyproject.toml': '[project]\nname = "demo"\n',
-      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
-    });
-    const shown: string[] = [];
-    const terminalHost = {
-      ...plain,
-      terminal: () => ({
-        show: (text: string) => void shown.push(text),
-        ask: async () => assert.fail('setup never prompts'),
-      }),
-    };
-    const exit = await init(['--repository', dir], terminalHost, () => ({
-      setup: setupResult,
-      notCovered: [],
-      notes: [`Preset note for ${label}.`],
-      notRun: [],
-    }));
-    assert.equal(exit, EXIT.passed, label);
-    assert.ok(
-      shown.some((text) => text.includes(`Preset note for ${label}.`)),
-      `expected init to print preset note for ${label}, got: ${shown.join('\n')}`,
-    );
-  }
 });

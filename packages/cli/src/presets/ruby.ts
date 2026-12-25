@@ -21,7 +21,7 @@ const minitestGemMention = /\bminitest\b/iu;
 const testUnitDirFile = /^(?:.+\/)?test\/unit\/(?!.*helper\.rb$)[^/]+\.rb$/u;
 const testDirRbFile = /(?:^|\/)test\/(?:.*\/)?(?!.*helper\.rb$)[^/]+\.rb$/u;
 const testUnitContent =
-  /\brequire\s*(?:\(\s*)?['"]test\/unit(?:\/[^'"]*)?['"]|<\s*Test::Unit::TestCase\b/u;
+  /\brequire\s*(?:\(\s*)?['"]test[/-]unit(?:\/[^'"]*)?['"]|<\s*Test::Unit::TestCase\b/u;
 const rakeTaskFile = /^(?:Rakefile|(?:rakelib|lib\/tasks)\/.*\.rake)$/u;
 const rakeTestTask = /\b(?:RSpec::Core::RakeTask|Rake::TestTask)\b/u;
 const rakeCustomPattern = /\.(?:pattern|test_files|rspec_opts)\s*(?:=|<<)/u;
@@ -68,10 +68,20 @@ function declaresMinitestInGemfile(paths: readonly string[], read: PresetProject
   return false;
 }
 
+/** Whether a Ruby test file under `test/` explicitly identifies itself as `test-unit` (not Minitest). */
+function isExplicitTestUnitFile(path: string, read: PresetProject['read']): boolean {
+  if (insideSpec.test(path) || !testDirRbFile.test(path) || /(?:^|\/)support\//u.test(path))
+    return false;
+  const text = read(path);
+  return text !== null && testUnitContent.test(text) && !minitestRequire.test(text);
+}
+
 /** A file of a Minitest suite outside `spec/`, or `undefined`. */
 function minitestFile(paths: readonly string[], read: PresetProject['read']): string | undefined {
   const outsideSpec = paths.filter((path) => !insideSpec.test(path));
-  const named = outsideSpec.find((path) => minitestTestDirFile.test(path));
+  const named = outsideSpec.find(
+    (path) => minitestTestDirFile.test(path) && !isExplicitTestUnitFile(path, read),
+  );
   if (named !== undefined || !declaresMinitestInGemfile(paths, read)) return named;
   return outsideSpec.find((path) => path.endsWith('.rb') && minitestRequire.test(read(path) ?? ''));
 }
@@ -134,13 +144,10 @@ function findTestUnitNotRun(
   const entries: NotRun[] = [];
   const seenFolders = new Set<string>();
   for (const path of paths) {
-    if (insideSpec.test(path) || minitestTestDirFile.test(path)) continue;
-    const isTestUnitPath = testUnitDirFile.test(path);
-    const isTestUnitFile =
-      isTestUnitPath ||
-      (testDirRbFile.test(path) &&
-        !/(?:^|\/)support\//u.test(path) &&
-        testUnitContent.test(read(path) ?? ''));
+    if (insideSpec.test(path)) continue;
+    const explicitTestUnit = isExplicitTestUnitFile(path, read);
+    if (minitestTestDirFile.test(path) && !explicitTestUnit) continue;
+    const isTestUnitFile = explicitTestUnit || testUnitDirFile.test(path);
     if (!isTestUnitFile) continue;
     const folder = posix.dirname(path);
     if (seenFolders.has(folder)) continue;

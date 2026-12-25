@@ -285,6 +285,41 @@ test('RSpec beside test-unit (test/unit/*.rb) or a custom Rakefile pattern sets 
     JSON.stringify(unitRes.answer.notRun),
   );
 
+  // Codex 2 Major 3: explicit test-unit files named *_test.rb or test_*.rb under test/ still
+  // configure RSpec and report test-unit under notRun, while ambiguous/Minitest files still refuse.
+  for (const name of ['test/unit/order_test.rb', 'test/unit/test_order.rb']) {
+    const namedTestUnit = initProject(t, {
+      Gemfile: 'gem "rspec"\ngem "test-unit"\n',
+      'spec/cart_spec.rb': 'RSpec.describe "Cart" do end\n',
+      [name]:
+        'require "test/unit"\nclass OrderTest < Test::Unit::TestCase\n  def test_ok; end\nend\n',
+    });
+    const res = await namedTestUnit.init();
+    assert.equal(res.exit, EXIT.passed, `${name}: ${JSON.stringify(res.answer)}`);
+    assert.ok(
+      res.answer.notRun.some((e: { file: string }) => e.file === name),
+      `${name}: ${JSON.stringify(res.answer.notRun)}`,
+    );
+  }
+
+  for (const [label, body] of [
+    ['ambiguous without test-unit content', 'class OrderTest; def test_ok; end; end\n'],
+    [
+      'explicit minitest require',
+      'require "minitest/autorun"\nclass OrderTest < Minitest::Test; end\n',
+    ],
+  ] as const) {
+    const realMinitest = initProject(t, {
+      Gemfile: 'gem "rspec"\ngem "test-unit"\n',
+      'spec/cart_spec.rb': 'RSpec.describe "Cart" do end\n',
+      'test/unit/order_test.rb': body,
+    });
+    const res = await realMinitest.init();
+    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.refusal, 'stack_unsupported');
+    assert.match(String(res.answer.message), /Minitest/u);
+  }
+
   // Solo test-unit without RSpec stops cleanly naming test/unit/order.rb.
   const soloTestUnit = initProject(t, {
     Gemfile: 'gem "test-unit"\n',

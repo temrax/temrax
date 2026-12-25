@@ -756,6 +756,9 @@ test('init handles mixed repositories without confusing helper package.json file
     const blocked = project(t, {
       'backend/pyproject.toml': '[project]\nname = "api"\n',
       'backend/tests/test_api.py': '',
+      'backend/tests/test_auth.py': '',
+      'backend/tests/test_billing.py': '',
+      'backend/tests/test_orders.py': '',
       ...frontendFiles,
     });
     const res = await blocked.init();
