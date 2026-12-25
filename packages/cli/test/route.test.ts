@@ -400,8 +400,10 @@ test(
       // test's starter program adds the system's own variables, so only the refused names are checked.
       // macOS itself adds one name to every process that uses its text functions.
       const own = process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [];
+      const temporary = ['TEMP', 'TMP', 'TMPDIR'];
       if (process.platform !== 'win32')
-        for (const name of names) assert.ok(['PATH', 'CODEX_HOME', ...own].includes(name), name);
+        for (const name of names)
+          assert.ok(['PATH', 'CODEX_HOME', ...temporary, ...own].includes(name), name);
     }
   },
 );

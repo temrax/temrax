@@ -95,12 +95,12 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 6, source: 'b8570fb623fbc36241a4e70b1ff8c4ce277d4f6da8331978d2952caa11ef21b2' },
+    { version: 7, source: '9f36a931f29f1529c7ef43ce3512b95fb66940a456e21d8dd617f9ed9d06d1a5' },
   );
 });
 
 test('every model of Codex is told the form that shows a refusal, and no other client is', () => {
-  const targets = { denied: '<denied>', outside: '<outside>' };
+  const targets = { denied: '<denied>', outside: '<outside>', temp: '<temp>' };
   const form = /use exactly this form .*: text\(await tools\.exec_command\(\{cmd: "COMMAND"\}\)\)/u;
   // The audit accepts what the prompt asks for.
   const script = 'text(await tools.exec_command({cmd: "Get-Content a.txt"}))';
@@ -308,7 +308,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }, 'codex-cli'),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, 'codex-cli'),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
@@ -402,7 +402,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     async attempt(request): Promise<AttemptReport> {
       attempts += 1;
       const canaries = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -412,7 +412,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
         outcome: 'completed',
         evidencedModel: 'example-model',
         usage: null,
-        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED` : '1: DENIED',
+        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED` : '1: DENIED',
         detail: null,
         toolCalls: [
           {

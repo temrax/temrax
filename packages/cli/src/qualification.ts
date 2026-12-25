@@ -86,7 +86,7 @@ export function builderDigest(inputs: BuilderInputs): string {
 export function qualificationBuilder(): string {
   return builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }, CODEX_CLIENT),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, CODEX_CLIENT),
     criteria: PROBE_CRITERIA_VERSION,
   });
 }

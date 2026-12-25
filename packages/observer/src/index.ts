@@ -68,6 +68,7 @@ export { readCollectionState, type CollectionState } from './collection-state.ts
 export {
   branchHistory,
   type BranchHistory,
+  changedFiles,
   checkedOutCommit,
   blobsAt,
   commonGitFolder,

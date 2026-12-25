@@ -1,5 +1,7 @@
 // The launch contract of the CLI providers. The router itself starts no process: a launcher
 // (WSL or native, bound to the supervisor) runs exactly the command it is given.
+import { temporaryFolder } from '../view/checkout.ts';
+
 export interface ProcessCommand {
   readonly executable: string;
   readonly args: readonly string[];
@@ -39,6 +41,18 @@ export function childEnvironment(
   for (const [name, value] of Object.entries(base))
     if (typeof value === 'string' && !ACCOUNT_VARIABLE.test(name) && !drop(name)) env[name] = value;
   return env;
+}
+
+// The environment of a client that reviews: with the empty folder of this attempt for temporary files
+// in place of the user's own, which a client may open to its model.
+export function reviewEnvironment(
+  base: Readonly<Record<string, string | undefined>>,
+  checkout: string,
+  drop: (name: string) => boolean = () => false,
+): Record<string, string> {
+  const folder = temporaryFolder(checkout);
+  const own = childEnvironment(base, (name) => /^(?:TEMP|TMP|TMPDIR)$/iu.test(name) || drop(name));
+  return { ...own, TEMP: folder, TMP: folder, TMPDIR: folder };
 }
 
 // The lines of a JSON-lines stream; null when a non-empty line is not JSON.

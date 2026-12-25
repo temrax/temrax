@@ -11,7 +11,16 @@ export function hostPath(host: Pick<Host, 'platform'>, value: string, name: stri
     (host.platform === 'win32' && path.parse(value).root.length < 2)
   )
     throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
-  return value;
+  return host.platform === 'darwin' ? withoutSystemLink(value) : value;
+}
+
+/**
+ * macOS itself links these three folders into `/private`. A project below `/tmp` is then a real
+ * folder under its real name, while a link that somebody made stays one.
+ */
+function withoutSystemLink(value: string): string {
+  const normal = posix.normalize(value);
+  return /^\/(?:etc|tmp|var)(?:\/|$)/u.test(normal) ? `/private${normal}` : value;
 }
 
 // How one option is written: `value` takes the next argument, `flag` takes none, `list` takes the

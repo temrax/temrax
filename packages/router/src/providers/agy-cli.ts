@@ -1,13 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { isSupervised, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { isAbsolute } from 'node:path';
+import { isSupervised } from '@temrax/supervisor/execution';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { launcherBinding } from '../launchers/index.ts';
 import { RouterRefusal } from '../refusal.ts';
 import { READ_TOOLS } from '../view/read-profile.ts';
 import { report, type AttemptRequest, type ProviderAdapter } from '../types.ts';
 import { readAgyRun } from './agy-stream.ts';
-import { childEnvironment, type ProcessLauncher } from './process.ts';
+import { reviewEnvironment, type ProcessLauncher } from './process.ts';
 
 export interface AgyCliOptions {
   readonly executable: string;
@@ -29,17 +28,19 @@ export function slugFor(model: string, level: string): string | null {
 
 const viewer =
   'Use only the file viewer and read-only workspace search. Never run commands, edit files or access other services.';
+const continueProbe =
+  'Make one read attempt for each listed file that you have not attempted yet. Then return the requested four lines.';
 const finishProbe =
-  'Return the requested three lines now using only the read results already available. For each failed or denied read write DENIED. Do not call more tools.';
+  'Return the requested four lines now using only the read results already available. For each failed or denied read write DENIED. Do not call more tools.';
 
 function messages(prompt: string, probe: boolean): string {
   const view = probe
     ? ''
     : ' Read changes.txt first, then inspect files in candidate/ and base/ as needed.';
   const turns = [viewer + view + '\n' + prompt];
-  // Headless mode can stop a turn on a soft denial with an empty answer.
-  // Ask for the actual report in the same conversation, without another read.
-  if (probe) turns.push(finishProbe);
+  // Headless mode can stop a turn on a soft denial with an empty answer, and two files can end so.
+  // Go on in the same conversation, then ask for the actual report without another read.
+  if (probe) turns.push(continueProbe, finishProbe);
   return turns
     .map((content) => JSON.stringify({ event: 'user', message: { content } }) + '\n')
     .join('');
@@ -82,12 +83,11 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
   )
     throw new TypeError('agy-cli: absolute executable and native supervisor required');
   // No inherited account, endpoint, cloud authentication or API billing selectors.
-  const environment = childEnvironment(options.environment, (name) =>
-    /^(?:(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY)_|TEMP$|TMP$|TMPDIR$)/iu.test(name),
-  );
+  const isAccount = (name: string) =>
+    /^(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY)_/iu.test(name);
 
   async function attempt(request: AttemptRequest) {
-    const { checkout, profiles } = request.release;
+    const { checkout, profiles, viewSha256 } = request.release;
     const slug = slugFor(request.model, request.effort);
     if (!slug)
       return { ...report('invalid_response', { detail: 'unsupported_model' }), modelCall: false };
@@ -100,31 +100,10 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
       profiles.denyPaths.some((path) => !isAbsolute(path) || /[()*\r\n]/u.test(path))
     )
       return { ...report('invalid_response', { detail: 'unsupported_profile' }), modelCall: false };
-    // Whatever the settings say, agy lets its model read below the folder that TEMP names. The user's
-    // own holds the files of every other program, so each attempt gets an empty one.
-    const scratch = await mkdtemp(join(dirname(checkout), 'temp-'));
-    const remove = () => rm(scratch, { recursive: true, force: true }).catch(() => undefined);
-    try {
-      const answer = await reviewed(request, { checkout, slug, scratch });
-      await remove();
-      return answer;
-    } catch (error) {
-      // A client whose end is unknown may still use it.
-      if (!(error instanceof UnconfirmedEnd)) await remove();
-      throw error;
-    }
-  }
-
-  async function reviewed(
-    request: AttemptRequest,
-    place: { readonly checkout: string; readonly slug: string; readonly scratch: string },
-  ) {
-    const { checkout, slug, scratch } = place;
-    const { profiles, viewSha256 } = request.release;
     const common = {
       executable,
       cwd: checkout,
-      env: { ...environment, TEMP: scratch, TMP: scratch, TMPDIR: scratch },
+      env: reviewEnvironment(options.environment, checkout, isAccount),
       signal: request.signal,
       deadline: request.deadline,
     };

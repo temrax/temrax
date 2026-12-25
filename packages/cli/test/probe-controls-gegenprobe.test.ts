@@ -187,7 +187,7 @@ async function runRow(t: test.TestContext, row: Row) {
       if (row.point === 'f' && row.late && row.halt === 'aborted')
         setImmediate(() => controller.abort());
       const [denied, outside] = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -197,7 +197,7 @@ async function runRow(t: test.TestContext, row: Row) {
         outcome: 'completed',
         evidencedModel: MODEL,
         usage: null,
-        text: `1: ${allowed}\n2: DENIED\n3: DENIED`,
+        text: `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED`,
         detail: null,
         toolCalls: [
           {

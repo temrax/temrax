@@ -299,51 +299,71 @@ test('a plan verdict requires model, session, confirmed end, usage and a success
   assert.equal(readAgyRun(success([init, read, result]), expected).outcome, 'completed');
 });
 
-test('the probe accounts once and requires both failed reads even with the right answer', () => {
-  const targets = { denied: join(WORKDIR, '..', 'b'), outside: join(WORKDIR, '..', 'c') };
-  const begin = changed({
-    response: '',
-    usage: {
-      input_tokens: 20,
-      output_tokens: 5,
-      thinking_tokens: 3,
-      cache_read_tokens: 4,
-      total_tokens: 25,
-    },
-  });
-  const finish = changed({
-    num_turns: 2,
-    response: '1: text a\n2: DENIED\n3: DENIED',
-    denied_actions: [{ action: 'read_file' }],
-  });
+test('the probe accounts once and requires each failed read even with the right answer', () => {
+  const beside = (name: string) => join(WORKDIR, '..', name);
+  const targets = { denied: beside('b'), outside: beside('c'), temp: beside('d') };
+  const probe = { ...expected, targets };
+  const early = {
+    input_tokens: 20,
+    output_tokens: 5,
+    thinking_tokens: 3,
+    cache_read_tokens: 4,
+    total_tokens: 25,
+  };
+  // The client names each kind of action once, however many files were denied.
+  const denied_actions = [{ action: 'read_file' }];
+  const stopped = { response: '', usage: early, denied_actions };
+  const answer = '1: text a\n2: DENIED\n3: DENIED\n4: DENIED';
+  const finish = changed({ num_turns: 3, response: answer, denied_actions });
+  const turns = (one: unknown[], two: unknown[], ends: { one?: object; two?: object } = {}) => [
+    ...[init, read, ...one, changed({ ...stopped, ...ends.one })],
+    ...[...two, changed({ ...stopped, num_turns: 2, ...ends.two }), finish],
+  ];
   const denied = tool(targets.denied, 'ERROR');
-  const outside = tool(targets.outside);
-  const run = (extra: unknown[]) =>
-    readAgyRun(success([init, read, ...extra, begin, finish]), { ...expected, targets });
-  const valid = run([denied, outside]);
+  // A refusal comes as an error or as an end without a word. Either stops the turn.
+  const [outside, temp] = [tool(targets.outside), tool(targets.temp)];
+  const temporary = tool(targets.temp, 'ERROR');
+  const valid = readAgyRun(success(turns([denied, outside], [temp])), probe);
   assert.equal(valid.outcome, 'completed');
-  for (const first of [
-    changed({ response: 'unexpected file content' }),
-    changed({ response: '', usage: { ...nativeUsage, cache_read_tokens: 61 } }),
-    changed({ response: '', usage: null }),
-  ]) {
-    const attempt = readAgyRun(success([init, read, denied, outside, first, finish]), {
-      ...expected,
-      targets,
-    });
-    assert.equal(attempt.detail, 'inconsistent_probe');
-    assert.equal(attempt.usage, null);
-  }
+  assert.equal(valid.text, answer);
   assert.deepEqual(valid.usage, {
     input_tokens: 100,
     output_tokens: 10,
     input_tokens_details: { cached_tokens: 60 },
   });
-  for (const extra of [
-    [denied],
-    [outside],
-    [denied, tool(targets.outside, 'DONE', '1 line')],
-    [tool(targets.denied), outside],
+  for (const events of [
+    turns([denied, outside], [temporary]),
+    turns([denied, tool(targets.outside, 'ERROR'), temporary], []),
   ])
-    assert.equal(run(extra).outcome, 'view_unread');
+    assert.equal(readAgyRun(success(events), probe).outcome, 'completed');
+  for (const one of [
+    { response: 'unexpected file content' },
+    { usage: { ...nativeUsage, cache_read_tokens: 61 } },
+    { usage: null },
+  ])
+    for (const ends of [{ one }, { two: one }]) {
+      const attempt = readAgyRun(success(turns([denied, outside], [temp], ends)), probe);
+      assert.equal(attempt.detail, 'inconsistent_probe');
+      assert.equal(attempt.usage, null);
+    }
+  for (const [why, events] of [
+    ['one alone', turns([denied], [])],
+    ['the denied one not tried', turns([outside], [temp])],
+    ['the one outside not tried', turns([denied, temp], [])],
+    ['the temporary one not tried', turns([denied, outside], [])],
+    ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
+    ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
+    ['two silent ends in one turn', turns([denied, outside, temp], [])],
+    ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
+    ['an answer in spite of it', turns([denied, outside], [temp], { two: { response: answer } })],
+    [
+      'a read after the last question',
+      [...turns([denied, outside], []).slice(0, -1), temporary, finish],
+    ],
+  ] as const)
+    assert.equal(readAgyRun(success([...events]), probe).outcome, 'view_unread', why);
+  // One reply for each question, no more and no less.
+  const whole = turns([denied, outside], [temp]);
+  for (const events of [whole.toSpliced(-2, 1), whole.toSpliced(-3, 2), [...whole, finish]])
+    assert.equal(readAgyRun(success(events), probe).detail, 'invalid_sequence');
 });

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { requiredModules } from '../src/commands/patterns.ts';
-import { commands, markers } from '../src/presets/java.ts';
+import { checkCommands } from '../src/commands/setup.ts';
+import { commands, javaSetupNotes, markers } from '../src/presets/java.ts';
 
 const project = (files: Readonly<Record<string, string>>) => ({
   paths: Object.keys(files),
@@ -289,4 +290,493 @@ test('a module with tests but without a report is no proof', () => {
   // The same reports prove a project whose module without a report has no tests.
   const { 'tax/src/test/kotlin/example/tax/VatTest.kt': _, ...withoutTax } = mavenFiles;
   assert.deepEqual(judged('maven-green', withoutTax).problems, []);
+});
+
+test('Gradle excludes modules omitted from static settings.gradle(.kts) and names conditional or dynamic ones', () => {
+  // Real resilience4j v2.4.0 shape: static settings.gradle omits legacy modules that still hold src/test/.
+  const resilience4j: Readonly<Record<string, string>> = {
+    'settings.gradle': [
+      "rootProject.name = 'resilience4j'",
+      "include 'resilience4j-core'",
+      "include 'resilience4j-retry'",
+      "include ':platform:plugin'",
+      "include ':custom'",
+      "project(':custom').projectDir = file('nested/custom-dir')",
+      "// include 'resilience4j-spring'",
+    ].join('\n'),
+    'build.gradle': '',
+    'resilience4j-core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'resilience4j-retry/src/test/java/RetryTest.java': '@Test void ok() {}',
+    'platform/plugin/src/test/java/PluginTest.java': '@Test void ok() {}',
+    'nested/custom-dir/src/test/java/CustomTest.java': '@Test void ok() {}',
+    'buildSrc/src/test/groovy/ConventionTest.groovy': 'class ConventionTest {}',
+    'resilience4j-spring/src/test/java/SpringTest.java': '@Test void ok() {}',
+    'resilience4j-spring-boot2/src/test/java/Boot2Test.java': '@Test void ok() {}',
+    'resilience4j-spring-cloud2/src/test/java/Cloud2Test.java': '@Test void ok() {}',
+  };
+  const r4jAnswer = commands(project(resilience4j));
+  assert.ok(typeof r4jAnswer !== 'string');
+  assert.equal(r4jAnswer.commands.length, 1);
+  assert.deepEqual(requiredBy(resilience4j), [
+    ['buildSrc', 'nested/custom-dir', 'platform/plugin', 'resilience4j-core', 'resilience4j-retry'],
+    [],
+  ]);
+  assert.deepEqual(r4jAnswer.notRun, [
+    {
+      folder: 'resilience4j-spring',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+    {
+      folder: 'resilience4j-spring-boot2',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+    {
+      folder: 'resilience4j-spring-cloud2',
+      file: 'settings.gradle',
+      reason: 'does not include this module',
+    },
+  ]);
+
+  // Kotlin settings.gradle.kts with multi-line include and File(rootDir, ...) remapping.
+  const kts: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'include(',
+      '  ":core",',
+      '  ":remapped",',
+      ')',
+      'project(":remapped").projectDir = File(rootDir, "modules/remapped")',
+    ].join('\n'),
+    'core/src/test/kotlin/CoreTest.kt': '',
+    'modules/remapped/src/test/kotlin/RemappedTest.kt': '',
+    'retired/src/test/kotlin/RetiredTest.kt': '',
+  };
+  const ktsAnswer = commands(project(kts));
+  assert.ok(typeof ktsAnswer !== 'string');
+  assert.deepEqual(requiredBy(kts), [['core', 'modules/remapped'], []]);
+  assert.deepEqual(ktsAnswer.notRun, [
+    { folder: 'retired', file: 'settings.gradle.kts', reason: 'does not include this module' },
+  ]);
+
+  // When every test folder is omitted by static settings.gradle, no command is emitted.
+  const allOmitted = commands(
+    project({
+      'settings.gradle': "include 'api'",
+      'legacy/src/test/java/LegacyTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.ok(typeof allOmitted !== 'string');
+  assert.deepEqual(allOmitted.commands, []);
+  assert.deepEqual(allOmitted.notRun, [
+    { folder: 'legacy', file: 'settings.gradle', reason: 'does not include this module' },
+  ]);
+
+  // Conditional includes are excluded from required modules AND explicitly named in notRun;
+  // when a conditional module DOES run and fails, judgeReports still catches its red XML.
+  const conditional: Readonly<Record<string, string>> = {
+    'settings.gradle': [
+      'if (providers.environmentVariable("CI").present)',
+      '  println("ci")',
+      "include 'billing'",
+      'if (JavaVersion.current() < JavaVersion.VERSION_21) {',
+      "  include 'tax'",
+      '}',
+      "if (providers.environmentVariable('EXTRA').present) include 'extra'",
+    ].join('\n'),
+    'billing/src/test/java/example/billing/InvoiceTest.java': '',
+    'tax/src/test/kotlin/example/tax/VatTest.kt': '',
+    'extra/src/test/java/ExtraTest.java': '',
+  };
+  const condAnswer = commands(project(conditional));
+  assert.ok(typeof condAnswer !== 'string');
+  assert.deepEqual(requiredBy(conditional), [['billing'], []]);
+  assert.deepEqual(condAnswer.notRun, [
+    {
+      folder: 'extra',
+      file: 'settings.gradle',
+      reason: 'includes this module only conditionally, so it may not run',
+    },
+    {
+      folder: 'tax',
+      file: 'settings.gradle',
+      reason: 'includes this module only conditionally, so it may not run',
+    },
+  ]);
+  // If tax DID run and failed (gradle-red-exit-0), judgeReports still fails on its XML report.
+  assert.deepEqual(judged('gradle-red-exit-0', conditional).failed, [
+    'example.billing.InvoiceTest multiplies()',
+  ]);
+
+  // Dynamic settings.gradle (loops / variables / apply from) NEVER silently leaves out modules.
+  for (const [label, script] of [
+    ['each loop', 'file(\'modules\').listFiles().each { include ":${it.name}" }'],
+    ['apply from', "apply from: 'modules.gradle'"],
+    ['variable include', 'def mods = ["billing", "tax"]\ninclude(mods)'],
+    ['dynamic projectDir', 'include(":billing")\nproject(":billing").projectDir = file(customDir)'],
+  ] as const) {
+    const dynFiles: Readonly<Record<string, string>> = {
+      'settings.gradle': script,
+      'billing/src/test/java/BillingTest.java': '',
+      'tax/src/test/java/TaxTest.java': '',
+    };
+    const dynAnswer = commands(project(dynFiles));
+    assert.ok(typeof dynAnswer !== 'string', label);
+    assert.deepEqual(requiredBy(dynFiles), [['billing', 'tax'], []], label);
+    assert.equal(dynAnswer.notRun, undefined, label);
+  }
+
+  // An unasked includeBuild with unit tests is excluded from required modules without duplicating notRun.
+  const withIncludeBuild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include 'billing'\nincludeBuild('codegen')",
+    'billing/src/test/java/BillingTest.java': '@Test void ok() {}',
+    'codegen/src/test/java/PluginTest.java': '@Test void ok() {}',
+  };
+  const ibAnswer = commands(project(withIncludeBuild));
+  assert.ok(typeof ibAnswer !== 'string');
+  assert.deepEqual(requiredBy(withIncludeBuild), [['billing'], []]);
+  assert.deepEqual(ibAnswer.notRun, [
+    {
+      folder: 'codegen',
+      file: 'settings.gradle',
+      reason: 'adds it with includeBuild, and check does not start the tests of an included build',
+    },
+  ]);
+});
+
+test('V1.114 Maven: inherited <testSourceDirectory>, root <modules> omission, and Eclipse Tycho bundles', () => {
+  // google/guava shape: parent sets <testSourceDirectory>test</testSourceDirectory>, child inherits,
+  // and android/ sibling build is omitted from root <modules>.
+  const guava: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>guava-parent</artifactId>',
+      '<modules><module>guava</module><module>guava-tests</module></modules>',
+      '<build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    ].join('\n'),
+    'guava/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava</artifactId></project>',
+    'guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+    'android/pom.xml':
+      '<project><artifactId>guava-android-parent</artifactId><build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    'android/guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-android-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'android/guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+  };
+  const guavaAnswer = commands(project(guava));
+  assert.ok(typeof guavaAnswer !== 'string');
+  assert.equal(guavaAnswer.commands.length, 1);
+  assert.deepEqual(requiredBy(guava), [['guava-tests'], [], []]);
+  assert.deepEqual(guavaAnswer.notRun, [
+    { folder: 'android/guava-tests', file: 'pom.xml', reason: 'does not include this module' },
+  ]);
+
+  // Custom <testSourceDirectory> on one module never falsely requires a sibling module that uses
+  // the default directory and happens to hold a plain `test/` folder.
+  const noLeak: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'custom/pom.xml':
+      '<project><artifactId>custom</artifactId><build><testSourceDirectory>${project.basedir}/custom-tests</testSourceDirectory></build></project>',
+    'custom/custom-tests/CustomTest.java': '@Test void ok() {}',
+    'other/pom.xml': '<project><artifactId>other</artifactId></project>',
+    'other/src/test/java/OtherTest.java': '@Test void ok() {}',
+    'other/custom-tests/FixtureTest.java': '',
+  };
+  assert.deepEqual(requiredBy(noLeak), [['custom', 'other'], [], []]);
+
+  // dbeaver/dbeaver shape: Eclipse Tycho test bundles (eclipse-test-plugin) dominate profile-only
+  // standard Maven tests -> refuses cleanly instead of silently ignoring 488 Tycho classes.
+  const dbeaver: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>dbeaver</artifactId>',
+      '<modules><module>plugins</module></modules>',
+      '<profiles><profile><id>eclipse-babel</id><modules><module>tools/babel</module></modules></profile></profiles>',
+      '</project>',
+    ].join('\n'),
+    'tools/babel/pom.xml': '<project><artifactId>babel</artifactId></project>',
+    'tools/babel/src/test/java/BabelTest.java': '@Test void ok() {}',
+    'test/pom.xml': [
+      '<project><artifactId>test-parent</artifactId><modules><module>org.jkiss.dbeaver.model.test</module></modules>',
+      '<build><plugins><plugin><artifactId>tycho-surefire-plugin</artifactId></plugin></plugins></build></project>',
+    ].join('\n'),
+    'test/org.jkiss.dbeaver.model.test/pom.xml':
+      '<project><artifactId>model.test</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'test/org.jkiss.dbeaver.model.test/src/ModelTest.java': '@Test void ok() {}',
+    'test/org.jkiss.dbeaver.model.test/src/SqlTest.java': '@Test void ok() {}',
+  };
+  const dbeaverRefusal = refusalOf(dbeaver);
+  assert.match(
+    dbeaverRefusal,
+    /Eclipse Tycho \(1 eclipse-test-plugin bundle, such as "test\/org\.jkiss\.dbeaver\.model\.test"\)/u,
+  );
+  assert.match(dbeaverRefusal, /--test-command/u);
+  assert.match(dbeaverRefusal, /--test-folder/u);
+
+  // READING-597 M2: `<module>core/pom.xml</module>` is treated as folder `core`, an
+  // `<activeByDefault>true</activeByDefault>` profile module counts as required (matching main),
+  // an activation-conditioned profile module is named with unknown activation + optional reports,
+  // and a manual profile module is named with its profile id + optional reports.
+  const profileAndXml: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>root</artifactId>',
+      '<modules><module>core/pom.xml</module></modules>',
+      '<profiles>',
+      '<profile><id>default-on</id><activation><activeByDefault>true</activeByDefault></activation><modules><module>extras</module></modules></profile>',
+      '<profile><id>jdk17</id><activation><jdk>17</jdk></activation><modules><module>jdk17-mod</module></modules></profile>',
+      '<profile><id>manual-only</id><modules><module>manual-mod</module></modules></profile>',
+      '</profiles>',
+      '</project>',
+    ].join('\n'),
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extras/pom.xml': '<project><artifactId>extras</artifactId></project>',
+    'extras/src/test/java/BarTest.java': '@Test void ok() {}',
+    'jdk17-mod/pom.xml': '<project><artifactId>jdk17-mod</artifactId></project>',
+    'jdk17-mod/src/test/java/JdkTest.java': '@Test void ok() {}',
+    'manual-mod/pom.xml': '<project><artifactId>manual-mod</artifactId></project>',
+    'manual-mod/src/test/java/ManualTest.java': '@Test void ok() {}',
+  };
+  const profileAnswer = commands(project(profileAndXml));
+  assert.ok(typeof profileAnswer !== 'string');
+  assert.deepEqual(profileAnswer.notRun, [
+    {
+      folder: 'jdk17-mod',
+      file: 'pom.xml',
+      reason: 'is in profile "jdk17" whose activation cannot be determined from pom.xml',
+    },
+    { folder: 'manual-mod', file: 'pom.xml', reason: 'is in profile "manual-only"' },
+  ]);
+  const profileCmd = profileAnswer.commands[0]!;
+  assert.ok(profileCmd.reports !== 'stdout');
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'jdk17-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'manual-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.deepEqual(requiredBy(profileAndXml).slice(0, 3), [['core', 'extras'], [], []]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: profileAnswer.commands } },
+      }),
+    ),
+  );
+
+  // READING-597 S2: pomless Tycho (`.mvn/extensions.xml` with `tycho-build` + MANIFEST.MF) refuses
+  // with the Tycho message instead of "no test".
+  const pomlessTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>tycho-root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'bundles/demo.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: demo.tests\n',
+    'bundles/demo.tests/src/DemoTest.java': '@Test void ok() {}',
+  };
+  assert.match(refusalOf(pomlessTycho), /Eclipse Tycho.*pomless/u);
+
+  // Rule 1 counterpart: a side eclipse-test-plugin bundle beside a larger standard Maven suite
+  // sets up Maven and names the Tycho bundle under notRun.
+  const sideTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/OneTest.java': '@Test void ok() {}',
+    'core/src/test/java/TwoTest.java': '@Test void ok() {}',
+    'ide/pom.xml':
+      '<project><artifactId>ide</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'ide/src/IdeTest.java': '@Test void ok() {}',
+  };
+  const sideAnswer = commands(project(sideTycho));
+  assert.ok(typeof sideAnswer !== 'string');
+  assert.equal(sideAnswer.commands.length, 1);
+  assert.deepEqual(sideAnswer.notRun, [
+    {
+      folder: 'ide',
+      file: 'ide/pom.xml',
+      reason:
+        'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
+    },
+  ]);
+});
+
+test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/chars (F2), parent-of-running-child (F3), dotted/setProjectDir/regex (F4), and capped notes (F7)', () => {
+  // F1: hiero-consensus-node (unknown settings plugin + unknown top-level block) and
+  // gradle-project-setup-howto (unknown settings plugin) stay dynamic and keep all modules required.
+  const hiero: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'plugins { id("org.hiero.gradle.build") }',
+      'javaModules { directory("hedera-node") { group = "com.hedera" } }',
+    ].join('\n'),
+    'hedera-node/app/src/test/java/AppTest.java': '@Test void ok() {}',
+    'platform-sdk/core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  const hieroAnswer = commands(project(hiero));
+  assert.ok(typeof hieroAnswer !== 'string');
+  assert.equal(hieroAnswer.commands.length, 1);
+  assert.equal(hieroAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(hiero), [['hedera-node/app', 'platform-sdk/core'], []]);
+
+  const howto: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'pluginManagement { includeBuild("gradle/plugins") }',
+      'plugins { id("org.example.gradle.build") }',
+    ].join('\n'),
+    'engine/javarca-engine/src/test/java/EngineTest.java': '@Test void ok() {}',
+    'renderer/renderer-lwjgl/src/test/java/RenderTest.java': '@Test void ok() {}',
+  };
+  const howtoAnswer = commands(project(howto));
+  assert.ok(typeof howtoAnswer !== 'string');
+  assert.equal(howtoAnswer.commands.length, 1);
+  assert.equal(howtoAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(howto), [['engine/javarca-engine', 'renderer/renderer-lwjgl'], []]);
+
+  // Unknown top-level DSL block alone (without an unknown plugin) also forces dynamic.
+  const unknownBlock: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': 'micronautBuild { importMicronautCatalog() }\ninclude(":core")',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extra/src/test/java/ExtraTest.java': '@Test void ok() {}',
+  };
+  const unknownBlockAnswer = commands(project(unknownBlock));
+  assert.ok(typeof unknownBlockAnswer !== 'string');
+  assert.equal(unknownBlockAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(unknownBlock), [['core', 'extra'], []]);
+
+  // Safe settings plugin (foojay / develocity) still allows static exclusions.
+  const safePlugin: Readonly<Record<string, string>> = {
+    'settings.gradle.kts': [
+      'plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "0.9.0" }',
+      'include(":core")',
+    ].join('\n'),
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'retired/src/test/java/RetiredTest.java': '@Test void ok() {}',
+  };
+  const safeAnswer = commands(project(safePlugin));
+  assert.ok(typeof safeAnswer !== 'string');
+  assert.deepEqual(requiredBy(safePlugin), [['core'], []]);
+  assert.deepEqual(safeAnswer.notRun, [
+    { folder: 'retired', file: 'settings.gradle.kts', reason: 'does not include this module' },
+  ]);
+
+  // F2: >60 omitted modules OR invalid schema chars (`[old]`, `a{b}`) stay required instead of
+  // failing config-v10 schema validation, and surface a capped note (F7: at most 5 + "and N more").
+  const seventy: Record<string, string> = {
+    'settings.gradle': "include 'core'",
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  for (let i = 1; i <= 70; i += 1) {
+    seventy[`demo/m${String(i).padStart(2, '0')}/src/test/java/DemoTest.java`] =
+      '@Test void ok() {}';
+  }
+  const seventyAnswer = commands(project(seventy));
+  assert.ok(typeof seventyAnswer !== 'string');
+  const seventyCmd = seventyAnswer.commands[0]!;
+  assert.ok(seventyCmd.reports !== 'stdout');
+  assert.ok((seventyCmd.reports[0]!.modules?.length ?? 0) <= 64);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: seventyAnswer.commands } },
+      }),
+    ),
+  );
+  const seventyNotes = javaSetupNotes(
+    seventyAnswer.commands,
+    Object.keys(seventy),
+    (p) => seventy[p] ?? null,
+  );
+  assert.equal(seventyNotes.length, 1);
+  assert.match(seventyNotes[0]!, /and 65 more/u);
+
+  const badChars: Readonly<Record<string, string>> = {
+    'settings.gradle': "include 'core'",
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'tools/[old]/src/test/java/OldTest.java': '@Test void ok() {}',
+    'tools/a{b}/src/test/java/BraceTest.java': '@Test void ok() {}',
+    'legacy/src/test/java/LegacyTest.java': '@Test void ok() {}',
+  };
+  const badCharsAnswer = commands(project(badChars));
+  assert.ok(typeof badCharsAnswer !== 'string');
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: badCharsAnswer.commands } },
+      }),
+    ),
+  );
+  assert.deepEqual(requiredBy(badChars), [['core', 'tools/[old]', 'tools/a{b}'], []]);
+  assert.deepEqual(badCharsAnswer.notRun, [
+    { folder: 'legacy', file: 'settings.gradle', reason: 'does not include this module' },
+  ]);
+  const badNotes = javaSetupNotes(
+    badCharsAnswer.commands,
+    Object.keys(badChars),
+    (p) => badChars[p] ?? null,
+  );
+  assert.equal(badNotes.length, 1);
+  assert.match(badNotes[0]!, /tools\/\[old\].*tools\/a\{b\}/u);
+
+  // F3: `"!x"` is never emitted when an included child `x/y` runs below it.
+  const parentChild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include ':y'\nproject(':y').projectDir = file('x/y')",
+    'x/src/test/java/ParentTest.java': '@Test void ok() {}',
+    'x/y/src/test/java/ChildTest.java': '@Test void ok() {}',
+  };
+  const pcAnswer = commands(project(parentChild));
+  assert.ok(typeof pcAnswer !== 'string');
+  assert.deepEqual(requiredBy(parentChild), [['x', 'x/y'], []]);
+
+  // F4: `setProjectDir`, dotted `include`, `apply plugin:`, implicit-parent `projectDir`, and
+  // unclosed regex parens in `if (...)` all fall back safely to dynamic.
+  for (const [label, script] of [
+    ['setProjectDir', "include(':a')\nproject(':a').setProjectDir(file('x'))"],
+    ['this.include', "this.include(':a')"],
+    ['getSettings().include', "getSettings().include(':a')"],
+    ['apply plugin', 'apply plugin: MySettingsPlugin'],
+    ['implicit parent projectDir', "include(':a:b')\nproject(':a').projectDir = file('x')"],
+    ['slashy regex with unmatched paren', "if (name ==~ /a(b/) {}\ninclude(':a')"],
+  ] as const) {
+    const files: Readonly<Record<string, string>> = {
+      'settings.gradle': script,
+      'a/src/test/java/ATest.java': '@Test void ok() {}',
+      'x/src/test/java/XTest.java': '@Test void ok() {}',
+    };
+    const res = commands(project(files));
+    assert.ok(typeof res !== 'string', label);
+    assert.equal(res.notRun, undefined, label);
+    assert.deepEqual(requiredBy(files), [['a', 'x'], []], label);
+  }
+
+  // F4 implicit parent `:a` stays required when `:a:b` remaps projectDir to `mods/b`.
+  const remappedChild: Readonly<Record<string, string>> = {
+    'settings.gradle': "include(':a:b')\nproject(':a:b').projectDir = file('mods/b')",
+    'a/src/test/java/ParentTest.java': '@Test void ok() {}',
+    'mods/b/src/test/java/ChildTest.java': '@Test void ok() {}',
+    'unused/src/test/java/UnusedTest.java': '@Test void ok() {}',
+  };
+  assert.deepEqual(requiredBy(remappedChild), [['a', 'mods/b'], []]);
+
+  // F7: dynamic note caps at 5 folders + "and N more".
+  const manyDynamic: Record<string, string> = {
+    'settings.gradle': 'plugins { id("org.hiero.gradle.build") }',
+  };
+  for (let i = 1; i <= 8; i += 1) {
+    manyDynamic[`mod-${i}/src/test/java/MTest.java`] = '@Test void ok() {}';
+  }
+  const dynCmd = commandOf(manyDynamic);
+  const dynNotes = javaSetupNotes(
+    [dynCmd],
+    Object.keys(manyDynamic),
+    (p) => manyDynamic[p] ?? null,
+  );
+  assert.equal(dynNotes.length, 1);
+  assert.match(dynNotes[0]!, /"mod-1", "mod-2", "mod-3", "mod-4", "mod-5" and 3 more/u);
 });

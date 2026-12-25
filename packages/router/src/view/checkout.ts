@@ -116,14 +116,21 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
 }
 
+/** The empty folder for temporary files of the attempt that reads `checkout`: beside it, never in it. */
+export const temporaryFolder = (checkout: string): string => `${checkout}-temp`;
+
 export async function openCheckout(view: ReviewView, parent: string): Promise<Checkout> {
   if (!isAbsolute(parent) || (await realpath(parent)) !== resolve(parent))
     throw new CheckoutRefusal('the checkout root must be an absolute canonical directory');
   const root = await mkdtemp(join(parent, 'view-'));
+  // What the client left there may still be open for a moment. That is no reason to lose its answer.
+  const removeTemporary = () =>
+    rm(temporaryFolder(root), { recursive: true, force: true }).catch(() => undefined);
   let watchers: FSWatcher[] = [];
   try {
     await writeView(view, root);
     await setModes(root, FILE_MODE, DIRECTORY_MODE);
+    await mkdir(temporaryFolder(root), { mode: 0o700 });
     const expected = await fingerprint(root);
     const lineage = await ancestry(root);
     // A rename event (an entry added, removed or moved) marks the checkout as touched. Content and
@@ -173,12 +180,14 @@ export async function openCheckout(view: ReviewView, parent: string): Promise<Ch
         retain();
         await setModes(root, 0o644, 0o755);
         await rm(root, { recursive: true, force: true });
+        await removeTemporary();
       },
     };
   } catch (error) {
     for (const watcher of watchers) watcher.close();
     await setModes(root, 0o644, 0o755).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
+    await removeTemporary();
     throw error instanceof CheckoutRefusal
       ? error
       : new CheckoutRefusal('the view could not be written');

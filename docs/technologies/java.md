@@ -31,9 +31,12 @@ Projects that need a choice:
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
   line for each. Run the one for the build that counts. Set up this way, Temrax reads every report it
   finds but does not notice a single module that writes none.
-- Android projects with `productFlavors`, custom `buildTypes` (beyond `debug` and `release`), or
-  non-debug variant test folders (such as `src/testRelease`) have more than one unit test task.
-  `temrax init` lists the variant choices and prints a command line to copy.
+- Android projects with `productFlavors` (and default `debug`/`release` build types) whose unit
+  tests live only in shared `src/test` (no variant-specific `src/test<Variant>` folders) run
+  `gradle ... test`. That runs every variant, so each test class is reported once per variant; name
+  one variant task with `--test-command` to run it once. Flavors on modules without unit tests are
+  ignored. When custom `buildTypes` or variant-specific test folders exist, `temrax init` lists the
+  variant choices (including `testReleaseUnitTest`) and prints a command line to copy.
 - Kotlin Multiplatform projects whose targets are hidden behind a convention plugin or have no JVM
   or Android host target cannot be picked automatically. `temrax init` lists the choices (`jvmTest`,
   `allTests`, `testDebugUnitTest`, `testAndroidHostTest`) and prints a command line to copy.
@@ -41,7 +44,8 @@ Projects that need a choice:
 ## What counts
 
 - Every module with unit tests must write a report. For Maven these are classes named `Test*`,
-  `*Test`, `*Tests` or `*TestCase` below `src/test`, for Gradle all sources below `src/test`.
+  `*Test`, `*Tests` or `*TestCase` below `src/test` (or a custom `<testSourceDirectory>` declared in
+  or inherited by `pom.xml`), for Gradle all sources below `src/test`.
 - A Kotlin file may hold a class of another name. So with Maven every module with a Kotlin file below
   `src/test` must write a report, from unit tests or from integration tests.
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
@@ -59,10 +63,16 @@ Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` names the te
 this does not start, with the folder, the build file and the reason, under `notRun`:
 
 - Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
-  `maven.test.skip.exec` to `true`, or switches Surefire or Failsafe off, also through a property of
-  your own such as `skipE2E`.
-- Gradle: a build added with `includeBuild` has tests, a Cucumber task is not part of `check`, or a
-  folder such as `src/integrationTest` is not.
+  `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
+  your own such as `skipE2E`), omits a module from root `<modules>` (or places it in a non-default
+  profile, keeping its Surefire reports optional; profiles with `<activeByDefault>true</activeByDefault>`
+  stay required), or uses Eclipse Tycho (`eclipse-test-plugin`). When
+  Eclipse Tycho test bundles hold more test files than standard Maven modules, `temrax init` refuses
+  with a Maven command line.
+- Gradle: a build added with `includeBuild` has tests, a folder with `src/test/` is omitted from or
+  only conditionally included in `settings.gradle(.kts)`, a Cucumber task is not part of `check`,
+  or a folder such as `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules
+  dynamically, `temrax init` keeps them required and prints a note naming them.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.
@@ -106,3 +116,7 @@ there, download the libraries before Temrax runs.
   show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
   name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to
   `.gitignore`.
+- When Maven configures `frontend-maven-plugin` or an included Gradle module configures frontend
+  tasks alongside a detected JavaScript test command, `temrax init` prints a one-line note so you
+  can pass skip flags (such as `-x :ui:test`) in `--test-command` if the build would otherwise run
+  the same frontend tests twice.

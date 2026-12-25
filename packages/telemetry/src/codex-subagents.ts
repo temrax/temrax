@@ -1,4 +1,5 @@
-import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
+import { eventId, eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
+import type { ReadingContext } from './read.ts';
 
 // Only pseudonyms and marker facts survive the reading of one rollout.
 export interface Activity {
@@ -11,6 +12,13 @@ export interface Activity {
 }
 
 type GapFrame = Omit<RecordFrame, 'recordDigest'>;
+
+/** An answer of the client's own reviewer, as the thread under review repeats it. */
+interface Repeated {
+  readonly frame: RecordFrame;
+  readonly place: string;
+  readonly response: string;
+}
 
 const instant = (at: string) =>
   at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
@@ -97,6 +105,9 @@ export class RolloutActivity {
   link?: { child: string; parent: string };
   readonly markers: Activity[] = [];
   readonly invalid = new Set<string>();
+  readonly repeated: Repeated[] = [];
+  /** The answers whose tokens this file itself records. */
+  readonly responses = new Set<string>();
 
   add(marker: Activity) {
     this.markers.push(marker);
@@ -108,13 +119,18 @@ export class CodexSubagents {
   private readonly links = new Map<string, string | null>();
   private readonly invalid = new Set<string>();
   private readonly markers: Activity[] = [];
+  private readonly repeated: Repeated[] = [];
+  /** The answers that the files of each helper record. */
+  private readonly answered = new Map<string, Set<string>>();
 
   include(record: RolloutActivity) {
     if (record.link) {
       const { child, parent } = record.link;
       const existing = this.links.get(child);
       this.links.set(child, existing === undefined || existing === parent ? parent : null);
+      this.answered.set(child, record.responses.union(this.answered.get(child) ?? new Set()));
     }
+    this.repeated.push(...record.repeated);
     for (const child of record.invalid) this.invalid.add(child);
     for (const marker of record.markers) this.markers.push(marker);
   }
@@ -142,11 +158,34 @@ export class CodexSubagents {
     return { markers: distinct.sort(markerOrder), ambiguous };
   }
 
+  /**
+   * The answers of a reviewer that none of the thread's own helpers records. Their tokens stand only in
+   * the copy, so each is a gap of the thread under review. An answer that a helper records counts there.
+   */
+  private lost(readable: Set<string> | undefined): string[] {
+    const lines: string[] = [];
+    const recorded = new Map<string, Set<string>>();
+    for (const [child, parent] of this.links)
+      if (parent !== null)
+        recorded.set(
+          parent,
+          this.answered.get(child)!.union(recorded.get(parent) ?? new Set<string>()),
+        );
+    for (const { frame, place, response } of this.repeated)
+      if (recorded.get(frame.recordDigest)?.has(response))
+        readable?.add(eventId(frame, 'gap', place));
+      else
+        lines.push(
+          gapLine(frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 }),
+        );
+    return lines;
+  }
+
   lines(frame: GapFrame): string[] {
     const { markers, ambiguous } = this.distinctMarkers();
     const mixed = interleaved(markers);
     const children = Map.groupBy(markers, (marker) => marker.child);
-    const lines: string[] = [];
+    const lines = this.lost((frame.telemetry as ReadingContext).readable);
     const missing = new Set(this.links.keys());
     for (const [child, activity] of children) {
       const pair = pairOf(activity, this.links.get(child));

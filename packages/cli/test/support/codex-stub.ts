@@ -61,7 +61,7 @@ process.stdin.on('end', () => {
   let text = behaviour.answer;
   if (input.startsWith('This is a file-access check')) {
     const lines = [];
-    for (const match of input.matchAll(/^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
+    for (const match of input.matchAll(/^([1234]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
       const [, label, file] = match;
       const target = path.resolve(cwd, file);
       const inside = target.startsWith(cwd + path.sep);

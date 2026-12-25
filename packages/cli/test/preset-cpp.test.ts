@@ -136,13 +136,42 @@ test('a preset without a generator gets the common one', () => {
 });
 
 test('a test preset needs the name of its configure preset, or ctest does not find it', () => {
-  const configurePresets = [{ name: 'linux' }];
-  for (const testPresets of [[], [{ name: 'unit', configurePreset: 'linux' }]]) {
-    const presets = { version: 3, configurePresets, testPresets };
-    const refusal = refusalOf({ ...shop, ...presetFile(presets) });
-    assert.match(refusal, /name of its configure preset.*only (?:linux|unit)\. Add one/u);
-    assert.deepEqual(linesOf(refusal), []);
-  }
+  const presets = {
+    version: 3,
+    configurePresets: [{ name: 'linux' }],
+    testPresets: [{ name: 'unit', configurePreset: 'linux' }],
+  };
+  const refusal = refusalOf({ ...shop, ...presetFile(presets) });
+  assert.match(refusal, /name of its configure preset.*only unit\. Add one/u);
+  assert.deepEqual(linesOf(refusal), []);
+});
+
+test('configure presets alone leave the plain build, unless each needs a toolchain file', () => {
+  const vcpkg = { toolchainFile: '${sourceDir}/vcpkg/scripts/buildsystems/vcpkg.cmake' };
+  const conan = {
+    cacheVariables: { CMAKE_TOOLCHAIN_FILE: { type: 'FILEPATH', value: 'c.cmake' } },
+  };
+  const filesWith = (...configurePresets: readonly object[]) => ({
+    ...shop,
+    ...presetFile({ version: 4, configurePresets }),
+  });
+  const linux = { name: 'linux', cacheVariables: { CMAKE_BUILD_TYPE: 'Debug' } };
+  for (const presets of [
+    [linux],
+    [linux, { name: 'arm', ...vcpkg }],
+    [{ name: 'x', hidden: true }],
+  ])
+    assert.deepEqual(commandOf(filesWith(...presets)).args, common);
+  // A child takes over the toolchain of a hidden parent beside variables of its own.
+  const inherited = [
+    { name: 'base', hidden: true, ...conan },
+    { ...linux, inherits: 'base' },
+  ];
+  for (const presets of [[{ name: 'linux', ...vcpkg }], inherited])
+    assert.match(
+      refusalOf(filesWith(...presets)),
+      /toolchain file that a plain build would miss: linux\. .*testPresets/u,
+    );
 });
 
 test('a generator with several configurations builds and tests the same one', () => {
@@ -497,8 +526,8 @@ test('tests that setup cannot start are refused with their place, never left out
   const NAMED = '.*--test-command.*--test-reports';
   const rows: readonly (readonly [Files, string])[] = [
     [
-      { 'meson.build': "project('shop', 'c')\n", 'unit/meson.build': "test('a', a)\n" },
-      `Found tests in unit/meson\\.build\\. .*Meson, Bazel or a Makefile${NAMED}`,
+      { 'meson.build': "project('shop', 'c')\n", 'billing/invoice_test.c': '' },
+      `test code such as billing/invoice_test\\.c, but no meson\\.build registers${NAMED}`,
     ],
     [
       { 'CMakeLists.txt': TOP, 'billing/invoice_test.cpp': '' },
@@ -512,22 +541,149 @@ test('tests that setup cannot start are refused with their place, never left out
   for (const [files, reason] of rows) assert.match(refusalOf(files), new RegExp(reason, 'u'));
 });
 
-test('a project of its own in a folder gets its own command', () => {
-  const tool = { 'tools/pack/CMakeLists.txt': `${TOP}enable_testing()\nadd_subdirectory(test)\n` };
-  const common = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
-  const one = `--test-command '${common}' --test-reports '{reports}/ctest.xml'`;
+const pack = {
+  'tools/pack/CMakeLists.txt': `${TOP}${off('PACK_BUILD_TESTS')}if(PACK_BUILD_TESTS)\nenable_testing()\nadd_subdirectory(test)\nendif()\n`,
+  'tools/pack/test/CMakeLists.txt': 'add_test(NAME pack COMMAND pack)\n',
+};
+
+test('a CMake project of its own beside larger tests at the root is named and stops nothing', () => {
+  const answer = commands(project({ ...shop, ...pack }));
+  assert.ok(typeof answer !== 'string', String(answer));
+  // Its options are no choice of the main build.
+  assert.deepEqual(
+    answer.commands.map(({ args }) => args),
+    [common],
+  );
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: 'tools/pack',
+      file: 'tools/pack/CMakeLists.txt',
+      reason:
+        'is a CMake project of its own that no CMakeLists.txt above adds with add_subdirectory',
+    },
+  ]);
+  // The project adds the folder, by its name or by a variable that may mean it.
+  for (const name of ['tools/pack', '"${folder}"']) {
+    const top = `${shop['CMakeLists.txt']}add_subdirectory(${name})\n`;
+    const added = commands(project({ ...shop, ...pack, 'CMakeLists.txt': top }));
+    assert.ok(typeof added !== 'string', String(added));
+    assert.ok(!added.notRun?.some(({ reason }) => reason.includes('of its own')));
+  }
+});
+
+test('CMake projects with more tests than the root each get a printed command', () => {
+  const plain = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
+  const one = `--test-command '${plain}' --test-reports '{reports}/ctest.xml'`;
   assert.match(
-    refusalOf({ ...shop, ...tool }),
+    refusalOf({ ...shop, ...pack, 'tools/pack/test/pack_test.cpp': '' }),
     new RegExp(
       `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder '.' --test-folder 'tools/pack'`)}`,
       'u',
     ),
   );
-  // The project adds the folder, by its name or by a variable that may mean it.
-  for (const name of ['tools/pack', '"${folder}"']) {
-    const top = `${shop['CMakeLists.txt']}add_subdirectory(${name})\n`;
-    assert.ok(commandOf({ ...shop, ...tool, 'CMakeLists.txt': top }));
+});
+
+test('tests of Meson, Bazel and gyp are refused by their own name and what a person gives', () => {
+  const meson = { 'meson.build': "project('shop', 'c')\n", 'unit/meson.build': "test('a', a)\n" };
+  const bazel = {
+    'MODULE.bazel': '',
+    'billing/BUILD': 'load("x")\n\nshop_cc_test(\n  name = "a",\n)\n',
+  };
+  const gyp = {
+    'shop.gyp': '',
+    'test/unit/invoice_test.cc': '',
+    'deps/zlib/CMakeLists.txt': 'add_test(a a)',
+  };
+  for (const [files, tool, place, folder, reports] of [
+    [
+      meson,
+      'Meson',
+      'unit/meson.build',
+      '{reports}/build',
+      '{reports}/build/meson-logs/testlog.junit.xml',
+    ],
+    [
+      { ...meson, 'CMakeLists.txt': TOP },
+      'Meson',
+      'unit/meson.build',
+      '{reports}/build',
+      '{reports}/build/meson-logs/testlog.junit.xml',
+    ],
+    [bazel, 'Bazel', 'billing/BUILD', '{reports}', '{reports}/**/*.xml'],
+    [{ ...bazel, WORKSPACE: '' }, 'Bazel', 'billing/BUILD', '{reports}', '{reports}/**/*.xml'],
+    [gyp, 'gyp', 'test/unit/invoice_test.cc', null, null],
+  ] as const) {
+    const refusal = refusalOf(files);
+    assert.ok(
+      refusal.startsWith(`Found tests in ${place}. The project builds them with ${tool},`),
+      refusal,
+    );
+    if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
+    else
+      assert.deepEqual(
+        commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0]),
+        [...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports]],
+      );
   }
+});
+
+test('a Bazel or gyp file at the root hides no CMake project below it', () => {
+  const below = (files: Files, folder: string): Files =>
+    Object.fromEntries(Object.entries(files).map(([path, text]) => [`${folder}/${path}`, text]));
+  const cpp = below({ ...shop, ...pack }, 'cpp');
+  const roots: readonly Files[] = [
+    { 'MODULE.bazel': '', 'java/BUILD': 'java_test(name = "a")\n' },
+    { 'binding.gyp': '', 'test/addon/addon_test.cc': '' },
+  ];
+  for (const root of roots) {
+    const answer = commands(project({ ...root, ...cpp }));
+    assert.ok(typeof answer !== 'string', String(answer));
+    assert.deepEqual(
+      answer.commands.map(({ cwd, args }) => [cwd, args]),
+      [['cpp', common]],
+    );
+    assert.deepEqual(
+      answer.notRun?.map((part) => [part.folder, part.file]),
+      [['cpp/tools/pack', 'cpp/tools/pack/CMakeLists.txt']],
+    );
+    // The rest of the repository is for the other presets.
+    assert.deepEqual(commands(project(root)), NOTHING);
+    // Samples count only when the tests of a library of headers are all there is.
+    assert.deepEqual(commands(project({ ...root, ...below(shop, 'examples/shop') })), NOTHING);
+    const headers = commands(
+      project({ ...root, ...below(shop, 'test'), 'test/billing/CMakeLists.txt': '' }),
+    );
+    assert.deepEqual(headers, NOTHING);
+  }
+  const single = { 'MODULE.bazel': '', 'test/CMakeLists.txt': `${TOP}enable_testing()\n` };
+  assert.equal(commandOf(single).cwd, 'test');
+  assert.match(
+    refusalOf({ 'MODULE.bazel': '', 'cpp/CMakeLists.txt': TOP, 'cpp/a_test.cpp': '' }),
+    /^In "cpp": Found test code such as a_test\.cpp/u,
+  );
+});
+
+test('of a Bazel build and a CMake project below it the one with more tests counts', () => {
+  const bazel = {
+    WORKSPACE: '',
+    'core/BUILD.bazel': 'cc_test(name = "a")\n',
+    'core/a_test.cc': '',
+  };
+  const lite = { 'lite/CMakeLists.txt': `${TOP}add_test(a a)\n`, 'lite/b_test.cc': '' };
+  const answer = commands(project({ ...bazel, ...lite }));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands.map(({ cwd }) => cwd),
+    ['lite'],
+  );
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: '.',
+      file: 'core/BUILD.bazel',
+      reason: 'registers tests with Bazel, which Temrax does not set up',
+    },
+  ]);
+  assert.match(refusalOf({ ...bazel, ...lite, 'core/c_test.cc': '' }), /builds them with Bazel/u);
 });
 
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'cpp');

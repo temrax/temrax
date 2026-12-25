@@ -49,7 +49,11 @@ function activityOf(edges: Edge[]): HookActivity {
 }
 
 // The files of these clients name the start and the end of each turn.
-const FILE_SOURCES: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
+const FILE_SOURCES: ReadonlySet<string> = new Set([
+  'claude-transcript',
+  'codex-rollout',
+  'antigravity-transcript',
+]);
 
 /** The turns a client's own file recorded. Codex names no wait: it lasts until the next turn. */
 function fileActivity(edges: readonly Edge[]): HookActivity {

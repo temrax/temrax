@@ -9,6 +9,7 @@ import type {
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import { CodexSubagents, RolloutActivity } from './codex-subagents.ts';
 import {
+  eventId,
   eventLine,
   gapLine,
   pseudonym,
@@ -16,6 +17,7 @@ import {
   withRole,
   type RecordFrame,
 } from './event-line.ts';
+import type { ReadingContext } from './read.ts';
 import { readStructureEvents } from './read.ts';
 import {
   digestOf,
@@ -137,6 +139,8 @@ const interAgent = 'inter_agent_communication_metadata';
 const interAgentKeys = keys('trigger_turn');
 // A completed item can describe activity. Its own content count is never a usage total.
 const noUsageEvents = keys('item_completed', 'thread_settings_applied');
+const guardianAnswerKeys = keys('type', 'response_id', 'guardian', 'token_usage', 'usage_metadata');
+const guardianKeys = keys('parent_turn_id', 'model', 'incomplete_error');
 const itemCompletedKeys = keys(
   'type',
   'thread_id',
@@ -253,6 +257,10 @@ interface Reading {
   started: boolean;
   /** Another thread started this one. */
   helper: boolean;
+  /** Takes the gaps that an older reader left for what this one reads. */
+  readonly readable: Set<string> | undefined;
+  /** An answer of the client's reviewer came since the last total, where an older reader lost it. */
+  reviewed: boolean;
 }
 
 function breakChain(reading: Reading, place: string) {
@@ -316,6 +324,8 @@ function readTokenCount(
   const delta = difference(total, previous);
   if (delta === null) return breakChain(reading, place);
   reading.previous = total;
+  if (reading.reviewed) reading.readable?.add(eventId(reading.frame, 'gap', place));
+  reading.reviewed = false;
   if (isZero(delta)) return;
   emitUsage(reading, place, delta, json, totals);
 }
@@ -442,6 +452,17 @@ function outsideLink(meta: Record<string, unknown>): string[] {
   return names;
 }
 
+// An answer of the client's own reviewer, which judges what a command may do. The thread under review
+// repeats it outside of its totals, so its own chain goes on. Whether the reviewer's own rollout holds
+// the answer is known only after every file was read (`CodexSubagents`).
+const isGuardianAnswer = (payload: Record<string, unknown>) =>
+  payload.type === 'raw_response_completed' &&
+  hasOnlyKeys(payload, guardianAnswerKeys) &&
+  textOf(payload, 'response_id') !== null &&
+  isPlainObject(payload.guardian) &&
+  hasOnlyKeys(payload.guardian, guardianKeys);
+const responseOf = (id: string) => pseudonym('codex-response', id);
+
 // The two parent fields can corroborate one another. A malformed nested claim must not
 // silently fall back to the other field. This check affects only the subagent reading.
 function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | null | undefined {
@@ -455,7 +476,9 @@ function parentOf(meta: Record<string, unknown>, json: JsonRecord): string | nul
   // Other client tasks, such as compaction, use a string instead of a spawn record.
   if (typeof subagent === 'string' && direct == null) return undefined;
   if (!isPlainObject(subagent)) return null;
-  if (typeof subagent.other === 'string' && direct == null) return undefined;
+  // A task of the client itself, such as its reviewer, names its thread beside its kind.
+  if (typeof subagent.other === 'string')
+    return direct == null ? undefined : identifier(direct) ? direct : null;
   const spawn = subagent.thread_spawn;
   if (
     !isPlainObject(spawn) ||
@@ -600,7 +623,9 @@ function outsideOf(document: Record<string, unknown>, first: boolean): string[] 
       return read(turnEdgeKeys[edge], `${edge}.`);
     }
     // An event type is a value of the record: it is never shown, only that it was not known.
-    return noUsageEvents.has(payload.type) ? null : [`event_msg.${OTHER}`];
+    return noUsageEvents.has(payload.type) || isGuardianAnswer(payload)
+      ? null
+      : [`event_msg.${OTHER}`];
   }
   if (type === 'token_usage_record' || (typeof type === 'string' && countFree.has(type)))
     return null;
@@ -649,7 +674,7 @@ interface Start {
 /** What the first line says about the thread, or `null` when it names none. */
 function startOf(
   line: JsonLine,
-  telemetry: TelemetryContext,
+  telemetry: ReadingContext,
   outside: OutsideReading,
   subagents: RolloutActivity,
 ): Start | null {
@@ -679,6 +704,8 @@ function startOf(
     previous: null,
     started: false,
     helper: false,
+    readable: telemetry.readable,
+    reviewed: false,
   };
   const parent = parentOf(meta, first);
   if (parent !== undefined) {
@@ -687,6 +714,8 @@ function startOf(
     else {
       subagents.link = { child: identity, parent: threadId(parent) };
       reading.helper = true;
+      const place = 'subagent\ninvalid_record';
+      telemetry.readable?.add(eventId(reading.frame, 'gap', place));
     }
   }
   const activity: ActivityReading = {
@@ -700,7 +729,7 @@ function startOf(
 
 function decodeRollout(
   record: TelemetryRecord | TelemetryFile,
-  telemetry: TelemetryContext,
+  telemetry: ReadingContext,
   outside: OutsideReading,
   subagents: RolloutActivity,
 ): string[] {
@@ -716,15 +745,25 @@ function decodeRollout(
     // Only the lines read here are judged by their members; messages and tool calls are not read.
     const closed = document !== undefined && hasOnlyKeys(document, lineKeys);
     if (document?.type === 'turn_context') readTurnContext(reading, line, payload, closed);
-    else if (document?.type === 'token_usage_record') uncoveredRecords++;
-    else if (document?.type === 'event_msg' && typeof payload?.type === 'string') {
+    else if (document?.type === 'token_usage_record') {
+      uncoveredRecords++;
+      const response = textOf(payload, 'response_id');
+      if (reading.helper && response !== null)
+        activity.subagents.responses.add(responseOf(response));
+    } else if (document?.type === 'event_msg' && typeof payload?.type === 'string') {
       if (payload.type === 'token_count') {
         if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
         readTokenCount(reading, line, payload, closed);
       } else if (Object.hasOwn(turnEdges, payload.type))
         readTurnEdge(reading, line, payload, closed);
       else if (payload.type === 'item_completed') readActivity(reading, activity, line, payload);
-      else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
+      else if (isGuardianAnswer(payload)) {
+        const response = responseOf(textOf(payload, 'response_id')!);
+        activity.subagents.repeated.push({
+          ...{ frame: reading.frame, place: `usage\n${line.index}`, response },
+        });
+        reading.reviewed = true;
+      } else if (!noUsageEvents.has(payload.type)) breakChain(reading, `usage\n${line.index}`);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
     // of an unknown type or a type that is no string, an event whose payload or type cannot be
@@ -801,7 +840,7 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
  * the subagent lines once after the last file. Both readings use the reader's guard.
  * File-local usage and turn events keep their original order and line numbers.
  */
-export function createCodexRolloutReading(telemetry: TelemetryContext) {
+export function createCodexRolloutReading(telemetry: ReadingContext) {
   const records: RolloutActivity[] = [];
   function read(record: TelemetryRecord | TelemetryFile, outside?: OutsideReading) {
     const activity = new RolloutActivity();

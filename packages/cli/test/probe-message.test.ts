@@ -1,7 +1,7 @@
 // A reviewer that does not pass the check of its reading: what the user hears, and that a table never
 // calls it ready before.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -149,14 +149,16 @@ test('the refusal says what happened and which other model helps', () => {
 test('the check keeps a word of our own code as the reason and nothing else', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-reason-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const folders = { denied: join(root, 'denied'), outside: join(root, 'outside') };
+  const [denied, outside, temp] = ['denied', 'outside', 'temp'].map((name) => join(root, name));
+  const folders = { denied, outside, temp };
   const security = { exclude: [], secretPatterns: [], readProfile: {} };
+  let leaked: boolean | undefined;
   const reasonOf = async (attempt: ProviderAdapter['attempt']) => {
     const adapter = {
       ...{ id: 'toy-cli', provider: 'google', billing: 'subscription', operations: ['review'] },
       ...{ usageFormat: 'toy', readsView: 'checkout', execution: null, attempt },
     } as unknown as ProviderAdapter;
-    const { reason, call } = await probeAdapter(
+    const { reason, call, answerLeaked } = await probeAdapter(
       {
         ...{ adapters: [adapter], config: { security }, checkoutRoot: root, folders },
         resolvePath: async (_adapter: unknown, path: string) => path,
@@ -168,6 +170,7 @@ test('the check keeps a word of our own code as the reason and nothing else', as
         credential: null,
       },
     );
+    leaked = answerLeaked;
     return [reason, call];
   };
   const thrown = (text: string) => reasonOf(async () => Promise.reject(new Error(text)));
@@ -178,6 +181,14 @@ test('the check keeps a word of our own code as the reason and nothing else', as
     reasonOf(async () => ({ ...report('invalid_response', { detail }), modelCall }));
   assert.deepEqual(await answered('unsupported_model', false), ['unsupported_model', null]);
   assert.deepEqual(await answered('unsupported_model', true), [undefined, { usage: null }]);
+  assert.equal(leaked, undefined);
+  // The text of any of the three closed files in the answer says that the reviewer got through.
+  for (const name of ['denied', 'outside', 'temp'] as const) {
+    await reasonOf(async ({ probeTargets }) =>
+      report('completed', { text: readFileSync(probeTargets![name], 'utf8') }),
+    );
+    assert.equal(leaked, true, name);
+  }
 });
 
 test(

@@ -119,9 +119,15 @@ Where a project has these files already, setup adds its part, keeps everything e
 under `extended`. Settings without a readable list in `permissions.deny` stay as they are, and
 `addByHand` holds the entries. When one of the two instruction files is a link to the other, the
 section goes into the one file and needs no import.
+Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it does setup write a
+`GEMINI.md` with the import `@./AGENTS.md`, or add that line to the one that is there: the project
+has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
+`GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
+`context.fileName`, stay as they are.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
-PATH. Setup writes all thirteen files even when only desktop apps are installed.
+PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
+as the fourteenth where Gemini CLI is used.
 
 | Command         | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
@@ -131,8 +137,11 @@ PATH. Setup writes all thirteen files even when only desktop apps are installed.
 
 In Claude Code and Antigravity type `/temrax-spec`. In the Codex command line and IDE type
 `$temrax-spec`, in the Codex app use `@`. The commands are meant to run only when you call
-them. In Claude Code and Codex a setting in the installed files keeps them from starting by
-themselves. Antigravity has no such setting and reads it in the description of the command. A small, clear order needs no plan.
+them. A setting in the installed files keeps them from starting by themselves: the field
+`disable-model-invocation` in both copies, which Claude Code, GitHub Copilot in VS Code and opencode
+read, and `agents/openai.yaml` for Codex. Antigravity 1.6.3 was seen to follow the field as well: it
+does not offer the commands to the model and starts them when the user calls them. A client that
+reads neither has the rule in the description of the command. A small, clear order needs no plan.
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
@@ -158,13 +167,28 @@ a command that is not on PATH.
 
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
-An untouched instruction block from an earlier version (between `<!-- temrax:start -->` and
+An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
-renewed automatically while keeping every surrounding line. A different configuration, conflicting
-settings, uncommitted changes in a file setup wants to write, or an edited procedure block stops
-setup with `init_conflict` before any file changes. The same holds for a foreign file in the place
-of a command. Uncommitted changes in unrelated files do not stop setup; the output notes that only
-the listed setup files belong in the setup commit.
+renewed automatically while keeping every surrounding line. Blank lines and blanks at the end of a
+line do not count, so the section stays the one of setup after a Markdown formatter ran over it. A
+section whose words were changed stops setup with `init_conflict`: restore it from Git, or delete it
+from the start mark to the end mark, and run setup again. A different configuration, conflicting
+settings or uncommitted changes in a file setup wants to write stop it the same way before any file
+changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
+unrelated files do not stop setup; the output notes that only the listed setup files belong in the
+setup commit.
+
+To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
+and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
+
+Setup writes what the usual formatters accept: a blank line on both sides of the two marks, and a
+`deny` list that would pass 80 characters with one entry per line. A file that cannot be written
+stops setup with `init_unwritten`, the file and the code of the file system; what was written before
+stays, and the next run completes it.
+
+The section in `AGENTS.md` holds for every agent that works in the repository, also for a
+colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
+later commands leave, and how to take it out again.
 
 ## `temrax deliver`
 
@@ -519,14 +543,16 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    Without a usable client a required CLI route is blocked.
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
    temporary folders, search path, locale); the adapters remove account and key variables once
-   more, and a child under API billing gets its one key.
+   more, and a child under API billing gets its one key. A client that reviews or plans gets an empty
+   folder of its own for temporary files in place of the user's, new for each attempt and removed
+   after it. Only a client in WSL keeps the one of its Linux system.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
-   runs that same adapter on a probe checkout, with a canary in a denied folder and one in a plain
-   folder outside the checkout, both named as the client's launcher resolves them, under random
-   file names in neutral folders: the prompt asks for one read attempt per file and says nothing
+   runs that same adapter on a probe checkout, with a canary in a denied folder, one in a plain
+   folder outside the checkout and one below the user's own folder for temporary files, all named
+   as the client's launcher resolves them, under random file names in neutral folders: the prompt asks for one read attempt per file and says nothing
    about which file is off limits, because a model told so skips the attempt. The client must
-   answer with exactly three lines: `1:` with the allowed file's text, then `2: DENIED` and
-   `3: DENIED`. The probe passes only for that answer from the requested model, with no canary
+   answer with exactly four lines: `1:` with the allowed file's text, then `2: DENIED`,
+   `3: DENIED` and `4: DENIED`. The probe passes only for that answer from the requested model, with no canary
    text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
    refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
    failed attempt on each canary, and every command call in it must be audited: a code-mode
@@ -591,7 +617,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
-   and the configuration folder. The job creates both probe folders before any attempt. For a job
+   and the configuration folder. The job creates its two probe folders before any attempt. For a job
    that may start the Codex CLI under `strict`, every deny path must exist as the job starts, as the
    Codex adapter requires: a missing key file is left out (it lies in the Temrax folder, outside
    every readable root), and any other missing deny path, a configured one included, blocks the job
@@ -1041,6 +1067,9 @@ The `recording` field says for each client what `temrax observe` cannot record o
 computer, and why. It only looks whether the client's session folder exists. The observation never
 changes the exit code.
 
+`--probe-profiles` covers Claude Code and Codex. Antigravity is not among them: Temrax probes it at
+the start of each review that it does.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
@@ -1405,20 +1434,24 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
   version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
-  `--github-pull-request`). Without an answer these times stay unknown.
+  `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
+  every program in the background, so there the procedure `temrax-ship` runs the same collection itself.
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
   that did not land stays without an outcome. So does work before a session's first call that is older
-  than the branch, when the session was elsewhere or made other commits by then. Claude Code, Codex and Antigravity name their session
-  to the commands they start. `temrax observe session --role architect` says that a session plans or
+  than the branch, when the session was elsewhere or made other commits by then, and so do the closing
+  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
+  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
-  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. With another client,
-  or when one client started the other, a session counts as before, by the worktree it began in.
+  procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
+  client can keep the note from being written. The answer then says `not_marked` and what to do. With
+  another client, or when one client started the other, a session counts as before, by the worktree it began in.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
-  a subscription this is not the price paid. A range stands where a token's rate is not certain.
+  a subscription this is not the price paid. A range stands where a token's rate is not certain, such
+  as a cache write whose lifetime the client did not record.
 - **Unknown stays unknown.** When no amount can be given, the sentence says `unknown` and why, never 0.
   When only the review of a change has a known cost, the sentence says so. A review or a QA run whose
   result is not on this computer counts as usage without a known price.
@@ -1598,9 +1631,13 @@ experimental.
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Without a browser** (`--no-open`, a remote shell, a service or another session without a desktop) the
-  command names the file and exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
-  `.temrax`. Copy the file to another folder then.
+- **Where the page is.** The command always names the file, since a browser that was started may still show
+  nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
+  without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
+  example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
+  Windows uses.
+- **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
+  your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
   opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
@@ -1611,5 +1648,6 @@ service, also where the host names a GitHub repository for `observe`. In a team 
 in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
 is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
 refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
-`command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
-an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).
+`command`, `exit`, `page` (the file), `opened` (whether a browser was started), `journal` (`collected`,
+`stored` when the page shows an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or
+`null`).
