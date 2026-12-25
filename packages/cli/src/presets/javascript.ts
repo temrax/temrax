@@ -1339,6 +1339,318 @@ function extractUnitScriptAdvice(
   return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
 }
 
+function splitShellSegments(script: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < script.length) {
+        i += 1;
+        current += script[i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (
+      ch === '|' ||
+      ch === ';' ||
+      ch === '>' ||
+      ch === '<' ||
+      (ch === '&' && script[i + 1] === '&')
+    ) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+const MOCHA_DEFAULT_TARGET = /^(?:\.\/)?test(?:\/(?:|\*\.(?:js|cjs|mjs)))?$/u;
+const MOCHA_DROPPABLE_FLAG =
+  /^-(?:w|b|p|j)$|^--(?:watch|dry-run|pass-on-failing-test-suite|bail|parallel|jobs)$/u;
+
+function inspectRawMochaScript(rawTest: string | undefined): {
+  readonly runsMocha: boolean;
+  readonly dropsSelection: boolean;
+} {
+  if (!isRealTestScript(rawTest)) return { runsMocha: false, dropsSelection: false };
+  let runsMocha = false;
+  for (const segment of splitShellSegments(rawTest)) {
+    const words = commandWords(segment);
+    if (!words) {
+      if (/\bmocha\b/u.test(segment)) return { runsMocha: true, dropsSelection: true };
+      continue;
+    }
+    let index = 0;
+    let envWrapped = false;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) {
+      envWrapped = true;
+      index += 1;
+    }
+    const stripExec = () => {
+      if (words[index] === 'cross-env') {
+        envWrapped = true;
+        index += 1;
+        while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+        if (words[index] === '--') index += 1;
+      }
+      if (words[index] === 'npx' || words[index] === 'bunx') {
+        index += 1;
+        while (index < words.length && ['--no-install', '-s', '--silent'].includes(words[index]!))
+          index += 1;
+      } else if (words[index] === 'pnpm' || words[index] === 'yarn') {
+        index += 1;
+        if (words[index] === 'exec' || words[index] === 'run') index += 1;
+      }
+    };
+    stripExec();
+    stripExec();
+    let rest: readonly string[] = words.slice(index);
+    if (rest[0] === 'nyc' || rest[0] === 'c8') {
+      const stripped = stripCoverageWrapper(rest.join(' '));
+      const unwrapped = stripped ? commandWords(stripped) : null;
+      if (unwrapped) rest = unwrapped;
+    }
+    const head = rest[0] ?? '';
+    if (head !== 'mocha' && !/(?:^|\/)mocha(?:\.js)?$/u.test(head.replaceAll('\\', '/'))) continue;
+    runsMocha = true;
+    if (envWrapped) return { runsMocha: true, dropsSelection: true };
+    const args = rest.slice(1);
+    for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+      const arg = args[argIndex]!;
+      if (arg === '--') continue;
+      if (arg === '--reporter' || arg === '-R' || arg === '--reporter-options' || arg === '-O') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:reporter|reporter-options)=/u.test(arg)) continue;
+      if (arg === '--jobs' || arg === '-j') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:jobs)=/u.test(arg) || MOCHA_DROPPABLE_FLAG.test(arg)) continue;
+      if (!arg.startsWith('-') && MOCHA_DEFAULT_TARGET.test(arg)) continue;
+      return { runsMocha: true, dropsSelection: true };
+    }
+  }
+  return { runsMocha, dropsSelection: false };
+}
+
+function normalizeMochaExtensions(raw: unknown): string[] | null {
+  if (typeof raw === 'string') {
+    const items = raw
+      .split(',')
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  if (Array.isArray(raw)) {
+    const items = raw
+      .filter((item): item is string => typeof item === 'string')
+      .flatMap((item) => item.split(','))
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  return null;
+}
+
+function normalizeMochaSpecs(raw: unknown): string[] {
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    return clean ? [clean] : [];
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function parseYamlStringList(
+  lines: readonly string[],
+  startIndex: number,
+  inline: string,
+): string[] {
+  const trimmed = inline.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/^(['"])(.*)\1$/u, '$2')
+          .trim(),
+      )
+      .filter(Boolean);
+  }
+  if (trimmed.length > 0) {
+    const unquoted = trimmed.replace(/^(['"])(.*)\1$/u, '$2').trim();
+    return unquoted ? [unquoted] : [];
+  }
+  const items: string[] = [];
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const clean = lines[j]!.replace(/\s+#.*$/u, '');
+    if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
+    const itemMatch = /^\s+-\s+(.+)$/u.exec(clean);
+    if (!itemMatch) break;
+    const value = itemMatch[1]!
+      .trim()
+      .replace(/^(['"])(.*)\1$/u, '$2')
+      .trim();
+    if (value) items.push(value);
+  }
+  return items;
+}
+
+function parseJsStringOrArrayProp(source: string, key: string): string[] | null {
+  const arrayMatch = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`, 'u').exec(source);
+  if (arrayMatch) {
+    const items: string[] = [];
+    for (const match of arrayMatch[1]!.matchAll(/(['"`])([^'"`\r\n]+)\1/gu)) {
+      const value = match[2]!.trim();
+      if (value) items.push(value);
+    }
+    return items;
+  }
+  const scalarMatch = new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\r\\n]+)\\1`, 'u').exec(source);
+  if (scalarMatch) {
+    const value = scalarMatch[2]!.trim();
+    return value ? [value] : [];
+  }
+  return null;
+}
+
+function expandSimpleBraces(pattern: string, depth = 0): string[] {
+  if (depth > 2) return [pattern];
+  const match = /^(.*)\{([^{}]+)\}(.*)$/u.exec(pattern);
+  if (!match) return [pattern];
+  const parts = match[2]!.split(',').map((part) => part.trim());
+  if (parts.length > 8) return [pattern];
+  return parts.flatMap((part) => expandSimpleBraces(`${match[1]}${part}${match[3]}`, depth + 1));
+}
+
+function pathMatchesDirWithExt(
+  entry: string,
+  dir: string,
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
+  if (prefix && !entry.startsWith(prefix)) return false;
+  const rel = prefix ? entry.slice(prefix.length) : entry;
+  if (!recursive && rel.includes('/')) return false;
+  const dot = rel.lastIndexOf('.');
+  if (dot <= rel.lastIndexOf('/')) return false;
+  return extSet.has(rel.slice(dot + 1).toLowerCase());
+}
+
+function specMatchesTrackedFile(
+  rawSpec: string,
+  paths: readonly string[],
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const clean = rawSpec.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (!clean || clean.startsWith('!') || clean.startsWith('../')) return false;
+  for (const variant of expandSimpleBraces(clean)) {
+    if (/[*?]/u.test(variant)) {
+      const rx = globToRegExp(variant);
+      if (paths.some((entry) => !IGNORED_DIR.test(entry) && rx.test(entry))) return true;
+    } else if (paths.includes(variant)) {
+      return true;
+    } else if (
+      paths.some(
+        (entry) =>
+          !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, variant, recursive, extSet),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bareMochaSelectsTests(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+): boolean {
+  const specs: string[] = [];
+  let recursive = false;
+  let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
+
+  const applyRecord = (record: Manifest) => {
+    specs.push(...normalizeMochaSpecs(record['spec']));
+    if (record['recursive'] === true) recursive = true;
+    const parsedExt = normalizeMochaExtensions(record['extension']);
+    if (parsedExt) extensions = parsedExt;
+  };
+
+  if (isRecord(root?.['mocha'])) applyRecord(root['mocha']);
+
+  const configFile = findConfigFile(paths, '.', MOCHA_CONFIG);
+  if (configFile) {
+    const text = read(configFile);
+    if (text !== null) {
+      if (/\.jsonc?$/iu.test(configFile)) {
+        try {
+          const parsed: unknown = JSON.parse(stripJsComments(text));
+          if (isRecord(parsed)) applyRecord(parsed);
+        } catch {
+          // Unreadable config cannot prove default test selection.
+        }
+      } else if (/\.ya?ml$/iu.test(configFile)) {
+        const lines = text.split(/\r?\n/u);
+        for (let i = 0; i < lines.length; i += 1) {
+          const clean = lines[i]!.replace(/\s+#.*$/u, '').trim();
+          if (!clean || clean.startsWith('#')) continue;
+          const specMatch = /^['"]?spec['"]?\s*:(.*)$/iu.exec(clean);
+          if (specMatch) specs.push(...parseYamlStringList(lines, i, specMatch[1]!));
+          const extMatch = /^['"]?extension['"]?\s*:(.*)$/iu.exec(clean);
+          if (extMatch) {
+            const parsedExt = normalizeMochaExtensions(parseYamlStringList(lines, i, extMatch[1]!));
+            if (parsedExt) extensions = parsedExt;
+          }
+          if (/^['"]?recursive['"]?\s*:\s*true$/iu.test(clean)) recursive = true;
+        }
+      } else {
+        const stripped = stripJsComments(text);
+        const jsSpecs = parseJsStringOrArrayProp(stripped, 'spec');
+        if (jsSpecs) specs.push(...jsSpecs);
+        const jsExts = parseJsStringOrArrayProp(stripped, 'extension');
+        const parsedExt = jsExts ? normalizeMochaExtensions(jsExts) : null;
+        if (parsedExt) extensions = parsedExt;
+        if (/\brecursive\s*:\s*true\b/u.test(stripped)) recursive = true;
+      }
+    }
+  }
+
+  const extSet = new Set(extensions);
+  if (specs.length > 0) {
+    return specs.some((pattern) => specMatchesTrackedFile(pattern, paths, recursive, extSet));
+  }
+  return paths.some(
+    (entry) => !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, 'test', recursive, extSet),
+  );
+}
+
 function detectAdviceRunner(
   refusal: string,
   paths: readonly string[],
@@ -1349,16 +1661,23 @@ function detectAdviceRunner(
   pm: PackageManager | null,
 ): TestRunner | 'generic' | null {
   if (/Plug'n'Play/u.test(refusal)) return 'generic';
+  if (/includes build or check step /u.test(refusal)) return 'generic';
   const rootScriptsMap = scriptsOf(root);
   const rawTest = rootScriptsMap['test'];
   if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  const namesMemberManifest = members.some(
+    (member) =>
+      refusal.includes(` in "${member.folder}/package.json"`) ||
+      refusal.includes(` in ${member.folder}/package.json`),
+  );
   if (
     members.length > 0 &&
-    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) ||
-      / in "[^"]+\/package\.json"/u.test(refusal))
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) || namesMemberManifest)
   ) {
     return 'generic';
   }
+  const rawMocha = inspectRawMochaScript(rawTest);
+  if (rawMocha.dropsSelection) return 'generic';
   const scripts = Object.values(rootScriptsMap);
   const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
   const rootOnly = members.length === 0;
@@ -1382,11 +1701,21 @@ function detectAdviceRunner(
     (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+  const hasMochaConfig =
+    rootOnly &&
+    (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
+  const hasNonConfigJsFile = paths.some(
+    (entry) =>
+      !IGNORED_DIR.test(entry) &&
+      /\.[cm]?[jt]sx?$/iu.test(entry) &&
+      !MOCHA_CONFIG.test(posix.basename(entry)),
+  );
+  const bareMochaWorks = bareMochaSelectsTests(paths, read, root);
   const hasMocha =
-    rootDeps.has('mocha') ||
-    (rootOnly &&
-      (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined)) ||
-    mentions(/\bmocha\b/u);
+    rootOnly &&
+    (rootDeps.has('mocha') || hasMochaConfig) &&
+    !/does not match the detected test runner/u.test(refusal) &&
+    (bareMochaWorks || (rawMocha.runsMocha && !hasNonConfigJsFile));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
@@ -1402,7 +1731,6 @@ function detectAdviceRunner(
   if (hasPlaywright) return 'playwright';
   if (hasBun) return 'bun';
   if (hasNode) return 'node';
-  void read;
   return 'generic';
 }
 

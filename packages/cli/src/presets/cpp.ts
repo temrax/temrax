@@ -464,14 +464,21 @@ function chooseBuild(
     return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
   if (misnamed.length > 0)
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
-  if (needsConan(paths, read, own))
+  if (needsConan(paths, read, own)) {
+    const { deciding } = testOptions(own, registered);
+    const build = commonBuild(
+      '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake',
+      '-DCMAKE_BUILD_TYPE=Release',
+      ...deciding.map((name) => `-D${name}=ON`),
+    );
     return (
-      'This project gets its libraries from Conan. From the folder with the recipe, run `conan install . -s build_type=Release`. ' +
+      'This project gets its libraries from Conan. From the folder with the recipe, run `conan install . -s build_type=Release --build=missing`. ' +
       'If the toolchain file is generated locally, commit a test script that installs the dependencies before running CTest in each clean checkout. ' +
       'If the file is already available there, run ' +
-      `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
+      `${setupLine([build])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
+  }
   const external = requiredExternalVariables(own);
   if (external.length > 0) {
     const opts = external.map((name) => `-D${name}=/path/to/${name.toLowerCase()}`);
