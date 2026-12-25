@@ -2,6 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -1374,8 +1375,16 @@ test('a fetch asks no other remote for a missing object', async (t) => {
     git(local, null, 'config', key!, value!);
   const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
   rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
-  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
-  assert.ok(!existsSync(ran));
+  // Git by itself starts it for the missing text, so the file would show it.
+  spawnSync(gitPath(), ['-C', local, 'fetch', '--quiet', 'origin'], { stdio: 'ignore' });
+  assert.ok(existsSync(ran));
+  rmSync(ran);
+  // The check of the configuration stands before the fetch, and the fetch holds without it.
+  const programs = { git: gitPath(), gh: undefined };
+  for (const fetched of [fetchMain, fetchBranch]) {
+    await fetched(local, main, programs, null);
+    assert.ok(!existsSync(ran), fetched.name);
+  }
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
