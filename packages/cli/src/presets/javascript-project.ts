@@ -717,7 +717,12 @@ function extractTopLevelProps(objectLiteral: string): Map<string, string> | null
   return props;
 }
 
-function extractBalancedBracket(text: string, openIndex: number): string | null {
+function extractBalancedDelim(
+  text: string,
+  openIndex: number,
+  openChar: '[' | '{',
+  closeChar: ']' | '}',
+): string | null {
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;
@@ -733,13 +738,21 @@ function extractBalancedBracket(text: string, openIndex: number): string | null 
       quote = ch;
       continue;
     }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) return text.slice(openIndex + 1, index);
     }
   }
   return null;
+}
+
+function browserObjectEnabled(rawBrowser: string): boolean {
+  const browserProps = extractTopLevelProps(rawBrowser);
+  if (!browserProps) return false;
+  const enabled = browserProps.get('enabled');
+  const provider = browserProps.get('provider') ?? '';
+  return enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
 }
 
 /**
@@ -758,7 +771,7 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
   const projectsMatch = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(stripped);
   if (!projectsMatch) return empty;
   const openBracket = projectsMatch.index + projectsMatch[0].length - 1;
-  const arrayBody = extractBalancedBracket(stripped, openBracket);
+  const arrayBody = extractBalancedDelim(stripped, openBracket, '[', ']');
   if (arrayBody === null) return empty;
   const elements = splitTopLevelItems(arrayBody);
   if (!elements || elements.length === 0) return empty;
@@ -795,14 +808,8 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
     const rawBrowser = testProps.get('browser');
     if (rawBrowser !== undefined) {
       const browserProps = extractTopLevelProps(rawBrowser);
-      if (browserProps) {
-        const enabled = browserProps.get('enabled');
-        const provider = browserProps.get('provider') ?? '';
-        isBrowser =
-          enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
-      } else {
-        complete = false;
-      }
+      if (browserProps) isBrowser = browserObjectEnabled(rawBrowser);
+      else complete = false;
     }
     if (isBrowser) {
       hasBrowserProject = true;
@@ -814,6 +821,84 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
     }
   }
   return { hasBrowserProject, complete, unitProjects, omittedProjects };
+}
+
+/** Whether a Vitest config enables top-level `browser` mode (outside inline `projects`). */
+export function vitestHasTopLevelBrowser(configText: string | null): boolean {
+  if (!configText) return false;
+  const stripped = stripJsComments(configText);
+  if (/(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.test(stripped)) return false;
+  const browserPattern = /(?:^|[{,\s])['"]?browser['"]?\s*:\s*\{/gu;
+  for (const match of stripped.matchAll(browserPattern)) {
+    const openBrace = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, openBrace, '{', '}');
+    if (body !== null && browserObjectEnabled(`{${body}}`)) return true;
+  }
+  return false;
+}
+
+/** Whether a Vitest config enables browser mode in top-level `browser` or an inline `projects` entry. */
+export function vitestHasBrowserConfig(configText: string | null): boolean {
+  if (!configText) return false;
+  return vitestProjectInfo(configText).hasBrowserProject || vitestHasTopLevelBrowser(configText);
+}
+
+/** Extracts string patterns from Vitest `projects`/`workspace` arrays or a `vitest.workspace.*` file. */
+function vitestReferencedPatterns(configPath: string, configText: string | null): string[] {
+  if (!configText) return [];
+  const stripped = stripJsComments(configText);
+  const bodies: string[] = [];
+  if (/^vitest\.workspace\./u.test(posix.basename(configPath))) {
+    const open = stripped.indexOf('[');
+    if (open >= 0) {
+      const body = extractBalancedDelim(stripped, open, '[', ']');
+      if (body !== null) bodies.push(body);
+    }
+  }
+  for (const match of stripped.matchAll(
+    /(?:^|[{,\s])['"]?(?:projects|workspace)['"]?\s*:\s*\[/gu,
+  )) {
+    const open = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, open, '[', ']');
+    if (body !== null) bodies.push(body);
+  }
+  const patterns: string[] = [];
+  for (const body of bodies) {
+    for (const item of splitTopLevelItems(body) ?? []) {
+      const quoted = /^(['"])([^'"]+)\1$/u.exec(item);
+      if (quoted && !quoted[2]!.startsWith('!')) patterns.push(quoted[2]!);
+    }
+  }
+  return patterns;
+}
+
+/** Returns the first nested Vitest config referenced by the root config that enables browser mode. */
+export function vitestNestedBrowserConfig(
+  paths: readonly string[],
+  read: (path: string) => string | null,
+  rootConfigPath: string | undefined,
+  memberConfigs: readonly string[],
+): string | null {
+  const candidates = new Set<string>(memberConfigs);
+  if (rootConfigPath) {
+    const patterns = vitestReferencedPatterns(rootConfigPath, read(rootConfigPath));
+    const matchers = patterns.map((pattern) => globToRegExp(pattern));
+    if (matchers.length > 0) {
+      for (const file of paths) {
+        if (file === rootConfigPath) continue;
+        if (!VITEST_CONFIG.test(posix.basename(file))) continue;
+        const dir = posix.dirname(file);
+        if (matchers.some((rx) => rx.test(file) || (dir !== '.' && rx.test(dir)))) {
+          candidates.add(file);
+        }
+      }
+    }
+  }
+  for (const cfgPath of [...candidates].sort()) {
+    if (cfgPath === rootConfigPath) continue;
+    if (vitestHasBrowserConfig(read(cfgPath))) return cfgPath;
+  }
+  return null;
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
