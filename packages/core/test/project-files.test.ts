@@ -72,7 +72,7 @@ test('program lookup checks both a link and its target and keeps the first usabl
     }
   }
   const find = (...dirs: string[]) => programOnPath([checkout], ['tool'], dirs.join(delimiter));
-  assert.equal(find('', '.', 'outside', ...folders), null);
+  assert.equal(find('', '.', ...folders), null);
   const last = join(root, 'last');
   assert.equal(
     programOnPath([checkout], ['tool'], join(root, 'outside'), [last])?.found,
@@ -80,6 +80,16 @@ test('program lookup checks both a link and its target and keeps the first usabl
   );
   const outside = join(root, 'outside');
   const file = join(outside, 'tool');
+  // Both spellings reach the same executable outside the checkout, even on another drive.
+  const original = process.cwd();
+  try {
+    process.chdir(root);
+    assert.equal(realpathSync.native(join('outside', 'tool')), file);
+    assert.equal(find('outside'), null);
+    assert.deepEqual(find(outside), { found: file, file });
+  } finally {
+    process.chdir(original);
+  }
   assert.deepEqual(find(...folders, outside, join(root, 'last')), { found: file, file });
   const sibling = join(root, 'work-node_modules');
   symlinkSync(outside, sibling, 'junction');

@@ -84,6 +84,7 @@ export function programOnPath(
     roots.some((root) => relative(root, file) === '' || isInside(root, file));
   const excluded = (folder: string) => packages.test(folder) || inCheckout(folder);
   for (const folder of [...usual, ...(path ?? '').split(delimiter)]) {
+    // A relative entry can name a different program when the child starts in another directory.
     if (!isAbsolute(folder) || (process.platform === 'win32' && parse(folder).root.length < 2))
       continue;
     if (excluded(folder)) continue;

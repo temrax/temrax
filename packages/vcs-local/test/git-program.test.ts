@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -72,10 +73,15 @@ test('a nonstandard Git must come from outside the worktree and package folders'
   const excluded = excludedPrograms(checkout, [name], cwd);
   const bins = [join(checkout, 'bin'), join(root, 'node_modules', 'linked')];
   for (const bin of bins) symlinkSync(dirname(git), bin, 'junction');
-  const store = join(checkout, 'store');
+  // The bare store has its own exclusion, independent of the checkout containing cwd.
+  const store = join(root, 'store');
   execFileSync(git, ['init', '--quiet', '--bare', '--template=', '--initial-branch=main', store], {
     windowsHide: true,
   });
+  const standIn = join(store, name);
+  if (process.platform === 'win32')
+    copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), standIn);
+  else writeFileSync(standIn, '#!/bin/sh\n: > "$0.started"\nexit 2\n', { mode: 0o755 });
   const outside = join(root, 'outside');
   symlinkSync(dirname(git), outside, 'junction');
   const answer = printedIn(
@@ -90,6 +96,9 @@ test('a nonstandard Git must come from outside the worktree and package folders'
     await read();
     assert.deepEqual(starts.splice(0).map(child => child.spawnfile), [${JSON.stringify(git)}]);
     gitInstallation.find = () => null;
+    process.env.PATH = ${JSON.stringify(store)};
+    await assert.rejects(read(), /Git was not found/);
+    assert.deepEqual(starts, []);
     process.env.PATH = ${JSON.stringify([...excluded.entries, '../bin', ...bins].join(delimiter))};
     await assert.rejects(read(), /Git was not found/);
     assert.deepEqual(starts, []);
@@ -100,6 +109,7 @@ test('a nonstandard Git must come from outside the worktree and package folders'
     console.log(result.output.trim());`,
   );
   assert.equal(answer.trim(), 'refs/heads/main');
+  assert.equal(existsSync(standIn + '.started'), false);
   excluded.untouched();
 });
 
