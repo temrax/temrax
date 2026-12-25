@@ -150,6 +150,10 @@ test('a dropped writer does not come back because somebody still uses its profil
     );
     assert.match(JSON.stringify([after.agents, after.router, after.review]), /claude-author-2/u);
     assert.deepEqual(listOf(project, 'review'), ['anthropic-review'], user);
+    // The table takes it for no writer either.
+    const { pairings } = describeAgents(resolveConfig({ project: textOf(project) }), READY);
+    const named = pairings.flatMap(({ author }) => (author.named ? [author.family] : []));
+    assert.deepEqual([...new Set(named)], ['gpt'], user);
     // Claude has no reviewer now. As a writer it would stop this call.
     assert.match(await apply(project, 'review'), /Nothing was written/u, user);
     assert.match(await apply(project, 'review', ...opusReviews), /Nothing was written/u, user);
