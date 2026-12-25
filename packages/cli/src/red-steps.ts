@@ -2,7 +2,7 @@
 // the first failed tests by name and the file with the whole report. Both come from the private
 // evidence store; a report that cannot be read back leaves them out and changes no verdict. Project
 // test commands have an answer of their own.
-import { closeSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type StepBody } from '@temrax/schema/verify';
@@ -20,7 +20,7 @@ export interface VerifiedCases {
   readonly skipped: number;
 }
 
-const MAX_ENV_SCAN_BYTES = 4 * 1024 * 1024;
+const MAX_ENV_SCAN_BYTES = 64 * 1024 * 1024;
 const XML_FAILED_STATES = new Set([
   'fail',
   'failed',
@@ -277,47 +277,61 @@ function collectPlaywrightFailures(suites: readonly unknown[], out: string[]): v
   }
 }
 
-function extractJsonFailures(text: string): string | null {
-  try {
-    const doc: unknown = JSON.parse(text);
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
-    const record = doc as Record<string, unknown>;
-    if (Array.isArray(record['testResults'])) {
-      const out: string[] = [];
-      for (const suite of record['testResults']) {
-        if (!suite || typeof suite !== 'object') continue;
-        const s = suite as Record<string, unknown>;
-        let hadAssertionFailure = false;
-        if (Array.isArray(s['assertionResults'])) {
-          for (const assertion of s['assertionResults']) {
-            if (!assertion || typeof assertion !== 'object') continue;
-            const a = assertion as Record<string, unknown>;
-            if (a['status'] !== 'failed') continue;
-            hadAssertionFailure = true;
-            if (Array.isArray(a['failureMessages'])) {
-              for (const msg of a['failureMessages']) {
-                if (typeof msg === 'string') out.push(msg);
+const STRUCTURED_JSON_MARKER =
+  /"(?:testResults|assertionResults|suites|numFailedTests|numPassedTests)"\s*:/u;
+
+function extractJsonFailures(text: string, truncated: boolean): string | null {
+  if (!truncated) {
+    try {
+      const doc: unknown = JSON.parse(text);
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+      const record = doc as Record<string, unknown>;
+      if (Array.isArray(record['testResults'])) {
+        const out: string[] = [];
+        for (const suite of record['testResults']) {
+          if (!suite || typeof suite !== 'object') continue;
+          const s = suite as Record<string, unknown>;
+          let hadAssertionFailure = false;
+          if (Array.isArray(s['assertionResults'])) {
+            for (const assertion of s['assertionResults']) {
+              if (!assertion || typeof assertion !== 'object') continue;
+              const a = assertion as Record<string, unknown>;
+              if (a['status'] !== 'failed') continue;
+              hadAssertionFailure = true;
+              if (Array.isArray(a['failureMessages'])) {
+                for (const msg of a['failureMessages']) {
+                  if (typeof msg === 'string') out.push(msg);
+                }
               }
             }
           }
+          if (
+            !hadAssertionFailure &&
+            s['status'] === 'failed' &&
+            typeof s['message'] === 'string'
+          ) {
+            out.push(s['message']);
+          }
         }
-        if (!hadAssertionFailure && s['status'] === 'failed' && typeof s['message'] === 'string') {
-          out.push(s['message']);
-        }
+        return out.join('\n');
       }
-      return out.join('\n');
+      if (Array.isArray(record['suites'])) {
+        const out: string[] = [];
+        collectPlaywrightFailures(record['suites'], out);
+        return out.join('\n');
+      }
+    } catch {
+      // Try Go JSON lines below.
     }
-    if (Array.isArray(record['suites'])) {
-      const out: string[] = [];
-      collectPlaywrightFailures(record['suites'], out);
-      return out.join('\n');
-    }
-  } catch {
-    // Try Go JSON lines below.
   }
 
-  const rawLines = text.split('\n').filter((line) => line.trim().length > 0);
-  if (rawLines.length === 0 || !rawLines[0]!.trimStart().startsWith('{')) return null;
+  const allLines = text.split('\n');
+  const usableLines = truncated ? allLines.slice(0, -1) : allLines;
+  const rawLines = usableLines.filter((line) => line.trim().length > 0);
+  const structuredFallback = truncated || STRUCTURED_JSON_MARKER.test(text) ? '' : null;
+  if (rawLines.length === 0 || !rawLines[0]!.trimStart().startsWith('{')) {
+    return structuredFallback;
+  }
   const outputs = new Map<string, string[]>();
   const failedKeys = new Set<string>();
   const buildOutputs = new Map<string, string[]>();
@@ -328,15 +342,15 @@ function extractJsonFailures(text: string): string | null {
     try {
       parsed = JSON.parse(line);
     } catch {
-      return null;
+      return structuredFallback;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return structuredFallback;
     const event = parsed as Record<string, unknown>;
     const action = event['Action'];
-    if (typeof action !== 'string') return null;
+    if (typeof action !== 'string') return structuredFallback;
     const pkg = typeof event['Package'] === 'string' ? event['Package'] : null;
     const imp = typeof event['ImportPath'] === 'string' ? event['ImportPath'] : null;
-    if (pkg === null && imp === null) return null;
+    if (pkg === null && imp === null) return structuredFallback;
     sawGoEvent = true;
     const testName = typeof event['Test'] === 'string' ? event['Test'] : '';
     const output = typeof event['Output'] === 'string' ? event['Output'] : null;
@@ -357,7 +371,7 @@ function extractJsonFailures(text: string): string | null {
       }
     }
   }
-  if (!sawGoEvent) return null;
+  if (!sawGoEvent) return structuredFallback;
   const out: string[] = [];
   for (const imp of failedBuilds) {
     out.push(...(buildOutputs.get(imp) ?? []));
@@ -370,22 +384,42 @@ function extractJsonFailures(text: string): string | null {
 
 /**
  * Extracts failure-only text from structured test reports (JUnit XML, TRX, Jest JSON,
- * Playwright JSON, Go test JSON). Returns `null` when the input is unstructured log output.
+ * Playwright JSON, Go test JSON). Returns `null` when the input is unstructured log output,
+ * and `''` when a structured report is truncated or incomplete so passing cases are never scanned.
  */
-function extractFailureText(text: string): string | null {
+function extractFailureText(text: string, truncated: boolean): string | null {
   const trimmed = text.trimStart();
-  if (trimmed.startsWith('<')) return extractXmlFailures(trimmed);
-  if (trimmed.startsWith('{')) return extractJsonFailures(trimmed);
+  if (trimmed.startsWith('<')) {
+    const xml = extractXmlFailures(trimmed);
+    if (xml !== null) return xml;
+    return truncated ||
+      /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
+      ? ''
+      : null;
+  }
+  if (trimmed.startsWith('{')) return extractJsonFailures(trimmed, truncated);
   return null;
 }
 
-function readBoundedFile(file: string): string | null {
+function readBoundedFile(
+  file: string,
+  maxBytes = MAX_ENV_SCAN_BYTES,
+): { readonly text: string; readonly truncated: boolean } | null {
   let fd: number | null = null;
   try {
     fd = openSync(file, 'r');
-    const buffer = Buffer.alloc(MAX_ENV_SCAN_BYTES);
-    const bytesRead = readSync(fd, buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    const size = fstatSync(fd).size;
+    const truncated = size > maxBytes;
+    const toRead = Math.min(size, maxBytes);
+    if (toRead === 0) return { text: '', truncated: false };
+    const buffer = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const chunk = readSync(fd, buffer, offset, toRead - offset, offset);
+      if (chunk === 0) break;
+      offset += chunk;
+    }
+    return { text: buffer.subarray(0, offset).toString('utf8'), truncated };
   } catch {
     return null;
   } finally {
@@ -396,10 +430,10 @@ function readBoundedFile(file: string): string | null {
 /** Reads stored report or output files safely and checks whether any failed case looks env-dependent. */
 export function failuresMayNeedEnvironment(files: readonly string[]): boolean {
   for (const file of files) {
-    const text = readBoundedFile(file);
-    if (text === null) continue;
-    const failureText = extractFailureText(text);
-    const target = failureText ?? text;
+    const read = readBoundedFile(file);
+    if (read === null) continue;
+    const failureText = extractFailureText(read.text, read.truncated);
+    const target = failureText ?? read.text;
     if (target.length > 0 && mayNeedEnvironment(target)) return true;
   }
   return false;
@@ -414,13 +448,17 @@ export function commandFailuresMayNeedEnvironment(commands: readonly CommandAnsw
     if (entry.failed.length === 0) continue;
     let sawReportDetails = false;
     for (const report of entry.reports ?? []) {
-      const text = readBoundedFile(report);
-      if (text === null) continue;
-      const extracted = extractFailureText(text);
-      const target = extracted ?? text;
-      if (target.trim().length > 0) {
+      const read = readBoundedFile(report);
+      if (read === null) continue;
+      const extracted = extractFailureText(read.text, read.truncated);
+      if (extracted !== null) {
         sawReportDetails = true;
-        if (mayNeedEnvironment(target)) return true;
+        if (extracted.length > 0 && mayNeedEnvironment(extracted)) return true;
+        continue;
+      }
+      if (read.text.trim().length > 0) {
+        sawReportDetails = true;
+        if (mayNeedEnvironment(read.text)) return true;
       }
     }
     if (!sawReportDetails && entry.output !== undefined) {

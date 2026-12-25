@@ -362,4 +362,68 @@ test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to fai
     ]),
     true,
   );
+
+  // Large (>4 MiB) Jest JSON reports and truncated structured JSON reports never fall back to raw
+  // text naming passing cases (V1.127 A long-report parity with execution.ts 64 MiB limit).
+  const fillerPassing = Array.from({ length: 35_000 }, (_, i) => ({
+    title: `ordinary passing assertion number ${i} with descriptive text padding to exceed four megabytes in size`,
+    status: 'passed',
+    failureMessages: [],
+  }));
+  const largeJestPassingEnv = join(dir, 'jest-large-pass.json');
+  const largePayload = JSON.stringify({
+    success: false,
+    testResults: [
+      {
+        status: 'failed',
+        assertionResults: [
+          { title: 'wrong sum', status: 'failed', failureMessages: ['Error: bad sum'] },
+          { title: 'DATABASE_URL parser', status: 'passed', failureMessages: [] },
+          ...fillerPassing,
+        ],
+      },
+    ],
+  });
+  assert.ok(largePayload.length > 4 * 1024 * 1024);
+  writeFileSync(largeJestPassingEnv, largePayload);
+  assert.equal(failuresMayNeedEnvironment([largeJestPassingEnv]), false);
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['wrong sum'], noisyLog), reports: [largeJestPassingEnv] },
+    ]),
+    false,
+  );
+
+  const largeJestFailingEnv = join(dir, 'jest-large-fail.json');
+  writeFileSync(
+    largeJestFailingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            {
+              title: 'wrong sum',
+              status: 'failed',
+              failureMessages: ['Error: DATABASE_URL is not set'],
+            },
+            ...fillerPassing,
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(failuresMayNeedEnvironment([largeJestFailingEnv]), true);
+
+  // Truncated structured Jest JSON prefix must never fall back to raw text of passing cases.
+  const truncatedJest = join(dir, 'jest-truncated.json');
+  writeFileSync(truncatedJest, largePayload.slice(0, 4096));
+  assert.equal(failuresMayNeedEnvironment([truncatedJest]), false);
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['wrong sum'], noisyLog), reports: [truncatedJest] },
+    ]),
+    false,
+  );
 });
