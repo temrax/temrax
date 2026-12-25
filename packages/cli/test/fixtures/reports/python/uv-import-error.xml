@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.065" timestamp="2026-12-22T12:28:51.057736+00:00" hostname="64860499372c"><testcase classname="" name="tests.tax.test_tax" time="0.000"><error message="collection failure">ImportError while importing test module '/tmp/proj-uv/tests/tax/test_tax.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/tax/test_tax.py:2: in &lt;module&gt;
+    from tax.calc import nonexistent_symbol
+E   ImportError: cannot import name 'nonexistent_symbol' from 'tax.calc' (/tmp/proj-uv/src/tax/calc.py)</error></testcase></testsuite></testsuites>

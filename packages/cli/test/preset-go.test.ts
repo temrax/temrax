@@ -86,6 +86,7 @@ test('a Maven test cannot stand in for a Go module that setup cannot run', async
     'go.work': 'go 1.24\nuse ./' + folder + '\n',
     [folder + '/go.mod']: 'module example.com/orders',
     [folder + '/order_test.go']: 'package orders\nfunc TestOrder(t *testing.T) {}\n',
+    [folder + '/tax_test.go']: 'package orders\nfunc TestTax(t *testing.T) {}\n',
   });
   const { root, host, lines } = makeHost(t);
   const repository = makeRepository(root, mixed('{reports}'));

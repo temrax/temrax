@@ -82,10 +82,14 @@ import {
   type RunDispatch,
 } from './reuse.ts';
 
-/** How the core starts a step's `tool`: an absolute executable and its leading arguments. */
+/**
+ * How the core starts a step's `tool`: an absolute executable, its leading arguments, and any
+ * extra regular files whose bytes belong to the tool's identity (such as a Python `pyvenv.cfg`).
+ */
 export interface ToolCommand {
   readonly executable: string;
   readonly args: readonly string[];
+  readonly files?: readonly string[];
 }
 /** One admitted step with what the stack adapter's `steps` answer said about it. */
 export interface Obligation {
@@ -287,25 +291,74 @@ function fileDigest(path: string): string {
   return sha256(readFileSync(path));
 }
 
-function toolDigest(tool: ToolCommand): string {
+function executableDigest(path: string, allowSymlink: boolean): string {
+  const status = lstatSync(path);
+  if (status.isFile()) return sha256(readFileSync(path));
+  if (allowSymlink && status.isSymbolicLink()) {
+    const link = readlinkSync(path);
+    let real: string;
+    try {
+      real = realpathSync.native(path);
+    } catch {
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    }
+    if (!lstatSync(real).isFile())
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    return sha256(
+      canonicalJson({
+        kind: 'symlink',
+        link,
+        real,
+        target: sha256(readFileSync(real)),
+      }),
+    );
+  }
+  throw new TypeError(
+    allowSymlink
+      ? 'A tool executable must be a regular file or a symlink to one'
+      : 'A tool file must be a regular file',
+  );
+}
+
+function toolDigest(tool: ToolCommand, allowSymlink = false): string {
   if (!isAbsolute(tool.executable)) throw new TypeError('A tool executable must be absolute');
-  const files = tool.args.filter((arg) => isAbsolute(arg)).map((arg) => [arg, fileDigest(arg)]);
+  const seen = new Set<string>();
+  const argFiles = tool.args
+    .filter((arg) => isAbsolute(arg))
+    .map((arg) => {
+      seen.add(arg);
+      return [arg, fileDigest(arg)] as const;
+    });
+  const extraFiles = [...new Set(tool.files ?? [])].sort().flatMap((path) => {
+    if (!isAbsolute(path)) throw new TypeError('A tool file must be absolute');
+    const digest = fileDigest(path);
+    return seen.has(path) ? [] : ([[path, digest]] as const);
+  });
+  const files = [...argFiles, ...extraFiles];
   return sha256(
-    canonicalJson({ executable: fileDigest(tool.executable), args: [...tool.args], files }),
+    canonicalJson({
+      executable: executableDigest(tool.executable, allowSymlink),
+      args: [...tool.args],
+      files,
+    }),
   );
 }
 
 /**
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
- * every tool with the SHA-256 of its executable and of each absolute file among its arguments, read
- * now. The binding's `profile` must be this digest before every dispatch: a plan approved for one
- * profile never runs with another, and a tool file changed during the run stops it.
+ * every tool with the digest of its executable (regular file, or for Python a verified symlink
+ * with its link and resolved target bytes), of each absolute file among its arguments and of any
+ * bound auxiliary files, read now. The binding's `profile` must be this digest before every
+ * dispatch: a plan approved for one profile never runs with another, and a tool file or link
+ * changed during the run stops it.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
   tools: ReadonlyMap<string, ToolCommand>,
 ): string {
-  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
+  const toolDigests = [...tools.keys()]
+    .sort()
+    .map((name) => [name, toolDigest(tools.get(name)!, name === 'python')]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
 
@@ -1070,7 +1123,7 @@ async function dispatchOnce(
     effective: {
       inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest, series),
       environment: sha256(canonicalJson(sortedEntries(environment))),
-      tool: toolDigest(tool),
+      tool: toolDigest(tool, step.command.tool === 'python'),
     },
     acquisition: hold.acquisition,
     startedAt: context.now().toISOString(),
@@ -1373,7 +1426,7 @@ async function reuseOriginal(
           commandSeries(input),
         ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
-        tool: toolDigest(tool),
+        tool: toolDigest(tool, step.command.tool === 'python'),
       },
       host: input.host.host,
       platform: input.host.platform,
@@ -1579,7 +1632,11 @@ export async function currentReceipts(
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
     const { effective } = original.dispatch;
-    if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
+    if (
+      effective.tool !== toolDigest(tool, step.command.tool === 'python') ||
+      effective.environment !== environment
+    )
+      return false;
     if (series) commands.push(original);
     else {
       const state = untrackedState(checkout, paths, entries);

@@ -1,0 +1,36 @@
+{
+  "version": "3.13.7",
+  "messages": [
+    "\nWhile loading ./spec/billing/invoice_spec.rb a `raise SyntaxError` occurred, RSpec will now quit.\nFailure/Error: __send__(method, file)\n\nSyntaxError:\n  --> /workspace/project/spec/billing/invoice_spec.rb\n\n  Unmatched `(', missing `)' ?\n  Unmatched keyword, missing `end' ?\n\n  > 1  \u001b[1;3mRSpec.describe(\"broken\" do\n  \u001b[0m> 2  \u001b[1;3m  it \"bad\" do\n  \u001b[0m\n  \u001b[1m/workspace/project/spec/billing/invoice_spec.rb:1: syntax errors found (\u001b[1;4mSyntaxError\u001b[m\u001b[1m)\u001b[m\n  \u001b[1m> 1 | RSpec.describe(\"broken\" do\u001b[m\n  \u001b[1m    |                         ^~ unexpected 'do'; expected a `)` to close the arguments\u001b[m\n  \u001b[1m> 2 |   it \"bad\" do\u001b[m\n  \u001b[1m    |              ^ expected a block beginning with `do` to end with `end`\u001b[m\n  \u001b[1m    |              ^ expected a block beginning with `do` to end with `end`\u001b[m\n  \u001b[1m    |              ^ unexpected end-of-input, assuming it is closing the parent top level context\u001b[m\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:2144:in 'Kernel#load'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:2144:in 'RSpec::Core::Configuration#load_file_handling_errors'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1643:in 'block in RSpec::Core::Configuration#load_spec_files'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1641:in 'Array#each'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1641:in 'RSpec::Core::Configuration#load_spec_files'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:102:in 'RSpec::Core::Runner#setup'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:86:in 'RSpec::Core::Runner#run'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:71:in 'RSpec::Core::Runner.run'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:45:in 'RSpec::Core::Runner.invoke'\n# /workspace/project/vendor/bundle/ruby/3.4.0/gems/rspec-core-3.13.7/exe/rspec:4:in '<top (required)>'\n# /workspace/project/vendor/bundle/ruby/3.4.0/bin/rspec:25:in 'Kernel#load'\n# /workspace/project/vendor/bundle/ruby/3.4.0/bin/rspec:25:in '<top (required)>'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:59:in 'Kernel.load'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:59:in 'Bundler::CLI::Exec#kernel_load'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:23:in 'Bundler::CLI::Exec#run'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:452:in 'Bundler::CLI#exec'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/command.rb:28:in 'Bundler::Thor::Command#run'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/invocation.rb:127:in 'Bundler::Thor::Invocation#invoke_command'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor.rb:538:in 'Bundler::Thor.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:35:in 'Bundler::CLI.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/base.rb:584:in 'Bundler::Thor::Base::ClassMethods#start'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:29:in 'Bundler::CLI.start'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:28:in 'block in <top (required)>'\n# /usr/local/lib/ruby/3.4.0/bundler/friendly_errors.rb:117:in 'Bundler.with_friendly_errors'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:20:in '<top (required)>'\n# /usr/local/bin/bundle:25:in 'Kernel#load'\n# /usr/local/bin/bundle:25:in '<main>'\n# \n#   Showing full backtrace because every line was filtered out.\n#   See docs for RSpec::Configuration#backtrace_exclusion_patterns and\n#   RSpec::Configuration#backtrace_inclusion_patterns for more information.\n"
+  ],
+  "examples": [
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:1]",
+      "description": "returns zero for zero",
+      "full_description": "Tax::Calculator#add_tax returns zero for zero",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 9,
+      "run_time": 0.000256238,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1:2]",
+      "description": "adds ten percent",
+      "full_description": "Tax::Calculator#add_tax adds ten percent",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 13,
+      "run_time": 3.5179e-5,
+      "pending_message": null
+    }
+  ],
+  "summary": {
+    "duration": 0.000561215,
+    "example_count": 2,
+    "failure_count": 0,
+    "pending_count": 0,
+    "errors_outside_of_examples_count": 1
+  },
+  "summary_line": "2 examples, 0 failures, 1 error occurred outside of examples"
+}
