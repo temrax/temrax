@@ -43,6 +43,7 @@ export interface PlannedTarget {
   readonly addRun?: boolean;
   readonly nodePositional?: boolean;
   readonly wrapped?: boolean;
+  readonly fromWorkspaceRoot?: boolean;
   readonly coverage?: boolean;
   readonly config?: string;
   readonly projects?: readonly string[];

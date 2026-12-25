@@ -646,11 +646,15 @@ function scanExtraScripts(
               /^(?:e2e|browser)/iu.test(project),
             ),
           );
+        const selectsBrowserEnv =
+          /^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) &&
+          /(?:^|\s)[A-Z0-9_]*SCOPE\s*=\s*browser(?:\s|$)|\bbrowser\b/iu.test(value);
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'vitest') &&
           (selectsBrowserOrOmittedProject ||
+            selectsBrowserEnv ||
             (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) && hasBuildLink));
         if (isSeparateVitestBrowserOrE2e) {
           notRun.push({
@@ -703,6 +707,16 @@ function scanExtraScripts(
           }
           if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
             continue;
+          }
+          if (isInteractiveScript(value, key, scripts)) {
+            if (planned.length > 0) {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+              });
+            }
+            break;
           }
           const upgradeIndex = target.coverage
             ? planned.findIndex(
@@ -1412,10 +1426,13 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   for (const [folder, targets] of memberOwnScripts) {
     for (const target of targets) {
       const alreadyCovered =
-        !target.wrapped &&
-        !target.args?.length &&
         allCoveredBy.has(target.runner) &&
-        !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers);
+        !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers) &&
+        ((!target.wrapped && !target.args?.length) ||
+          (Boolean(target.fromWorkspaceRoot) &&
+            target.runner === 'vitest' &&
+            rootVitestCovers &&
+            vitestProjectArgs(target.args ?? []).length > 0));
       if (!hasPlanned(target.runner, folder) && !alreadyCovered) planned.push(target);
     }
   }
@@ -1876,6 +1893,13 @@ function isInteractiveScript(
     if (isCypressOpen) return true;
     if (parsed.kind === 'runner') {
       if (parsed.conflict && DEV_FLAG.test(parsed.conflict)) return true;
+      if (
+        parsed.runner === 'vitest' &&
+        parsed.addRun &&
+        /(?:^|[:_-])watch(?:$|[:_-])/iu.test(key)
+      ) {
+        return true;
+      }
       if (hop?.extra.length) {
         const extraConflict = hop.extra.find((arg) => {
           if (parsed.runner === 'mocha' && (arg === '-u' || arg === '--ui')) return false;

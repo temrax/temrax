@@ -1183,15 +1183,20 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
     '--outputFile={reports}/javascript-test-coverage.xml',
   ]);
 
-  // Two-step script indirection refuses cleanly.
-  const twoHop = project(t, {
+  // Three-step script indirection refuses cleanly.
+  const threeHop = project(t, {
     'package.json': JSON.stringify({
-      scripts: { test: 'pnpm test:a', 'test:a': 'pnpm test:b', 'test:b': 'vitest' },
+      scripts: {
+        test: 'pnpm test:a',
+        'test:a': 'pnpm test:b',
+        'test:b': 'pnpm test:c',
+        'test:c': 'vitest',
+      },
       devDependencies: { vitest: '4.0.0' },
     }),
     'pnpm-lock.yaml': PNPM_LOCK_V9,
   });
-  assert.equal((await twoHop.init()).exit, EXIT.refused);
+  assert.equal((await threeHop.init()).exit, EXIT.refused);
 
   // Root test files outside workspace members are refused when Jest emits --projects <members>.
   const jestRootTestBesideMembers = project(t, {
@@ -2078,6 +2083,13 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       file: 'package.json',
       reason:
         'runs interactive or debug mode in its separate "e2e:cypress" script, not in automated tests',
+    },
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason:
+        'runs interactive or debug mode in its separate "test:watch" script, not in automated tests',
     },
   ]);
 
@@ -4997,4 +5009,141 @@ test('READING-613 second look (03:01Z): debugger conflicts, strict 2-answer acco
     assert.equal(res.commands.length, 1, `${label}: ${JSON.stringify(res.commands)}`);
     assert.ok(argsOf(res.commands[0]!).includes('--workspace=packages/a'), label);
   }
+});
+
+test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watch-named bare Vitest scripts (Axios shape)', () => {
+  // 1. MUI shape: pnpm multi-hop through cross-env wrapper + workspace-root member + test:browser env scope.
+  const mui = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      packageManager: 'pnpm@10.33.0',
+      scripts: {
+        test: 'pnpm test:node',
+        'test:node': 'cross-env TEST_SCOPE=node pnpm test:unit',
+        'test:browser': 'cross-env TEST_SCOPE=browser pnpm test:unit',
+        'test:unit': 'cross-env TZ=UTC vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'vitest.config.mts':
+      'export default { test: { projects: process.env.TEST_SCOPE === "browser" ? ["b"] : ["n"] } };\n',
+    'packages/mui-material/package.json': JSON.stringify({
+      name: '@mui/material',
+      scripts: { test: 'pnpm --workspace-root test:unit --project "*:@mui/material"' },
+    }),
+  });
+  assert.ok(typeof mui !== 'string', String(mui));
+  assert.equal(mui.commands.length, 1, JSON.stringify(mui.commands));
+  assert.equal(mui.commands[0]!.tool, 'pnpm');
+  assert.ok(argsOf(mui.commands[0]!).includes('test:node'), JSON.stringify(mui.commands[0]!.args));
+  assert.ok(argsOf(mui.commands[0]!).includes('--run'), JSON.stringify(mui.commands[0]!.args));
+  assert.ok(
+    mui.notRun?.some((e) => e.reason.includes('"test:browser"') && e.reason.includes('browser')),
+    JSON.stringify(mui.notRun),
+  );
+
+  // Valid yarn multi-hop wrapped script.
+  const yarnHop = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'yarn test:node',
+        'test:node': 'cross-env TEST_SCOPE=node yarn test:unit',
+        'test:unit': 'cross-env TZ=UTC vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+  });
+  assert.ok(typeof yarnHop !== 'string', String(yarnHop));
+  assert.equal(yarnHop.commands.length, 1);
+  assert.equal(yarnHop.commands[0]!.tool, 'yarn');
+  assert.ok(argsOf(yarnHop.commands[0]!).includes('test:node'));
+
+  // Refusal twin 1: npm wrapped hop without `--` refuses because npm swallows forwarded flags.
+  const npmWrapped = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:node',
+        'test:node': 'cross-env TEST_SCOPE=node npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof npmWrapped, 'string', JSON.stringify(npmWrapped));
+
+  // Refusal twin 2: depth-3 hop still refuses as nested too deeply.
+  const tooDeep = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'pnpm a',
+        a: 'pnpm b',
+        b: 'pnpm c',
+        c: 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.equal(typeof tooDeep, 'string', JSON.stringify(tooDeep));
+  assert.match(String(tooDeep), /too deeply/u);
+
+  // Refusal twin 3: wrapped hop whose target expands to multiple commands refuses.
+  const wrappedMulti = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'cross-env TZ=UTC pnpm test:both',
+        'test:both': 'vitest run unit && vitest run int',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.equal(typeof wrappedMulti, 'string', JSON.stringify(wrappedMulti));
+
+  // 2. Axios shape: watch-named bare Vitest script (`test:vitest:watch: "vitest"`) beside a project-scoped
+  //    unit run goes to notRun as interactive, never emitted as a second command alongside `test:vitest`.
+  const axios = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:vitest',
+        'test:vitest': 'vitest run',
+        'test:vitest:watch': 'vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default {
+      test: {
+        projects: [
+          { test: { name: 'unit' } },
+          { test: { name: 'browser', browser: { enabled: true } } },
+        ],
+      },
+    };\n`,
+  });
+  assert.ok(typeof axios !== 'string', String(axios));
+  assert.equal(axios.commands.length, 1, JSON.stringify(axios.commands));
+  assert.ok(argsOf(axios.commands[0]!).includes('test:vitest'));
+  assert.ok(
+    axios.notRun?.some(
+      (e) => e.reason.includes('"test:vitest:watch"') && e.reason.includes('interactive'),
+    ),
+    JSON.stringify(axios.notRun),
+  );
+
+  // Valid twin: root `"test": "vitest"` (not watch-named) still runs with `--run`.
+  const bareRoot = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof bareRoot !== 'string', String(bareRoot));
+  assert.equal(bareRoot.commands.length, 1);
+  assert.ok(argsOf(bareRoot.commands[0]!).includes('--run'));
 });

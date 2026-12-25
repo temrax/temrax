@@ -239,7 +239,14 @@ function followScriptHopWords(
   ) {
     return null;
   }
-  return { key, value: scripts[key]!, extra: rest[0] === '--' ? rest.slice(1) : rest };
+  const hasDashDash = rest.includes('--');
+  return {
+    key,
+    value: scripts[key]!,
+    extra: rest[0] === '--' ? rest.slice(1) : rest,
+    pm: first!,
+    hasDashDash,
+  };
 }
 
 export function followScriptHop(
@@ -1665,27 +1672,46 @@ export function resolveScript(
     );
     if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
       ctx.skippedRootScripts?.add(rootHop.key);
-      return finish([{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }]);
+      return finish([
+        { ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true, fromWorkspaceRoot: true },
+      ]);
     }
     return Array.isArray(resolvedRoot) ? finish(resolvedRoot) : resolvedRoot;
   }
   const hop = followScriptHop(value, key, scripts);
-  if (hop) {
-    if (nextVisited.has(`${scope}\0${hop.key}`)) return fail(`cycles back to "${hop.key}".`);
-    if (hopDepth >= 1 || depth >= 2) return fail('nests script runners too deeply.');
+  const rawWrappedHop = hop ? null : followWrappedScriptHop(value, key, scripts);
+  const wrappedHop =
+    rawWrappedHop &&
+    (rawWrappedHop.pm === 'pnpm' || rawWrappedHop.pm === 'yarn' || rawWrappedHop.hasDashDash)
+      ? rawWrappedHop
+      : null;
+  const chosenHop = hop ?? wrappedHop;
+  if (chosenHop) {
+    if (nextVisited.has(`${scope}\0${chosenHop.key}`))
+      return fail(`cycles back to "${chosenHop.key}".`);
+    if (hopDepth >= 2 || depth >= 3) return fail('nests script runners too deeply.');
     const resolvedHop = resolveScript(
       ctx,
       scope,
-      hop.key,
-      hop.value,
+      chosenHop.key,
+      chosenHop.value,
       scripts,
       depth + 1,
-      [...hop.extra, ...passthrough],
+      [...chosenHop.extra, ...passthrough],
       allowPrepLinks,
       hopDepth + 1,
       nextVisited,
     );
-    return Array.isArray(resolvedHop) ? finish(resolvedHop) : resolvedHop;
+    if (Array.isArray(resolvedHop)) {
+      if (wrappedHop) {
+        if (resolvedHop.length !== 1) {
+          return fail(`wraps script "${wrappedHop.key}" which expands to multiple commands.`);
+        }
+        return finish([{ ...resolvedHop[0]!, scope, scriptKey: key, wrapped: true }]);
+      }
+      return finish(resolvedHop);
+    }
+    return resolvedHop;
   }
   const links = splitAndChain(value);
   if (!links) return fail('uses shell syntax.');
