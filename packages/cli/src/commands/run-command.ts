@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
 import { treePaths } from '@temrax/verify';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
@@ -124,7 +125,7 @@ export async function runCommand(
   };
   const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
 
-  rmSync(own, { recursive: true, force: true });
+  removeEntry(own, { recursive: true });
   mkdirSync(fresh, { recursive: true });
   mkdirSync(copies);
   if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);

@@ -36,6 +36,7 @@ const allowed = new Set([
   'node:crypto',
   'node:fs',
   'node:path',
+  '@temrax/core',
   '@temrax/core/observation',
   '@temrax/pricing',
   '@temrax/schema/observer-event',

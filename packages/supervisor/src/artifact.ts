@@ -12,11 +12,11 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import {
   callCause,
   classifyHelper,
@@ -276,7 +276,7 @@ function exists(path: string): boolean {
 
 function removeQuietly(path: string): void {
   try {
-    rmSync(path, { recursive: true, force: true });
+    removeEntry(path, { recursive: true });
   } catch {
     // What cannot be removed stays; it is never run.
   }

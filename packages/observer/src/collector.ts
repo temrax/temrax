@@ -6,6 +6,7 @@
 // up where this one stopped without a second entry.
 import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import type { ObservationDestinationKind } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
@@ -523,7 +524,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         throw error;
       }
       lease.guard();
-      for (const path of inbox.consumed) rmSync(path, { force: true });
+      for (const path of inbox.consumed) removeEntry(path);
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',
