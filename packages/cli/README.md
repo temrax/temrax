@@ -378,7 +378,9 @@ experimental.
   stops when the file has changed since then (`config_changed`).
 
 The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
-the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none. Without an earlier choice every change is reviewed
+the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none.
+When a helper or a list still uses the profile of a writer that you leave out, it stays with them under a name that
+makes nobody a writer (`claude-author-2`). Without an earlier choice every change is reviewed
 on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
 QA plan comes from `claude-fable-5-2:high`.
 
@@ -394,7 +396,7 @@ family (`no_eligible_profile`) that Temrax can start. Other sections stay as the
 A file that asks for several review or QA agents, or for a second review (`review.second.tags`), is refused
 (`agents_unsupported`), also with `--setup verify`: change it by hand. So is one that reviews within one family while
 `--reviewers` is not given. Turning the review off takes the second
-review along and leaves the agents that review by hand.
+review along (`review.familyPolicy` with `other-model`) and leaves the agents that review by hand.
 
 The command changes nothing in Git, and nothing is in effect until the file is on the main branch.
 Reviewers written with `temrax agents review` stay, and leave when the review turns off. A writer that has
