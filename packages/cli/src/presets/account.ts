@@ -3,25 +3,31 @@
 // checks for Playwright/k6/Robot) so nothing vanishes silently without a command, a `notRun` line,
 // or a `withoutTests` entry. Keeps ordinary single-technology repositories quiet.
 import { posix } from 'node:path';
+import {
+  findExcludedPhpUnitGroups,
+  findNestedTestFolderPackages,
+  findXcodeGenSuites,
+  isWithin,
+  jsCommandCoversFile,
+  markerFolders,
+  nearestMarkerFolder,
+  notRunCoversFile,
+  parsePhpUnitConfig,
+  phpCommandCoversFile,
+  readJsWorkspaces,
+  readPlaywrightTestDirs,
+  refusedPresetCoversFile,
+  stripJsComments,
+  type AccountCoverageContext,
+  type AccountNotRun,
+  type JsWorkspaceInfo,
+  type ObservedPreset,
+  type PhpUnitConfigInfo,
+  type RefusedPreset,
+} from './account-coverage.ts';
 import type { PresetCommand } from './types.ts';
 
-export interface ObservedPreset {
-  /** Project folder relative to repository root (`.` for root). */
-  readonly folder: string;
-  /** Preset display title, e.g. `Go`, `Java or Kotlin`, `JavaScript`. */
-  readonly technology: string;
-  /** Planned commands with `cwd` already normalized to repository-relative paths. */
-  readonly commands: readonly PresetCommand[];
-  /** Repository-relative folders reported under `withoutTests`. */
-  readonly withoutTests: readonly string[];
-}
-
-export interface AccountNotRun {
-  readonly technology: string;
-  readonly folder: string;
-  readonly file: string;
-  readonly reason: string;
-}
+export type { AccountNotRun, ObservedPreset, RefusedPreset };
 
 export interface RepositoryTestAccountInput {
   /** All tracked paths in the repository, sorted. */
@@ -32,6 +38,8 @@ export interface RepositoryTestAccountInput {
   readonly observed: readonly ObservedPreset[];
   /** `notRun` entries already emitted by presets. */
   readonly notRun: readonly AccountNotRun[];
+  /** Presets that refused during setup (so their own project is not duplicated when Rule 1 keeps exit 0). */
+  readonly refusedPresets?: readonly RefusedPreset[];
   /** When true, only Tier 1 named suites are accounted for (standalone repos with no supported preset). */
   readonly standaloneOnly?: boolean;
 }
@@ -44,7 +52,7 @@ const SUITE_IGNORED =
 
 // Paths ignored when scanning for Tier 2 generic test folders and standalone unmistakable test files.
 const GENERIC_IGNORED =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|_?templates?|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
 
 const TEST_FOLDER_NAME = /^(?:tests?|specs?|e2e|integration|it|acceptance|features)$/iu;
 const ANY_ENDING_TEST_FOLDER = /^(?:tests?|e2e)$/iu;
@@ -110,7 +118,7 @@ function goCommandDir(command: PresetCommand): string {
 }
 
 const HELPER_BASENAME =
-  /^(?:conftest|__init__|test_helper|spec_helper|setup|teardown|helper|helpers|common|util|utils|bootstrap|mod|lib|types|constants|config|fixtures?|mocks?|fakes?|stubs?|data|index)\.[^/]+$/iu;
+  /^(?:conftest|__init__|test_helper|spec_helper|setup|teardown|helper|helpers|common|util|utils|bootstrap|mod|lib|types|constants|config|fixtures?|mocks?|fakes?|stubs?|data|index)\.[^/]+$|\.config\.[cm]?[jt]s$/iu;
 
 const NON_CODE_FILE = /\.(?:d\.[cm]?ts|h|hpp|hh|hxx)$/iu;
 
@@ -273,12 +281,20 @@ function explicitTestTechnology(path: string): string | null {
     return 'Java or Kotlin';
   if (/(?:Test|Tests|Spec|Suite)\.scala$/u.test(base)) return 'Scala';
   if (/(?:Test|Tests|Spec)\.(?:cs|fs|vb)$/u.test(base)) return '.NET';
-  if (/(?:Test|Tests)\.php$/u.test(base)) return 'PHP';
+  if (/^.+Tests?\.php$/u.test(base)) return 'PHP';
   if (/(?:_test|_spec)\.rb$/u.test(base)) return 'Ruby';
   if (/_test\.rs$/u.test(base)) return 'Rust';
   if (/_test\.dart$/u.test(base)) return 'Dart or Flutter';
   if (/(?:Test|Tests)\.swift$/u.test(base)) return 'Swift';
   if (/^(?:test_.*|.*_test)\.(?:sh|bash)$/u.test(base)) return 'Shell';
+  if (
+    /^(?:test|test[-_].*|.*[-_]test)\.ps1$/u.test(base) &&
+    !/^test[-_](?:utils?|helpers?|support|data|settings|config|base|common|env|mocks?)\.ps1$/iu.test(
+      base,
+    )
+  ) {
+    return 'PowerShell';
+  }
   if (/\.t$/u.test(base)) return 'Perl';
   if (
     /(?:_test\.(?:zig|nim|jl|r|erl|clj|hs|ml|gleam|yaml|yml|sql|el)|^test[-_].*\.(?:R|r|jl|nim|el|gleam|sql)|-test\.el$|_spec\.cr$|\.tftest\.hcl$|_SUITE\.erl$|^(?:runtests\.jl|Spec\.hs)|Spec\.hs)$/u.test(
@@ -287,17 +303,6 @@ function explicitTestTechnology(path: string): string | null {
   )
     return 'Other';
   return null;
-}
-
-const isWithin = (folder: string, parent: string) =>
-  parent === '.' || folder === parent || folder.startsWith(`${parent}/`);
-
-function stripJsComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//gu, '')
-    .split(/\r?\n/u)
-    .map((line) => line.replace(/^\s*\/\/.*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
-    .join('\n');
 }
 
 function hasLuaProject(paths: readonly string[]): boolean {
@@ -397,24 +402,6 @@ export function standaloneSuiteTitles(paths: readonly string[]): readonly string
     else if (K6_FILE.test(path) || K6_FOLDER_FILE.test(path)) add('k6');
   }
   return titles;
-}
-
-/** Directories containing a `go.mod` file (used to enforce Go module boundaries). */
-function markerFolders(paths: readonly string[], fileName: string): ReadonlySet<string> {
-  const dirs = new Set<string>();
-  for (const path of paths) {
-    if (posix.basename(path) === fileName) dirs.add(posix.dirname(path));
-  }
-  return dirs;
-}
-
-function nearestMarkerFolder(folder: string, dirs: ReadonlySet<string>): string | null {
-  let current = folder;
-  while (true) {
-    if (dirs.has(current)) return current;
-    if (current === '.' || !current.includes('/')) return dirs.has('.') ? '.' : null;
-    current = posix.dirname(current);
-  }
 }
 
 /** Whether a planned Java or Kotlin command's report places cover `folder`. */
@@ -606,31 +593,26 @@ function rustWorkspaceIncludes(relOwner: string, ws: RustWorkspaceInfo): boolean
   return !excluded;
 }
 
-interface CoverageContext {
-  readonly goModDirs: ReadonlySet<string>;
-  readonly pomDirs: ReadonlySet<string>;
-  readonly cargoDirs: ReadonlySet<string>;
+interface CoverageContext extends AccountCoverageContext {
   readonly pythonTestpaths: (cwd: string) => readonly string[] | null;
   readonly rustWorkspace: (cwd: string) => RustWorkspaceInfo | null;
 }
 
-/** Whether `technology` tests in `folder` are already covered by a command, `notRun`, or `withoutTests`. */
-function isTechnologyCovered(
-  folder: string,
+/** Whether `technology` test file `filePath` is genuinely covered by a command, `notRun`, refused preset, or `withoutTests`. */
+function isFileCovered(
+  filePath: string,
   technology: string,
   observed: readonly ObservedPreset[],
   notRun: readonly AccountNotRun[],
+  refusedPresets: readonly RefusedPreset[],
   ctx: CoverageContext,
 ): boolean {
+  const folder = posix.dirname(filePath);
+  if (notRun.some((entry) => notRunCoversFile(entry, filePath, technology, ctx))) {
+    return true;
+  }
   if (
-    notRun.some((entry) => {
-      if (entry.technology !== technology || !isWithin(folder, entry.folder)) return false;
-      if (technology === 'Go' && entry.folder === '.' && posix.basename(entry.file) !== 'go.work') {
-        const owner = nearestMarkerFolder(folder, ctx.goModDirs);
-        return owner === null || owner === '.';
-      }
-      return true;
-    })
+    refusedPresets.some((refused) => refusedPresetCoversFile(refused, filePath, technology, ctx))
   ) {
     return true;
   }
@@ -643,6 +625,14 @@ function isTechnologyCovered(
         if (!isWithin(folder, goDir)) continue;
         const owner = nearestMarkerFolder(folder, ctx.goModDirs);
         if (owner === null || owner === goDir) return true;
+        continue;
+      }
+      if (technology === 'JavaScript') {
+        if (jsCommandCoversFile(command, filePath, ctx)) return true;
+        continue;
+      }
+      if (technology === 'PHP') {
+        if (phpCommandCoversFile(command, filePath, ctx)) return true;
         continue;
       }
       const cwd = command.cwd ?? '.';
@@ -761,14 +751,15 @@ export function accountForRepositoryTests({
   read,
   observed,
   notRun,
+  refusedPresets = [],
   standaloneOnly = false,
 }: RepositoryTestAccountInput): readonly AccountNotRun[] {
   const added: AccountNotRun[] = [];
   const claimedFiles = new Set<string>();
   const emittedKeys = new Set<string>();
 
-  const emit = (entry: AccountNotRun, claimPath?: string) => {
-    const key = `${entry.technology}\0${entry.folder}`;
+  const emit = (entry: AccountNotRun, claimPath?: string, customKey?: string) => {
+    const key = customKey ?? `${entry.technology}\0${entry.folder}`;
     if (emittedKeys.has(key)) return;
     emittedKeys.add(key);
     added.push(entry);
@@ -956,12 +947,14 @@ export function accountForRepositoryTests({
   }
 
   // 1d. Playwright (`playwright.config.*` + specs, `playwright/*.spec.*`, or `@playwright/test` imports).
-  const playwrightConfigFolders: string[] = [];
+  const playwrightConfigs: { readonly dir: string; readonly testDirs: readonly string[] | null }[] =
+    [];
   for (const path of paths) {
     if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !PLAYWRIGHT_CONFIG.test(path)) continue;
     if (!hasPlaywrightSpecBelow(paths, path)) continue;
     const dir = posix.dirname(path);
-    playwrightConfigFolders.push(dir);
+    playwrightConfigs.push({ dir, testDirs: readPlaywrightTestDirs(path, read) });
+    claimedFiles.add(path);
     const covered =
       commandCoversTool(observed, dir, isPlaywrightCommand) ||
       notRunMentions(notRun, dir, 'Playwright', /\bplaywright\b/iu);
@@ -981,7 +974,13 @@ export function accountForRepositoryTests({
   for (const path of paths) {
     if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !JS_TEST_NAME.test(path)) continue;
     const dir = posix.dirname(path);
-    if (playwrightConfigFolders.some((cfgDir) => isWithin(dir, cfgDir))) {
+    if (
+      playwrightConfigs.some((cfg) =>
+        cfg.testDirs !== null
+          ? cfg.testDirs.some((td) => isWithin(dir, td))
+          : isWithin(dir, cfg.dir),
+      )
+    ) {
       claimedFiles.add(path);
       continue;
     }
@@ -1089,16 +1088,53 @@ export function accountForRepositoryTests({
   }
   for (const { folder, file } of k6DirectFiles) emitK6(folder, file);
 
+  // 1f. XcodeGen (`project.yml` with `bundle.unit-test` / `bundle.ui-testing` targets).
+  for (const suite of findXcodeGenSuites(paths, read, SUITE_IGNORED, isTestDataPath)) {
+    const dir = suite.entry.folder;
+    const covered =
+      commandCoversTool(observed, dir, (command) => command.tool === 'xcodebuild') ||
+      notRunMentions(notRun, dir, 'Swift', /\bxcode/iu);
+    if (!covered) emit(suite.entry, suite.entry.file);
+    for (const srcFolder of suite.sourceFolders) {
+      for (const candidate of paths) {
+        if (candidate.endsWith('.swift') && isWithin(posix.dirname(candidate), srcFolder)) {
+          claimedFiles.add(candidate);
+        }
+      }
+    }
+  }
+
   if (standaloneOnly) return added;
 
   // --- Tier 2: Test folders (`test(s)`, `spec(s)`, `e2e`, `integration`, `it`, `acceptance`,
   //     `features`) and unmistakable test files anywhere outside ignored places ---
+  const pathSet = new Set(paths);
+  const pkgJsonDirs = markerFolders(paths, 'package.json');
   const pythonTestpathsCache = new Map<string, readonly string[] | null>();
   const rustWorkspaceCache = new Map<string, RustWorkspaceInfo | null>();
+  const jsWorkspaceCache = new Map<string, JsWorkspaceInfo>();
+  const phpUnitCache = new Map<string, PhpUnitConfigInfo | null>();
   const ctx: CoverageContext = {
+    paths,
+    pathSet,
+    read,
     goModDirs: markerFolders(paths, 'go.mod'),
     pomDirs: markerFolders(paths, 'pom.xml'),
     cargoDirs: markerFolders(paths, 'Cargo.toml'),
+    pkgJsonDirs,
+    composerDirs: markerFolders(paths, 'composer.json'),
+    jsWorkspaces: (dir) => {
+      if (!jsWorkspaceCache.has(dir)) {
+        jsWorkspaceCache.set(dir, readJsWorkspaces(dir, pkgJsonDirs, read));
+      }
+      return jsWorkspaceCache.get(dir)!;
+    },
+    phpUnitConfig: (configPath) => {
+      if (!phpUnitCache.has(configPath)) {
+        phpUnitCache.set(configPath, parsePhpUnitConfig(configPath, read));
+      }
+      return phpUnitCache.get(configPath) ?? null;
+    },
     pythonTestpaths: (cwd) => {
       if (!pythonTestpathsCache.has(cwd)) {
         pythonTestpathsCache.set(cwd, readPythonTestpaths(cwd, read));
@@ -1113,10 +1149,53 @@ export function accountForRepositoryTests({
     },
   };
 
+  // 1g. PHPUnit `<groups><exclude>` on planned PHP commands.
+  for (const groupEntry of findExcludedPhpUnitGroups(observed, ctx)) {
+    emit(groupEntry, undefined, `PHP\0groups\0${groupEntry.file}`);
+  }
+
+  // 1h. Nested `package.json` with a real test script inside `tests?/` (skipped by `passedOver`).
+  for (const nested of findNestedTestFolderPackages(paths, read, (path, tech) =>
+    isFileCovered(path, tech, observed, [...notRun, ...added], refusedPresets, ctx),
+  )) {
+    emit(nested.entry, nested.entry.file);
+    for (const candidate of paths) {
+      if (isWithin(posix.dirname(candidate), nested.dir) && JS_EXT.test(candidate)) {
+        claimedFiles.add(candidate);
+      }
+    }
+  }
+
+  const GITHUB_EXCLUDED_SUBDIR = /^\.github\/(?:workflows|ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)\//u;
+  const GITHUB_INNER_IGNORED =
+    /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out)\//iu;
+
   const byOuterFolder = new Map<string, string[]>();
   const outsideExplicit: { readonly path: string; readonly technology: string }[] = [];
   for (const path of paths) {
-    if (GENERIC_IGNORED.test(path) || isTestDataPath(path)) continue;
+    if (isTestDataPath(path)) continue;
+    if (GENERIC_IGNORED.test(path)) {
+      if (
+        path.startsWith('.github/') &&
+        !GITHUB_EXCLUDED_SUBDIR.test(path) &&
+        !GITHUB_INNER_IGNORED.test(path.slice('.github/'.length)) &&
+        !claimedFiles.has(path)
+      ) {
+        const base = posix.basename(path);
+        if (!OUTSIDE_HELPER_STEM.test(base) && !OUTSIDE_DATA_TEST_NAME.test(base)) {
+          const explicitTech = explicitTestTechnology(path);
+          if (
+            explicitTech !== null &&
+            explicitTech !== 'Shell' &&
+            explicitTech !== 'PowerShell' &&
+            explicitTech !== 'Other'
+          ) {
+            outsideExplicit.push({ path, technology: explicitTech });
+          }
+        }
+      }
+      continue;
+    }
     const folder = outermostTestFolder(path);
     if (folder !== null) {
       const list = byOuterFolder.get(folder) ?? [];
@@ -1129,6 +1208,8 @@ export function accountForRepositoryTests({
     if (OUTSIDE_HELPER_STEM.test(base) || OUTSIDE_DATA_TEST_NAME.test(base)) continue;
     const explicitTech = explicitTestTechnology(path);
     if (explicitTech !== null && explicitTech !== 'Shell') {
+      if (explicitTech === 'PowerShell' && /(?:^|\/)\.[^/]+\//u.test(path)) continue;
+      if (explicitTech === 'PHP' && /(?:^|\/)src\//u.test(path)) continue;
       outsideExplicit.push({ path, technology: explicitTech });
     }
   }
@@ -1160,12 +1241,9 @@ export function accountForRepositoryTests({
     const currentNotRun = [...notRun, ...added];
     const coveredTechs = new Set<string>();
     for (const { path, technology } of candidates) {
-      const dir = posix.dirname(path);
       if (
         !coveredTechs.has(technology) &&
-        (isTechnologyCovered(outerFolder, technology, observed, currentNotRun, ctx) ||
-          (dir !== outerFolder &&
-            isTechnologyCovered(dir, technology, observed, currentNotRun, ctx)))
+        isFileCovered(path, technology, observed, currentNotRun, refusedPresets, ctx)
       ) {
         coveredTechs.add(technology);
       }
@@ -1186,22 +1264,34 @@ export function accountForRepositoryTests({
       continue;
     }
 
-    // The folder itself is covered by at least one command (e.g. `tests/` in cJSON or `test/` in
-    // bottle). Only report unmistakable foreign-language test files outside vendored subtrees.
+    // The folder itself is covered by at least one command (e.g. `tests/` in cJSON, `test/` in
+    // SiftGate, or `tests/cv-visual` in career-ops). Report every unmistakable test file outside
+    // vendored subtrees that no configured command actually runs, collapsing nested subdirs under
+    // an already-reported uncovered ancestor folder of the same technology.
     const vendored = vendoredSubfoldersIn(outerFolder, folderPaths);
-    const foreignByDir = new Map<string, { readonly path: string; readonly technology: string }>();
+    const uncoveredByDir = new Map<
+      string,
+      { readonly path: string; readonly technology: string }
+    >();
     for (const item of candidates) {
       if (!item.explicit) continue;
       const dir = posix.dirname(item.path);
       if (vendored.some((vendorDir) => isWithin(dir, vendorDir))) continue;
-      if (isTechnologyCovered(dir, item.technology, observed, currentNotRun, ctx)) {
+      if (isFileCovered(item.path, item.technology, observed, currentNotRun, refusedPresets, ctx)) {
         continue;
       }
       const key = `${item.technology}\0${dir}`;
-      if (!foreignByDir.has(key)) foreignByDir.set(key, item);
+      if (!uncoveredByDir.has(key)) uncoveredByDir.set(key, item);
     }
-    for (const [key, item] of [...foreignByDir.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const emittedDirsByTech = new Map<string, string[]>();
+    for (const [key, item] of [...uncoveredByDir.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
       const dir = key.slice(key.indexOf('\0') + 1);
+      const prior = emittedDirsByTech.get(item.technology) ?? [];
+      if (prior.some((ancestor) => isWithin(dir, ancestor))) continue;
+      prior.push(dir);
+      emittedDirsByTech.set(item.technology, prior);
       emit({
         technology: item.technology,
         folder: dir,
@@ -1212,11 +1302,11 @@ export function accountForRepositoryTests({
   }
 
   // 2b. Unmistakable test files located outside named test folders (e.g. `scripts/test_release.py`,
-  //     `tools/gen.test.ts`, `cs/Foo.Tests/FooTests.cs`).
+  //     `tools/gen.test.ts`, `cs/Foo.Tests/FooTests.cs`, `.github/scripts/*.test.mjs`).
   const currentNotRun = [...notRun, ...added];
   for (const { path, technology } of outsideExplicit) {
     const dir = posix.dirname(path);
-    if (isTechnologyCovered(dir, technology, observed, currentNotRun, ctx)) continue;
+    if (isFileCovered(path, technology, observed, currentNotRun, refusedPresets, ctx)) continue;
     emit({
       technology,
       folder: dir,

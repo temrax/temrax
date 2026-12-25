@@ -996,3 +996,473 @@ test('240-seed generator: every accountable test folder is run or named in one l
     assert.equal(keys.size, result.notRun.length, `seed ${seed}: duplicate keys`);
   }
 });
+
+test('V1.148 Cause A & B: side-preset refusals still run the account, partial notRun never silences other folders, and refused manifests respect workspace boundaries', () => {
+  // Mixed PHP + refused root JS + separate nested ui/package.json + sibling PHP demo/tests:
+  // account runs even though JS refused, names sibling PHP and non-workspace ui/tests, and does
+  // not duplicate root tests/js (which belongs to the refused root package.json).
+  const mixedRefused = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'pestphp/pest': '3.0.0' } }),
+    'phpunit.xml.dist':
+      '<phpunit><testsuites><testsuite name="Unit"><directory>./tests/src/</directory></testsuite></testsuites></phpunit>\n',
+    'tests/src/AppTest.php': '<?php class AppTest {}',
+    'apps/demo/composer.json': JSON.stringify({ 'require-dev': { 'pestphp/pest': '3.0.0' } }),
+    'apps/demo/tests/DemoTest.php': '<?php class DemoTest {}',
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { 'test:js': 'node --test tests/js/*.test.js && node tests/js/build.js' },
+    }),
+    'tests/js/root.test.js': 'import test from "node:test"; test("r", () => {});\n',
+    'packages/ws/package.json': JSON.stringify({ name: '@app/ws' }),
+    'packages/ws/tests/ws.test.js': 'import test from "node:test"; test("w", () => {});\n',
+    'ui/package.json': JSON.stringify({ name: 'ui', scripts: { test: 'node --test' } }),
+    'ui/tests/button.test.mjs': 'import test from "node:test"; test("b", () => {});\n',
+  });
+  assert.notEqual(mixedRefused.refused, null);
+  assert.deepEqual(
+    mixedRefused.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['PHP', 'apps/demo/tests', 'apps/demo/tests/DemoTest.php'],
+      ['JavaScript', 'ui/tests', 'ui/tests/button.test.mjs'],
+    ],
+  );
+
+  // Quiet twin: pure refusal with zero observed commands emits no extra account lines.
+  const pureRefusal = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'node run-custom.js' },
+    }),
+    'tests/a.test.js': 'test("a", () => {});\n',
+  });
+  assert.notEqual(pureRefusal.refused, null);
+  assert.deepEqual(pureRefusal.notRun, []);
+
+  // Partial single-script notRun at root never silences uncovered scripts/ or test/ folders.
+  const partialNotRun = accountForRepositoryTests({
+    paths: ['package.json', 'lib/package.json', 'lib/a.test.ts', 'scripts/diff.spec.ts'],
+    read: () => JSON.stringify({ scripts: { test: 'bun test' } }),
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'bun-lib',
+            tool: 'bun',
+            args: ['--silent', '--cwd', 'lib', 'run', 'test'],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/bun-lib.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [
+      {
+        technology: 'JavaScript',
+        folder: '.',
+        file: 'package.json',
+        reason: 'has a separate "postinstall" script that Temrax does not run automatically',
+      },
+      {
+        technology: 'JavaScript',
+        folder: '.',
+        file: 'package.json',
+        reason:
+          'runs interactive or debug mode in its separate "test:watch" script, not in automated tests',
+      },
+    ],
+  });
+  assert.deepEqual(
+    partialNotRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'scripts', 'scripts/diff.spec.ts']],
+  );
+});
+
+test('V1.148 Cause C: JS target dir, Playwright testDir, Jest config, node --test args, and PHP testsuites verify file-level coverage with quiet twins', () => {
+  // 1. Playwright config with literal testDir covers only tests/visual and collapses uncovered
+  //    tests/ + tests/plugins/ + tests/providers/ into one tests line.
+  const pwFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: { 'test:visual': 'playwright test --config=playwright.visual.config.mjs' },
+    }),
+    'playwright.visual.config.mjs':
+      "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: './tests/visual' });\n",
+    'tests/visual/page.spec.mjs': 'import { test } from "@playwright/test";\n',
+    'tests/alpha.test.mjs': 'import test from "node:test"; test("a", () => {});\n',
+    'tests/plugins/p.test.mjs': 'import test from "node:test"; test("p", () => {});\n',
+    'tests/providers/q.test.mjs': 'import test from "node:test"; test("q", () => {});\n',
+  };
+  const pwObserved: ObservedPreset[] = [
+    {
+      folder: '.',
+      technology: 'JavaScript',
+      commands: [
+        {
+          name: 'playwright',
+          tool: 'npm',
+          args: ['--silent', 'run', 'test:visual', '--', '--reporter=junit'],
+          format: 'junit-xml',
+          reports: 'stdout',
+        },
+      ],
+      withoutTests: [],
+    },
+  ];
+  const pwGap = accountForRepositoryTests({
+    paths: Object.keys(pwFiles).sort(),
+    read: (p) => pwFiles[p] ?? null,
+    observed: pwObserved,
+    notRun: [],
+  });
+  assert.deepEqual(
+    pwGap.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'tests', 'tests/alpha.test.mjs']],
+  );
+
+  // Quiet twin: Playwright testDir covering ./tests stays completely silent.
+  const pwQuietFiles: Files = {
+    ...pwFiles,
+    'playwright.visual.config.mjs': "export default { testDir: './tests' };\n",
+  };
+  assert.deepEqual(
+    accountForRepositoryTests({
+      paths: Object.keys(pwQuietFiles).sort(),
+      read: (p) => pwQuietFiles[p] ?? null,
+      observed: pwObserved,
+      notRun: [],
+    }),
+    [],
+  );
+
+  // 2. Jest testRegex/roots + node --test positionals catch test/runtime while keeping unit/e2e/ui quiet.
+  const jestFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'jest',
+        'test:e2e': 'jest --config ./test/jest-e2e.json',
+      },
+      jest: { testRegex: '.*\\.spec\\.ts$' },
+    }),
+    'test/jest-e2e.json': JSON.stringify({
+      roots: ['<rootDir>/test/e2e'],
+      testRegex: '.e2e-spec.ts$',
+    }),
+    'test/unit/app.spec.ts': 'test("u", () => {});\n',
+    'test/e2e/api.e2e-spec.ts': 'test("e", () => {});\n',
+    'test/ui/panel.test.cjs': 'test("ui", () => {});\n',
+    'test/runtime/ci.test.cjs': 'test("rt", () => {});\n',
+  };
+  const jestObserved: ObservedPreset[] = [
+    {
+      folder: '.',
+      technology: 'JavaScript',
+      commands: [
+        {
+          name: 'jest',
+          tool: 'npm',
+          args: ['--silent', 'run', 'test', '--', '--json'],
+          format: 'jest-json',
+          reports: [{ files: '{reports}/jest.json' }],
+        },
+        {
+          name: 'jest-e2e',
+          tool: 'npm',
+          args: ['--silent', 'run', 'test:e2e', '--', '--json'],
+          format: 'jest-json',
+          reports: [{ files: '{reports}/jest-e2e.json' }],
+        },
+        {
+          name: 'node-ui',
+          tool: 'node',
+          args: [
+            '--test-reporter=junit',
+            '--test-reporter-destination={reports}/ui.xml',
+            '--test',
+            'test/ui/*.test.cjs',
+          ],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/ui.xml' }],
+        },
+      ],
+      withoutTests: [],
+    },
+  ];
+  const jestGap = accountForRepositoryTests({
+    paths: Object.keys(jestFiles).sort(),
+    read: (p) => jestFiles[p] ?? null,
+    observed: jestObserved,
+    notRun: [],
+  });
+  assert.deepEqual(
+    jestGap.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'test/runtime', 'test/runtime/ci.test.cjs']],
+  );
+
+  // Quiet twin: jest.config.js with `**/tests/**/*.test.js` glob string survives comment stripping.
+  const jestGlobFiles: Files = {
+    'package.json': JSON.stringify({ scripts: { test: 'jest' } }),
+    'jest.config.js':
+      "// pattern comment\nmodule.exports = { testMatch: ['**/tests/**/*.test.js'] };\n",
+    'tests/e2e/flow.test.js': 'test("ok", () => {});\n',
+  };
+  assert.deepEqual(
+    accountForRepositoryTests({
+      paths: Object.keys(jestGlobFiles).sort(),
+      read: (p) => jestGlobFiles[p] ?? null,
+      observed: [
+        {
+          folder: '.',
+          technology: 'JavaScript',
+          commands: [
+            {
+              name: 'jest',
+              tool: 'npm',
+              args: ['--silent', 'run', 'test', '--', '--json'],
+              format: 'jest-json',
+              reports: [{ files: '{reports}/jest.json' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+      notRun: [],
+    }),
+    [],
+  );
+
+  // 3. PHPUnit `<testsuites>` with wildcard directories covers Symfony-style nested component
+  //    Tests/ (even with nested composer.json) and ignores PHP library *Test.php files under src/
+  //    or bare Test.php, while catching suites outside `<testsuites>` or listed in `<exclude>`.
+  const phpWildcard = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist':
+      '<phpunit><testsuites><testsuite name="all"><directory>./src/Pkg/*/Tests/</directory></testsuite></testsuites></phpunit>\n',
+    'src/Pkg/A/composer.json': '{}',
+    'src/Pkg/A/Tests/ATest.php': '<?php class ATest {}',
+    'src/Illuminate/Attributes/UnitTest.php': '<?php class UnitTest {}',
+    'app/Notifications/Test.php': '<?php class Test {}',
+  });
+  assert.deepEqual(phpWildcard.notRun, []);
+
+  const phpNarrowSuite = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit><testsuites><testsuite name="unit">',
+      '  <directory>./tests/unit</directory>',
+      '  <exclude>./tests/unit/slow</exclude>',
+      '</testsuite></testsuites></phpunit>',
+    ].join('\n'),
+    'tests/unit/FastTest.php': '<?php class FastTest {}',
+    'tests/unit/slow/SlowTest.php': '<?php class SlowTest {}',
+    'tests/integration/ApiTest.php': '<?php class ApiTest {}',
+  });
+  assert.deepEqual(
+    phpNarrowSuite.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['PHP', 'tests/integration', 'tests/integration/ApiTest.php'],
+      ['PHP', 'tests/unit/slow', 'tests/unit/slow/SlowTest.php'],
+    ],
+  );
+});
+
+test('V1.148 Cause D, E, F: .github explicit tests, nested test-folder package.json, XcodeGen project.yml, PHPUnit excluded groups, and PowerShell test scripts (with quiet twins)', () => {
+  // Cause D: explicit test files under .github/ are named even with root Vitest, while
+  // .github/workflows/, .github/fixtures/, and explicit `node --test .github/...` stay quiet.
+  const ghUncovered = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'src/app.test.ts': 'test("a", () => {});\n',
+    '.github/barista/scripts/post.test.ts': 'test("p", () => {});\n',
+    '.github/scripts/audit.test.mjs': 'test("a", () => {});\n',
+    '.github/workflows/test_matrix.py': 'def test_m(): pass\n',
+    '.github/fixtures/sample.test.ts': 'test("f", () => {});\n',
+  });
+  assert.deepEqual(
+    ghUncovered.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['JavaScript', '.github/barista/scripts', '.github/barista/scripts/post.test.ts'],
+      ['JavaScript', '.github/scripts', '.github/scripts/audit.test.mjs'],
+    ],
+  );
+
+  // Quiet twin for Cause D: command explicitly targeting `.github/scripts/*.test.mjs` covers it.
+  const ghCovered = accountForRepositoryTests({
+    paths: ['package.json', '.github/scripts/audit.test.mjs'],
+    read: () => JSON.stringify({ scripts: { test: 'node --test .github/scripts/*.test.mjs' } }),
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'node',
+            tool: 'node',
+            args: [
+              '--test-reporter=junit',
+              '--test-reporter-destination={reports}/node.xml',
+              '--test',
+              '.github/scripts/*.test.mjs',
+            ],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/node.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(ghCovered, []);
+
+  // Cause E1: nested package.json with real Mocha test script inside tests/ beside .NET is named,
+  // while fixture/non-test package.json inside tests/ stays silent.
+  const nestedPkg = accountForRepositoryTests({
+    paths: [
+      'App.slnx',
+      'tests/App.Tests/App.Tests.csproj',
+      'tests/App.Tests/webapp/package.json',
+      'tests/App.Tests/webapp/Models/InputTests.ts',
+      'tests/types/package.json',
+      'tests/stub/package.json',
+    ],
+    read: (p) => {
+      if (p === 'tests/App.Tests/webapp/package.json') {
+        return JSON.stringify({ scripts: { test: 'mocha ./**/*Tests.ts' } });
+      }
+      if (p === 'tests/types/package.json') return JSON.stringify({ type: 'module' });
+      if (p === 'tests/stub/package.json') {
+        return JSON.stringify({ scripts: { test: 'echo "Error: no test specified"' } });
+      }
+      return null;
+    },
+    observed: [
+      {
+        folder: '.',
+        technology: '.NET',
+        commands: [
+          {
+            name: 'dotnet-1',
+            tool: 'dotnet',
+            args: ['test', './tests/App.Tests/App.Tests.csproj'],
+            format: 'trx',
+            reports: [{ files: '{reports}/dotnet-1.trx' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    nestedPkg.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'tests/App.Tests/webapp', 'tests/App.Tests/webapp/package.json']],
+  );
+
+  // Cause E2: XcodeGen project.yml with bundle.ui-testing emits one Swift line and claims its
+  // referenced Swift UI test folder, while an app-only project.yml stays silent.
+  const xcodeGen = accountForRepositoryTests({
+    paths: [
+      'mobile/ios/Kit/Package.swift',
+      'mobile/ios/Kit/Tests/KitTests/CoreTests.swift',
+      'mobile/ios/App/project.yml',
+      'mobile/ios/AppUITests/SmokeTests.swift',
+      'tools/mac/project.yml',
+    ],
+    read: (p) => {
+      if (p === 'mobile/ios/App/project.yml') {
+        return [
+          'targets:',
+          '  AppUITests:',
+          '    type: bundle.ui-testing',
+          '    sources:',
+          '      - path: ../AppUITests',
+        ].join('\n');
+      }
+      if (p === 'tools/mac/project.yml') return 'targets:\n  Mac:\n    type: application\n';
+      return null;
+    },
+    observed: [
+      {
+        folder: 'mobile/ios/Kit',
+        technology: 'Swift',
+        commands: [
+          {
+            name: 'swift',
+            cwd: 'mobile/ios/Kit',
+            tool: 'swift',
+            args: ['test'],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/swift.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    xcodeGen.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Swift', 'mobile/ios/App', 'mobile/ios/App/project.yml']],
+  );
+
+  // Cause E3: PHPUnit <groups><exclude> reports non-benchmark excluded groups and ignores comments
+  // and pure benchmark exclusions.
+  const phpExcluded = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory>./tests</directory></testsuite></testsuites>',
+      '  <groups><exclude><group>benchmark</group><group>intl-data</group></exclude></groups>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/AppTest.php': '<?php class AppTest {}',
+  });
+  assert.deepEqual(
+    phpExcluded.notRun.map(({ technology, folder, file, reason }) => [
+      technology,
+      folder,
+      file,
+      reason,
+    ]),
+    [
+      [
+        'PHP',
+        '.',
+        'phpunit.xml.dist',
+        'excludes PHPUnit test group "intl-data" in phpunit.xml.dist',
+      ],
+    ],
+  );
+
+  const phpBenchmarkOnly = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory>./tests</directory></testsuite></testsuites>',
+      '  <!-- <groups><exclude><group>slow</group></exclude></groups> -->',
+      '  <groups><exclude><group>benchmark</group></exclude></groups>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/AppTest.php': '<?php class AppTest {}',
+  });
+  assert.deepEqual(phpBenchmarkOnly.notRun, []);
+
+  // Cause F: lowercase PowerShell test scripts (`test-*.ps1`, `test.ps1`) are named, while
+  // PascalCase Verb-Noun scripts (`Test-Windows.ps1`), helpers, and `.ci/` scripts stay silent.
+  const psScripts = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'scripts/test-integrity.ps1': 'Write-Output ok\n',
+    'scripts/test.ps1': 'Write-Output ok\n',
+    'scripts/test-helper.ps1': 'function Helper {}\n',
+    'tools/Test-Windows.ps1': 'Write-Output ok\n',
+    '.ci/scripts/packaging-test.ps1': 'Write-Output ok\n',
+  });
+  assert.deepEqual(
+    psScripts.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['PowerShell', 'scripts', 'scripts/test-integrity.ps1']],
+  );
+});
