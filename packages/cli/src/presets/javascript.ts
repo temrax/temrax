@@ -1985,6 +1985,11 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     );
     if (typeof extraResult === 'string') return extraResult;
     addedExtra = extraResult;
+    if (addedExtra) {
+      for (const target of planned) {
+        if (target.scope !== '.') coveredMembers.add(target.scope);
+      }
+    }
   }
   if (
     vitestBrowserSkipped &&
