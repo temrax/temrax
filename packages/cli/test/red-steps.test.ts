@@ -61,6 +61,12 @@ test('a red step names its first twenty failed tests and the report with their m
   assert.match(readFileSync(details, 'utf8'), /why case 20/u);
 });
 
+test('a run that found no test result says so', async (t) => {
+  const skipped = "import test from 'node:test';\ntest.skip('adds', () => {});\n";
+  const { exit, line } = await verified(t, {}, { 'sum.test.mjs': skipped });
+  assert.deepEqual([exit, line.reason, line.hint], [1, 'no_results', cures.noResult]);
+});
+
 test('a failed test is named as its tool shows it, and a report of another form names none', () => {
   const report = (cases: string) =>
     Buffer.from(`<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`);

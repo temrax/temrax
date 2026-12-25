@@ -13,6 +13,7 @@ import {
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ownCheckout } from '../src/checkout-owner.ts';
+import { run } from '../src/cli.ts';
 import { cures, passedOnSecond } from '../src/cures.ts';
 import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -23,6 +24,13 @@ import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 
 const WINDOWS = process.platform === 'win32';
 
+/** What `temrax verify run` says of the project that a delivery has just stopped in. */
+async function verified(world: Awaited<ReturnType<typeof setup>>['world']) {
+  const place = ['--repository', world.work, '--base', world.base, '--git', gitPath()];
+  await run(['verify', 'run', ...place], world.host);
+  return world.last();
+}
+
 test('a stopped delivery says where, why and what to do next', async (t) => {
   const stopped = async (mode: 'red' | 'unread' | 'untested') => {
     const { world, service, target, row, hostFor } = await setup(t, mode);
@@ -30,7 +38,10 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
     // What the answer names stays here: no failed test and no place on this computer goes to GitHub.
     const sent = JSON.stringify(service.calls);
     assert.ok(!sent.includes('fails') && !sent.includes('results'), sent);
-    return world.last();
+    const answer = world.last();
+    // A verification of the same project gives the same reason.
+    assert.equal((await verified(world)).reason, answer.reason);
+    return answer;
   };
   const { failures, ...red } = await stopped('red');
   assert.deepEqual(red, {
@@ -51,6 +62,18 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.deepEqual([untested.stage, untested.reason], ['plan', 'adapter_refused']);
   assert.deepEqual(untested.detail.runners, []);
   assert.equal(untested.detail.hint, cures.noNodeTest);
+});
+
+test('a delivery from a checkout with a file of its own names the file', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  writeFileSync(join(world.work, 'foreign-file'), 'untracked');
+  assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+  const { stage, reason, hint } = world.last();
+  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
+  assert.equal(hint, cures.untracked(['foreign-file']));
+  assert.deepEqual(service.advances(), []);
+  // The verification has the more exact reason one place further in.
+  assert.equal((await verified(world)).admission.reason, reason);
 });
 
 test('a test that passed only on its second attempt is named, and its delivery lands', async (t) => {

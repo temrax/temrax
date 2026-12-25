@@ -185,14 +185,15 @@ test('two first runs keep a new Node project clean and foreign files still block
   rmSync(left, { recursive: true });
   // Five names are enough to find the cause.
   const six = ['1', '2', '3', '4', '5', '6'].map((name) => join(w.repository, `left-${name}`));
-  for (const file of six) writeFileSync(file, '');
+  for (const file of six) if (file !== six[2]) writeFileSync(file, '');
+  mkdirSync(six[2]!);
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.match(
     w.line().hint,
-    /: "left-1", "left-2", "left-3", "left-4", "left-5" and 1 more\. Commit what belongs to your change, and add what a command left behind to \.gitignore/u,
+    /: "left-1", "left-2", "left-3\/", "left-4", "left-5" and 1 more\. Commit what belongs to your change, and add what a command left behind to \.gitignore/u,
   );
   assert.doesNotMatch(w.line().hint, /remove|delete/iu);
-  for (const file of six) rmSync(file);
+  for (const file of six) rmSync(file, { recursive: true });
   // A change of a tracked file is no entry beside the commit.
   const manifest = join(w.repository, 'package.json');
   const committed = readFileSync(manifest);
