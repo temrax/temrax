@@ -1,10 +1,13 @@
 /**
- * A path in a command that Temrax prints, so that a POSIX shell, PowerShell and the Windows command line
- * read it as one word. Windows takes forward slashes, which no shell changes.
+ * An absolute path as one word of a command that Temrax prints. Shells disagree about most signs, so only
+ * a path of letters, digits, dots, hyphens, underscores, spaces and separators is printed. Any other is
+ * `null`, and the caller names the folder in a sentence.
  */
-export function printedPath(path: string, platform: NodeJS.Platform): string {
-  const shown = platform === 'win32' ? path.replaceAll('\\', '/') : path;
-  if (/^[\w./:@+-]+$/u.test(shown)) return shown;
-  // Between double quotes a shell still reads these.
-  return /["$`!\\]/u.test(shown) ? `'${shown}'` : `"${shown}"`;
+export function printedPath(path: string, platform: NodeJS.Platform): string | null {
+  const isWindows = platform === 'win32';
+  // Windows takes forward slashes too, and no shell changes them.
+  const shown = isWindows ? path.replaceAll('\\', '/') : path;
+  const names = isWindows ? shown.replace(/^[A-Za-z]:/u, '') : shown;
+  if (!/^[\p{L}\p{N}._ /-]+$/u.test(names)) return null;
+  return shown.includes(' ') ? `"${shown}"` : shown;
 }

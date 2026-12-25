@@ -106,12 +106,24 @@ test('a protected default branch is tested and judged, and the answer hands the 
   const alone = world.last();
   assert.equal(alone.outcome, 'verified');
   assert.equal(alone.next.merge, line.next.merge);
+  assert.equal(alone.hint, line.hint);
   // Nothing here asks the network: the fetch ends at once.
   git(world.work, ['remote', 'set-url', 'origin', join(elsewhere, 'none')]);
   git(world.work, ['update-ref', 'refs/remotes/origin/develop', row.base]);
   assert.equal(await run(typed(alone.next.collect), host), EXIT.passed);
   assert.equal(world.last().command, 'observe');
-  // The one that `deliver` prints is for the project, where it was typed.
+  // Shells read this folder in different ways, so the sentence names it, and the command is for there.
+  const odd = join(world.world.root, 'Shop! 2026');
+  git(world.work, ['worktree', 'add', '--quiet', '--detach', odd, row.head]);
+  const there = ['--repository', odd, ...named.slice(2)];
+  assert.equal(
+    await run(['gate', ...there, ...programs, '--green', line.green], host),
+    EXIT.passed,
+  );
+  const told = world.last();
+  assert.equal(told.next.collect, line.next.collect);
+  assert.equal(told.hint, `${line.hint} Run "collect" in the project folder: ${odd}`);
+  // The one that `deliver` prints is for the project as well, where it was typed.
   await assert.rejects(observe(typed(line.next.collect).slice(1), host), {
     code: 'missing_option',
   });
@@ -187,11 +199,14 @@ test('a change that does not pass is stopped as before, whatever the rules are',
   assert.deepEqual([...red.service.advances(), ...at.service.advances()], []);
 });
 
-test('a printed path is one word in the shell of this system', () => {
-  const paths =
-    process.platform === 'win32'
-      ? ['C:\\work\\shop', 'C:\\work\\my shop', 'C:\\Büro\\shop & co']
-      : ['/work/shop', '/work/my shop', '/büro/shop & co', '/work/$HOME "x" `y`!'];
-  for (const path of paths)
+test('a printed path is one word in the shell of this system, and any other is not printed', () => {
+  const isWindows = process.platform === 'win32';
+  const inRoot = (path: string) => (isWindows ? `C:\\${path.replaceAll('/', '\\')}` : `/${path}`);
+  for (const path of ['work/shop', 'work/my shop', 'büro/shop_2.0-b'].map(inRoot))
     assert.equal(resolve(typed(`temrax ${printedPath(path, process.platform)}`)[0]!), path);
+  for (const sign of '!$%&`\'"^()[]{}<>|;,=+@#~*?:\n')
+    for (const platform of ['win32', 'linux', 'darwin'] as const)
+      assert.equal(printedPath(`/work/Shop${sign} 2026`, platform), null, `${platform} ${sign}`);
+  assert.equal(printedPath('/work\\shop', 'linux'), null);
+  assert.equal(printedPath('C:/work', 'linux'), null);
 });

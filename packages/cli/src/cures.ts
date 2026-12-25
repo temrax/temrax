@@ -22,6 +22,8 @@ interface Verified {
   readonly head: string;
   /** The command that merges, or `null` when the rules allow none that Temrax knows. */
   readonly merge: string | null;
+  /** The project, when the command that collects does not name it. */
+  readonly folder: string | null;
 }
 
 export const cures = {
@@ -60,12 +62,12 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
-  verified: ({ target, base, head, merge }: Verified) =>
+  verified: ({ target, base, head, merge, folder }: Verified) =>
     `Nothing has landed yet. The rules of ${target} let only GitHub land a change, so Temrax has tested and judged it and changed nothing. ${
       merge === null
         ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
         : `First check that ${target} still points to ${base}. If it moved, run temrax deliver again instead. Run the command "merge" under "next" once. It checks the pull request head only. GitHub may create a different commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.`
-    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.`,
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.${folder === null ? '' : ` Run "collect" in the project folder: ${folder}`}`,
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,

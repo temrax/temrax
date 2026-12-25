@@ -241,7 +241,9 @@ the outcome `verified` and exit 0:
   `temrax deliver` again. **A merge on a base that has moved lands files that nobody has tested together**,
   unless the rules ask for branches that are up to date.
 - `next.collect` fetches what landed, so that `temrax observe` shows the change with its times and cost. Run it in
-  the project. After `temrax gate` on its own it names the project folder and works from anywhere.
+  the project. After `temrax gate` on its own it names the project folder and works from anywhere. A path with
+  other signs than letters, digits, dots, hyphens, underscores and spaces stands at the end of `hint` instead,
+  because shells read such signs in different ways: run the command in that folder.
 
 Someone without admin rights sees that a classic protection exists and not what it asks. Temrax hands over
 then, too.
