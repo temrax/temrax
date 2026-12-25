@@ -38,18 +38,14 @@ A workspace with packages named `orders` and `tax` gets two commands.
 For example, the command for `orders` is
 
 ```sh
-cargo nextest run --frozen --profile ci --no-fail-fast --no-tests fail --ignore-default-filter --workspace -E package(=orders)
+cargo nextest run --frozen --profile ci --no-fail-fast --no-tests fail --ignore-default-filter -p orders
 ```
 
-Using `--workspace` (with `--exclude <member>` for any workspace member without
-tests so untested crates are never compiled) and `-E package(=<name>)` compiles
-shared workspace dependencies once with unified features while still testing and
-checking each package on its own (`--no-tests fail`). A single-crate repository
-omits `--workspace` and `--package`. Existing projects keep their configured
-commands; to switch an existing Rust workspace to the faster command, replace
-`--package <name>` with `--workspace -E package(=<name>)` (adding `--exclude`
-for untested members) in `temrax.config.json` (or remove `temrax.config.json`
-and run `temrax init` again).
+Using `-p <name>` compiles and tests only that package so sibling workspace
+members without tests or members that require nightly features never break the
+build, while Cargo still reuses shared dependencies in `target/`. Each package
+is checked on its own (`--no-tests fail`). A single-crate repository omits `-p`.
+Existing projects keep their configured commands.
 
 Each command needs a fresh `target/nextest/ci/junit.xml`. Temrax removes an old
 report before the command and copies the new one before the next package runs.
@@ -81,8 +77,12 @@ hold tests, setup names them under `notRun` with the reason. It does the same fo
 member whose files Git does not track, such as a submodule. When these projects hold
 more files with tests than the workspace, setup stops and names them.
 
-A workspace whose `Cargo.toml` asks for `cargo-features` needs a nightly Cargo. Setup
-stops there unless Git tracks a `rust-toolchain.toml` beside it.
+A workspace whose `Cargo.toml` asks for `cargo-features`, or whose only tested
+crates enable unstable `#![feature(...)]` attributes during tests, needs a
+nightly toolchain. Setup stops there unless Git tracks a `rust-toolchain.toml`
+(or `rust-toolchain`) naming nightly. In a workspace where other members run on
+stable Rust, nightly-only members are left out of the commands and named under
+`notRun`.
 
 A configured package
 that later loses all its tests blocks verification. Review the commands after

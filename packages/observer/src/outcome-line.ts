@@ -30,7 +30,7 @@ function proof(counted: readonly string[], levels: OutcomeLevels): string {
 }
 
 function unknownReason({ deliveries, figures }: ObservationReport): string {
-  if (deliveries.length === 0)
+  if (deliveries.every((item) => item.reasons.includes('merge_unknown')))
     return 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
   const verified = deliveries.filter((item) => item.state === 'checked');
   if (verified.length === 0)

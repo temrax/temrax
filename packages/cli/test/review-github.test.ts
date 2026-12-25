@@ -300,6 +300,7 @@ test('team review requires CI, the attesting login at report and reuse, and an a
             'graphql',
             '--hostname',
             'github.com',
+            '--include',
             '-f',
             'query=query { viewer { login } }',
           ]);

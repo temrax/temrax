@@ -879,7 +879,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
       throw new Unclear(
         'Microsoft.Testing.Extensions.TrxReport',
-        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}, or name the command with --test-command, --test-format trx and --test-reports.`,
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}. Commit the package changes and run temrax init again, or name the command with --test-command, --test-format trx and --test-reports.`,
       );
     }
   }
@@ -903,12 +903,31 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     targets.some((target) => !isSupportedTargetToken(target))
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
-  const framework = targets.find((target) => frameworkTargets.has(target));
-  if (framework && (native || !index.isWindows))
-    throw new Unclear(framework + ' requires Windows and VSTest');
-  const activeSet = new Set(targets);
-  const skippedByOs = otherOsTargets.filter((target) => !activeSet.has(target));
-  return { native, targets, skippedByOs };
+  const frameworkBlocked = targets.filter(
+    (target) => frameworkTargets.has(target) && (native || !index.isWindows),
+  );
+  const runnableBase = targets.filter((target) => !frameworkBlocked.includes(target));
+  if (runnableBase.length === 0)
+    throw new Unclear(frameworkBlocked[0]! + ' requires Windows and VSTest');
+  const crossPlatform = runnableBase.filter((target) => !windowsOnlyTarget.test(target));
+  const windowsBlocked =
+    !index.isWindows && crossPlatform.length > 0
+      ? runnableBase.filter((target) => windowsOnlyTarget.test(target))
+      : [];
+  const runnable =
+    windowsBlocked.length > 0
+      ? runnableBase.filter((target) => !windowsBlocked.includes(target))
+      : runnableBase;
+  const skippedByHost = [
+    ...frameworkBlocked.map((target) => ({ target, why: 'requires Windows and VSTest' })),
+    ...windowsBlocked.map((target) => ({ target, why: 'requires Windows' })),
+  ];
+  const activeSet = new Set(runnable);
+  const skippedByHostSet = new Set(skippedByHost.map((entry) => entry.target));
+  const skippedByOs = otherOsTargets.filter(
+    (target) => !activeSet.has(target) && !skippedByHostSet.has(target),
+  );
+  return { native, targets: runnable, skippedByOs, skippedByHost };
 }
 
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
@@ -1274,6 +1293,11 @@ function workflowSelectedProjects(
 
 function testAdvice(reason: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  if (reason === 'TargetFramework or TargetFrameworks')
+    return (
+      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework and write a separate TRX file. ' +
+      flags
+    );
   if (reason.startsWith('conditional PackageReference '))
     return (
       'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
@@ -1386,6 +1410,13 @@ export function commands(
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+      for (const { target, why } of test.skippedByHost) {
+        notRun.push({
+          folder,
+          file,
+          reason: `leaves out target framework "${target}" (${why}; this setup was made on ${hostOsLabel})`,
+        });
+      }
       for (const skipped of test.skippedByOs) {
         notRun.push({
           folder,
@@ -1432,7 +1463,8 @@ export function commands(
   };
 }
 
-const windowsOnlyTarget = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+const windowsOnlyTarget =
+  /^(?:net(?:462|47|471|472|48|481)|net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?)$/iu;
 
 /** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {

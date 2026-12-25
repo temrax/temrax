@@ -908,3 +908,368 @@ test('V1.125 S2: Maven resolves <testSourceDirectory> properties, names unresolv
   assert.ok(typeof commentedAnswer !== 'string');
   assert.equal(commentedAnswer.notRun, undefined);
 });
+
+test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins single, and refuses unsafe layouts', () => {
+  const rxjavaBuild = [
+    'test {',
+    '  useJUnitPlatform()',
+    '}',
+    "tasks.register('testNG', Test) {",
+    '  useTestNG()',
+    '  reports {',
+    '    html.required = true',
+    '    junitXml.required = true',
+    '    junitXml.outputLocation = file("${buildDir}/test-results/test")',
+    '  }',
+    '}',
+    'check.dependsOn testNG',
+  ].join('\n');
+  const rxjavaFiles: Readonly<Record<string, string>> = {
+    'settings.gradle': "rootProject.name = 'rxjava'",
+    'build.gradle': rxjavaBuild,
+    gradlew: '',
+    'gradle/wrapper/gradle-wrapper.properties': '',
+    'src/test/java/io/reactivex/SampleTest.java': '@Test void ok() {}',
+  };
+  const rxjavaAnswer = commands(project(rxjavaFiles));
+  assert.ok(typeof rxjavaAnswer !== 'string', String(rxjavaAnswer));
+  assert.equal(rxjavaAnswer.commands.length, 2);
+  const [mainCmd, ngCmd] = rxjavaAnswer.commands;
+  assert.equal(mainCmd!.name, 'gradle');
+  assert.equal(mainCmd!.tool, './gradlew');
+  assert.deepEqual(mainCmd!.wrapper, ['gradle/wrapper/', 'gradlew']);
+  assert.deepEqual(mainCmd!.args?.slice(-3), ['check', '-x', 'testNG']);
+  assert.equal(ngCmd!.name, 'gradle-testng');
+  assert.equal(ngCmd!.tool, './gradlew');
+  assert.deepEqual(ngCmd!.wrapper, ['gradle/wrapper/', 'gradlew']);
+  assert.equal(ngCmd!.args?.at(-1), 'testNG');
+  assert.deepEqual(ngCmd!.reports, [{ files: 'build/test-results/test/TEST-*.xml' }]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: rxjavaAnswer.commands } },
+      }),
+    ),
+  );
+
+  // Non-colliding twins stay one single `check` command.
+  const nonCollidingBuilds: readonly [string, string][] = [
+    [
+      'default testNG folder',
+      "tasks.register('testNG', Test) { useTestNG() }\ncheck.dependsOn testNG",
+    ],
+    [
+      'explicit separate folder and disabled html',
+      [
+        'test { reports.html { required = false } }',
+        "tasks.register('testNG', Test) {",
+        '  reports {',
+        '    html.required = false',
+        '    junitXml.outputLocation = file("${buildDir}/test-results/testNG")',
+        '  }',
+        '}',
+        'check.dependsOn testNG',
+      ].join('\n'),
+    ],
+    [
+      'dynamic per-task name in withType',
+      [
+        "tasks.register('testNG', Test) { useTestNG() }",
+        'check.dependsOn testNG',
+        'tasks.withType(Test) { reports { junitXml.outputLocation = file("${buildDir}/test-results/${name}") } }',
+      ].join('\n'),
+    ],
+    [
+      'unwired colliding task not attached to check',
+      'tasks.register(\'manualNg\', Test) { reports { junitXml.outputLocation = file("${buildDir}/test-results/test") } }',
+    ],
+    [
+      'commented-out collision and disabled xml',
+      [
+        "tasks.register('testNG', Test) {",
+        '  // reports { junitXml.outputLocation = file("${buildDir}/test-results/test") }',
+        '  /* junitXml.required = false */',
+        '}',
+        'check.dependsOn testNG',
+      ].join('\n'),
+    ],
+  ];
+  for (const [label, build] of nonCollidingBuilds) {
+    const single = commandOf({
+      'settings.gradle': "rootProject.name = 'demo'",
+      'build.gradle': build,
+      'src/test/java/DemoTest.java': '@Test void ok() {}',
+    });
+    assert.equal(single.args?.at(-1), 'check', label);
+  }
+
+  // Kotlin DSL collision via `layout.buildDirectory.dir` and via task reference (`mustRunAfter` stays splittable).
+  for (const [label, kts] of [
+    [
+      'layout.buildDirectory.dir',
+      [
+        'tasks.register<Test>("testNG") {',
+        '  mustRunAfter(tasks.test)',
+        '  reports { junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/test")) }',
+        '}',
+        'tasks.named("check") { dependsOn("testNG") }',
+      ].join('\n'),
+    ],
+    [
+      'task outputLocation reference',
+      [
+        'val testNG by tasks.registering(Test::class) {',
+        '  reports { junitXml.outputLocation.set(tasks.test.get().reports.junitXml.outputLocation) }',
+        '}',
+        'tasks.check { dependsOn(testNG) }',
+      ].join('\n'),
+    ],
+    [
+      'Kotlin tasks { register<Test> } without tasks. prefix',
+      [
+        'tasks {',
+        '  register<Test>("testNG") {',
+        '    reports { junitXml.outputLocation.set(layout.buildDirectory.get().dir("test-results/test")) }',
+        '  }',
+        '  check { dependsOn("testNG") }',
+        '}',
+      ].join('\n'),
+    ],
+    [
+      'multi-line check.dependsOn and test.dependsOn wiring',
+      [
+        "tasks.register('testNG', Test) {",
+        '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+        '}',
+        'check.dependsOn(',
+        "  'testNG'",
+        ')',
+      ].join('\n'),
+    ],
+    [
+      'test.dependsOn wiring into check via test task',
+      [
+        "tasks.register('testNG', Test) {",
+        '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+        '}',
+        "test.dependsOn('testNG')",
+      ].join('\n'),
+    ],
+  ] as const) {
+    const ktsAnswer = commands(
+      project({
+        'settings.gradle.kts': 'rootProject.name = "demo"',
+        'build.gradle.kts': kts,
+        'src/test/kotlin/DemoTest.kt': 'class DemoTest { @Test fun ok() {} }',
+      }),
+    );
+    assert.ok(typeof ktsAnswer !== 'string', `${label}: ${String(ktsAnswer)}`);
+    assert.equal(ktsAnswer.commands.length, 2, label);
+    assert.deepEqual(ktsAnswer.commands[0]!.args?.slice(-3), ['check', '-x', 'testNG'], label);
+    assert.equal(ktsAnswer.commands[1]!.args?.at(-1), 'testNG', label);
+  }
+
+  // Applied Gradle script collision splits cleanly too.
+  const appliedAnswer = commands(
+    project({
+      'settings.gradle': "rootProject.name = 'demo'",
+      'build.gradle': "apply from: 'gradle/testng.gradle'",
+      'gradle/testng.gradle': rxjavaBuild,
+      'src/test/java/DemoTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.ok(typeof appliedAnswer !== 'string');
+  assert.equal(appliedAnswer.commands.length, 2);
+
+  // Submodule collision uses fully qualified Gradle task path `:extra:testNG`.
+  const subAnswer = commands(
+    project({
+      'settings.gradle': "include 'core', 'extra'",
+      'core/build.gradle': '',
+      'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+      'extra/build.gradle': rxjavaBuild,
+      'extra/src/test/java/ExtraTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.ok(typeof subAnswer !== 'string', String(subAnswer));
+  assert.equal(subAnswer.commands.length, 2);
+  assert.deepEqual(subAnswer.commands[0]!.args?.slice(-3), ['check', '-x', ':extra:testNG']);
+  assert.equal(subAnswer.commands[1]!.args?.at(-1), ':extra:testNG');
+  assert.deepEqual(subAnswer.commands[1]!.reports, [
+    { files: 'extra/build/test-results/test/TEST-*.xml' },
+  ]);
+
+  // Excluded submodule with disabled XML or collision does not block the active build.
+  const excludedSub = commandOf({
+    'settings.gradle': "include 'core'",
+    'core/build.gradle': '',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'retired/build.gradle': 'test { reports { junitXml.required = false } }',
+    'retired/src/test/java/RetiredTest.java': '@Test void ok() {}',
+  });
+  assert.equal(excludedSub.args?.at(-1), 'check');
+
+  // Refusals: disabled XML, dynamic XML toggle, unresolved/moved location, or unsplittable collision.
+  const refusals: readonly [string, Readonly<Record<string, string>>, RegExp][] = [
+    [
+      'junitXml disabled on test',
+      {
+        'build.gradle': 'test { reports { junitXml.required = false } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'junitXml disabled on colliding testNG (never split a disabled task)',
+      {
+        'build.gradle': [
+          "tasks.register('testNG', Test) {",
+          '  reports {',
+          '    junitXml.required = false',
+          '    junitXml.outputLocation = file("${buildDir}/test-results/test")',
+          '  }',
+          '}',
+          'check.dependsOn testNG',
+        ].join('\n'),
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /Gradle task "testNG".*disables JUnit XML reports/u,
+    ],
+    [
+      'junitXml disabled via withType(Test)',
+      {
+        'build.gradle': 'tasks.withType(Test) { reports { junitXml.enabled = false } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'dynamic junitXml.required',
+      {
+        'build.gradle': 'test { reports { junitXml.required = project.hasProperty("xml") } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /sets junitXml\.required dynamically/u,
+    ],
+    [
+      'outside build/test-results/<task>',
+      {
+        'build.gradle': 'test { reports { junitXml.outputLocation = file("${buildDir}/xml") } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /cannot map to build\/test-results\/<task>/u,
+    ],
+    [
+      'test task moved away from build/test-results/test',
+      {
+        'build.gradle':
+          'test { reports { junitXml.outputLocation = file("${buildDir}/test-results/custom") } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /instead of "build\/test-results\/test"/u,
+    ],
+    [
+      'colliding task dependsOn test (cannot isolate by running alone)',
+      {
+        'build.gradle': [
+          "tasks.register('testNG', Test) {",
+          '  dependsOn test',
+          '  reports { junitXml.outputLocation = file("${buildDir}/test-results/test") }',
+          '}',
+          'check.dependsOn testNG',
+        ].join('\n'),
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /both write JUnit XML reports to "build\/test-results\/test" and cannot be split safely/u,
+    ],
+    [
+      'colliding task multi-line dependsOn(test) (cannot isolate)',
+      {
+        'build.gradle': [
+          "tasks.register('testNG', Test) {",
+          '  dependsOn(',
+          "    'test'",
+          '  )',
+          '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+          '}',
+          "check.dependsOn('testNG')",
+        ].join('\n'),
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /both write JUnit XML reports to "build\/test-results\/test" and cannot be split safely/u,
+    ],
+    [
+      'Kotlin tasks.withType<Test>().configureEach disabling junitXml',
+      {
+        'build.gradle.kts':
+          'plugins { java }\ntasks.withType<Test>().configureEach { reports.junitXml.required.set(false) }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'Kotlin tasks.named<Test>("test").configure disabling junitXml',
+      {
+        'build.gradle.kts':
+          'plugins { java }\ntasks.named<Test>("test").configure { reports.junitXml.required.set(false) }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'Groovy test { reports.junitXml { required = false } }',
+      {
+        'build.gradle': 'plugins { id "java" }\ntest { reports.junitXml { required = false } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'colliding task inside subprojects block',
+      {
+        'settings.gradle': "include 'a', 'b'",
+        'build.gradle': `subprojects {\n${rxjavaBuild}\n}`,
+        'a/src/test/java/ATest.java': '@Test void ok() {}',
+        'b/src/test/java/BTest.java': '@Test void ok() {}',
+      },
+      /cannot be split safely/u,
+    ],
+    [
+      'junitXml disabled via root subprojects block affecting submodules',
+      {
+        'settings.gradle': "include 'core'",
+        'build.gradle':
+          'subprojects { tasks.withType(Test) { reports.junitXml.required = false } }',
+        'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'colliding submodule with projectDir remap in settings.gradle',
+      {
+        'settings.gradle': "include ':custom'\nproject(':custom').projectDir = file('extra')",
+        'extra/build.gradle': rxjavaBuild,
+        'extra/src/test/java/ExtraTest.java': '@Test void ok() {}',
+      },
+      /cannot be split safely/u,
+    ],
+    [
+      'colliding submodule with dynamic settings.gradle',
+      {
+        'settings.gradle': "apply from: 'mods.gradle'",
+        'extra/build.gradle': rxjavaBuild,
+        'extra/src/test/java/ExtraTest.java': '@Test void ok() {}',
+      },
+      /cannot be split safely/u,
+    ],
+  ];
+  for (const [label, files, pattern] of refusals) {
+    const msg = refusalOf(files);
+    assert.match(msg, pattern, `${label}: ${msg}`);
+    assert.match(msg, /--test-command/u, label);
+    const cmdLine = /(?<=`)temrax init [^`]+(?=`)/u.exec(msg)?.[0];
+    assert.ok(cmdLine, label);
+    assert.equal(JSON.stringify(cmdLine), `"${cmdLine}"`, label);
+  }
+});

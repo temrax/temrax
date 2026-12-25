@@ -2,8 +2,8 @@ import { mergedPull, store } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -476,6 +476,27 @@ test('a queue head places router costs exactly once after a squash on a newer ba
     assert.deepEqual(usage, [['TOY.1', 4000]]);
     assert.deepEqual(costs, [['TOY.1', 0.0123]]);
   }
+});
+
+test('the fetched head of a pull request binds its review, and a broken reference costs only that', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'advanced');
+  const { project, subject } = collect;
+  const approve = ['--router-results', join(project.runs, 'approve')];
+  const refused = async () => {
+    const { line, awaiting } = await collect(approve);
+    const folder = resolve(project.store, line.reportJson as string);
+    const { run } = JSON.parse(readFileSync(folder, 'utf8')) as ObservationReport;
+    return [awaiting, run!.sources.find(({ adapter }) => adapter === 'git-merge')?.refused ?? 0];
+  };
+  assert.deepEqual(await refused(), [1, 0]);
+  // It names a commit that this clone does not hold, so Git cannot read any of these references.
+  const broken = join(project.repository, '.git', 'refs', 'pull', '12', 'head');
+  mkdirSync(join(broken, '..'), { recursive: true });
+  writeFileSync(broken, `${'1'.repeat(40)}\n`);
+  git(project.repository, null, 'update-ref', 'refs/pull/11/head', subject.head);
+  assert.deepEqual(await refused(), [1, 1]);
+  rmSync(broken);
+  assert.deepEqual(await refused(), [0, 0]);
 });
 
 test('a session binds through the queue record when main moved before the landing', async (t) => {

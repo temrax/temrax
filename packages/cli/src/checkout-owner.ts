@@ -13,19 +13,27 @@
 // it by itself or once the supervisor proves that its process ended, never by time. A folder of job
 // directories goes only when its owner is gone and its last jobs have a confirmed end. So nothing
 // piles up but what still blocks its checkout, and `temrax doctor` names that.
+//
+// A command that was stopped from outside (an agent's time limit, a closed terminal) leaves its
+// tests running, and nobody can take their result any more. Each verification notes who started it
+// in its own folder. The next verification of the same checkout ends such a job when that process
+// is proven ended, and says so; a job whose starter lives or cannot be judged is never ended.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileSlotBackend, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
+import { executionDefaults } from '@temrax/core/execution';
+import { fileSlotBackend, openSlots, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import {
   hostSupervisor,
   identityProbe,
@@ -43,6 +51,17 @@ import { verifyPlaces, type OwnedPlaces } from './verify-plan.ts';
 const VERIFY_JOBS = ['adapter', 'listing'] as const;
 /** The note of a step: an empty folder named after the acquisition and the state folder of its slot. */
 const STEP = /^step-([0-9a-f]{32})-([a-z0-9][a-z0-9_-]*)$/u;
+/** The note of who started a verification, in its folder: the process by number and birth time. */
+const STARTER = 'starter';
+/** How long the end of a job that was left behind is waited for after it was asked to stop. */
+const END_WAIT_MS = 120_000;
+/** What a command says, on standard error, after it ended what a stopped command left. */
+export const ENDED_EARLIER =
+  'An earlier Temrax command was stopped before it finished. Its tests have been ended, starting again.';
+const BUSY =
+  'Another Temrax verification is running in this checkout. Start again when it has ended.';
+const BUSY_JOB =
+  'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.';
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -188,28 +207,124 @@ function discard(jobRoot: string, name: string): void {
   }
 }
 
-/** Refuses while an earlier verification of this checkout left a job without a confirmed end. */
-async function checkEarlierJobs(jobRoot: string, own: Owner): Promise<void> {
+type Identity = ReturnType<typeof identityProbe>;
+
+/** The slots a step's note names: the same state folder, with the settings every project starts from. */
+function slotsOf(jobDirectory: string, stateDir: string): Slots {
+  return openSlots({
+    stateRoot: resolve(jobDirectory, '..', '..', '..', '..'),
+    settings: { ...executionDefaults, slots: { ...executionDefaults.slots, stateDir } },
+  });
+}
+
+/**
+ * Whether the process that started the verification of `folder` is proven ended. Only its own
+ * note, read exactly and answered by the operating system, proves it: a missing or other note
+ * and a process nobody can judge count as living.
+ */
+function starterEnded(folder: string, identity: Identity): boolean {
+  try {
+    const note: unknown = JSON.parse(readFileSync(join(folder, STARTER), 'utf8'));
+    if (typeof note !== 'object' || note === null) return false;
+    // Exactly the two fields the writer writes; a record with anything more is another form.
+    if (Object.keys(note).length !== 2) return false;
+    const { pid, created } = note as { pid?: unknown; created?: unknown };
+    if (!Number.isSafeInteger(pid) || typeof created !== 'string') return false;
+    return identity.state({ pid: pid as number, created }) === 'ended';
+  } catch {
+    return false;
+  }
+}
+
+/** Since when a running step holds its slot, until when at the latest, and the command that ends it. */
+async function stepFacts(jobDirectory: string): Promise<string> {
+  const [, acquisition, stateDir] = STEP.exec(basename(jobDirectory)) ?? [];
+  if (acquisition === undefined) return '';
+  try {
+    const { holds } = await slotsOf(jobDirectory, stateDir!).status();
+    const hold = holds.find((item) => item.acquisition === acquisition);
+    if (hold === undefined) return '';
+    const state = stateDir === executionDefaults.slots.stateDir ? '' : ` --state-dir ${stateDir}`;
+    return ` Its tests run since ${hold.acquiredAt} and end by themselves at ${hold.deadline} at the latest. To end them now: temrax slot cancel --acquisition ${acquisition}${state}`;
+  } catch {
+    return '';
+  }
+}
+
+/** The refusal for a job that still runs, with what is known of the step it runs in. */
+const busy = async (sentence: string, jobDirectory: string | undefined) =>
+  new CliRefusal(
+    'checkout_busy',
+    sentence + (jobDirectory === undefined ? '' : await stepFacts(jobDirectory)),
+  );
+
+/** The step of a verification's folder that is at its work, if any. */
+function runningStepIn(folder: string): string | undefined {
+  return jobsIn(folder).find((job) => STEP.test(basename(job)) && leftIn(job) === 'running');
+}
+
+/**
+ * Ends a job its starter left behind and waits for the confirmed end: a step through its slot,
+ * which then lets the step go, any other job through the supervisor. False when the end stays
+ * unconfirmed.
+ */
+async function endLeftBehind(jobDirectory: string): Promise<boolean> {
+  const [, acquisition, stateDir] = STEP.exec(basename(jobDirectory)) ?? [];
+  if (acquisition !== undefined) {
+    try {
+      const slots = slotsOf(jobDirectory, stateDir!);
+      const answer = await slots.cancel(acquisition);
+      if (answer.outcome === 'unconfirmed') return false;
+      // The slot frees the hold of an ended holder; what it keeps for a lease is the slot's own.
+      if (answer.outcome === 'ended') await slots.reap();
+    } catch {
+      // The slot could not say; the supervisor below still can.
+    }
+  }
+  for (const until = Date.now() + END_WAIT_MS; ; await delay(AGAIN_MS)) {
+    try {
+      const ticket = hostSupervisor.recover(recordsOf(jobDirectory));
+      if (ticket === undefined) return true;
+      if (terminalStates.includes(hostSupervisor.cancel(ticket).state)) return true;
+    } catch {
+      if (isGone(recordsOf(jobDirectory))) return true;
+    }
+    if (Date.now() >= until) return false;
+  }
+}
+
+/**
+ * Refuses while an earlier verification of this checkout left a job without a confirmed end. A job
+ * that still runs is ended first when the process that started its verification is proven ended;
+ * the answer is whether anything was ended.
+ */
+async function checkEarlierJobs(jobRoot: string, own: Owner, identity: Identity): Promise<boolean> {
+  let ended = false;
+  for (const name of readdirSync(jobRoot)) {
+    const [, path, folder, run] = ownFolder.exec(name) ?? [];
+    if (run === undefined || run === own.run || !same({ path: path!, folder: folder! }, own))
+      continue;
+    for (const job of jobsIn(join(jobRoot, name))) {
+      const left = await settled(job);
+      if (left === 'unconfirmed') throw unconfirmed(job);
+      if (left !== 'running') continue;
+      if (!starterEnded(join(jobRoot, name), identity)) throw await busy(BUSY_JOB, job);
+      if (!(await endLeftBehind(job))) throw unconfirmed(job);
+      ended = true;
+    }
+  }
   const refuse = async (jobDirectory: string, running: string) => {
     const left = await settled(jobDirectory);
     if (left === 'running') throw new CliRefusal('checkout_busy', running);
     if (left === 'unconfirmed') throw unconfirmed(jobDirectory);
   };
-  for (const name of readdirSync(jobRoot)) {
-    const [, path, folder, run] = ownFolder.exec(name) ?? [];
-    if (run !== undefined && run !== own.run && same({ path: path!, folder: folder! }, own))
-      for (const job of jobsIn(join(jobRoot, name)))
-        await refuse(
-          job,
-          'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.',
-        );
-  }
   // Up to 1.0 all checkouts shared these two. A job there may belong to this checkout.
   for (const job of VERIFY_JOBS)
     await refuse(
       join(jobRoot, job),
       'An older version of Temrax verifies on this computer and does not say in which checkout. Start again when it has ended.',
     );
+  return ended;
 }
 
 /** What the user does about a job without a confirmed end. */
@@ -249,22 +364,27 @@ export async function ownCheckout<T>(
   };
 
   let own: Owner;
+  let other: Owner | undefined;
   try {
     mkdirSync(jobRoot, { recursive: true });
     const me = { ...checkoutOf(repository), run: randomBytes(8).toString('hex') };
     await change((living) => {
-      if (living.some((owner) => same(owner, me)))
-        throw new CliRefusal(
-          'checkout_busy',
-          'Another Temrax verification is running in this checkout. Start again when it has ended.',
-        );
+      other = living.find((owner) => same(owner, me));
+      if (other !== undefined) return living;
       own = { ...me, ...identity.current() };
       return [...living, own];
     });
+    // The other one lives, or nobody can judge it: it is told apart from nothing and never ended.
+    if (other !== undefined) throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other))));
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
     // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
+    if (code === 'identity_unavailable' && host.platform === 'win32' && process.arch === 'arm64')
+      throw new CliRefusal(
+        code,
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
     throw new CliRefusal(
       code,
       `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
@@ -272,7 +392,15 @@ export async function ownCheckout<T>(
   }
 
   try {
-    await checkEarlierJobs(jobRoot, own!);
+    // Before the first job: whoever finds a job of this verification later can ask who started it.
+    mkdirSync(join(jobRoot, nameOf(own!)), { recursive: true });
+    writeFileSync(
+      join(jobRoot, nameOf(own!), STARTER),
+      JSON.stringify({ pid: own!.pid, created: own!.created }),
+      { flag: 'wx' },
+    );
+    if (await checkEarlierJobs(jobRoot, own!, identity))
+      host.output('stderr', new TextEncoder().encode(ENDED_EARLIER + '\n'));
     return await run({
       ...places,
       jobs: join(jobRoot, nameOf(own!)),

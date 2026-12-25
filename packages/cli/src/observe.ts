@@ -46,7 +46,10 @@ import {
   knownCommits,
   landedCommits,
   outcomeLevels,
+  attemptMemory,
+  type OpenCommits,
   outcomeLine,
+  pullHeads,
   readDecisionCommits,
   readDecisions,
   readLandedLines,
@@ -72,6 +75,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
@@ -105,6 +109,7 @@ import {
   codexRolloutSource,
   createCodexRolloutReading,
   fileSession,
+  gitMergeSource,
   openRecordFile,
   readRecordFile,
   readTelemetryRecord,
@@ -164,6 +169,13 @@ import {
   type GitHubObservation,
 } from './observe-github.ts';
 import { unreadableProject } from './observe-git.ts';
+import {
+  attemptOf,
+  openAttempts,
+  refusedOf,
+  type Refused,
+  type TestRun,
+} from './observe-refused.ts';
 
 const TARGET_OPTIONS = {
   '--vcs': 'value',
@@ -241,6 +253,11 @@ interface ObserveRequest {
   readonly verifyResults: readonly string[];
   /** The verify results come from the folder that all projects of this user share. */
   readonly sharedResults: boolean;
+  /**
+   * Folders that the host names for the project it works for, while this one was found from the current
+   * folder. Only what this project knows of them counts, and what cannot be read there is not its own.
+   */
+  readonly foreign: ReadonlySet<string>;
   /** Where `temrax` keeps the router results of all projects, however the call names it. */
   readonly keptRuns: string;
   readonly project: ProjectIdentity;
@@ -488,6 +505,8 @@ async function besideOwnRoot(
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
     throw new CliRefusal('invalid_option', 'option --queue-runs needs --record-repository');
+  const byHost = (name: string, folders: readonly string[]) =>
+    base.found && options.values(name).length === 0 ? folders : [];
   const line = options.value('--measurement-line');
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
@@ -514,6 +533,11 @@ async function besideOwnRoot(
     routerJobRecords,
     verifyResults,
     sharedResults: namedResults.length === 0,
+    foreign: new Set([
+      ...byHost('--router-results', namedRuns),
+      ...byHost('--router-job-records', namedJobRecords),
+      ...byHost('--verify-results', namedResults),
+    ]),
     keptRuns,
     project: await projectIdentity(host.platform, repository, namedRecords, options.value('--git')),
     verifyEvidence,
@@ -731,6 +755,9 @@ interface Collected {
   /** The helpers of marked Codex threads, with the thread whose marks count for them. */
   readonly helpers: Map<string, string>;
   readonly tallies: Map<string, SourceTally>;
+  /** What was read for changes that did not land. The journal does not take it. */
+  readonly open: string[];
+  readonly openRuns: TestRun[];
 }
 
 function tally(collected: Collected, adapter: string): SourceTally {
@@ -1060,6 +1087,7 @@ async function readResults(
   witnesses: Awaited<ReturnType<typeof collectRecords>>,
   /** The configured role of a work job, by its run. */
   jobs: ReadonlyMap<string, string>,
+  open: OpenCommits,
 ): Promise<number> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
@@ -1070,13 +1098,15 @@ async function readResults(
   const verify = kind.adapter === verifyResultSource.adapter;
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
+    const foreign = request.foreign.has(root);
+    const refuse = () => (counts.refused += foreign ? 0 : 1);
     if (rootState(request.platform, root) !== 'folder') {
-      counts.refused += 1;
+      refuse();
       continue;
     }
     for (const found of projectFiles(request, root, (name) => name === kind.file)) {
       if (found.kind === 'refused') {
-        counts.refused += 1;
+        refuse();
         continue;
       }
       let record;
@@ -1084,12 +1114,12 @@ async function readResults(
         record = readRecordFile(root, found.path, kind.bytes);
       } catch (error) {
         if (!(error instanceof TelemetryRecordRefusal)) throw error;
-        counts.refused += 1;
+        refuse();
         continue;
       }
       const digest = sha256(record.bytes);
       const reading = kind.inspect(candidateRecord(record), digest);
-      const shared = verify ? request.sharedResults : found.shared;
+      const shared = foreign || (verify ? request.sharedResults : found.shared);
       records.push({ record, digest, ...reading, path: found.path, shared });
     }
   }
@@ -1123,7 +1153,7 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, qa, path } of records) {
+  for (const { record, digest, sources, candidate, work, review, qa, tested, path } of records) {
     if (work) collected.workResults.set(digest, work.run);
     if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
@@ -1142,7 +1172,14 @@ async function readResults(
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
-      if (!work) continue;
+      if (!work) {
+        const change = candidate === null ? undefined : open.get(candidate);
+        const context = { delivery: String(change?.pullRequest) };
+        for (const source of change ? sources : [])
+          collected.open.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
+        if (change && tested) collected.openRuns.push(tested);
+        continue;
+      }
     } else {
       places.set(digest, { delivery, review, qa });
     }
@@ -1181,13 +1218,15 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
   const counts = tally(collected, routerJobRecordSource.adapter);
   const files: JobRecordFile[] = [];
   for (const root of request.routerJobRecords) {
+    const foreign = request.foreign.has(root);
+    const refuse = () => (counts.refused += foreign ? 0 : 1);
     if (rootState(request.platform, root) !== 'folder') {
-      counts.refused += 1;
+      refuse();
       continue;
     }
     for (const found of projectFiles(request, root, (name) => JOB_RECORD_FILES.has(name))) {
       if (found.kind === 'refused') {
-        counts.refused += 1;
+        refuse();
         continue;
       }
       let record;
@@ -1195,7 +1234,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
         record = readRecordFile(root, found.path, RESULT_BYTES);
       } catch (error) {
         if (!(error instanceof TelemetryRecordRefusal)) throw error;
-        counts.refused += 1;
+        refuse();
         continue;
       }
       let timing: ReviewTiming | null = null;
@@ -1215,7 +1254,7 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
           throw error;
         job = null;
       }
-      files.push({ record, job, timing, path: found.path, shared: found.shared });
+      files.push({ record, job, timing, path: found.path, shared: foreign || found.shared });
     }
   }
   return files;
@@ -1451,6 +1490,21 @@ async function readProject(
       );
     throw error;
   }
+  // Nobody has to have fetched one, so a failure costs the heads and not the collection.
+  const fetched = await pullHeads(request.repository).catch((error: unknown) => {
+    if (error instanceof GitReadFailure) return null;
+    throw error;
+  });
+  // Where the landing names its head itself, a reference from before it can hold an older one. Numbers
+  // start again when a project moves, so only the last landing of a number counts.
+  const last = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
+  const certain = new Set(merges.heads.map(({ landing }) => landing));
+  const named: readonly LandedHead[] = [
+    ...decisions,
+    ...[...(fetched ?? [])].flatMap(([pullRequest, head]) =>
+      certain.has(last.get(pullRequest)) ? [] : [{ pullRequest, head }],
+    ),
+  ];
   const mergesByDelivery = new Map<string, DeliveryMerge[]>();
   for (const merge of merges.merges) {
     let own = mergesByDelivery.get(merge.delivery);
@@ -1472,6 +1526,11 @@ async function readProject(
     observedAt,
     decisions,
     merges,
+    /** The heads that a stored decision or a fetched reference names, by their pull request. */
+    named,
+    headsRead: fetched !== null,
+    /** Every head that is known without a record of the queue. */
+    heads: [...merges.heads, ...decidedHeads(merges.merges, named)],
     worktrees,
     deliveries,
     team: operationSettings(config).mode === 'team',
@@ -1491,11 +1550,17 @@ export interface JournalView {
   readonly deliveries: Project['deliveries'];
   /** The stored gate decisions of this computer. */
   readonly decisions: Project['decisions'];
+  /** The changes that did not land because their last delivery was refused. */
+  readonly refused: readonly Refused[];
   /** The stored records of reviews and QA plans. `null`: this call read none. */
   readonly runs: StoredRuns | null;
   readonly config: Project['config'];
   /** How many pull requests the gate let through that the main line read here does not hold. */
   readonly unfetched: number;
+  /** The landed pull requests whose head nothing on this computer names. */
+  readonly headless: ReadonlySet<number>;
+  /** When the main line got a commit that names no pull request. */
+  readonly unnamed: readonly string[];
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
@@ -1504,6 +1569,15 @@ function unfetchedOf({ decisions, merges, request }: Project): number {
   const landed = new Set(merges.merges.map((merge) => merge.pullRequest));
   const passed = decisions.filter((item) => item.merge !== null && !landed.has(item.pullRequest));
   return new Set(passed.map((item) => item.pullRequest)).size;
+}
+
+function headlessOf({ merges, heads }: Project): ReadonlySet<number> {
+  const known = new Set(heads.map(({ pullRequest }) => pullRequest));
+  return new Set(
+    merges.merges
+      .filter(({ decision, pullRequest }) => !decision && !known.has(pullRequest))
+      .map(({ pullRequest }) => pullRequest),
+  );
 }
 
 async function readStored(
@@ -1528,17 +1602,23 @@ function viewOf(
   run: RunFacts | null,
   runs: StoredRuns | null,
   readEntry: EntryReader,
+  /** The refused changes. Only a collection knows them, since the journal does not hold them. */
+  refused: { readonly changes: readonly Refused[]; readonly lines: readonly string[] } = {
+    changes: [],
+    lines: [],
+  },
 ): JournalView {
   const { request, deliveries, predicate, observedAt } = project;
   const measurements = new Map<string, UsageMeasurement>();
-  const lines = endAtLanding(selected.lines, deliveries, readEntry);
+  const lines = [...endAtLanding(selected.lines, deliveries, readEntry), ...refused.lines];
+  const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
   const analysis = analyze(
     {
       singleUser: !project.team,
       history,
       journalLines: lines,
       attribution: attributeUsage(lines, readEntry),
-      deliveries,
+      deliveries: [...deliveries, ...open],
       predicate,
       catalog: bundledCatalog,
       expectedSources: request.expected,
@@ -1570,7 +1650,16 @@ function viewOf(
     runs,
     config,
     unfetched,
+    refused: refused.changes,
+    headless: headlessOf(project),
+    unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
   };
+}
+
+/** Of what was read for open changes, the lines of the refused ones. */
+function linesOf(refused: readonly Refused[], lines: readonly string[]): readonly string[] {
+  const names = new Set(refused.map(({ pullRequest }) => String(pullRequest)));
+  return lines.filter((line) => names.has(JSON.parse(line).context.delivery));
 }
 
 /** What a collection answers: its line for programs, its last sentence, and the journal it left. */
@@ -1752,16 +1841,17 @@ async function collectProject(
   project: Project,
 ): Promise<ObserveRun> {
   const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
-  const { request, observedAt, decisions, merges, worktrees, deliveries, team } = project;
+  const { request, observedAt, merges, worktrees, deliveries, team } = project;
   const readable = new Set<string>();
   const telemetry = { stream: request.stream, observedAt, readable };
-  // A head binds to its delivery through the gate decision record written at submit.
+  // A head binds to its delivery through the gate decision record written at submit, or through the
+  // reference of its pull request.
   let decided: ReadonlyMap<string, string>;
   try {
     decided = await readDecisionCommits(request.repository, {
       merges: merges.merges,
       main: request.main,
-      decisions,
+      decisions: project.named,
     });
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
@@ -1777,6 +1867,8 @@ async function collectProject(
     helpers: new Map(),
     workers: new Set(),
     tallies: new Map(),
+    open: [],
+    openRuns: [],
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
@@ -1800,7 +1892,9 @@ async function collectProject(
     const own = project
       ? namesProject(JSON.stringify(project), request.project)
       : here.has(head) || (worktree !== null && roots.has(worktree));
-    return { ...mark, elsewhere: !own };
+    // The mark of a commit hook is left where the commit was made.
+    const made = mark.schemaVersion === 1 ? true : mark.made;
+    return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
   });
   const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
   readClients(host, request, worktrees, marked, collected, telemetry);
@@ -1876,6 +1970,18 @@ async function collectProject(
       collected.lines.push(JSON.stringify(event));
     }
   }
+  // The mode of a team delivers through a queue, and its journal is shared.
+  const memory = team ? null : attemptMemory(layout);
+  const followed = options.flag('--fetch')
+    ? await attemptOf(request.repository, request.github, project.decisions, observedAt)
+    : [];
+  const { attempts, commits: openOnes } = await openAttempts(
+    request.repository,
+    request.main,
+    merges,
+    [...(memory?.read() ?? []), ...(memory ? followed : [])],
+    team ? [] : project.decisions,
+  );
   const jobRecordFiles = readJobRecordFiles(request, collected);
   const resultPlaces: ResultPlaces = new Map();
   // Every result source of the list, read alike; the router's places bind its job records.
@@ -1898,6 +2004,7 @@ async function collectProject(
       { decided, landed: landedCommits(landed) },
       witnesses,
       jobs,
+      openOnes,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }
@@ -1932,11 +2039,13 @@ async function collectProject(
           tooling: ['scripts', '.github/workflows'],
         });
   if (incomplete) tally(collected, 'process-change').refused++;
+  if (!project.headsRead) tally(collected, gitMergeSource.adapter).refused++;
   for (const change of processChanges(history, merges.landings, telemetry)) {
     tally(collected, change.source.adapter).read++;
     collected.lines.push(JSON.stringify(change));
   }
 
+  const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
   const destination = openDestination(layout, settings.destination);
   const events = collected.lines
     .map((line) => JSON.parse(line))
@@ -1979,7 +2088,8 @@ async function collectProject(
       merges: merges.merges,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
-      heads: [...witnesses.landedHeads, ...decidedHeads(merges.merges, decisions)],
+      heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
+      line: merges.line,
       landed,
       sessions: collected.sessions,
       marks: [
@@ -1995,6 +2105,15 @@ async function collectProject(
           ? worktrees[0]
           : undefined,
       roots,
+      ...(refusals.length === 0
+        ? {}
+        : {
+            refused: {
+              refused: refusals,
+              commits: openOnes,
+              lines: linesOf(refusals, collected.open),
+            },
+          }),
     },
     workResults: collected.workResults,
     readable,
@@ -2003,6 +2122,7 @@ async function collectProject(
     destination,
     seen,
   });
+  if (collection.status === 'collected') memory?.keep(attempts);
   // A team's private journal holds each event in another envelope than the report reads.
   const readEntry = entryReader(account === undefined ? seen : new Map());
   const { privateRead, selected } = await readStored(destination, stream, account, readEntry);
@@ -2026,7 +2146,10 @@ async function collectProject(
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const view = viewOf(project, selected, history, run, witnesses.runs, readEntry);
+  const view = viewOf(project, selected, history, run, witnesses.runs, readEntry, {
+    changes: refusals,
+    lines: collection.refusedLines ?? [],
+  });
   const { report: current, analysis, measurements } = view;
   const report =
     request.reportVersion === '2'

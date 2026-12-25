@@ -6,7 +6,7 @@ import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { GhRunner } from '@temrax/ci-github-actions';
 import type { ObservationReport } from '@temrax/observer';
@@ -224,7 +224,7 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
   assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
-  const text = (path: string) => readFileSync(path, 'utf8');
+  const text = (path: string) => readFileSync(resolve(store, path), 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);
   assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
   for (const item of [current.line.report, current.line.reportJson]) {
