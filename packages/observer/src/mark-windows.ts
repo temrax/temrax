@@ -972,12 +972,14 @@ export function markWindows(
           context: { delivery },
           payload: { dimension: 'attribution', reason: 'missing_source', records: 1 },
         });
-      // What an earlier collection doubted counts until this one sees it otherwise. The first form of
-      // these ids named no change.
+      // What an earlier collection doubted counts until this one sees it otherwise, and it cannot while a push
+      // by hand hides the landing. The first form of these ids named no change.
       const unnamed = idOf();
       const again = [
         unnamed,
-        ...[...doubted].filter((item) => !open.includes(item)).map((item) => idOf(item)),
+        ...[...doubted]
+          .filter((item) => !open.includes(item) && landed.has(item))
+          .map((item) => idOf(item)),
       ];
       for (const id of again) if (stored.has(id)) settled.add(id);
       if (aim) window(aim.delivery, role, at);
