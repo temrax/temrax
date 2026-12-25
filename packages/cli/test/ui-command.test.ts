@@ -1,7 +1,7 @@
 // `temrax ui` always comes about, with or without a browser, and holds no private value. Every name and
 // value is invented.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import {
@@ -40,7 +40,7 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { tooOldToRead } from '../src/observe-git.ts';
 import { placesOf } from '../src/places.ts';
-import { browserFor, whereToOpen } from '../src/ui/browser.ts';
+import { browserFor, showPage, whereToOpen } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
@@ -381,7 +381,12 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
     else writeFileSync(path, '#!/bin/sh\necho called > started\nexit 1\n', { mode: 0o755 });
   }
   pathOnly(t, world.root);
-  process.env.PATH = ['', '.', 'project', folder, alias].join(delimiter);
+  const installed = join(world.root, 'node_modules', '.bin');
+  mkdirSync(installed, { recursive: true });
+  const linked = join(world.root, 'package-alias');
+  symlinkSync(installed, linked, 'junction');
+  for (const file of [gitName, ghName]) copyFileSync(join(folder, file), join(installed, file));
+  process.env.PATH = ['', '.', 'project', folder, alias, installed, linked].join(delimiter);
   assert.equal(observerProgram(folder, 'git'), undefined);
   assert.equal(observerProgram(folder, 'gh'), undefined);
   const external = join(world.root, 'external');
@@ -669,38 +674,54 @@ test('the page is private, replaced in one step and never shared by two projects
   assert.equal(await show(first, 5), page);
 });
 
-test('a browser is started only where the user can see it, and no shell reads the path', () => {
+test('a browser is started only where the user can see it, and no shell reads the path', (t) => {
+  const world = makeWorld(t);
   const awkward = "a b&c%PATH%#'d;e^$(x)";
   const posix = `/toy/${awkward}/x.html`;
   const windows = `D:\\toy\\${awkward}\\x.html`;
   const share = `\\\\wsl.localhost\\Toy${posix.replaceAll('/', '\\')}`;
   const system = { SystemRoot: 'C:\\Windows' };
-  const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy' };
-  const rundll = ['url.dll,FileProtocolHandler'];
-  const onWindows = 'C:\\Windows\\System32\\rundll32.exe';
-  for (const [platform, environment, file, program, words] of [
-    ['win32', system, windows, onWindows, rundll],
-    ['darwin', {}, posix, '/usr/bin/open', []],
-    ['linux', { DISPLAY: ':0' }, posix, 'xdg-open', []],
-    ['linux', { WAYLAND_DISPLAY: 'toy' }, posix, 'xdg-open', []],
-    ['linux', wsl, posix, 'rundll32.exe', rundll],
+  const tools = join(world.root, 'desktop');
+  const packages = join(world.root, 'node_modules', '.bin');
+  const project = join(world.root, 'project');
+  for (const dir of [project, packages, tools]) {
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['xdg-open', 'tasklist.exe', 'explorer.exe'])
+      writeFileSync(join(dir, name), '', { mode: 0o755 });
+  }
+  const PATH = [project, packages, tools].join(delimiter);
+  const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy', PATH };
+  for (const [platform, environment, file, program, expected] of [
+    ['win32', system, windows, 'C:\\Windows\\explorer.exe', windows],
+    ['darwin', {}, posix, '/usr/bin/open', posix],
+    ['linux', { DISPLAY: ':0', PATH }, posix, join(tools, 'xdg-open'), posix],
+    ['linux', { WAYLAND_DISPLAY: 'toy', PATH }, posix, join(tools, 'xdg-open'), posix],
+    ['linux', wsl, posix, join(tools, 'explorer.exe'), share],
   ] as const) {
     const start = (more = {}) =>
-      browserFor(file, platform, { ...environment, ...more }, (program, argument) => {
-        if (platform === 'darwin') return 'Aqua';
-        if (program.endsWith('tasklist.exe')) return '"tasklist.exe","4711","Console","1","9 K"';
-        assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', posix]]);
-        return share;
-      });
-    const [name, argument] = start()!;
-    const address = argument.at(-1)!;
-    assert.deepEqual([name, argument.slice(0, -1)], [program, words]);
-    if (words.length === 0) assert.equal(address, file);
-    else {
-      assert.match(address, /^file:\/\/[^\s"]+$/u);
-      const back = fileURLToPath(address, { windows: true });
-      assert.equal(back, platform === 'win32' ? windows : share);
-    }
+      browserFor(
+        file,
+        platform,
+        { ...environment, ...more },
+        (name, argument) => {
+          if (platform === 'darwin') return 'Aqua';
+          if (name.endsWith('tasklist.exe')) {
+            assert.equal(
+              name,
+              platform === 'win32'
+                ? 'C:\\Windows\\System32\\tasklist.exe'
+                : join(tools, 'tasklist.exe'),
+            );
+            return '"tasklist.exe","4711","Console","1","9 K"';
+          }
+          assert.deepEqual([name, argument], ['/usr/bin/wslpath', ['-w', posix]]);
+          return share;
+        },
+        project,
+      );
+    assert.deepEqual(start(), [program, [expected]]);
+    if (platform === 'linux')
+      assert.equal(start({ PATH: [project, packages].join(delimiter) }), null);
     // The screen of a remote shell is not the one the user looks at.
     assert.equal(start({ SSH_CONNECTION: 'toy' }), null, platform);
   }
@@ -708,7 +729,13 @@ test('a browser is started only where the user can see it, and no shell reads th
   // A service on Windows, and a job of macOS that nobody at the screen started.
   const services = '"tasklist.exe","4711","Services","0","9 K"';
   const inWsl = (answer: string) =>
-    browserFor(posix, 'linux', wsl, (name) => (name === 'tasklist.exe' ? answer : share));
+    browserFor(
+      posix,
+      'linux',
+      wsl,
+      (name) => (name.endsWith('tasklist.exe') ? answer : share),
+      project,
+    );
   assert.equal(inWsl(services), null);
   assert.ok(inWsl(services.replace('"Services","0"', '"Console","1"')));
   for (const [platform, answer, starts, SESSIONNAME] of [
@@ -734,6 +761,44 @@ test('a browser is started only where the user can see it, and no shell reads th
   }
   // Without access to Windows, WSL names the file, also where Linux programs have a display.
   assert.equal(browserFor(posix, 'linux', { WSL_DISTRO_NAME: 'Toy', DISPLAY: ':0' }), null);
+});
+
+test('Explorer can hand off an existing page with exit code one, but a start error is a failure', async (t) => {
+  const { root } = makeWorld(t);
+  const page = join(root, 'test page.html');
+  const project = join(root, 'checkout');
+  mkdirSync(project);
+  for (const file of ['tasklist.exe', 'explorer.exe'])
+    writeFileSync(join(root, file), '', { mode: 0o755 });
+  const desktop = (program: string) =>
+    program === '/usr/bin/wslpath'
+      ? 'D:\\test page.html'
+      : '"tasklist.exe","4711","Console","1","9 K"';
+  for (const [platform, environment] of [
+    ['win32', { SystemRoot: 'C:\\Windows' }],
+    ['linux', { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: 'yes', PATH: root }],
+  ] as const) {
+    let count = 0;
+    const open = (result: number | Error) =>
+      showPage(page, platform, environment, project, desktop, () => {
+        count++;
+        const child = new ChildProcess();
+        queueMicrotask(() => {
+          if (result instanceof Error) child.emit('error', result);
+          else child.emit('exit', result, null);
+        });
+        return child;
+      });
+    assert.equal(await open(1), false);
+    assert.equal(count, 0);
+    writeFileSync(page, '');
+    assert.equal(await open(1), true);
+    assert.equal(await open(0), true);
+    assert.equal(await open(3), false);
+    assert.equal(await open(new Error('missing opener')), false);
+    assert.equal(count, 4);
+    unlinkSync(page);
+  }
 });
 
 test('where the page cannot open here, the user learns how to get it', () => {
@@ -768,6 +833,14 @@ test(
     for (const path of [home, programs]) mkdirSync(path);
     // Nothing else is on the search path, so no browser of this computer can start.
     symlinkSync(testGit, join(programs, 'git'));
+    const packages = join(world.root, 'node_modules', '.bin');
+    mkdirSync(packages, { recursive: true });
+    for (const dir of [folder, packages]) {
+      writeFileSync(join(dir, 'xdg-open'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'xdg-mime'), '#!/bin/sh\necho other_browser.desktop\n', {
+        mode: 0o755,
+      });
+    }
     const program = (name: string, script: string) => {
       writeFileSync(join(programs, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       chmodSync(join(programs, name), 0o755);
@@ -778,7 +851,7 @@ test(
       const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
       const child = spawn(process.execPath, [main, 'ui'], {
         cwd: folder,
-        env: { HOME: home, DISPLAY: ':0', PATH: programs },
+        env: { HOME: home, DISPLAY: ':0', PATH: [folder, packages, programs].join(delimiter) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -798,11 +871,13 @@ echo "$n" >> '${record}'`;
       // The command ended first, and the path reached the browser as one word.
       assert.deepEqual(readFileSync(record, 'utf8').trimEnd().split('\n'), ['1', page]);
       assert.ok(page.startsWith(home) && existsSync(page));
+      assert.ok(!existsSync(join(home, 'snap')));
       assert.ok(!existsSync(join(folder, 'pwned')));
     } finally {
       writeFileSync(finish, '');
     }
-    for (const opener of ['exit 3', null]) assert.equal((await type(opener)).opened, false);
+    for (const opener of ['exit 1', 'exit 3', null])
+      assert.equal((await type(opener)).opened, false);
 
     // A browser from a snap may not read hidden folders. It gets a copy where it may.
     const readable = join(home, 'snap', 'toy-browser', 'common', 'temrax');

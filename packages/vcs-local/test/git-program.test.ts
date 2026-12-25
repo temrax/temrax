@@ -2,9 +2,18 @@
 // is called from.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installedGit, usualGitPlaces } from '../src/git-program.ts';
 
@@ -48,6 +57,47 @@ test(
     assert.deepEqual(real, [], 'a real Git that the list of usual places does not name');
   },
 );
+
+test('a nonstandard Git must come from outside the worktree and package folders', (t) => {
+  const git = installedGit();
+  if (git === null) return t.skip('no standard Git to link');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-search-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, 'project');
+  const cwd = join(checkout, 'nested');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(checkout, '.git'));
+  mkdirSync(join(root, 'node_modules'));
+  const bins = [join(checkout, 'bin'), join(root, 'node_modules', '.bin')];
+  for (const bin of bins) symlinkSync(dirname(git), bin, 'junction');
+  const store = join(checkout, 'store');
+  execFileSync(git, ['init', '--quiet', '--bare', '--template=', '--initial-branch=main', store], {
+    windowsHide: true,
+  });
+  const outside = join(root, 'outside');
+  symlinkSync(dirname(git), outside, 'junction');
+  const answer = printedIn(
+    cwd,
+    `import { git, gitInstallation } from ${JSON.stringify(GIT_SOURCE)};
+    import assert from 'node:assert/strict';
+    import { channel } from 'node:diagnostics_channel';
+    const starts = [];
+    channel('child_process').subscribe(({process}) => starts.push(process));
+    const read = () => git(${JSON.stringify(store)}, ['symbolic-ref', 'HEAD']);
+    process.env.PATH = ${JSON.stringify(outside)};
+    await read();
+    assert.deepEqual(starts.splice(0).map(child => child.spawnfile), [${JSON.stringify(git)}]);
+    gitInstallation.find = () => null;
+    process.env.PATH = ${JSON.stringify(['', '.', '../bin', ...bins].join(delimiter))};
+    await assert.rejects(read(), /Git was not found/);
+    assert.deepEqual(starts, []);
+    process.env.PATH += ${JSON.stringify(delimiter + dirname(git))};
+    const result = await read();
+    assert.deepEqual(starts.map(child => child.spawnfile), [${JSON.stringify(git)}]);
+    console.log(result.output.trim());`,
+  );
+  assert.equal(answer.trim(), 'refs/heads/main');
+});
 
 /** A folder with a harmless Windows program under the name of Git, as a current folder would hold it. */
 function folderWithStandIn(t: TestContext): string {

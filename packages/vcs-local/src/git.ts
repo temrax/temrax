@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { checkoutOf, programOnPath } from '@temrax/core/project-files';
 import { installedGit } from './git-program.ts';
 
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
@@ -15,22 +16,23 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 /** Seam for the place of the installed Git. */
 export const gitInstallation = { find: () => installedGit() };
 
-/**
- * The program to start: the installed Git by its full path, which is never looked up anywhere. A
- * Git at another place, such as one the user names with `--git` elsewhere, is found by its name on
- * the search path. Windows would look in the current folder first, so there this process switches
- * that lookup off before it starts a program by name. The variable has to stand in the environment
- * of this process; in the child's alone it comes too late.
- */
-function gitProgram(): string {
+/** A bare record store can be outside the checkout from which the command was run. */
+function gitProgram(directory: string): string {
   const installed = gitInstallation.find();
   if (installed !== null) return installed;
-  if (process.platform === 'win32') process.env['NoDefaultCurrentDirectoryInExePath'] = '1';
-  return 'git';
+  const current = process.cwd();
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const program = programOnPath(
+    [checkoutOf(current) ?? current, directory],
+    [name],
+    process.env.PATH,
+  );
+  if (!program) throw new Error('Git was not found outside the project.');
+  return program.found;
 }
 
-function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
-  const program = gitProgram();
+async function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
+  const program = gitProgram(directory);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );

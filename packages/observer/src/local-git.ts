@@ -2,7 +2,7 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
 // talks to a remote.
-import { isAbsolute, parse } from 'node:path';
+import { isAbsolute, join, parse } from 'node:path';
 import { execFile } from 'node:child_process';
 import { observerProgram } from './git-program.ts';
 
@@ -92,10 +92,13 @@ function runBuffer(
     const child = execFile(
       program,
       [
-        // Neither a watcher of files nor the program that checks signatures starts here.
-        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
-          (setting) => ['-c', setting],
-        ),
+        // No project hooks, file watcher or signature helper during a read.
+        ...[
+          'protocol.allow=never',
+          `core.hooksPath=${join(import.meta.filename, 'hooks')}`,
+          'core.fsmonitor=false',
+          'log.showSignature=false',
+        ].flatMap((setting) => ['-c', setting]),
         ...args,
       ],
       {
@@ -462,7 +465,16 @@ export async function changedFiles(
   const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
   if (commits.length === 0) return files;
   // A renamed file counts with both names.
-  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const args = [
+    'diff-tree',
+    '--stdin',
+    '--root',
+    '-r',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+  ];
   const input = commits
     .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
     .join('');
