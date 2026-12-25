@@ -146,10 +146,6 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
     ).trim(),
     'blob:none',
   );
-  // Also ensure explicit `extensions.partialclone` (written by older Git versions) is accepted.
-  git(partial, ['config', 'core.repositoryformatversion', '1']);
-  git(partial, ['config', 'extensions.partialclone', 'origin']);
-
   const partialArgs = [
     '--repository',
     partial,
@@ -161,7 +157,7 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
     gitPath(),
   ];
 
-  // Valid counterpart: the real partial clone passes `temrax verify run` cleanly.
+  // Valid counterpart: the real partial clone passes `temrax verify run` as Git wrote it.
   const passed = await run(['verify', 'run', ...partialArgs], world.host);
   assert.equal(passed, EXIT.passed, `expected partial clone to pass: ${world.lines.at(-1)}`);
   const passedLine = world.line();

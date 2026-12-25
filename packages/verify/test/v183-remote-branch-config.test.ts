@@ -16,7 +16,7 @@ import { baseConfiguration, executePlan, untrustedConfigurationKeys } from '../s
 import { admitPlan, toyWorld } from './support/approved.ts';
 import { executionWorld } from './support/execution.ts';
 import { allGreen } from './support/execution-cases.ts';
-import { temporaryFolder } from './support/world.ts';
+import { temporaryFolder, type ToyRepository } from './support/world.ts';
 
 // What Git documents below `remote.<name>` and `branch.<name>` and Temrax lets pass, written down here
 // once more by hand. Source: `git help config` of Git 2.56.1.
@@ -44,6 +44,16 @@ const TOOLS: readonly (readonly [string, string, string])[] = [
   ['branch.main.gk-merge-target-user', 'owner', GITLENS],
 ];
 
+/** Asks with this one key in `.git/config` beside what `git init` wrote, and takes it away again. */
+async function passesAlone(toy: ToyRepository, key: string, value: string, what = key) {
+  const file = join(toy.repository, '.git', 'config');
+  const before = readFileSync(file);
+  toy.run('config', key, value);
+  assert.notDeepEqual(readFileSync(file), before, what);
+  assert.deepEqual(await untrustedConfigurationKeys(toy), [], what);
+  writeFileSync(file, before);
+}
+
 test('ordinary remote.* clone keys and real git clone configurations stay inert', async (t) => {
   const { toy } = await toyWorld(t);
   const dir = temporaryFolder(t, 'v183-clone');
@@ -68,16 +78,15 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
     ['remote.my-fork.v2.url', 'https://github.com/fork/project.git'],
     ['remote.origin.editorMetadata', 'harmless'],
   ];
-  for (const [key, value] of allowedRemote) toy.run('config', key, value);
-  assert.deepEqual(await untrustedConfigurationKeys(toy), []);
+  for (const [key, value] of allowedRemote) await passesAlone(toy, key, value);
   // Every inert key that Git documents, on a plain and on a dotted name.
   for (const key of INERT_REMOTE)
-    for (const name of ['origin', 'my-fork.v2']) toy.run('config', `remote.${name}.${key}`, 'x');
+    for (const name of ['origin', 'my-fork.v2'])
+      await passesAlone(toy, `remote.${name}.${key}`, 'x');
+  for (const [key, value, source] of TOOLS) await passesAlone(toy, key, value, `${key}: ${source}`);
+  // And all together, as a repository holds them.
+  for (const [key, value] of [...allowedRemote, ...TOOLS]) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
-  for (const [key, value, source] of TOOLS) {
-    toy.run('config', key, value);
-    assert.deepEqual(await untrustedConfigurationKeys(toy), [], `${key}: ${source}`);
-  }
 
   // Verify a real fresh `git clone` and a real partial clone (`--filter=blob:none`) have zero untrusted keys.
   const bare = join(dir, 'origin.git');
@@ -223,9 +232,10 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
     ['branch.feat/v1.0.deleteMerged', 'true'],
     ['branch.main.example', 'no Git knows it'],
   ];
-  for (const [key, value] of allowedBranch) toy.run('config', key, value);
+  for (const [key, value] of allowedBranch) await passesAlone(toy, key, value);
   for (const key of INERT_BRANCH)
-    for (const name of ['plain', 'feat/v2.0']) toy.run('config', `branch.${name}.${key}`, 'x');
+    for (const name of ['plain', 'feat/v2.0']) await passesAlone(toy, `branch.${name}.${key}`, 'x');
+  for (const [key, value] of allowedBranch) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
   // `branch.<name>.mergeOptions` can invoke `-s <strategy>` (`git-merge-<strategy>`) and must refuse,

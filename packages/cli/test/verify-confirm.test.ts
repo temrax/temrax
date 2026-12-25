@@ -9,21 +9,24 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import type { ContractHead } from '@temrax/schema/verify';
 import { addCheckout, removeCheckout } from '@temrax/vcs-github';
-import { isWorkingTreeClean, readApproval } from '@temrax/verify';
+import { readApproval } from '@temrax/verify';
+import { workingTreeDifference } from '../../verify/src/git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { confirm } from '../src/verify-confirm.ts';
+import { adapter } from './support/queue-world.ts';
 import { APPROVE, CONTRACT, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -505,8 +508,8 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
           );
         assert.equal(readFileSync(join(checkout, long), 'utf8'), 'content\n');
         assert.equal(
-          await isWorkingTreeClean({ repository: checkout, git: gitPath() }, commit),
-          true,
+          await workingTreeDifference({ repository: checkout, git: gitPath() }, commit),
+          null,
           what,
         );
       };
@@ -525,10 +528,29 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       // Asked here, because the end of the next checkout would clean up after this one.
       assert.equal(worktrees(), 1, what);
       assert.deepEqual(settings(), before, what);
-      // The command itself, with its own check of the checkout.
-      assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed, what);
+      // The command from end to end, looked at while it asks for the tests of its checkout.
+      const checkouts = join(world.host.home, '.temrax', 'state', 'verify', 'confirm');
+      const seen: string[] = [];
+      const host = {
+        ...world.host,
+        execution: (slot: string) => {
+          if (basename(slot) !== 'adapter') return world.host.execution(slot);
+          return async (...args: Parameters<typeof adapter>) => {
+            const { cwd } = args[0];
+            if (dirname(cwd) === checkouts) {
+              seen.push(cwd);
+              await holds(cwd, 'HEAD');
+            }
+            return adapter(...args);
+          };
+        },
+      };
+      assert.equal(await run(confirmLine(world, head), host), EXIT.passed, what);
       assert.equal(world.line().outcome, 'confirmed', what);
+      assert.ok(seen.length > 0, what);
+      assert.deepEqual(readdirSync(checkouts), [], what);
       assert.equal(worktrees(), 1, what);
+      assert.deepEqual(settings(), before, what);
 
       const gate = join(world.root, 'gate-checkout');
       await addCheckout(repository, head, gate);
