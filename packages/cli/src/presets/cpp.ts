@@ -312,6 +312,137 @@ function choosePreset({ usable, misnamed }: TestPresets): string {
   return `CMakePresets.json has more than one test preset. Choose the one that counts. ${lines.join(' ')} ${misnamed.length > 0 ? `${SAME_NAME} Not so: ${misnamed.join(', ')}. ` : ''}${LINE_HELP}`;
 }
 
+const conanCmakeReference =
+  /\b(?:conan_basic_setup|conanbuildinfo\.cmake|conan_toolchain\.cmake|conan\.cmake)\b/iu;
+
+/** Removes Python `#` comments while preserving string literals. */
+function stripPythonComments(text: string): string {
+  let out = '';
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      out += ch;
+      if (quote.length === 1 && escaped) {
+        escaped = false;
+      } else if (quote.length === 1 && ch === '\\') {
+        escaped = true;
+      } else if (quote.length === 3 && ch === '\\') {
+        if (i + 1 < text.length) {
+          i += 1;
+          out += text[i]!;
+        }
+      } else if (text.startsWith(quote, i)) {
+        if (quote.length === 3) {
+          out += text.slice(i + 1, i + 3);
+          i += 2;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '#') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      if (i < text.length) out += '\n';
+      continue;
+    }
+    const triple = text.slice(i, i + 3);
+    if (triple === '"""' || triple === "'''") {
+      quote = triple;
+      out += triple;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+/** Replaces Python string literal bodies with spaces (preserving offsets and newlines). */
+function blankPythonStrings(text: string): string {
+  let out = '';
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (quote.length === 1 && escaped) {
+        escaped = false;
+        out += ' ';
+      } else if (quote.length === 1 && ch === '\\') {
+        escaped = true;
+        out += ' ';
+      } else if (quote.length === 3 && ch === '\\') {
+        out += ' ';
+        if (i + 1 < text.length) {
+          i += 1;
+          out += text[i] === '\n' ? '\n' : ' ';
+        }
+      } else if (text.startsWith(quote, i)) {
+        out += quote;
+        if (quote.length === 3) i += 2;
+        quote = null;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    const triple = text.slice(i, i + 3);
+    if (triple === '"""' || triple === "'''") {
+      quote = triple;
+      out += triple;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+const conanClassHeader = /(?:^|\n)[ \t]*class[ \t]+\w+[ \t]*\(\s*(?:conans?\.)?ConanFile\s*\)\s*:/u;
+const conanDepMethod = /(?:^|\n)[ \t]+def[ \t]+(?:requirements|build_requirements)[ \t]*\(/u;
+const conanDepCall = /\bself\.(?:requires|build_requires|tool_requires|test_requires)[ \t]*\(/u;
+const conanDepAttr =
+  /(?:^|\n)[ \t]+(?:requires|build_requires|tool_requires|test_requires|python_requires)[ \t]*=[ \t]*([^\n]*)/gu;
+const emptyPythonValue = /^(?:None|\(\s*,?\s*\)|\[\s*\]|""|''|""\s*""|''\s*'')$/u;
+
+/** Whether a `conanfile.py` declares dependencies or cannot be proven publishing-only. */
+function conanFileNeedsInstall(text: string | null): boolean {
+  if (text === null || text.trim() === '') return true;
+  const noComments = stripPythonComments(text);
+  const code = blankPythonStrings(noComments);
+  if (!conanClassHeader.test(code)) return true;
+  if (conanDepMethod.test(code) || conanDepCall.test(code)) return true;
+  for (const match of code.matchAll(conanDepAttr)) {
+    const restStart = match.index + match[0].length - match[1]!.length;
+    const rawRhs = noComments.slice(restStart, match.index + match[0].length).trim();
+    if (rawRhs === '' || !emptyPythonValue.test(rawRhs)) {
+      if (rawRhs === '(' || rawRhs === '[') {
+        const close = rawRhs === '(' ? ')' : ']';
+        const tail = noComments.slice(restStart + 1);
+        const closeIndex = tail.indexOf(close);
+        if (closeIndex >= 0 && tail.slice(0, closeIndex).trim() === '') continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function needsConan(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  own: readonly CMakeFile[],
+): boolean {
+  if (paths.includes('conanfile.txt')) return true;
+  if (!paths.includes('conanfile.py')) return false;
+  if (own.some(({ text }) => conanCmakeReference.test(text))) return true;
+  return conanFileNeedsInstall(read('conanfile.py'));
+}
+
 function chooseBuild(
   { paths, read }: PresetProject,
   own: readonly CMakeFile[],
@@ -330,7 +461,7 @@ function chooseBuild(
     return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
   if (misnamed.length > 0)
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
-  if (paths.some((path) => /^conanfile\.(?:txt|py)$/u.test(path)))
+  if (needsConan(paths, read, own))
     return (
       'This project gets its libraries from Conan. Run `conan install` first, then ' +
       `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +

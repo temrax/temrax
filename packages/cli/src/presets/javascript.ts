@@ -36,6 +36,9 @@ import {
   refuse,
   scriptsOf,
   splitFlag,
+  vitestHasBrowserConfig,
+  vitestHasTopLevelBrowser,
+  vitestNestedBrowserConfig,
   vitestProjectInfo,
   workspaceFolders,
   type Manifest,
@@ -579,7 +582,16 @@ function scanExtraScripts(
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
       if (scope === '.' && skippedRootScripts.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            (entry.reason.includes(`"${key}"`) ||
+              (key === 'test' &&
+                entry.file === manifestPath(scope) &&
+                entry.reason.includes('has a test script'))),
+        )
+      ) {
         continue;
       }
       const value = scripts[key]!;
@@ -1559,7 +1571,72 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       reason: `runs separate browser or end-to-end Vitest projects${names}, not in unit tests`,
     });
   }
-  for (const target of planned) {
+  for (let i = 0; i < planned.length; i += 1) {
+    const target = planned[i]!;
+    if (target.runner === 'vitest' && vitestProjectArgs(target.args ?? []).length === 0) {
+      const explicitConfig = configArgFrom(target.args ?? []);
+      const cfgPath = explicitConfig
+        ? target.scope === '.'
+          ? explicitConfig
+          : `${target.scope}/${explicitConfig}`
+        : target.scope === '.'
+          ? rootVitestConfig
+          : memberMap.get(target.scope)?.vitestConfig
+            ? `${target.scope}/${memberMap.get(target.scope)!.vitestConfig}`
+            : undefined;
+      if (target.scope !== '.' && cfgPath) {
+        const memberText = read(cfgPath);
+        const memberInfo = vitestProjectInfo(memberText);
+        if (
+          memberInfo.hasBrowserProject &&
+          memberInfo.complete &&
+          memberInfo.unitProjects.length > 0
+        ) {
+          const projectArgs = memberInfo.unitProjects.flatMap((name) => ['--project', name]);
+          planned[i] = {
+            ...target,
+            args: [...(target.args ?? []), ...projectArgs],
+            passthrough: [...(target.passthrough ?? []), ...projectArgs],
+          };
+          if (
+            memberInfo.omittedProjects.length > 0 &&
+            !notRun.some((entry) => entry.folder === target.scope && entry.file === cfgPath)
+          ) {
+            notRun.push({
+              folder: target.scope,
+              file: cfgPath,
+              reason: `runs separate browser or end-to-end Vitest projects (${memberInfo.omittedProjects.join(', ')}), not in unit tests`,
+            });
+          }
+          continue;
+        }
+      }
+      const browserConfig =
+        target.scope === '.'
+          ? cfgPath && vitestHasTopLevelBrowser(read(cfgPath))
+            ? cfgPath
+            : rootVitestConfig
+              ? vitestNestedBrowserConfig(
+                  paths,
+                  read,
+                  rootVitestConfig,
+                  rootVitestCovers
+                    ? vitestMembers.flatMap((m) =>
+                        m.vitestConfig ? [`${m.folder}/${m.vitestConfig}`] : [],
+                      )
+                    : [],
+                )
+              : null
+          : cfgPath && vitestHasBrowserConfig(read(cfgPath))
+            ? cfgPath
+            : null;
+      if (browserConfig) {
+        return (
+          `Vitest configuration "${browserConfig}" enables browser tests, which need a browser that Temrax does not install. ` +
+          'Name the unit test command with --project, for example --test-command "npx --no-install vitest run --project <name> --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml".'
+        );
+      }
+    }
     if (target.runner !== 'mocha') continue;
     const manifest = target.scope === '.' ? root : (memberMap.get(target.scope)?.manifest ?? null);
     const problem = mochaConfigProblem(
@@ -1944,7 +2021,16 @@ function accountForTests(
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            (entry.reason.includes(`"${key}"`) ||
+              (key === 'test' &&
+                entry.file === manifestPath(scope) &&
+                entry.reason.includes('has a test script'))),
+        )
+      ) {
         continue;
       }
       if (scope === '.' && skippedRootScripts.has(key)) continue;

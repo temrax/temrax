@@ -6,9 +6,13 @@ import { posix } from 'node:path';
 import type { CMakeFile } from './cmake-folders.ts';
 import type { NotRun } from './types.ts';
 
-/** An option named after the tests that is off unless somebody asks for it. */
-const testsSwitchedOff =
-  /^[ \t]*option\s*\(\s*(\w*TEST(?:S|ING)?)\s+"[^"]*"\s*(?:(?:OFF|FALSE|NO|0)\s*)?\)/gimu;
+/** An option name that refers to tests. */
+const testOptionName = /^\w*TEST(?:S|ING)?$/iu;
+const falsyValue = /^(?:OFF|FALSE|NO|0)$/iu;
+const truthyValue = /^(?:ON|TRUE|YES|1)$/iu;
+const bareIdentifier = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const unquote = (word: string) =>
+  word.length >= 2 && word.startsWith('"') && word.endsWith('"') ? word.slice(1, -1) : word;
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
 const aboutFramework = /(?:G|GOOGLE|DOC|C)TEST$/iu;
 /** Whole words identifying an optional addition (GPU, fuzzing, benchmarks), never the main test switch. */
@@ -83,19 +87,25 @@ const opposite = (need: Need): Need => (need === 'on' ? 'off' : need === 'off' ?
 const mentionOf = (option: string) => new RegExp(`(?<!\\w)${option}(?!\\w)`, 'u');
 const joins = /^(?:AND|OR)$/iu;
 
-function needIn(condition: readonly string[], option: string): Need | null {
-  const mention = mentionOf(option);
+function needIn(
+  condition: readonly string[],
+  option: string,
+  aliases?: ReadonlySet<string>,
+): Need | null {
+  const all = aliases && aliases.size > 0 ? [option, ...aliases] : [option];
+  const mentions = all.map((name) => ({ name, pattern: mentionOf(name) }));
   const negated = [false];
   let need: Need | null = null;
   let not = false;
   for (const [at, word] of condition.entries()) {
     if (word === '(') negated.push(negated.at(-1)! !== not);
     if (word === ')') negated.pop();
-    if (mention.test(word)) {
+    for (const { name, pattern } of mentions) {
+      if (!pattern.test(word)) continue;
       const before = condition[at - 1] ?? '(';
       const after = condition[at + 1] ?? ')';
       const alone =
-        (word === option || word === `\${${option}}`) &&
+        (word === name || word === `\${${name}}`) &&
         (before === '(' || not || joins.test(before)) &&
         (after === ')' || joins.test(after));
       const own: Need = !alone ? 'unclear' : negated.at(-1)! !== not ? 'off' : 'on';
@@ -127,8 +137,14 @@ interface Reading {
 const opening = new Set(['if', 'function', 'macro', 'foreach', 'while', 'block']);
 const harmless = new Set(['option', 'message', 'mark_as_advanced']);
 
-function read(calls: readonly Call[], option: string, isTest: (call: Call) => boolean): Reading {
-  const mention = mentionOf(option);
+function read(
+  calls: readonly Call[],
+  option: string,
+  isTest: (call: Call) => boolean,
+  aliases?: ReadonlySet<string>,
+  handledDependents?: ReadonlySet<string>,
+): Reading {
+  const mentions = [option, ...(aliases ?? [])].map(mentionOf);
   const blocks: Block[] = [];
   const needs: Need[][] = [];
   let used = false;
@@ -145,10 +161,11 @@ function read(calls: readonly Call[], option: string, isTest: (call: Call) => bo
     const block = level[0]!;
     const around = levels.flat().flatMap(({ need }) => need ?? []);
     needs.push(around);
-    if (opening.has(name)) levels.push([open(name === 'if' ? needIn(words, option) : null)]);
+    if (opening.has(name))
+      levels.push([open(name === 'if' ? needIn(words, option, aliases) : null)]);
     else if (name === 'elseif' || name === 'else') {
       // An older style repeats the condition of the `if` in `else(...)`.
-      const need = name === 'else' ? null : needIn(words, option);
+      const need = name === 'else' ? null : needIn(words, option, aliases);
       if (block.asked === null) level[0] = open(need);
       else {
         block.asked = need ?? block.asked;
@@ -161,7 +178,15 @@ function read(calls: readonly Call[], option: string, isTest: (call: Call) => bo
       levels.at(-2)!.push(open(opposite(block.need)));
     } else if (isTest(call)) {
       for (const { need, tested } of levels.flat()) if (need !== null) tested.add(need);
-    } else if (!harmless.has(name) && words.some((word) => mention.test(word))) used = true;
+    } else if (
+      name === 'cmake_dependent_option' &&
+      words[0] !== undefined &&
+      handledDependents?.has(words[0])
+    ) {
+      // Handled dependent option declaration for this parent switch.
+    } else if (!harmless.has(name) && words.some((word) => mentions.some((m) => m.test(word)))) {
+      used = true;
+    }
   }
   return { needs, blocks, used };
 }
@@ -218,6 +243,8 @@ function indexCalls(
   }[],
   options: ReadonlySet<string>,
   switches: (call: Call) => boolean,
+  aliasParent: ReadonlyMap<string, string>,
+  dependentSubOption: ReadonlyMap<string, string>,
 ): CallIndex {
   const derivedGraph = new Map<string, Set<string>>();
   const filesUsingVarInTests = new Map<string, Set<number>>();
@@ -239,6 +266,8 @@ function indexCalls(
       const { name, words } = call;
       for (const id of identifiersIn(words)) {
         if (options.has(id)) addFileIndex(filesMentioningOption, id, fileIndex);
+        const parent = aliasParent.get(id);
+        if (parent !== undefined) addFileIndex(filesMentioningOption, parent, fileIndex);
       }
       if (opening.has(name)) {
         const ids = name === 'if' ? new Set(identifiersIn(words)) : new Set<string>();
@@ -274,7 +303,14 @@ function indexCalls(
       }
       if (variableAssignment.test(name)) {
         const target = words[0];
-        if (target && plainVariable.test(target)) {
+        if (
+          target &&
+          plainVariable.test(target) &&
+          !(
+            name === 'cmake_dependent_option' &&
+            (aliasParent.has(target) || dependentSubOption.has(target))
+          )
+        ) {
           for (const src of identifiersIn(words.slice(1))) {
             if (src !== target) addEdge(derivedGraph, src, target);
           }
@@ -301,12 +337,14 @@ function indexCalls(
 
 function relevantIndirectVariables(
   option: string,
+  aliases: ReadonlySet<string> | undefined,
   derivedGraph: ReadonlyMap<string, ReadonlySet<string>>,
   filesUsingVarInTests: ReadonlyMap<string, ReadonlySet<number>>,
 ): ReadonlySet<string> {
-  const visited = new Set<string>([option]);
+  const seeds = [option, ...(aliases ?? [])];
+  const visited = new Set<string>(seeds);
   const relevant = new Set<string>();
-  const queue = [option];
+  const queue = [...seeds];
   for (let head = 0; head < queue.length; head++) {
     const current = queue[head]!;
     const nextVars = derivedGraph.get(current);
@@ -335,16 +373,6 @@ export function testOptions(
   readonly other: readonly string[];
   readonly notRun: readonly NotRun[];
 } {
-  const optionFiles = new Map<string, string>();
-  for (const { path, text } of files) {
-    if (frameworkCopy.test(path)) continue;
-    for (const match of text.matchAll(testsSwitchedOff)) {
-      const name = match[1]!;
-      if (!optionFiles.has(name)) optionFiles.set(name, path);
-    }
-  }
-  const names = new Set(optionFiles.keys());
-  if (names.size === 0) return { deciding: [], other: [], notRun: [] };
   const registeredAncestors = new Set<string>();
   const registeredByBasename = new Map<string, string>();
   for (const { path } of registered) {
@@ -377,32 +405,96 @@ export function testOptions(
       registers(call) || switches(call) || addedBy(call, path) !== null;
     return { path, calls, isTest };
   });
+
+  const offOptions = new Map<string, string>();
+  const optionFiles = new Map<string, string>();
+  for (const { path, calls } of parsed) {
+    if (frameworkCopy.test(path)) continue;
+    for (const { name, words } of calls) {
+      if (name !== 'option' || words.length < 2) continue;
+      const optName = words[0]!;
+      if (!bareIdentifier.test(optName)) continue;
+      if (words.length >= 3 && !falsyValue.test(unquote(words[2]!))) continue;
+      if (!offOptions.has(optName)) offOptions.set(optName, path);
+      if (testOptionName.test(optName) && !optionFiles.has(optName)) optionFiles.set(optName, path);
+    }
+  }
+
+  const dependentAliases = new Map<string, Set<string>>();
+  const aliasParent = new Map<string, string>();
+  const dependentSubOption = new Map<string, string>();
+  const handledByParent = new Map<string, Set<string>>();
+  for (const { path, calls } of parsed) {
+    if (frameworkCopy.test(path)) continue;
+    for (const { name, words } of calls) {
+      if (name !== 'cmake_dependent_option' || words.length < 5) continue;
+      const dep = words[0]!;
+      const whenTrue = unquote(words[2]!);
+      const cond = unquote(words[3]!).trim();
+      const whenFalse = unquote(words[4]!);
+      if (!testOptionName.test(dep) || !falsyValue.test(whenFalse)) continue;
+      if (!bareIdentifier.test(cond) || !offOptions.has(cond)) continue;
+      if (truthyValue.test(whenTrue)) {
+        if (!optionFiles.has(cond)) optionFiles.set(cond, offOptions.get(cond)!);
+        addEdge(dependentAliases, cond, dep);
+        aliasParent.set(dep, cond);
+        addEdge(handledByParent, cond, dep);
+      } else if (falsyValue.test(whenTrue)) {
+        if (!optionFiles.has(dep)) optionFiles.set(dep, path);
+        dependentSubOption.set(dep, cond);
+        addEdge(handledByParent, cond, dep);
+      }
+    }
+  }
+
+  const names = new Set(optionFiles.keys());
+  if (names.size === 0) return { deciding: [], other: [], notRun: [] };
+
   const own = testFunctions(parsed.map(({ calls }) => calls));
   const registers = ({ name }: Call) => registersTest.test(name) || own.has(name);
   const { derivedGraph, filesUsingVarInTests, filesMentioningOption } = indexCalls(
     parsed,
     names,
     switches,
+    aliasParent,
+    dependentSubOption,
   );
   const indirectByOption = new Map(
     [...names].map(
       (name) =>
-        [name, relevantIndirectVariables(name, derivedGraph, filesUsingVarInTests)] as const,
+        [
+          name,
+          relevantIndirectVariables(
+            name,
+            dependentAliases.get(name),
+            derivedGraph,
+            filesUsingVarInTests,
+          ),
+        ] as const,
     ),
   );
   const relevantIndirect = new Set<string>();
   for (const vars of indirectByOption.values()) for (const v of vars) relevantIndirect.add(v);
 
-  const readFile = (calls: readonly Call[], variable: string, isTest: (call: Call) => boolean) => {
+  const readFile = (
+    calls: readonly Call[],
+    variable: string,
+    isTest: (call: Call) => boolean,
+    aliases?: ReadonlySet<string>,
+    handled?: ReadonlySet<string>,
+  ) => {
     onRead?.();
-    return read(calls, variable, isTest);
+    return read(calls, variable, isTest, aliases, handled);
   };
   const sources = new Map(
     parsed.map(({ path, calls, isTest }, fileIndex) => {
       const readings = new Map<string, Reading>();
       for (const name of names) {
         if (filesMentioningOption.get(name)?.has(fileIndex)) {
-          readings.set(name, readFile(calls, name, isTest));
+          readings.set(
+            name,
+            readFile(calls, name, isTest, dependentAliases.get(name), handledByParent.get(name)),
+          );
         }
       }
       const indirectReadings = new Map<string, Reading>();
@@ -490,14 +582,19 @@ export function testOptions(
         (readings.some(({ used }) => used) ||
           blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
     if (!active) continue;
+    const subParent = dependentSubOption.get(name);
+    const blockedByOffParent = subParent !== undefined && !names.has(subParent);
+    const isAddition = isAdditionOption(name) || (subParent !== undefined && names.has(subParent));
     if (viaVariable) {
       blockedViaVariable.push(name);
     } else if (some) {
       additions.push(name);
+    } else if (blockedByOffParent) {
+      other.push(name);
     } else if (adds) {
-      if (isAdditionOption(name)) decidingAdditions.push(name);
+      if (isAddition) decidingAdditions.push(name);
       else deciding.push(name);
-    } else if (isAdditionOption(name)) {
+    } else if (isAddition) {
       otherAdditions.push(name);
     } else {
       other.push(name);

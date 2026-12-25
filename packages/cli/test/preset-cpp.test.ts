@@ -506,6 +506,198 @@ test('Conan without a preset is refused with a line for its toolchain file', () 
   assert.ok(commandOf({ ...shop, 'conanfile.txt': '', ...presets }));
 });
 
+test('V1.143: publishing-only conanfile.py allows plain CMake while consumer recipes still refuse', () => {
+  const publishingRecipe = [
+    'from conan import ConanFile',
+    'class CatchConan(ConanFile):',
+    '    """',
+    '    Publishing recipe only; example: def requirements(self): pass',
+    '    requires = "not-a-real-dep/1.0"',
+    '    """',
+    '    name = "catch2"',
+    '    # requires = "commented/1.0"',
+    '    requires = ()',
+    '    build_requires = []',
+    '    tool_requires = None',
+    '    test_requires = (',
+    '    )',
+    '    def package_info(self):',
+    '        self.cpp_info.components["main"].requires = ["base"]',
+  ].join('\n');
+  assert.deepEqual(commandOf({ ...shop, 'conanfile.py': publishingRecipe }).args, common);
+
+  const consumerRecipes: readonly (readonly [string, Files])[] = [
+    [
+      'string requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires = "fmt/10.2.1"\n',
+      },
+    ],
+    [
+      'multiline list requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires = [\n        "fmt/10.2.1",\n    ]\n',
+      },
+    ],
+    [
+      'tool_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    tool_requires = "cmake/3.28.1"\n',
+      },
+    ],
+    [
+      'test_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    test_requires = "gtest/1.14.0"\n',
+      },
+    ],
+    [
+      'python_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    python_requires = "base/1.0"\n',
+      },
+    ],
+    [
+      'def requirements method',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def requirements(self):\n        self.requires("fmt/10.2.1")\n',
+      },
+    ],
+    [
+      'def requirements method delegating to helper',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def requirements(self):\n        add_deps(self)\n',
+      },
+    ],
+    [
+      'def build_requirements method',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def build_requirements(self):\n        self.tool_requires("ninja/1.11.1")\n',
+      },
+    ],
+    [
+      'dynamic self.requires call',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def configure(self):\n        self.requires("fmt/10.2.1")\n',
+      },
+    ],
+    [
+      'non-ConanFile base class fails closed',
+      {
+        ...shop,
+        'conanfile.py': 'class App(CustomBase):\n    name = "app"\n',
+      },
+    ],
+    [
+      'empty conanfile.py fails closed',
+      {
+        ...shop,
+        'conanfile.py': '   \n',
+      },
+    ],
+    [
+      'CMakeLists directly includes conanbuildinfo.cmake',
+      {
+        ...shop,
+        'CMakeLists.txt': `${shop['CMakeLists.txt']}include(conanbuildinfo.cmake)\nconan_basic_setup()\n`,
+        'conanfile.py': publishingRecipe,
+      },
+    ],
+  ];
+  for (const [label, files] of consumerRecipes) {
+    assert.match(refusalOf(files), /gets its libraries from Conan/u, label);
+  }
+});
+
+test('V1.143: cmake_dependent_option turns on parent switch (Catch2 shape) and names off dependent sub-suites', () => {
+  const catch2Shape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.16)',
+      'project(Catch2 LANGUAGES CXX)',
+      'option(CATCH_DEVELOPMENT_BUILD "Build tests, enable warnings" OFF)',
+      'include(CMakeDependentOption)',
+      'cmake_dependent_option(CATCH_BUILD_TESTING "Build SelfTest" ON "CATCH_DEVELOPMENT_BUILD" OFF)',
+      'cmake_dependent_option(CATCH_BUILD_EXTRA_TESTS "Build extra tests" OFF "CATCH_DEVELOPMENT_BUILD" OFF)',
+      'if(CATCH_DEVELOPMENT_BUILD)',
+      '  include(CTest)',
+      'endif()',
+      'if(BUILD_TESTING AND CATCH_BUILD_TESTING AND NOT_SUBPROJECT)',
+      '  add_subdirectory(tests)',
+      'endif()',
+      'if(CATCH_BUILD_EXTRA_TESTS)',
+      '  add_subdirectory(tests/ExtraTests)',
+      'endif()',
+    ].join('\n'),
+    'tests/CMakeLists.txt': 'add_test(NAME SelfTest COMMAND SelfTest)\n',
+    'tests/ExtraTests/CMakeLists.txt': 'add_test(NAME ExtraTest COMMAND ExtraTest)\n',
+    'conanfile.py':
+      'from conan import ConanFile\nclass CatchConan(ConanFile):\n    name = "catch2"\n',
+  };
+  const answer = commands(project(catch2Shape));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands[0]!.args,
+    scriptWith('Unix Makefiles', [], ['-DCATCH_DEVELOPMENT_BUILD=ON']),
+  );
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'leaves option CATCH_BUILD_EXTRA_TESTS off',
+    },
+  ]);
+
+  // Refusal twin: parent option with only an OFF dependent test sub-option still refuses
+  // (turning on DEV_EXTRA_TESTS without DEV_BUILD would still evaluate to OFF in CMake).
+  const onlyOffSub: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_BUILD "Dev mode" OFF)',
+      'cmake_dependent_option(DEV_EXTRA_TESTS "Extra tests" OFF "DEV_BUILD" OFF)',
+      'enable_testing()',
+      'if(DEV_EXTRA_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(onlyOffSub), /DEV_EXTRA_TESTS/u);
+
+  // Refusal twin: indirect variable derived from a dependent test option still refuses.
+  const indirectDep: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_BUILD "Dev mode" OFF)',
+      'cmake_dependent_option(DEV_BUILD_TESTS "Build tests" ON "DEV_BUILD" OFF)',
+      'set(RUN_SUITE ${DEV_BUILD_TESTS})',
+      'enable_testing()',
+      'if(RUN_SUITE)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(indirectDep), /DEV_BUILD/u);
+});
+
 test('CMake or Meson files without a test of the project give no command', () => {
   const untested: readonly Files[] = [
     { 'CMakeLists.txt': `${TOP}add_library(native native.cpp)\n` },

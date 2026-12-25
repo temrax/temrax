@@ -4998,3 +4998,184 @@ test('READING-613 second look (03:01Z): debugger conflicts, strict 2-answer acco
     assert.ok(argsOf(res.commands[0]!).includes('--workspace=packages/a'), label);
   }
 });
+
+test('V1.143: nested Vitest browser projects refuse cleanly and member test scripts are never listed twice in notRun', () => {
+  // 1. date-fns shape: root vitest.config.ts uses projects: ["pkgs/*"], nested pkgs/core/vitest.config.ts
+  // enables Playwright browser mode -> refuses naming the nested config instead of running Chromium.
+  const dateFnsShape = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "pkgs/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default { test: { projects: ["pkgs/*"] } };\n',
+    'pkgs/core/package.json': JSON.stringify({
+      name: '@acme/core',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pkgs/core/vitest.config.ts': [
+      'export default {',
+      '  test: {',
+      '    name: "core",',
+      '    projects: [',
+      '      { test: { name: "main", include: ["src/**/test.ts"] } },',
+      '      { test: { name: "browser", browser: { enabled: true, provider: playwright() } } },',
+      '    ],',
+      '  },',
+      '};',
+    ].join('\n'),
+    'pkgs/core/src/a.test.ts': 'export {};\n',
+    'pkgs/core/src/b.test.ts': 'export {};\n',
+    'pkgs/utc/package.json': JSON.stringify({
+      name: '@acme/utc',
+      scripts: { test: 'env TZ=Asia/Kolkata vitest' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pkgs/utc/src/utc.test.ts': 'export {};\n',
+  });
+  assert.equal(typeof dateFnsShape, 'string', String(dateFnsShape));
+  assert.match(String(dateFnsShape), /pkgs\/core\/vitest\.config\.ts/u);
+  assert.match(String(dateFnsShape), /--project/u);
+
+  // 2. Nested config with top-level browser: { enabled: true } (no inner projects) also refuses.
+  const nestedTopLevelBrowser = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "pkgs/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default { test: { projects: ["pkgs/*"] } };\n',
+    'pkgs/web/package.json': JSON.stringify({ name: '@acme/web' }),
+    'pkgs/web/vitest.config.ts': 'export default { test: { browser: { enabled: true } } };\n',
+  });
+  assert.equal(typeof nestedTopLevelBrowser, 'string', String(nestedTopLevelBrowser));
+  assert.match(String(nestedTopLevelBrowser), /pkgs\/web\/vitest\.config\.ts/u);
+
+  // 3. Direct member Vitest browser config without --project refuses.
+  const directMemberBrowser = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/ui/package.json': JSON.stringify({
+      name: '@acme/ui',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/ui/vitest.config.ts':
+      'export default { test: { browser: { enabled: true, provider: playwright() } } };\n',
+  });
+  assert.equal(typeof directMemberBrowser, 'string', String(directMemberBrowser));
+  assert.match(String(directMemberBrowser), /packages\/ui\/vitest\.config\.ts/u);
+
+  // 4. Valid counterpart A: nested Vitest config with browser explicitly disabled (or unit-only) passes,
+  // AND skipped member "test" script (pkgs/utc) appears ONCE in notRun, never twice.
+  const unitOnlyNested = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "pkgs/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default { test: { projects: ["pkgs/*"] } };\n',
+    'pkgs/core/package.json': JSON.stringify({
+      name: '@acme/core',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pkgs/core/vitest.config.ts':
+      'export default { test: { name: "core", browser: { enabled: false, provider: playwright() } } };\n',
+    'pkgs/core/src/a.test.ts': 'export {};\n',
+    'pkgs/core/src/b.test.ts': 'export {};\n',
+    'pkgs/utc/package.json': JSON.stringify({
+      name: '@acme/utc',
+      scripts: { test: 'env TZ=Asia/Kolkata vitest' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pkgs/utc/src/utc.test.ts': 'export {};\n',
+  });
+  assert.ok(typeof unitOnlyNested !== 'string', String(unitOnlyNested));
+  assert.equal(unitOnlyNested.commands.length, 1);
+  const utcEntries = (unitOnlyNested.notRun ?? []).filter((entry) => entry.folder === 'pkgs/utc');
+  assert.equal(utcEntries.length, 1, JSON.stringify(unitOnlyNested.notRun));
+
+  // 5. Valid counterpart B: root script already narrows with --project passes even when nested config has browser.
+  const narrowedRoot = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'vitest run --project main' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - "pkgs/*"\n',
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default { test: { projects: ["pkgs/*"] } };\n',
+    'pkgs/core/package.json': JSON.stringify({ name: '@acme/core' }),
+    'pkgs/core/vitest.config.ts': [
+      'export default {',
+      '  test: {',
+      '    projects: [',
+      '      { test: { name: "main" } },',
+      '      { test: { name: "browser", browser: { enabled: true } } },',
+      '    ],',
+      '  },',
+      '};',
+    ].join('\n'),
+  });
+  assert.ok(typeof narrowedRoot !== 'string', String(narrowedRoot));
+  assert.equal(narrowedRoot.commands.length, 1);
+
+  // 6. Valid counterpart C: browser config outside root projects glob does not false-refuse.
+  const unrelatedBrowser = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '5.0.1' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default { test: { projects: ["pkgs/*"] } };\n',
+    'pkgs/core/vitest.config.ts': 'export default { test: { name: "core" } };\n',
+    'other/vitest.config.ts': 'export default { test: { browser: { enabled: true } } };\n',
+  });
+  assert.ok(typeof unrelatedBrowser !== 'string', String(unrelatedBrowser));
+
+  // 7. Member Vitest config with complete inline [unit, browser] projects selects unit --project
+  // and lists browser in notRun, matching root Vitest behavior.
+  const memberInlineBrowser = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/app/package.json': JSON.stringify({
+      name: '@acme/app',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/app/vitest.config.ts': [
+      'export default {',
+      '  test: {',
+      '    projects: [',
+      '      { test: { name: "unit" } },',
+      '      { test: { name: "browser", browser: { enabled: true, provider: playwright() } } },',
+      '    ],',
+      '  },',
+      '};',
+    ].join('\n'),
+  });
+  assert.ok(typeof memberInlineBrowser !== 'string', String(memberInlineBrowser));
+  assert.equal(memberInlineBrowser.commands.length, 1);
+  assert.ok(argsOf(memberInlineBrowser.commands[0]!).includes('--project'));
+  assert.ok(argsOf(memberInlineBrowser.commands[0]!).includes('unit'));
+  assert.ok(
+    (memberInlineBrowser.notRun ?? []).some(
+      (entry) =>
+        entry.folder === 'packages/app' &&
+        entry.file === 'packages/app/vitest.config.ts' &&
+        entry.reason.includes('browser'),
+    ),
+  );
+});
