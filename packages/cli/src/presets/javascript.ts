@@ -774,7 +774,7 @@ function scanExtraScripts(
           }
           if (resolved.every((target) => hasDanglingValueFlag(target.args ?? []))) {
             return refuse(
-              `Script "${key}" in ${manifestPath(scope)} ends with a flag that expects an argument.`,
+              `Script "${key}" in ${manifestPath(scope)} uses a flag that expects an argument.`,
             );
           }
         }
@@ -1222,6 +1222,9 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const rootResult = resolveScript(ctx, '.', 'test', rawTestScript, rootScripts);
   if (typeof rootResult === 'string') return rootResult;
   const rootTargets = rootResult ?? [];
+  if (rootTargets.some((target) => hasDanglingValueFlag(target.args ?? []))) {
+    return refuse('Script "test" in package.json uses a flag that expects an argument.');
+  }
   const rootExpanded = rootTargets.length > 1 || rootTargets.some((target) => target.scope !== '.');
   const singleRoot = !rootExpanded && rootTargets.length === 1 ? rootTargets[0]! : null;
 
@@ -1267,6 +1270,16 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       });
       continue;
     }
+    if (resolved.some((target) => hasDanglingValueFlag(target.args ?? []))) {
+      skippedMembers.push({
+        member,
+        refusal: refuse(
+          `Script "test" in ${manifestPath(member.folder)} uses a flag that expects an argument.`,
+        ),
+        testFiles: memberJsTestFiles(paths, member.folder).length,
+      });
+      continue;
+    }
     memberOwnScripts.set(member.folder, resolved);
   }
 
@@ -1290,6 +1303,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     Boolean(memberOwnScripts.get(member.folder)?.some((target) => target.runner === runner));
 
   const rootHasJsTests = hasRootJsTestFile(paths, nestedDirs, memberFolders);
+  const rootHasPlaywrightTests = hasRootPlaywrightTestFile(paths, read, nestedDirs, memberFolders);
   const rootHasTestScriptFor = (pattern: RegExp) =>
     Object.entries(rootScripts).some(([key, value]) => {
       if (!/^test(?:[:_-]|$)/u.test(key) || !isRealTestScript(value) || !pattern.test(value)) {
@@ -1303,6 +1317,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       );
     });
   const memberHasTests = (folder: string) => memberJsTestFiles(paths, folder).length > 0;
+  const memberHasPlaywrightTests = (folder: string) =>
+    memberJsTestFiles(paths, folder).some((file) => PLAYWRIGHT_IMPORT.test(read(file) ?? ''));
   const jestMembers = members.filter(
     (m) =>
       m.jestConfig ||
@@ -1319,7 +1335,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const playwrightMembers = members.filter(
     (m) =>
       m.playwrightConfig ||
-      (m.deps.has('@playwright/test') && memberHasTests(m.folder)) ||
+      (m.deps.has('@playwright/test') && memberHasPlaywrightTests(m.folder)) ||
       memberHasRunner(m, 'playwright'),
   );
   const mochaMembers = members.filter(
@@ -1546,15 +1562,15 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const hasExtraPlaywrightScript = Object.entries(rootScripts).some(
     ([key, value]) => /^test[:_-]/u.test(key) && /\bplaywright\b/u.test(value),
   );
+  const rootHasPlaywrightE2e =
+    isRealTestScript(rootScripts['test:e2e']) && /\bplaywright\b/u.test(rootScripts['test:e2e']);
   if (
     !hasPlanned('playwright', '.') &&
     (rootPlaywrightConfig ||
       (rootDeps.has('@playwright/test') &&
         !playwrightMembers.length &&
-        (rootHasJsTests || isRealTestScript(rootScripts['test:e2e'])) &&
-        (!planned.length ||
-          !hasExtraPlaywrightScript ||
-          isRealTestScript(rootScripts['test:e2e']))))
+        (rootHasPlaywrightTests || rootHasPlaywrightE2e) &&
+        (!planned.length || !hasExtraPlaywrightScript || rootHasPlaywrightE2e)))
   ) {
     const e2eScript = rootScripts['test:e2e'];
     const parsed = isRealTestScript(e2eScript) ? inspectScriptLink(e2eScript) : null;
@@ -2057,6 +2073,25 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     keepAdapter: (pm === 'npm' || pm === 'pnpm') && !disablePnpmVersionManage && fitsLegacy,
     ...(notRun.length ? { notRun } : {}),
   };
+}
+
+const PLAYWRIGHT_IMPORT =
+  /\bfrom\s+['"]@playwright\/test['"]|\brequire\s*\(\s*['"]@playwright\/test['"]\s*\)/u;
+
+function hasRootPlaywrightTestFile(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  nestedDirs: ReadonlySet<string>,
+  members: readonly string[],
+): boolean {
+  return paths.some(
+    (entry) =>
+      !members.some((member) => entry.startsWith(`${member}/`)) &&
+      ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
+      !IGNORED_DIR.test(posix.dirname(entry)) &&
+      JS_TEST_FILE.test(entry) &&
+      PLAYWRIGHT_IMPORT.test(read(entry) ?? ''),
+  );
 }
 
 function hasRootJsTestFile(

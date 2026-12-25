@@ -5454,6 +5454,80 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
   });
   assert.equal(typeof danglingOnly, 'string', JSON.stringify(danglingOnly));
 
+  // Codex 2 finding 2: missing value before another flag (`jest -t --verbose`) is also a helper
+  // (goes to notRun beside unit tests), supplying the value (`jest -t sum --verbose`) keeps the
+  // filtered suite, and a main `test` script with a missing value (`jest -t`) refuses.
+  const midFlagHelper = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'jest',
+        'test-block': 'jest -t --verbose',
+        'test-filtered': 'jest -t sum --verbose',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof midFlagHelper !== 'string', String(midFlagHelper));
+  assert.deepEqual(
+    midFlagHelper.commands.map((c) => c.name).sort(),
+    ['jest', 'jest-test-filtered'],
+    JSON.stringify(midFlagHelper.commands),
+  );
+  assert.ok(
+    midFlagHelper.notRun?.some(
+      (e) => e.reason.includes('"test-block"') && e.reason.includes('helper'),
+    ),
+    JSON.stringify(midFlagHelper.notRun),
+  );
+
+  const rootDangling = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest -t' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof rootDangling, 'string', JSON.stringify(rootDangling));
+
+  // Codex 2 finding 1: unrelated Jest test file + dep-only @playwright/test (no Playwright config,
+  // script, or @playwright/test import) must NOT schedule a phantom Playwright command; a real
+  // @playwright/test spec file twin DOES schedule Playwright.
+  const jestWithDepOnlyPlaywright = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "test('adds', () => expect(1 + 1).toBe(2));\n",
+  });
+  assert.ok(typeof jestWithDepOnlyPlaywright !== 'string', String(jestWithDepOnlyPlaywright));
+  assert.deepEqual(
+    jestWithDepOnlyPlaywright.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithDepOnlyPlaywright.commands),
+  );
+  assert.ok(
+    jestWithDepOnlyPlaywright.notRun?.some((e) => e.reason.includes('@playwright/test')),
+    JSON.stringify(jestWithDepOnlyPlaywright.notRun),
+  );
+
+  const jestWithRealPlaywrightSpec = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "test('adds', () => expect(1 + 1).toBe(2));\n",
+    'e2e/home.spec.ts': "import { test } from '@playwright/test';\ntest('home', async () => {});\n",
+  });
+  assert.ok(typeof jestWithRealPlaywrightSpec !== 'string', String(jestWithRealPlaywrightSpec));
+  assert.deepEqual(
+    jestWithRealPlaywrightSpec.commands.map((c) => c.name).sort(),
+    ['jest', 'playwright'],
+    JSON.stringify(jestWithRealPlaywrightSpec.commands),
+  );
+
   // 2. No synthetic runner planned from a dependency alone without config, script, or test files
   //    (llama.cpp ui/lib/demo and hermes-agent ui-tui/packages/hermes-ink shapes). When a pnpm
   //    member DOES have vitest.config.ts and installs vitest locally (not at root), emit pnpm exec.
