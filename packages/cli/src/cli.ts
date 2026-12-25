@@ -109,6 +109,9 @@ export const USAGE = [
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
 
+/** What Windows answers while another program holds a file or folder. */
+const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
+
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
   host.write(
     JSON.stringify({ command, exit: EXIT.refused, refusal: error.code, message: error.message }),
@@ -157,11 +160,14 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
+    // Of what the system said only a code of this closed list is named, never a path or a message.
+    const code = (error as NodeJS.ErrnoException | null)?.code;
     host.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
+        ...(typeof code === 'string' && HELD_CODES.includes(code) ? { code } : {}),
       }),
     );
     return EXIT.failed;

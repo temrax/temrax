@@ -63,6 +63,12 @@ export interface HelperBuilder {
    */
   readonly files?: readonly string[];
   /**
+   * The helper comes ready from the installation and is only copied and checked here. A check that
+   * fails is then not kept in the store: something outside may have refused it for the moment (a
+   * rule of the company, a scanner), and the next start of Temrax tries again.
+   */
+  readonly prebuilt?: boolean;
+  /**
    * The version digests the installed release authorises; a version with any other digest never
    * runs, a job's recorded one included. Without it, every version this store published may run.
    */
@@ -185,7 +191,8 @@ function readVersion(
  * new one built into a temporary folder, run once, and published by renaming that folder to its
  * key. Of concurrent provisions one rename wins and every caller gets that version. A failed build
  * is recorded beside the versions and answers every later provision of that key; it is never
- * rebuilt behind the caller's back.
+ * rebuilt behind the caller's back. A prebuilt helper keeps no such record: its failed check answers
+ * the later provisions of this process only.
  */
 export function provisionHelper(
   builder: HelperBuilder,
@@ -215,13 +222,22 @@ export function provisionRefusal(error: unknown): HelperFailure {
   return classifyHelper(callCause('provision', store, {}, message), Date.now());
 }
 
+// The failed checks of prebuilt helpers in this process, by the place a kept failure would have.
+const failedHere = new Map<string, HelperFailure>();
+
 function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
-  // A recorded failed build answers first, even beside a version a concurrent build published.
   const failed = join(variant, 'failed-' + key);
-  if (exists(failed)) {
+  if (builder.prebuilt) {
+    // One try for each start of Temrax: a failure of this process answers its later provisions.
+    const earlier = failedHere.get(failed);
+    if (earlier !== undefined) throw earlier;
+    // What an earlier version of Temrax kept there holds nobody back any more.
+    removeQuietly(failed);
+  } else if (exists(failed)) {
+    // A recorded failed build answers first, even beside a version a concurrent build published.
     const record = firstCause(failed);
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
@@ -242,8 +258,10 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
     builder.verify(file);
     outcome = publishVersion(temporary, version, host);
   } catch (error) {
-    if (error instanceof HelperFailure) recordFailedBuild(temporary, failed, error);
+    if (error instanceof HelperFailure && !builder.prebuilt)
+      recordFailedBuild(temporary, failed, error);
     else removeQuietly(temporary);
+    if (error instanceof HelperFailure && builder.prebuilt) failedHere.set(failed, error);
     throw error;
   }
   const published = outcome === 'published';

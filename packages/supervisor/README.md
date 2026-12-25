@@ -152,9 +152,12 @@ user) and checked like job directories (owned by the user, writable by no one el
   has one of the new files open: while no version exists the rename is tried again for up to five
   seconds, then refused as `helper-publish-failed` with the folder and the advice to start
   again. A version is never rewritten in place: a folder that is not a complete version
-  (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build is
-  recorded as `failed-<key>` and answers every later provisioning of that version; remove that
-  folder to allow one new build. Every refusal while provisioning or registering a version comes
+  (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build of a
+  helper that is compiled on the computer is recorded as `failed-<key>` and answers every later
+  provisioning of that version; remove that folder to allow one new build. A prebuilt helper (the
+  Windows keeper, the macOS keeper, the packaged Linux keeper) keeps no such record: a failed first
+  check answers the later provisions of the same process, and the next start of Temrax tries again.
+  The first start of a new Windows keeper may take fifteen seconds. Every refusal while provisioning or registering a version comes
   before any reservation and is a `HelperFailure` of the call `provision` (its reason, with the
   folder, as detail): the job is proven not started, never an unconfirmed end.
 - **Jobs** record the version they start with (`artifact` in the generation folder: path and

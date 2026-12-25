@@ -29,7 +29,7 @@ test('a refusal after a held rename is one sentence with the folder and what to 
     ['reserve', 'reservation-held', 'X:\\invented\\jobs\\attempt-0'],
   ] as const)
     assert.deepEqual(helperDiagnosis([record(call, held(word, folder))], 'not_elevated').steps, [
-      `Another program, probably a virus scanner, holds the new files in ${folder}. Start the command again. Nothing was started, and nothing has to be tidied up.`,
+      `Another program, probably a virus scanner, holds the new files in ${folder}. Start the command again. No process was started.`,
     ]);
 });
 
