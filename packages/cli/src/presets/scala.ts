@@ -13,6 +13,11 @@ export const markers: readonly string[] = [sbtMarker, ...millMarkers];
 const sbtEnvironment = ['JAVA_HOME', 'COURSIER_CACHE', 'SBT_IVY_HOME'] as const;
 const sbt1BaseArgs = ['--batch', '--no-colors', '--supershell=false'] as const;
 const sbt2BaseArgs = ['--server', '--batch', '--no-colors', '--supershell=false'] as const;
+const sbtExtrasBaseArgs = ['-batch', '-no-colors', '-Dsbt.supershell=false'] as const;
+
+const sbtExtrasBanner = /\bsbt-extras\b/u;
+const singleDashBatchCase = /^\s*-batch\s*\)/mu;
+const doubleDashBatch = /--batch\b/u;
 
 const sbtTestFile = /(?:^|\/)src\/test\/(?:scala(?:-[^/]+)?\/.*\.scala|java\/.*\.java)$/u;
 const sbtItFile = /^(?:(.*?)\/)?src\/it\/(?:scala(?:-[^/]+)?\/.*\.scala|java\/.*\.java)$/u;
@@ -59,10 +64,15 @@ function wrapperFiles(paths: readonly string[]): readonly string[] {
   ].sort();
 }
 
-const toolName = (paths: readonly string[]) => {
-  const script = wrapperScript(paths);
-  return script === undefined ? 'sbt' : `./${script}`;
-};
+/** Whether the tracked `./sbt` wrapper is `sbt-extras` (single-dash flags, direct jar launch). */
+function isSbtExtras(project: PresetProject, script: string | undefined): boolean {
+  if (script === undefined) return false;
+  const text = project.read(script);
+  if (text === null) return false;
+  const code = text.replace(/^\s*#.*$/gmu, '');
+  if (doubleDashBatch.test(code)) return false;
+  return sbtExtrasBanner.test(text) || singleDashBatchCase.test(code);
+}
 
 function setupLine(
   tool: string,
@@ -97,18 +107,30 @@ export function commands(project: PresetProject): PresetAnswer {
   if (!hasSbt) {
     const millTest = paths.find((path) => millTestFile.test(path));
     if (millTest === undefined) return { commands: [], environment: [] };
+    const launcher = tracked.has('mill') ? read('mill') : null;
+    const local = launcher?.startsWith('#!') && /\b(?:DEFAULT_)?MILL_VERSION\b/u.test(launcher);
+    const line = setupLine(local ? './mill' : 'mill', ['__.test'], 'out/**/test-report.xml', [
+      'JAVA_HOME',
+    ]);
     return (
       `Found Scala tests in "${millTest}" with Mill (${millMarkers.find((m) => tracked.has(m))}). ` +
       'Temrax sets up sbt projects automatically, not Mill. ' +
-      "Run `temrax init --test-command 'mill __.test' --test-reports 'out/**/test-report.xml' --test-environment JAVA_HOME` " +
-      '(or point --test-reports to your Mill JUnit XML output).'
+      (local ? 'Check that ./mill is executable. ' : 'Install Mill if it is missing. ') +
+      `If __.test writes JUnit XML at out/**/test-report.xml, run \`${line}\`. Otherwise give the actual report path with --test-reports.`
     );
   }
 
-  const tool = toolName(paths);
+  const script = wrapperScript(paths);
+  const tool = script === undefined ? 'sbt' : `./${script}`;
+  const prerequisite = script === undefined ? 'Install sbt if it is missing. ' : '';
   const major = sbtMajorVersion(project);
   const isSbt2 = major !== null && major >= 2;
-  const args = isSbt2 ? [...sbt2BaseArgs, 'testFull'] : [...sbt1BaseArgs, 'test'];
+  const baseArgs = isSbtExtras(project, script)
+    ? sbtExtrasBaseArgs
+    : isSbt2
+      ? sbt2BaseArgs
+      : sbt1BaseArgs;
+  const args = [...baseArgs, isSbt2 ? 'testFull' : 'test'];
   const everyReport = isSbt2
     ? 'target/out/**/test-reports/TEST-*.xml'
     : '**/target/test-reports/TEST-*.xml';
@@ -129,6 +151,7 @@ export function commands(project: PresetProject): PresetAnswer {
     return (
       `This sbt project configures cross-platform targets (Scala.js or Scala Native) in "${cross.file}", ` +
       'so module report folders and required runtimes depend on the platform. ' +
+      prerequisite +
       `For JVM tests run \`${setupLine(tool, args, '**/target/**/test-reports/TEST-*.xml', sbtEnvironment)}\` ` +
       '(replace the task with your JVM aggregate task if needed).'
     );
@@ -151,6 +174,7 @@ export function commands(project: PresetProject): PresetAnswer {
   if (overridden !== undefined)
     return (
       `"${overridden.file}" overrides the sbt test task, so Temrax cannot verify that all suites run. ` +
+      prerequisite +
       `Name the task that counts, for example \`${setupLine(tool, args, everyReport, sbtEnvironment)}\`.`
     );
 

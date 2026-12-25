@@ -1,7 +1,7 @@
 // A delivery while another worktree of the same clone verifies. Both write into one journal. What the
 // other one finds in its own tree is no reason to stop this one; what it finds in this tree is.
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,9 +14,11 @@ import { git, NAME, PULL } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 /** It waits as long as `hold` lies beside the checkout and fails when `fail` does. */
-const TEST = `import { existsSync, writeFileSync } from 'node:fs';
+const TEST = `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import test from 'node:test';
 const beside = (name) => new URL('../../' + name, import.meta.url);
+appendFileSync(beside('starts'), basename(process.cwd()) + '\\n');
 test('does as it is told', async () => {
   if (existsSync(beside('hold'))) writeFileSync(beside('held'), '');
   while (existsSync(beside('hold'))) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -89,6 +91,9 @@ test('a delivery lands beside a red run and beside an unfinished run of another 
     rmSync(fail!);
   });
   assert.deepEqual([red.exit, red.landed], [EXIT.passed, 1], JSON.stringify(red.answer));
+  const starts = () => readFileSync(join(w.root, 'starts'), 'utf8').split('\n');
+  const here = () => starts().filter((name) => name !== '' && name !== basename(w.other)).length;
+  assert.equal(here(), 1);
 
   let running: ReturnType<typeof w.verify> | undefined;
   const open = await w.deliver(async () => {
@@ -98,6 +103,10 @@ test('a delivery lands beside a red run and beside an unfinished run of another 
       assert.ok(Date.now() < end, 'the other test did not begin');
   });
   assert.deepEqual([open.exit, open.landed], [EXIT.passed, 2], JSON.stringify(open.answer));
+  // The newer failure on other files leaves the landing alone and stops the earlier run from being
+  // taken over: the test has run once more.
+  assert.equal(here(), 2);
+  assert.notEqual(open.answer.green, red.answer.green);
   assert.ok(existsSync(hold!));
   rmSync(hold!);
   assert.deepEqual(await running, { exit: EXIT.passed, reason: null });
@@ -119,6 +128,8 @@ test('a green run lands at the gate until this worktree has a newer failure', as
 
 test('a failure of another worktree in the same tree stops the delivery', async (t) => {
   const w = await world(t);
+  // Another commit with the same files.
+  git(w.other, ['commit', '--allow-empty', '--quiet', '--message', 'Nothing']);
   const fail = join(w.root, 'fail');
   const { exit, answer, landed } = await w.deliver(async () => {
     writeFileSync(fail, '');
@@ -128,4 +139,17 @@ test('a failure of another worktree in the same tree stops the delivery', async 
   assert.deepEqual([exit, landed], [EXIT.domainBlocked, 0], JSON.stringify(answer));
   const reasons = answer.decision.reasons.map(({ code }: { code: string }) => code);
   assert.deepEqual(reasons, ['verify_stale']);
+
+  // Nobody knows yet how a test ends that still runs on the same tree.
+  const [hold, held] = [join(w.root, 'hold'), join(w.root, 'held')];
+  let running: ReturnType<typeof w.verify> | undefined;
+  const open = await w.deliver(async () => {
+    writeFileSync(hold, '');
+    running = w.verify();
+    for (const end = Date.now() + 60_000; !existsSync(held); await delay(50))
+      assert.ok(Date.now() < end, 'the other test did not begin');
+  });
+  assert.deepEqual([open.exit, open.landed], [EXIT.domainBlocked, 0], JSON.stringify(open.answer));
+  rmSync(hold);
+  assert.deepEqual(await running, { exit: EXIT.passed, reason: null });
 });

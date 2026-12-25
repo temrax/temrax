@@ -408,7 +408,7 @@ test(
   async (t) => {
     const w = await setup(t);
     const occupied = () => {
-      throw new TypeError('a text that nobody checked');
+      throw new TypeError('a text that nobody checked in /invented/place');
     };
     const { exit, line } = await w.invokeOn(
       { nativeSlot: { occupied, now: Date.now, sleep: async () => {} } },
@@ -423,7 +423,7 @@ test(
     );
     const [record] = await w.records();
     const seen = JSON.stringify([line, record, w.world.output]);
-    assert.ok(!seen.includes('nobody checked'), seen);
+    for (const part of ['nobody checked', 'invented/place']) assert.ok(!seen.includes(part), seen);
     const kept = join(w.world.home, '.temrax', 'state', 'router', 'results', record!.job.id);
     assert.equal(existsSync(kept), false);
   },

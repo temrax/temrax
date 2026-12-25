@@ -197,11 +197,12 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
   assert.deepEqual(await searchFiles(root, 'target/**/*.xml', listed), { files, unreadable: [] });
 });
 
-/** While `act` runs, nobody can list a folder named `locked` that is there. */
-async function unlisted<T>(act: () => Promise<T>): Promise<T> {
+/** While `act` runs, nobody can list a folder named `locked` that is there, the first `times` times. */
+async function unlisted<T>(act: () => Promise<T>, times = Infinity): Promise<T> {
   const real = fs.readdirSync;
   const readdirSync = (folder: string, ...rest: []) => {
-    if (basename(String(folder)) !== 'locked' || !existsSync(folder)) return real(folder, ...rest);
+    if (basename(String(folder)) !== 'locked' || !existsSync(folder) || times-- <= 0)
+      return real(folder, ...rest);
     throw Object.assign(new Error('as the system says it'), { code: 'EACCES' });
   };
   Object.assign(fs, { readdirSync });
@@ -258,6 +259,13 @@ for (const real of [true, false])
       assert.equal(existsSync(witness), false);
     },
   );
+
+test('a folder that can be read at the second try blocks nothing', async (t) => {
+  const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+  const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': PASSED };
+  const { evidence } = await unlisted(() => runOnce(t, own, plan({ write })), 1);
+  assert.deepEqual(evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+});
 
 test('a file behind a link is neither deleted nor read', async (t) => {
   const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };

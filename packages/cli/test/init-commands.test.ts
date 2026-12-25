@@ -36,7 +36,9 @@ function project(t: TestContext, files: Files) {
     shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
-      const exit = await run(['init', '--repository', folder, ...options], host);
+      // Setup looks at the files and starts nothing.
+      const execution = () => assert.fail('setup started a job');
+      const exit = await run(['init', '--repository', folder, ...options], { ...host, execution });
       return { exit, answer: JSON.parse(lines.at(-1)!) };
     },
     /** Commits what setup wrote and verifies a change on top of it. */
@@ -119,6 +121,9 @@ test('setup names what keeps the project from being verified and still sets it u
   };
   const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
   const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  // Version 1.0.0 set up a project with Vitest like one with Node's own runner. It stays as it is.
+  const before = project(t, NODE);
+  await before.init();
   const rows: [string, Files, string[], string | undefined][] = [
     ['a readable script with a test', NODE, [], undefined],
     [
@@ -131,6 +136,7 @@ test('setup names what keeps the project from being verified and still sets it u
     [
       'a test tool that is not installed',
       {
+        'temrax.config.json': before.read(),
         'package.json': JSON.stringify(manifest),
         'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
         'src/sum.test.js': '',
@@ -140,7 +146,11 @@ test('setup names what keeps the project from being verified and still sets it u
     ],
     [
       'a test tool without a lockfile that nobody installed',
-      { 'package.json': JSON.stringify(manifest), 'src/sum.test.js': '' },
+      {
+        'temrax.config.json': before.read(),
+        'package.json': JSON.stringify(manifest),
+        'src/sum.test.js': '',
+      },
       [],
       cures.notFound(['vitest']),
     ],
@@ -169,12 +179,15 @@ test('setup names what keeps the project from being verified and still sets it u
     ['a command on PATH', {}, make('git version'), undefined],
     ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
   ];
+  const said: Record<string, readonly [string, string]> = {};
   for (const [label, files, options, hint] of rows) {
     const world = project(t, files);
     const { exit, answer } = await world.init(...options);
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.hint, hint, label);
-    assert.ok(answer.changed.includes('temrax.config.json') && !world.untouched(), label);
+    const kept = files['temrax.config.json'] !== undefined;
+    assert.equal(answer.changed.includes('temrax.config.json'), !kept, label);
+    assert.ok(!world.untouched(), label);
     // Run again it finds its own files and says the same.
     assert.equal((await world.init()).answer.hint, hint, label);
     if (hint === undefined || options.length > 0) continue;
@@ -182,14 +195,23 @@ test('setup names what keeps the project from being verified and still sets it u
     const first = await world.verify('run');
     assert.equal(first.exit, EXIT.domainBlocked, label);
     assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
+    said[label] = [first.line.reason, first.line.hint === undefined ? 'detail.hint' : 'hint'];
     if (label !== 'a test tool that is not installed') continue;
     // Planning alone cannot list the tests of such a tool, either.
     const { line } = await world.verify('plan');
     assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
   }
+  // A plan that cannot be made stops before the run. A tool that is missing stops the run itself.
+  assert.deepEqual(said, {
+    ...Object.fromEntries(
+      Object.keys(said).map((label) => [label, ['adapter_refused', 'detail.hint']]),
+    ),
+    'a test tool that is not installed': ['inventory_missing', 'hint'],
+    'a type check whose compiler is not installed': ['runner_unqualified', 'hint'],
+  });
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.
-  const other = project(t, { ...NODE, ...script('mocha') });
+  const other = project(t, { ...NODE, ...script('ava') });
   const { exit, answer } = await other.init();
   assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
   assert.match(String(answer.message), /Name its test command.*--test-command .*--test-reports/u);
@@ -549,6 +571,22 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('too many Java test commands need one aggregate task, not an instruction to enable tests', async (t) => {
+  const files = Object.assign(
+    {},
+    ...Array.from({ length: 65 }, (_, i) =>
+      moved('app' + i, { 'pom.xml': '<project/>', 'src/test/java/InvoiceTest.java': '' }),
+    ),
+  );
+  const { exit, answer } = await project(t, files).init();
+  assert.equal(exit, EXIT.refused);
+  assert.match(
+    answer.message,
+    /65 Java or Kotlin test commands.*one command.*--test-command.*JUnit XML.*--test-reports/u,
+  );
+  assert.doesNotMatch(answer.message, /skips tests/u);
+});
+
 test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
   const off = '<project><properties><skipTests>true</skipTests></properties></project>';
   const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
@@ -571,6 +609,8 @@ test('setup names the tests a build leaves out, and stops only when no other tes
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unknown');
   assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.match(refused.answer.message, /build skips tests, enable them.*temrax init/u);
+  assert.doesNotMatch(refused.answer.message, /mvn --batch-mode verify/u);
   assert.ok(alone.untouched());
   const running = project(t, java('<project/>'));
   assert.equal((await running.init()).answer.notRun, undefined);
@@ -775,6 +815,7 @@ test('the CMake project of a library of headers is found in its test folder', as
     ['javascript', undefined],
   ];
   assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  assert.deepEqual(await commandsOf({ ...NODE, ...plural }), [['ctest', 'tests'], both[1]]);
   // With a project above it the folder belongs to that one.
   const above = 'project(shop CXX)\nenable_testing()\nadd_subdirectory(test)\n';
   assert.deepEqual(await commandsOf({ ...library, 'CMakeLists.txt': above }), [
@@ -917,11 +958,120 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.equal(zigRes.exit, EXIT.refused);
   assert.equal(zigRes.answer.refusal, 'stack_unknown');
   assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
-  assert.match(
-    zigRes.answer.message,
-    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
+  assert.match(zigRes.answer.message, /--test-command.*JUnit XML.*--test-reports/u);
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b|<command>|<path/u);
+});
+
+test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
+  // Real Stirling-PDF shape: Java project alongside .github/scripts/package.json and other helpers.
+  const javaWithGithub = project(t, {
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    '.github/scripts/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    '.github/actions/check/go.mod': 'module example.com/gh\n',
+    '.github/actions/check/check_test.go': 'package check\nfunc TestCheck(t *testing.T) {}\n',
+    '.github/tools/Check.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="TUnit" /></ItemGroup></Project>',
+  });
+  const javaRes = await javaWithGithub.init();
+  assert.equal(javaRes.exit, EXIT.passed, JSON.stringify(javaRes.answer));
+  assert.deepEqual(
+    javaWithGithub.stack().commands!.map((c) => c.tool),
+    ['mvn'],
   );
-  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+
+  // Root JavaScript project with a nested helper package under .github/ keeps setup green.
+  const jsWithGithub = project(t, {
+    ...NODE,
+    '.github/actions/release/package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+  });
+  const jsRes = await jsWithGithub.init();
+  assert.equal(jsRes.exit, EXIT.passed, JSON.stringify(jsRes.answer));
+  assert.equal(jsWithGithub.read(), NODE_BEFORE);
+});
+
+test('init notes Java frontend overlaps and dynamic Gradle settings on one line without false positives', async (t) => {
+  // 1. Maven frontend-maven-plugin alongside a JavaScript command (jhipster / spring-boot-admin shape).
+  const mavenFrontend = project(t, {
+    'pom.xml':
+      '<project><build><plugins><plugin><groupId>com.github.eirslett</groupId><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+    'src/test/java/AppTest.java': 'class AppTest {}\n',
+    ...NODE,
+  });
+  const mavenRes = await mavenFrontend.init();
+  assert.equal(mavenRes.exit, EXIT.passed, JSON.stringify(mavenRes.answer));
+  assert.match(mavenFrontend.shown.join('\n'), /frontend-maven-plugin/u);
+
+  // Negative counterparts: commented frontend-maven-plugin or Maven-only without JS prints no overlap note.
+  for (const [label, files] of [
+    [
+      'commented frontend-maven-plugin',
+      {
+        'pom.xml': '<project><!-- <artifactId>frontend-maven-plugin</artifactId> --></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+        ...NODE,
+      },
+    ],
+    [
+      'Maven without JS command',
+      {
+        'pom.xml':
+          '<project><build><plugins><plugin><artifactId>frontend-maven-plugin</artifactId></plugin></plugins></build></project>',
+        'src/test/java/AppTest.java': 'class AppTest {}\n',
+      },
+    ],
+  ] as const) {
+    const clean = project(t, files);
+    assert.equal((await clean.init()).exit, EXIT.passed, label);
+    assert.doesNotMatch(clean.shown.join('\n'), /frontend-maven-plugin/u, label);
+  }
+
+  // 2. Gradle module with frontend tasks alongside a JavaScript command (halo-dev/halo shape).
+  const gradleFrontend = project(t, {
+    'settings.gradle': "rootProject.name = 'halo'\ninclude 'api', 'ui'\n",
+    'gradle/libs.versions.toml':
+      '[plugins]\nnode = { id = "com.github.node-gradle.node", version = "7.1.0" }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    'ui/build.gradle':
+      "plugins { id 'base'; alias(libs.plugins.node) }\ntasks.register('test', PnpmTask) { pnpmCommand = ['run', 'test'] }\n",
+    ...moved('ui', NODE),
+  });
+  const gradleRes = await gradleFrontend.init();
+  assert.equal(gradleRes.exit, EXIT.passed, JSON.stringify(gradleRes.answer));
+  assert.match(gradleFrontend.shown.join('\n'), /Gradle includes module "ui".*-x :ui:test/u);
+
+  // Negative counterparts: separate frontend folder not built by Gradle, or `apply false` in root build.gradle.kts.
+  const gradleSeparate = project(t, {
+    'settings.gradle': "include 'api'\n",
+    'build.gradle.kts':
+      'plugins { id("com.github.node-gradle.node") version "7.1.0" apply false }\n',
+    'api/build.gradle': "plugins { id 'java' }\n",
+    'api/src/test/java/ApiTest.java': '@Test void ok() {}\n',
+    ...moved('ui', NODE),
+  });
+  assert.equal((await gradleSeparate.init()).exit, EXIT.passed);
+  assert.doesNotMatch(gradleSeparate.shown.join('\n'), /frontend tasks/u);
+
+  // 3. Dynamic settings.gradle prints a note naming the unverified modules without excluding them.
+  const gradleDynamic = project(t, {
+    'settings.gradle': 'file(\'modules\').listFiles().each { include ":${it.name}" }\n',
+    'modules/billing/src/test/java/BillingTest.java': '@Test void ok() {}\n',
+  });
+  const dynRes = await gradleDynamic.init();
+  assert.equal(dynRes.exit, EXIT.passed, JSON.stringify(dynRes.answer));
+  assert.match(
+    gradleDynamic.shown.join('\n'),
+    /settings\.gradle.*includes modules dynamically.*"modules\/billing"/u,
+  );
+  const reports = gradleDynamic.stack().commands![0]!.reports;
+  assert.ok(reports !== 'stdout' && !reports[0]!.modules!.includes('!modules/billing'));
 });
 
 test('init prints the finished pytest line for a project with Python tests only', async (t) => {
@@ -943,5 +1093,5 @@ test('init prints the finished pytest line for a project with Python tests only'
   }
   // A name that pytest does not look for is no Python test.
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
-  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+  assert.match((await plain.init()).answer.message, /--test-command.*--test-reports/u);
 });

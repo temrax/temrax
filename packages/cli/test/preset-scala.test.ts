@@ -93,6 +93,55 @@ test('sbt 2.x uses --server and testFull to disable background daemon and test c
   for (const arg of command.args!) assert.doesNotMatch(arg, /["%!^&|<>]/u);
 });
 
+test('sbt-extras ./sbt wrapper uses single-dash flags and omits --server for sbt 1.x and 2.x', () => {
+  const sbtExtras = [
+    '#!/usr/bin/env bash',
+    '# https://github.com/paulp/sbt-extras',
+    '# unlike official sbt, --batch is not supported here',
+    'case "$1" in',
+    '  -no-colors) addJava "-Dsbt.color=false" ;;',
+    '  -batch) batch=true ;;',
+    '  -D*) addJava "$1" ;;',
+    'esac',
+  ].join('\n');
+
+  const sbt2Cmd = commandOf({ ...sbt2Files, sbt: sbtExtras });
+  assert.equal(sbt2Cmd.tool, './sbt');
+  assert.deepEqual(sbt2Cmd.wrapper, ['sbt']);
+  assert.deepEqual(sbt2Cmd.args, ['-batch', '-no-colors', '-Dsbt.supershell=false', 'testFull']);
+  assert.deepEqual(sbt2Cmd.reports, [{ files: 'target/out/**/test-reports/TEST-*.xml' }]);
+
+  const sbt1Cmd = commandOf({ ...sbt1Files, sbt: sbtExtras });
+  assert.equal(sbt1Cmd.tool, './sbt');
+  assert.deepEqual(sbt1Cmd.args, ['-batch', '-no-colors', '-Dsbt.supershell=false', 'test']);
+
+  // Stripped sbt-extras (no header comments, only single-dash -batch case branch).
+  const stripped = '#!/usr/bin/env bash\ncase "$1" in\n  -batch) batch=true ;;\nesac\n';
+  assert.deepEqual(commandOf({ ...sbt2Files, sbt: stripped }).args, [
+    '-batch',
+    '-no-colors',
+    '-Dsbt.supershell=false',
+    'testFull',
+  ]);
+
+  // Refusal hints also use sbt-extras flags instead of double-dash flags.
+  assert.match(
+    refusalOf({ ...sbt2Files, sbt: sbtExtras, 'pom.xml': '<project/>' }),
+    /--test-command '\.\/sbt -batch -no-colors -Dsbt\.supershell=false testFull'/u,
+  );
+
+  // Official launcher script supporting --batch keeps double-dash flags and --server on sbt 2.x.
+  const officialLauncher =
+    '#!/usr/bin/env bash\ncase "$1" in\n  -batch | --batch) batch=true ;;\nesac\n';
+  assert.deepEqual(commandOf({ ...sbt2Files, sbt: officialLauncher }).args, [
+    '--server',
+    '--batch',
+    '--no-colors',
+    '--supershell=false',
+    'testFull',
+  ]);
+});
+
 test('integration tests in src/it are named under notRun', () => {
   const files: Files = {
     ...sbt1Files,
@@ -106,6 +155,21 @@ test('integration tests in src/it are named under notRun', () => {
       reason: 'has integration tests in "src/it" that sbt test does not run',
     },
   ]);
+});
+
+test('Mill advice uses a tracked launcher and names a missing prerequisite otherwise', () => {
+  const files = { 'build.mill': '', 'foo/test/src/FooSpec.scala': '' };
+  for (const project of [files, { ...files, mill: 'notes' }]) {
+    const advice = refusalOf(project);
+    assert.match(advice, /[Ii]nstall Mill.*--test-command 'mill __\.test'/u);
+    assert.doesNotMatch(advice, /\.\/mill/u);
+  }
+  const advice = refusalOf({ ...files, mill: '#!/usr/bin/env sh\nDEFAULT_MILL_VERSION=1.3.1\n' });
+  assert.match(
+    advice,
+    /--test-command '\.\/mill __\.test' --test-reports 'out\/\*\*\/test-report\.xml' --test-environment JAVA_HOME/u,
+  );
+  assert.doesNotMatch(advice, /[Ii]nstall Mill/u);
 });
 
 test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, skipped or overridden tests', () => {
@@ -123,7 +187,7 @@ test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, sk
       ...sbt1Files,
       'build.sbt': 'lazy val core = crossProject(JVMPlatform, JSPlatform).in(file("core"))',
     }),
-    /cross-platform.*--test-command/u,
+    /cross-platform.*[Ii]nstall sbt.*--test-command/u,
   );
   assert.match(
     refusalOf({
@@ -138,7 +202,7 @@ test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, sk
   );
   assert.match(
     refusalOf({ ...sbt1Files, 'build.sbt': 'test := TestResult.Passed' }),
-    /overrides the sbt test task/u,
+    /overrides the sbt test task.*[Ii]nstall sbt/u,
   );
   // Commented settings never trigger a refusal.
   assert.equal(

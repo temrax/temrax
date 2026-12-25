@@ -20,7 +20,7 @@ import { githubVcs, type GitHubRunner, type GitHubVcsOptions } from '../../src/g
 export const REPOSITORY = 'example-owner/example-repo';
 export const NODE = 'PR_kwDOExample0007';
 
-const environment = {
+export const environment = {
   ...Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   ),

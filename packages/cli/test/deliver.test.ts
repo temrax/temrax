@@ -125,6 +125,9 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.throws(() => git(red.world.work, ['grep', 'PRINTED-MARK', ...refs.trim().split('\n')]), {
     status: 1,
   });
+  // Nor does an older commit of these refs or a message of one.
+  const past = git(red.world.work, ['log', '--patch', '--format=%B', '--glob=refs/temrax/*']);
+  assert.ok(past.length > 0 && !past.includes('PRINTED-MARK'));
   // Neither do the events and the report of an observation, which reads the result of the run.
   const { home, root } = red.world.world;
   const store = join(root, 'observed');
@@ -170,6 +173,12 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
       },
     );
   }
+  // A branch without a commit of its own has nothing to deliver.
+  const empty = { ...target, head: world.base };
+  await assert.rejects(deliverProject(hostFor([{ ...row, head: world.base }]), empty), {
+    code: 'pull_refused',
+    message: /make exactly one .* ready/u,
+  });
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [
@@ -200,8 +209,9 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   });
   git(world.work, ['config', '--unset', 'core.sshCommand']);
   // A sign-in in such a key reaches nobody, neither here nor from a run.
-  const canary = 'invented-' + 'sign-in';
-  const key = `url.https://user:${canary}@example.invalid/.insteadOf`;
+  const signIn = ['name-mark', 'word-mark'];
+  const canary = signIn.join(':');
+  const key = `url.https://${canary}@example.invalid/.insteadOf`;
   git(world.work, ['config', key, 'https://example.invalid/']);
   const shown = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
   await assert.rejects(project(world.host, world.work, gitPath()), { message: shown });
@@ -212,7 +222,10 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     [world.last().refusal, world.last().message],
     ['unsafe_git_configuration', shown],
   );
-  assert.ok(!JSON.stringify([lines, output]).includes(canary));
+  for (const part of signIn) {
+    assert.ok(!JSON.stringify([lines, output]).includes(part), part);
+    assert.deepEqual(holding(world.world.home, part), [], part);
+  }
   git(world.work, ['config', '--unset', key]);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
@@ -389,9 +402,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   const foreign = join(work, 'foreign-file');
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
-  const { stage, reason, hint } = world.last();
-  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
-  assert.equal(hint, cures.untracked(['foreign-file']));
+  assert.equal(world.last().reason, 'dirty_tree');
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);

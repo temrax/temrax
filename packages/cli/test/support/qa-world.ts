@@ -29,6 +29,8 @@ export async function setup(
   omissions = false,
   unlimited?: 'subscription-only' | 'api-first',
   unassigned = false,
+  /** With `unlimited`: the amount that the user wrote, if any. */
+  amount?: number,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -48,7 +50,7 @@ export async function setup(
       route: budget ? 'api-first' : 'subscription-only',
       ...(budget ? { maxBudgetUsd: 0.00001 } : {}),
       // As a user writes it who never heard of the field.
-      ...(unlimited ? { route: unlimited, maxBudgetUsd: undefined } : {}),
+      ...(unlimited ? { route: unlimited, maxBudgetUsd: amount } : {}),
       ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
       assignments: [
         ...template.router.assignments,

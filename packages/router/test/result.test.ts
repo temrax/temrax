@@ -204,95 +204,71 @@ test('a finding needs its severity first and a location; prose about severities 
   );
 });
 
-test('the report state stands first or with its label directly below an opening heading', () => {
-  const answers: [string, string, string | null][] = [
-    [
-      'the heading first',
-      '# Test plan\n\n**State: finished.** No goal is missing.\n\n## Rows',
-      'finished',
-    ],
-    ['no blank line below it', '## Plan\r\nState: owner_needed\r\n', 'owner_needed'],
-    ['the state first', 'State: finished\n\n# Test plan', 'finished'],
-    ['a reason after a dash', '## Report\n\nStatus: blocked - unreadable', 'blocked'],
-    ['its word in a sentence', '# Plan\n\n**State: finished.**\n\nNothing is blocked.', 'finished'],
-    ['in bold', '**State:** blocked. A protective goal is missing for A3.', 'blocked'],
+test('the report state is read from the opening of an answer and from nothing below it', () => {
+  for (const [what, text, state] of [
+    // The first line. A word may follow the state there.
+    ['a word after it', 'State: blocked jobs', 'blocked'],
+    ['a word after the other label', 'Status: blocked jobs', 'blocked'],
     ['a sentence after it', '**State: finished**, with seven open questions.', 'finished'],
-    ['the same state again', '# Plan\n\nState: finished\n\nRows\n\nState: finished', 'finished'],
-    ['no label below the heading', '# Plan\n\nfinished', null],
-    ['prose before it', 'Here is the plan.\n\nState: finished', null],
-    ['the choices without a label', 'finished, owner_needed or blocked', null],
-    ['another state further down', '# P\n\n**State: finished.**\n\n**State: blocked.**', null],
-    ['text between them', '# Plan\n\nBase 4f9b4851.\n\nState: finished', null],
-    ['in a table', '# Plan\n\n| State | finished |\n| --- | --- |', null],
-    ['in a list', '# Plan\n\n- State: finished', null],
-    ['in a code block', '# Plan\n\n```text\nState: finished\n```', null],
-    ['in the running text', '# Plan\n\nThe answer has State: finished as asked.', null],
-    ['two states', 'State: finished\n\n# Plan\n\nState: blocked', null],
-    ['two states below a heading', '# Plan\n\nState: finished\nState: owner_needed', null],
-    ['the instruction quoted', '# Plan\n\nState: finished, owner_needed or blocked', null],
-    ['the instruction quoted first', 'State: "finished", "owner_needed" or "blocked"', null],
-    ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
-    ['the instruction itself', STATE_FORMAT, null],
+    ['simple backticks', '`State: finished`', 'finished'],
+    ['the same state again', 'State: finished. The plan is finished.', 'finished'],
+    ['a longer word', 'State: finished. No row is unblocked.', 'finished'],
+    // Below a heading: the next line that is not blank, with its label, at the end of a sentence.
+    ['a heading', '# Plan\n\n**State: finished.** No goal is missing.\n\n## Rows', 'finished'],
+    ['no blank line below it', '## Plan\r\nState: owner_needed\r\n', 'owner_needed'],
+    ['more blank lines', '# Plan\n\n \n\nState: finished', 'finished'],
+    ['a reason after a dash', '## Report\n\nStatus: blocked - unreadable', 'blocked'],
+    ['no label there', '# Plan\n\nfinished', null],
+    ['a word after it there', '# Plan\n\nState: blocked jobs', null],
+    ['a question there', '# Plan\n\nState: finished? No.', null],
+    ['a state taken back there', '# Plan\n\nState: finished (not yet)', null],
+    ['a text first', '# Plan\n\nBase 4f9b4851.\n\nState: finished', null],
+    ['a second heading first', '# Plan\n\n## Goals\n\nState: finished', null],
+    ['a list there', '# Plan\n\n- State: finished', null],
+    ['a table there', '# Plan\n\n| State: finished | A1 |', null],
+    ['a quotation there', '# Plan\n\n> State: finished', null],
+    ['a code block there', '# Plan\n\n```text\nState: finished\n```', null],
+    ['a language there', '# Plan\n\n```State: finished\nexample\n```', null],
     ['a code block by indentation', '# Plan\n\n    State: finished', null],
     ['a code block by a tab', '# Plan\n\n\tState: finished', null],
-    ['the choices with semicolons', 'State: finished; owner_needed; blocked', null],
-    ['the choices with dashes', 'State: finished - owner_needed - blocked', null],
-    ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
-    ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
-    ['the choices with an and', '# P\n\nState: finished, owner_needed and blocked', null],
-    ['the choices with a last and', 'State: finished, owner_needed, and blocked', null],
-    ['another state in a heading', '# P\n\nState: finished\n\n## State: blocked', null],
-    ['a second heading first', '# P\n\n## Goals\n\nState: finished', null],
-    ['a question', '# P\n\nState: finished? No.', null],
-    ['a state taken back', '# P\n\nState: finished (not yet)', null],
-    ['two states on one line', 'State: finished. State: blocked', null],
-    [
-      'another one behind the same',
-      '# P\n\nState: finished. State: finished. State: blocked.',
-      null,
-    ],
-    [
-      'the same three times',
-      '# P\n\nState: finished. State: finished. State: finished.',
-      'finished',
-    ],
-    [
-      'another state in a code block',
-      'State: finished\n\n```text\nState: blocked\n```',
-      'finished',
-    ],
-    ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
-    ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
-    // Words of a plan that are no second state.
-    [
-      'a goal that is blocked',
-      'State: finished\n\nStatus: blocked jobs keep their cost.',
-      'finished',
-    ],
-    [
-      'a second one with the other label',
-      '# P\n\nState: finished\n\nStatus: blocked (see A3)',
-      null,
-    ],
-    ['a second one by a dash', '# P\n\nState: finished\n\nStatus: blocked - see A3', null],
-    ['a second one of the report', 'State: finished\n\nReport state: blocked as A3 shows', null],
-    ['a second one with a reason', '# P\n\nState: finished\n\nState: blocked (see A3)', null],
-    ['a second one in a sentence', '# P\n\nState: finished\n\nState: blocked because of A3', null],
-    ['a second one in bold', '# P\n\nState: finished\n\n**State:** blocked (see A3)', null],
-    ['a second one in a list', '# P\n\nState: finished\n\n- State: blocked', null],
-    ['a second one in a numbered list', 'State: finished\n\n2. State: owner_needed', null],
-    ['a second one in a quotation', '# P\n\nState: finished\n\n> State: blocked', null],
-    ['a second one with a capital', '# P\n\nState: finished\n\nState: Blocked', null],
-    ['the same state in a list', '# P\n\nState: finished\n\n- State: finished', 'finished'],
-    ['the choices further down', 'State: finished\n\nState: finished | blocked', 'finished'],
-    ['such a goal on the line', 'State: finished, blocked jobs are listed below.', 'finished'],
+    ['nothing there', '# State: finished', null],
+    // An opening that names a second state.
+    ['the choices with an or', 'finished, owner_needed or blocked', null],
+    ['the choices with an and', 'State: finished, owner_needed and blocked', null],
+    ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
+    ['the choices with other signs', 'State: finished; owner_needed; blocked', null],
+    ['the choices in capitals', 'State: finished, Owner_needed or Blocked', null],
+    ['the choices below a heading', '# Plan\n\nState: finished, owner_needed or blocked', null],
+    ['two states', 'State: finished. State: Blocked.', null],
+    ['two states below a heading', '# Plan\n\nState: finished. State: blocked.', null],
+    ['the second in capitals alone', 'State: finished. BLOCKED for A3.', null],
+    ['two words of the second', 'State: finished - owner needed for A3', null],
+    ['a sign in the second', 'State: finished or owner\\_needed', null],
+    ['many blanks in the second', 'State: finished; owner      needed', null],
+    ['many blanks in it below a heading', '# Plan\n\nState: finished; owner      needed', null],
+    // No opening at all.
+    ['a text before it', 'Here is the plan.\n\nState: finished', null],
+    ['a language', '```State: finished\nexample\n```', null],
+    ['a language behind blanks', '   ```State: finished\nexample\n   ```', null],
+    ['four blanks before it', '    State: finished', null],
+    ['a tab before it', '\tState: finished', null],
+    ['three blanks and emphasis before it', '   **State: finished**', 'finished'],
     ['no answer', '', null],
-  ];
-  for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);
-  // The instruction names every state, and its example is an answer that can be read.
-  for (const state of ['finished', 'owner_needed', 'blocked'])
-    assert.ok(STATE_FORMAT.includes(`\nState: ${state}\n`), state);
+    // What stands further down is not read.
+    ['another state further down', 'State: finished\n\n# Plan\n\nState: blocked', 'finished'],
+    ['another heading further down', '# Plan\n\nState: finished\n\n## State: blocked', 'finished'],
+    ['another state right below', 'finished\nowner_needed', 'finished'],
+  ] as const)
+    assert.equal(parseReportState(text), state, what);
+  for (const sign of ['.', ',', ';', ':', '!', ' -', ' \u2013', ' \u2014'])
+    assert.equal(parseReportState(`# Plan\n\n**State: finished**${sign} see A3`), 'finished', sign);
+  // The instruction names every state and says what is read, and its example can be read.
+  assert.ok(
+    STATE_FORMAT.includes('\nState: finished\nState: owner_needed\nState: blocked\nOnly this line'),
+  );
+  assert.match(STATE_FORMAT, /^Only this line is read\..* change this line\.$/mu);
   assert.equal(parseReportState(STATE_FORMAT.split('An example:\n\n')[1]!), 'finished');
+  assert.equal(parseReportState(STATE_FORMAT), null);
 });
 
 test('the report state is the first line alone, with an optional label', () => {

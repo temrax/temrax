@@ -205,12 +205,19 @@ test(
   'QA without a configured budget runs on the subscription and names the field for a paid call',
   compiledToyOptions(),
   async (t) => {
-    const without = (route: 'subscription-only' | 'api-first') =>
-      setup(t, false, 2, ['src/'], undefined, undefined, false, false, route);
+    const without = (route: 'subscription-only' | 'api-first', amount?: number) =>
+      setup(t, false, 2, ['src/'], undefined, undefined, false, false, route, false, amount);
     const subscription = await without('subscription-only');
     assert.ok(!('maxBudgetUsd' in JSON.parse(JSON.stringify(subscription.config)).router));
     await subscription.finish();
     assert.ok(!subscription.calls()[0]!.args.includes('--max-budget-usd'));
+
+    // An amount of 0 is the default and says the same.
+    const zero = await without('subscription-only', 0);
+    await zero.finish();
+    assert.ok(!zero.calls()[0]!.args.includes('--max-budget-usd'));
+    const nothing = await (await without('api-first', 0)).invoke('qa');
+    assert.deepEqual([nothing.exit, nothing.line.results[0].cause], [2, 'budget_exceeded']);
 
     const limited = await setup(t);
     await limited.finish();
@@ -232,6 +239,11 @@ test(
     const asked = ({ args }: { args: readonly string[] }) => args.includes('--model');
     assert.ok(limited.stub.calls().some(asked));
     assert.deepEqual(paid.stub.calls().filter(asked), []);
+    // It did not move to the subscription either.
+    assert.deepEqual(
+      (await paid.records()).map(({ profile }) => profile.switches),
+      [[]],
+    );
   },
 );
 
@@ -240,8 +252,8 @@ test(
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
-    // Two different states are none.
-    const lost = '# Test plan\n\nState: finished\n\nPLAN-MARK\n\nState: blocked (A3 waits)';
+    // The list of the instruction, and further down a state that is not the first one.
+    const lost = '# Test plan\n\nState: finished, owner_needed or blocked\n\nPLAN-MARK\n\nfinished';
     w.respond(lost);
     const { exit, line } = await w.invoke('qa');
     assert.equal(exit, 2);
@@ -260,6 +272,8 @@ test(
     for (const ref of refs)
       assert.throws(() => w.local('grep', 'PLAN-MARK', ref), { status: 1 }, ref);
     await w.judge('result_blocked');
+    const review = await w.review('CHECK-MARK');
+    assert.ok(review.includes('No current QA plan.') && !review.includes('PLAN-MARK'), review);
     // The same plan with its state below the heading counts, and the engineer was told the form.
     const kept = '# Test plan\n\n**State: finished.** No goal is missing.\n\nPLAN-MARK';
     w.respond(kept);
@@ -269,9 +283,12 @@ test(
     assert.ok(!('unusableAnswer' in again.line.results[0]));
     assert.ok((await w.records()).some(({ state }) => state === 'finished'));
     await w.judge();
-    // After the order, so that nothing in it can speak last.
-    for (const { input } of w.calls())
-      assert.ok(input.indexOf(STATE_FORMAT) > input.lastIndexOf('BODY-MARK'), input);
+    // At the end, so that nothing in the order can speak last. Only the note about the view follows.
+    for (const { input } of w.calls().filter((call) => !call.input.includes('CHECK-MARK'))) {
+      const [before, after, ...more] = input.split(STATE_FORMAT);
+      assert.ok(before!.includes('BODY-MARK') && more.length === 0, input);
+      assert.match(after!, /^\s*QA view [0-9a-f]{64} at base [0-9a-f]{40}\. Read .*\.\s*$/u);
+    }
   },
 );
 

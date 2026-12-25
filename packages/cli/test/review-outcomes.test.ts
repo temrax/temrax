@@ -70,6 +70,7 @@ test(
     pull.git(['update-ref', '-d', `refs/temrax/reports/${PULL}`]);
     assert.equal(await run(pull.args('run'), pull.world.host), EXIT.passed);
     assert.equal(pull.lastLine().findingLines, null);
+    assert.deepEqual(pull.lastLine().findings, line.findings);
   },
 );
 

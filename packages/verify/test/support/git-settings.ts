@@ -21,7 +21,11 @@ export const HARMLESS: readonly (readonly [string, string, string])[] = [
   ['push.default', 'current', 'it chooses what a push without a ref sends, and Temrax sends none'],
   ['push.autoSetupRemote', 'true', 'only `git push` reads it, and Temrax never pushes'],
   ['push.followTags', 'true', 'only `git push` reads it, and Temrax never pushes'],
-  ['commit.gpgSign', 'true', '`git commit-tree` does not read it, and Temrax uses no other'],
+  [
+    'commit.gpgSign',
+    'true',
+    '`git commit-tree` does not read it, and the guarded calls write with no other',
+  ],
   ['commit.template', 'no-such-file', 'only `git commit` reads it'],
   ['commit.verbose', 'true', 'only `git commit` reads it'],
   ['maintenance.auto', 'true', 'the default of Git, and a fetch of Temrax switches it off'],
@@ -40,6 +44,8 @@ export const DOUBTFUL: readonly (readonly [string, string])[] = [
   ['push.recurseSubmodules', 'on-demand'],
   ['commit.cleanup', 'verbatim'],
   ['maintenance.prefetch.enabled', 'true'],
+  // No Git reads this one. Nobody knows what a later one does with it.
+  ['rerere.example', 'true'],
   ['guitool.Example.cmd', 'example-tool'],
   // They change what Git answers to Temrax.
   ['diff.algorithm', 'histogram'],

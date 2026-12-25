@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { Execution } from '@temrax/supervisor/execution';
@@ -62,12 +63,20 @@ function project(t: TestContext) {
   };
   git(main, ['init', '--quiet', '--initial-branch=main']);
   const base = commit(main, 'Start');
-  const worktree = (name: string, files: Readonly<Record<string, string>> = {}) => {
-    const folder = join(root, name);
-    git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
+  const change = (folder: string, name: string, files: Readonly<Record<string, string>> = {}) => {
     writeFileSync(join(folder, `${name}.txt`), name);
     for (const [path, text] of Object.entries(files)) writeFileSync(join(folder, path), text);
     return { folder, head: commit(folder, `Change ${name}`) };
+  };
+  const worktree = (name: string, files: Readonly<Record<string, string>> = {}) => {
+    const folder = join(root, name);
+    git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
+    return change(folder, name, files);
+  };
+  const clone = (name: string, files: Readonly<Record<string, string>> = {}) => {
+    const folder = join(root, name);
+    git(main, ['clone', '--quiet', main, folder]);
+    return change(folder, name, files);
   };
   const witness = () =>
     existsSync(join(root, 'witness'))
@@ -87,8 +96,28 @@ function project(t: TestContext) {
     const exit = await run(argv(folder, ...rest), { ...host, write, ...seams });
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
+  /** The same call in a process of its own, as the terminal of another agent makes it. */
+  const verifyApart = (folder: string, ...rest: readonly string[]) => {
+    const source = (name: string) =>
+      JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', name)).href);
+    const program = `
+      const { run } = await import(${source('cli.ts')});
+      const { processHost } = await import(${source('host.ts')});
+      const host = { ...processHost(), home: ${JSON.stringify(home)} };
+      process.exitCode = await run(${JSON.stringify(argv(folder, ...rest))}, host);`;
+    const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    t.after(() => temrax.kill('SIGKILL'));
+    const printed = text(temrax.stdout);
+    const ended = once(temrax, 'close').then(async ([exit]) => {
+      const lines = (await printed).trim().split('\n');
+      return { exit: exit as number, answer: exit === null ? null : JSON.parse(lines.at(-1)!) };
+    });
+    return { temrax, ended };
+  };
   return {
-    ...{ host, root, home, worktree, witness, until, argv, verify, verifyOn },
+    ...{ host, root, home, worktree, clone, witness, until, argv, verify, verifyOn, verifyApart },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -99,34 +128,41 @@ function project(t: TestContext) {
   };
 }
 
-test('two worktrees of one repository verify at the same moment, each with its own result', async (t) => {
-  const p = project(t);
-  const [left, right] = [p.worktree('left'), p.worktree('right')];
-  const both = Promise.all([p.verify(left.folder), p.verify(right.folder)]);
-  // Both tests have begun before either may end.
-  await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
-  p.letGo();
-  const results = await both;
-  assert.deepEqual(
-    results.map(({ exit, answer }) => [exit, answer.outcome]),
-    [
-      [EXIT.passed, 'passed'],
-      [EXIT.passed, 'passed'],
-    ],
-  );
-  assert.notEqual(results[0].answer.green, results[1].answer.green);
-  // Nothing piles up: only the record of the owners stays.
-  assert.deepEqual(p.jobs(), ['owners']);
-});
+const RED = {
+  'test/red.test.mjs':
+    "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
+};
+/** What an answer says of its own run. */
+const told = ({ exit, answer }: { readonly exit: number; readonly answer: any }) => {
+  const { outcome, reason, stopped, counts, obligations, failures = [] } = answer;
+  const failed = failures.map((step: { failed: unknown }) => step.failed);
+  return { exit, outcome, reason, stopped, counts, obligations, failed };
+};
+
+for (const kind of ['worktree', 'clone'] as const)
+  test(`two ${kind}s of one repository verify at the same moment, each with its own result`, async (t) => {
+    const p = project(t);
+    const [left, right] = [p[kind]('left'), p[kind]('right', RED)];
+    const alone = async (folder: string) => told(await p.verifyApart(folder).ended);
+    const both = Promise.all([alone(left.folder), alone(right.folder)]);
+    // Both tests have begun before either may end.
+    await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
+    p.letGo();
+    const [green, red] = await both;
+    assert.partialDeepStrictEqual(green, { exit: EXIT.passed, outcome: 'passed', failed: [] });
+    assert.partialDeepStrictEqual(red, { reason: 'red_evidence', failed: [['red']] });
+    // Alone each of them says the same.
+    assert.deepEqual(await alone(left.folder), green);
+    assert.deepEqual(await alone(right.folder), red);
+    // Nothing piles up: only the record of the owners stays.
+    assert.deepEqual(p.jobs(), ['owners']);
+  });
 
 test('a verification held at its adapter disturbs no other worktree, and each gets its own answer', async (t) => {
   const p = project(t);
   p.letGo();
   const left = p.worktree('left');
-  const right = p.worktree('right', {
-    'test/red.test.mjs':
-      "import test from 'node:test';\ntest('green', () => {});\ntest('red', () => { throw new Error('no'); });\n",
-  });
+  const right = p.worktree('right', RED);
   // A job of the left one works where its adapter does, until the right one is through.
   const [held, release] = [join(p.root, 'held'), join(p.root, 'release')];
   const hold = `
@@ -146,11 +182,6 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
   const red = await p.verify(right.folder);
   writeFileSync(release, '');
   const green = await waiting;
-  const told = ({ exit, answer }: typeof red) => {
-    const { outcome, reason, stopped, counts, failures = [] } = answer;
-    const failed = failures.map((step: { failed: unknown }) => step.failed);
-    return { exit, outcome, reason, stopped, counts, failed };
-  };
   assert.partialDeepStrictEqual(told(green), { exit: EXIT.passed, outcome: 'passed', failed: [] });
   assert.partialDeepStrictEqual(told(red), {
     ...{ exit: EXIT.domainBlocked, reason: 'red_evidence' },
@@ -165,7 +196,7 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
 test('a second verification of one checkout stops at once and leaves the first one alone', async (t) => {
   const p = project(t);
   const { folder } = p.worktree('only');
-  const first = p.verify(folder);
+  const first = p.verifyApart(folder).ended;
   await p.until(() => p.begun('only'), 'the first test begins');
   const link = join(p.root, 'link');
   symlinkSync(folder, link, 'junction');
@@ -185,25 +216,31 @@ test('a second verification of one checkout stops at once and leaves the first o
       'Another Temrax verification is running in this checkout. Start again when it has ended.',
     );
   }
+  // The job of a merge queue asks for the checkout before it reads its plan.
+  const lines: string[] = [];
+  const queue = ['verify', 'queue-run', '--repository', folder, '--git', gitPath()];
+  const folders = ['--plan', p.home, '--out', p.home, '--attempt', '1'];
+  const host = { ...p.host, execution, write: (line: string) => void lines.push(line) };
+  assert.equal(await run([...queue, ...folders], host), EXIT.refused);
+  assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_busy');
   p.letGo();
-  assert.equal((await first).answer.outcome, 'passed');
+  const own = told(await first);
+  assert.equal(own.outcome, 'passed');
   assert.equal(p.witness().length, 2);
-  assert.equal((await p.verify(folder)).answer.outcome, 'passed');
+  // Alone it says the same.
+  assert.deepEqual(told(await p.verify(folder)), own);
+
+  // Nobody knows who owns a checkout when the record of the owners cannot be read.
+  const owners = join(placesOf(p.home).state, 'verify', 'jobs', 'owners', 'state.json');
+  writeFileSync(owners, '{}');
+  const { exit, answer } = await p.verifyOn({ execution }, folder);
+  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'state_unreadable']);
 });
 
 test('a test that outlives its Temrax keeps its checkout until it has ended', async (t) => {
   const p = project(t);
   const [{ folder }, other] = [p.worktree('left'), p.worktree('right')];
-  const source = (name: string) =>
-    JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', name)).href);
-  const program = `
-    const { run } = await import(${source('cli.ts')});
-    const { processHost } = await import(${source('host.ts')});
-    await run(${JSON.stringify(p.argv(folder))}, { ...processHost(), home: ${JSON.stringify(p.home)} });`;
-  const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-  t.after(() => temrax.kill('SIGKILL'));
+  const { temrax } = p.verifyApart(folder);
   await p.until(() => p.begun('left'), 'the test begins');
   temrax.kill('SIGKILL');
   await once(temrax, 'exit');

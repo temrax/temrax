@@ -197,6 +197,7 @@ exactly one of these three lines:
 State: finished
 State: owner_needed
 State: blocked
+Only this line is read. If you come to another result while you write, change this line.
 The answer itself follows after a blank line. An example:
 
 State: finished
@@ -205,55 +206,30 @@ State: finished
 ...
 `;
 
-const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
 const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
-const FIRST_LINE = new RegExp(`^[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}(.*)$`, 'u');
-/** Below the first line only a statement counts: the state ends its line or a sentence there. */
-const LABELLED = new RegExp(
-  `^ {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))(.*)$`,
+const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+/** Three backticks or four blanks open a code block, and so does a tab. */
+const FIRST_LINE = new RegExp(`^(?! *\`{3}) {0,3}[*_\`]*(?:${LABEL.source})?${STATE.source}`, 'u');
+/** Below a heading the label is needed, and the state ends the line or a part of a sentence. */
+const BELOW_HEADING = new RegExp(
+  `^(?! *\`{3}) {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))`,
   'u',
 );
-/**
- * Another state is stated by every line that begins with a labelled one, however it goes on, also in a
- * heading, a list or a quotation. A question too many costs one call, a wrong `finished` more.
- */
-const MARKS = /(?:(?:#{1,6}|[-*+>]|[0-9]{1,3}[.)])[ \t]+)*/u;
-const BEGINS = new RegExp(`^ {0,3}${MARKS.source}[*_\`]*${LABEL.source}${STATE.source}(.*)$`, 'iu');
-/** Only after `Status:` a word can follow that makes it a property, such as in "blocked jobs". */
-const PROPERTY = new RegExp(
-  `^ {0,3}${MARKS.source}[*_\`]*status[*_\`]*[ \\t]*:[*_\` \\t]*${STATE.source}[*_\`"']*\\s+[\\p{L}\\p{N}]`,
-  'iu',
-);
-/** The rest of a line that lists the possible states and names none: two more, or one at its end. */
-const NEXT = `(?:[^\\p{L}\\p{N}]*(?:(?:or|and)[^\\p{L}\\p{N}]+)?${STATE.source})`;
-const LISTED = new RegExp(`^${NEXT}(?:${NEXT}|[^\\p{L}\\p{N}]*$)`, 'u');
-/** A further statement in the rest of a line. */
-const FURTHER = new RegExp(`(?<![\\p{L}\\p{N}_])${LABEL.source}${STATE.source}`, 'gu');
 const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
+/** A state in any spelling. */
+const NAMED = /(?<![\p{L}\p{N}])(?:finished|blocked|owner[^\p{L}\p{N}]+needed)(?![\p{L}\p{N}])/giu;
 
-/** Every state that a line states; none for one that lists the possible states. */
-function statesIn(form: RegExp, line: string | undefined): readonly ReportState[] {
-  const [, state, rest = ''] = form.exec(line ?? '') ?? [];
-  if (state === undefined || LISTED.test(rest)) return [];
-  return [state, ...[...rest.matchAll(FURTHER)].map(([, further]) => further!)].map(
-    (stated) => stated.toLowerCase() as ReportState,
-  );
-}
-
-// The report state of a QA or role answer is its first line. An answer that opens with a heading
-// may state it with its label on the next line that is not blank. A leading blank line, a state
-// further down, a list of the possible states and two different states are no state.
+// The report state of a QA or role answer is read from its opening alone: from the first line, or
+// below an opening heading from the next line that is not blank. An opening that names a second state,
+// such as a list of the possible ones, is no state. What stands further down is not read.
 export function parseReportState(text: string | null): ReportState | null {
   const [first = '', ...rest] = (text ?? '').split(/\r?\n/u);
-  const opening = HEADING.test(first)
-    ? statesIn(
-        LABELLED,
-        rest.find((line) => line.trim() !== ''),
-      )
-    : statesIn(FIRST_LINE, first);
-  const [state = null] = opening;
-  const stated = proseLines(text ?? '').flatMap((line) =>
-    PROPERTY.test(line) ? [] : statesIn(BEGINS, line),
+  const below = HEADING.test(first);
+  const opening = below ? (rest.find((line) => line.trim() !== '') ?? '') : first;
+  const names = new Set(
+    [...opening.matchAll(NAMED)].map(([name]) => name.toLowerCase().replace(/[^a-z]/gu, '')),
   );
-  return [...opening, ...stated].some((other) => other !== state) ? null : state;
+  if (names.size > 1) return null;
+  const state = (below ? BELOW_HEADING : FIRST_LINE).exec(opening)?.[1];
+  return (state as ReportState | undefined) ?? null;
 }
