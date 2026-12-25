@@ -19,6 +19,9 @@ export interface CodexStubCall {
   readonly input: string;
   // The host paths the call's permission profile denies (no name patterns), in profile order.
   readonly denied: { readonly path: string; readonly exists: boolean }[];
+  // What the three variables for temporary files name, and what lies there as a run starts.
+  readonly temporary: (string | undefined)[];
+  readonly found: string[];
 }
 
 export interface CodexStub {
@@ -45,7 +48,9 @@ process.stdin.on('end', () => {
     .map((match) => JSON.parse('"' + match[1] + '"'))
     .filter((name) => !name.startsWith('**/'))
     .map((name) => ({ path: name, exists: fs.existsSync(name) }));
-  fs.appendFileSync(path.join(state, 'calls.jsonl'), JSON.stringify({ args, input, denied }) + '\n');
+  const temporary = ['TEMP', 'TMP', 'TMPDIR'].map((name) => process.env[name]);
+  const found = args[0] === 'exec' ? fs.readdirSync(temporary[0]) : [];
+  fs.appendFileSync(path.join(state, 'calls.jsonl'), JSON.stringify({ args, input, denied, temporary, found }) + '\n');
   if (args[0] === '--version') return process.stdout.write('codex-cli 0.0.1-stub\n');
   if (args[0] === 'login') return;
   if (args[0] !== 'exec') return void (process.exitCode = 2);

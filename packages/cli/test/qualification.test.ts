@@ -502,8 +502,13 @@ test('strict: the first job probes and remembers the pass; the next one starts w
     builder: builderDigest({ codex: 'e'.repeat(64), prompt: 'invented prompt', criteria }),
   });
   assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION - 1))(older.ask), true);
-  assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION))(older.ask), true);
+  const entries: ProbeEntry[] = [];
+  assert.equal(await older.gate(entries, partsOf(PROBE_CRITERIA_VERSION))(older.ask), true);
   assert.equal(older.attempts(), 2);
+  assert.deepEqual(
+    entries.map(({ qualification }) => qualification),
+    ['qualified'],
+  );
 });
 
 test('strict: a failed probe blocks, is never remembered, and forgets the pass of its key', async (t) => {

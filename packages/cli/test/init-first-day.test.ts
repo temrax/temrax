@@ -152,12 +152,17 @@ test('a formatted section of an earlier version is renewed between the lines of 
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
     const today = p.read('AGENTS.md').trimEnd();
-    // As 1.0.0 wrote it, after `prettier --write` put a blank line before the end mark.
+    // As 1.0.0 wrote it, after `prettier --write` put a blank line before the end mark, and without any.
     const formatted = `${START}\n\n${earlier}\n\n${END}`;
-    for (const eol of ['\n', '\r\n']) {
+    const close = `${START}\n${earlier}\n${END}`;
+    for (const [eol, written] of [
+      ['\n', formatted],
+      ['\r\n', formatted],
+      ['\n', close],
+    ] as const) {
       const around = (section: string) =>
         `# Rules\n\n${section}\n\nOur last line.\n`.replaceAll('\n', eol);
-      writeFileSync(p.path('AGENTS.md'), around(formatted));
+      writeFileSync(p.path('AGENTS.md'), around(written));
       p.commit('As an earlier version and the formatter left it');
       assert.equal(await p.init(), EXIT.passed, `version ${index}: ${JSON.stringify(p.answer())}`);
       assert.deepEqual(p.answer().changed, ['AGENTS.md']);

@@ -457,7 +457,7 @@ test('an outcome belongs to the setup with more than half of its implementer cos
     models: [...config.models, { ...profile, id: 'second' }],
     review: {
       ...reviewSettings(config),
-      writtenBy: [{ role: 'review', family: 'toy', profiles: ['second'] }],
+      writtenBy: [{ role: 'review', family: 'toy', profiles: ['second', config.models[0]!.id] }],
     },
     work: workSettings(config),
   } as unknown as typeof config;

@@ -262,6 +262,10 @@ test('the way to a first review keeps the QA plans, and another name of the agen
   const { refusal, message } = await refused(project, 'review', ...ANTHROPIC, '--by', 'openai');
   assert.equal(refusal, 'role_unassigned');
   assert.match(message, /agents apply --setup review-and-qa --writers claude\./u);
+  // That command makes the same call possible.
+  await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
+  await written(project, 'review', ...ANTHROPIC, '--by', 'openai');
+  assert.equal(fileOf(project).qa.required.length, 1);
 
   const named = JSON.parse(JSON.stringify(file).replaceAll('"role":"review"', '"role":"check"'));
   assert.deepEqual(named.review.required, [{ ...required[0], role: 'check' }]);
@@ -286,6 +290,18 @@ test('a project that reviews within one family takes a list of another family an
   const text = await written(project, 'review', ...ANTHROPIC, '--by', 'google');
   assert.match(text, /\n {2}Work of Anthropic is reviewed by gemini-4-neon:high\.\n/u);
   assert.equal(fileOf(project).review.familyMode, 'single-family');
+  // In this mode a vendor may review its own work, so it gets the release for that. Else it gets none.
+  for (const [familyMode, expected] of [
+    ['single-family', { openai: 'review', anthropic: 'review' }],
+    ['cross-family', { openai: 'review' }],
+  ] as const) {
+    const alone = await reviewed(t, 'claude');
+    const own = fileOf(alone);
+    own.review.familyMode = familyMode;
+    alone.write(own);
+    await written(alone, 'review', ...ANTHROPIC, '--by', 'openai,anthropic');
+    assert.deepEqual(releases(alone), expected, familyMode);
+  }
 });
 
 test('a vendor stands for the first of its models in the list that is written', async (t) => {

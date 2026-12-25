@@ -28,6 +28,11 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
   const setups = [
     [['--setup', 'review', '--writers', 'claude'], 'review', { claude: 'gpt-6.1-sol' }],
     [
+      ['--setup', 'review-and-qa', '--writers', 'claude'],
+      'review-and-qa',
+      { claude: 'gpt-6.1-sol' },
+    ],
+    [
       ['--setup', 'review-and-qa', '--writers', 'claude,codex,antigravity'],
       'review-and-qa',
       { claude: 'gpt-6.1-sol', gpt: 'claude-opus-5-5', gemini: 'gpt-6.1-sol' },
@@ -110,6 +115,9 @@ test('the commands of a first setup bring every file of init to the main branch'
 
   const text = await apply(project, '--setup', 'review', '--writers', 'claude');
   assert.doesNotMatch(text, /git switch/u);
+  const waiting =
+    /\nIn the working folder, not in effect \([0-9a-f]{12}\):\n {2}Review before merge\.\n/u;
+  assert.match((await project.show()).text, waiting);
   const [, files, committed] =
     / {2}git add (.*)\n {2}git commit -m "Set up Temrax" (.*)\n {2}git push/u.exec(text)!;
   assert.equal(committed, files);
@@ -133,7 +141,7 @@ test('the commands of a first setup bring every file of init to the main branch'
   git('push', '--quiet');
   assert.match(
     (await project.show()).text,
-    /In effect on origin\/trunk [\s\S]*In the working folder \([0-9a-f]{12}\): the same\./u,
+    /In effect on origin\/trunk [^\n]*\n {2}Review before merge\.\n[\s\S]*In the working folder \([0-9a-f]{12}\): the same\./u,
   );
 });
 
@@ -211,12 +219,12 @@ test('a change can be reviewed again after its correction, unless the project sa
   assert.equal(fileOf(fresh).review, undefined);
 
   // The number of the project stays, on the way in and on the way out.
-  const own = makeProject(t, { ...verifyOnly, review: { rounds: 2 } });
+  const own = makeProject(t, { ...verifyOnly, review: { rounds: 7 } });
   const text = await apply(own, '--setup', 'review', '--writers', 'claude');
-  assert.equal(rounds(own), 2);
+  assert.equal(rounds(own), 7);
   assert.doesNotMatch(text, /may be reviewed/u);
   await apply(own, '--setup', 'verify');
-  assert.deepEqual(fileOf(own).review, { rounds: 2 });
+  assert.deepEqual(fileOf(own).review, { rounds: 7 });
 });
 
 test('a short time limit is raised openly, and a model without a price reviews on the subscription only', async (t) => {
@@ -267,6 +275,9 @@ test('a review over an API key gets a budget, since without one it would never s
   assert.equal(refused.exit, EXIT.refused);
   assert.match(refused.text, /budget_exceeded/u);
   assert.equal(textOf(project), before);
+  // On the subscription the same budget stops nothing.
+  await apply(project, ...setup, '--pay', 'subscription');
+  assert.equal(fileOf(project).router.maxBudgetUsd, 0);
 });
 
 test('text the command has no part in stays byte for byte', async (t) => {
@@ -275,6 +286,7 @@ test('text the command has no part in stays byte for byte', async (t) => {
     '"execution":   { "slots": {"load": 3,\r\n\t\t"lanes": 1} }',
     '{ "role": "work-codex",   "profiles": ["worker"] }',
     '{"id": "worker", "provider": "openai", "family": "gpt",  "model": "gpt-6.3-astra", "effort": "high"}',
+    '\t"work": { "roles": ["work-codex"] },\r\n',
   ];
   const [slots, assignment, worker] = foreign;
   const start = [
@@ -310,14 +322,30 @@ test('text the command has no part in stays byte for byte', async (t) => {
 test('a setup leaves the agents of the clients and their profiles alone', async (t) => {
   const file = example();
   file.schemaVersion = 10;
-  file.agents = [{ agent: 'runner', client: 'codex', profiles: ['openai-review'] }];
+  file.agents = [
+    { agent: 'runner', client: 'codex', profiles: ['openai-review'] },
+    { agent: 'helper', client: 'claude-code', callerModel: true, profiles: ['small', 'large'] },
+  ];
+  for (const id of ['small', 'large']) file.models.push({ ...file.models[1], id, effort: 'low' });
   const project = makeProject(t, file);
-  await apply(project, '--setup', 'verify');
+  /** The lines of the section and of the profiles that only its agents use. */
+  const partsOf = (text: string) => [
+    /\n {2}"agents": \[[\s\S]*?\n {2}\]/u.exec(text)?.[0],
+    ...['small', 'large'].map(
+      (id) => new RegExp(`\\{\\s+"id": "${id}"[^}]*\\}`, 'u').exec(text)?.[0],
+    ),
+  ];
+  const parts = partsOf(textOf(project));
+  assert.ok(parts.every((part) => part !== undefined));
+  for (const setup of ['review-and-qa', 'review', 'verify']) {
+    await apply(project, '--setup', setup);
+    assert.deepEqual(partsOf(textOf(project)), parts, setup);
+  }
   const { agents, models, router } = fileOf(project);
   assert.deepEqual(agents, file.agents);
   assert.deepEqual(
     models.map(({ id }: { id: string }) => id),
-    ['openai-review'],
+    ['openai-review', 'small', 'large'],
   );
   assert.equal(router.assignments, undefined);
 });

@@ -447,10 +447,10 @@ test('a role without a family policy cannot be satisfied by a verdict', () => {
 });
 
 test('a verdict counts by the list of its author, whatever changes in the others', () => {
-  const judge = (own: string[], others = ['fable']) =>
+  const judge = (own: string[], others = ['fable'], general: ('fable' | 'sol')[] = ['fable']) =>
     configOf({
       version: 10,
-      assignments: { ...standard.assignments, review: ['fable'] },
+      assignments: { ...standard.assignments, review: general },
       second: { role: 'second-review', tags: [] },
       writtenBy: [
         { role: 'review', family: 'claude', profiles: own },
@@ -462,7 +462,10 @@ test('a verdict counts by the list of its author, whatever changes in the others
   // The general list does not name the reviewer. The list of the author does.
   assertJudgement(delivery, judge(['sol']), []);
   assertJudgement(delivery, judge(['astra', 'sol'], ['opus']), []);
-  assertJudgement(delivery, judge(['astra']), [['family_ineligible', 'review', null, first]]);
+  for (const general of [['fable'], ['sol', 'fable']] as ('fable' | 'sol')[][])
+    assertJudgement(delivery, judge(['astra'], ['fable'], general), [
+      ['family_ineligible', 'review', null, first],
+    ]);
 });
 
 test('a received record outside the required set changes nothing', () => {

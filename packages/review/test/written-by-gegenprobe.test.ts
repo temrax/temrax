@@ -64,6 +64,11 @@ const AUTHOR_SETS: Readonly<Record<string, readonly DeclaredAuthor[]>> = {
     (entry, index) => (index === 1 ? coAuthor(entry.family, entry.model) : entry),
   ),
   'co-author and writer only': [coAuthor('alpha', 'alpha-1'), writer('alpha', 'alpha-2')],
+  'a co-author and a writer of another family': [
+    alpha1,
+    coAuthor('beta', 'beta-1'),
+    writer('beta', 'beta-2'),
+  ],
   'an unknown family': [alpha1, author('alpah', 'alpha-9')],
   'a model under the wrong family': [author('beta', 'alpha-1')],
 };
@@ -104,6 +109,7 @@ const ENTRY_SETS: Readonly<
   'the general list turned round': (general) => [family('alpha', ...general.toReversed())],
   'only the family of the author': () => [family('alpha', 'p-a1x', 'p-a2')],
   'only the model of the author': () => [model('alpha-1', 'p-a1x', 'p-a1')],
+  'only the others of a work': () => [family('beta', 'p-g2'), model('beta-2', 'p-a2')],
   'a ring': () => RING,
 };
 
@@ -327,6 +333,7 @@ test('the whole example of the order chooses the reviewers it names', () => {
     [beta1, ['p-a1', 'p-g1'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
     [author('beta', 'beta-2'), ['p-a1', 'p-a2', 'p-g1'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
     [gamma1, ['p-a1', 'p-a2'], ['alpha', 'alpha-2'], ['p-b2', 'p-a1', 'p-b3']],
+    [gamma1, ['p-a1', 'p-a2'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
   ] as const) {
     const authors = { candidate, entries: [work] };
     const firstReview = { family: firstModel[0], model: firstModel[1] };

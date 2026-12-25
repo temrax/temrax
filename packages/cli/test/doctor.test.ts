@@ -42,7 +42,7 @@ import {
 } from '../src/probe.ts';
 import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directories.ts';
 import type { JobDirectoryReport } from '../src/job-directories.ts';
-import { cliBaseEnvironment } from '../src/providers.ts';
+import { cliBaseEnvironment, linuxEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { gitPath, makeDoctorWorld as makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
@@ -1021,6 +1021,11 @@ test('a native Windows child inherits the local application data folder, no acco
   });
   assert.deepEqual(base, { ['LOCALAPPDATA']: 'folder-value' });
   assert.deepEqual(cliBaseEnvironment('linux', { ['LOCALAPPDATA']: 'folder-value' }), {});
+  // A client in WSL gets nothing of the host, a folder for temporary files included.
+  assert.deepEqual(linuxEnvironment('/srv/example/.codex'), {
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    HOME: '/srv/example',
+  });
 });
 
 test('doctor inspects the slot state on every platform: a hold of an ended process needs a reap', async (t) => {

@@ -34,6 +34,11 @@ test('two processes put the same bytes at the same moment, and both have their e
   const names = readdirSync(root).flatMap((folder) => readdirSync(join(root, folder)));
   const expected = Array.from({ length: rounds }, (_, round) => sha256(bytesOf(round)));
   assert.deepEqual(names.sort(), expected.sort(), 'every entry once and no temporary file');
+  const store = localEvidenceStore(root);
+  for (let round = 0; round < rounds; round++) {
+    const read = await store.get(sha256(bytesOf(round)));
+    assert.ok(read && bytesOf(round).equals(read), `round ${round}`);
+  }
 });
 
 /** Puts `bytes` while the rename fails for real, after `other` has done its work at the entry. */
@@ -87,19 +92,21 @@ test('after a refused rename an entry with other bytes stays a refusal and as it
   assert.equal(readFileSync(put.entry, 'utf8'), 'forged report\n');
 });
 
-test('after a refused rename a link to the same bytes is no entry', async (t) => {
-  const put = await putBeside(t, bytes, (entry) => {
-    const outside = temporaryFolder(t, 'outside');
-    writeFileSync(join(outside, 'file'), bytes);
-    try {
-      symlinkSync(join(outside, 'file'), entry, 'file');
-    } catch (error) {
-      // Without a right of its own a user of Windows makes links to folders only.
-      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-      symlinkSync(outside, entry, 'junction');
-    }
-  });
-  assert.equal(put.answer, put.refusal);
-  assert.deepEqual(put.left, [put.digest]);
-  assert.ok(lstatSync(put.entry).isSymbolicLink());
+test('after a refused rename a link is no entry, whatever it leads to', async (t) => {
+  for (const target of [bytes, 'forged report\n']) {
+    const put = await putBeside(t, bytes, (entry) => {
+      const outside = temporaryFolder(t, 'outside');
+      writeFileSync(join(outside, 'file'), target);
+      try {
+        symlinkSync(join(outside, 'file'), entry, 'file');
+      } catch (error) {
+        // Without a right of its own a user of Windows makes links to folders only.
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        symlinkSync(outside, entry, 'junction');
+      }
+    });
+    assert.equal(put.answer, put.refusal);
+    assert.deepEqual(put.left, [put.digest]);
+    assert.ok(lstatSync(put.entry).isSymbolicLink());
+  }
 });

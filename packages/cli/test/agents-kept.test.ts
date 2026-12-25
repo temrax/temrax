@@ -133,6 +133,10 @@ test('every layout of a file stays as its author wrote it', async (t) => {
   const project = makeProject(t, example());
   const one = JSON.stringify(example(), null, 2);
   const spaced = '{ "role": "own",   "profiles": ["openai-review"] }';
+  // In a section that the setup has no part in.
+  const slots = '"execution": { "slots": { "load": 3,   "lanes": 1 } }';
+  const withSlots = (text: string) =>
+    text.replace(/^\{(\n\s+|\s)/u, (_, space) => `{${space}${slots},${space}`);
   const oneLine = one.replace(
     /"assignments": \[[\s\S]*?\n {4}\]/u,
     `"assignments": [{ "role": "review", "profiles": ["openai-review"] }, ${spaced}]`,
@@ -145,6 +149,9 @@ test('every layout of a file stays as its author wrote it', async (t) => {
     ['a list on one line', oneLine],
   ] as const) {
     assert.notEqual(text, one + '\n', what);
+    writeFileSync(place(project), withSlots(text));
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
+    assert.ok(textOf(project).includes(slots), what);
     writeFileSync(place(project), text);
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
     const lines = new Set(textOf(project).split('\n'));
@@ -166,6 +173,10 @@ test('every layout of a file stays as its author wrote it', async (t) => {
     if (what === 'four spaces')
       assert.equal(textOf(project), JSON.stringify(fileOf(project), null, 4) + '\n');
   }
+  // A file on one single line is laid out anew.
+  writeFileSync(place(project), JSON.stringify(verifyOnly));
+  await apply(project, ...review, '--writers', 'claude');
+  resolveConfig({ project: textOf(project) });
 });
 
 test('a file that changes while the command works keeps the change', async (t) => {
@@ -198,6 +209,9 @@ test('the number that temrax agents shows is the one --expect takes', async (t) 
     (await project.show()).text,
   )!;
   await apply(project, '--setup', 'verify', '--expect', shown!);
+  // The file is another one now.
+  const { refusal } = await refused(project, ...review, '--writers', 'claude', '--expect', shown!);
+  assert.equal(refusal, 'config_changed');
 });
 
 test('the same model at another effort keeps its endpoint, and an agent in two places says which one', async (t) => {

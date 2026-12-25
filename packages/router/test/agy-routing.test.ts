@@ -210,6 +210,17 @@ test('the subscription goes straight to the selected read-only client at every s
   });
   assert.equal(result.status, 'blocked');
   assert.deepEqual(commands, []);
+  const adapter = agyCliProvider({
+    executable: EXECUTABLE,
+    personalHost: personalHost(['google']),
+    environment: {},
+    launch: supervisedFixture(async () => assert.fail('no start')),
+  });
+  const refused = await adapter.attempt({
+    ...{ operation: 'review', model: carbon, effort: 'xhigh', prompt: 'Review.', credential: null },
+    release: releaseFor(WORKDIR),
+  });
+  assert.equal(refused.detail, 'unsupported_profile');
 });
 
 // Independent transition table. No production decision, retry or price function supplies the expectations.

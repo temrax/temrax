@@ -56,16 +56,37 @@ function reviewedBy(profiles: readonly string[], familyMode = 'cross-family') {
 }
 
 test('the reviewer shown for each author is the one review run would choose', () => {
+  // By the family rule alone: for work of Claude, OpenAI and Google the reviewer and the next one of
+  // the same vendor.
   const files = [
-    example(),
-    reviewedBy(['openai-review', 'google-review', 'claude-second']),
-    reviewedBy(['claude-second', 'claude-author']),
-    reviewedBy(['claude-author', 'claude-second'], 'single-family'),
-  ];
-  for (const file of files) {
+    [example(), ['openai-review', undefined], [undefined, undefined], [undefined, undefined]],
+    [
+      reviewedBy(['openai-review', 'google-review', 'claude-second']),
+      ...[
+        ['openai-review', undefined],
+        ['google-review', undefined],
+        ['openai-review', undefined],
+      ],
+    ],
+    [
+      reviewedBy(['claude-second', 'claude-author']),
+      ...[
+        [undefined, undefined],
+        ['claude-second', 'claude-author'],
+        ['claude-second', 'claude-author'],
+      ],
+    ],
+    [reviewedBy(['claude-author', 'claude-second'], 'single-family')],
+  ] as const;
+  for (const [file, ...expected] of files) {
     const config = resolveConfig({ project: JSON.stringify(file) });
     const { pairings } = describeAgents(config, READY);
     assert.deepEqual(new Set(pairings.map(({ author }) => author.family)).size, 3);
+    for (const [index, family] of ['claude', 'gpt', 'gemini'].entries()) {
+      const shown = pairings.find(({ author }) => author.family === family && !author.model)!;
+      if (expected[index])
+        assert.deepEqual([shown.reviewer?.id, shown.fallback?.id], expected[index], family);
+    }
     for (const { agent, author, reviewer, fallback, code } of pairings)
       assert.deepEqual(
         [reviewer?.id, fallback?.id, code],
@@ -179,6 +200,7 @@ test('a reviewer that the router never starts is shown as nobody, and no setup i
   assert.match((await project.show()).text, /\n {2}Anthropic +nobody \(key_missing\) /u);
   assert.equal((await setUp()).exit, EXIT.passed);
   assert.deepEqual(JSON.parse(readFileSync(place, 'utf8')).credentials.names, names);
+  assert.match((await project.show()).text, /\n {2}Anthropic +gpt-6\.1-sol:xhigh /u);
   const behind = behindAnother(unnamed());
   assert.deepEqual(blocking(behind), []);
   assert.ok(isChecked(behind, 'key_missing'));
@@ -387,6 +409,11 @@ test('the first word of a name that says something decides its place', () => {
       'note-taker',
     ],
   );
+  // One that plans tests stands with QA, whatever its name is.
+  file.review.familyPolicy = [{ role: 'security', policy: 'any' }];
+  file.qa = { required: [{ role: 'security', paths: 'repository' }] };
+  const placed = describe(file).matrix.map(({ agent }) => agent);
+  assert.equal(placed.indexOf('security'), placed.indexOf('qa-engineer') + 1);
 });
 
 test('the table shows each client beside Temrax, and a file without such agents looks as before', async (t) => {
@@ -544,7 +571,7 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     void children.push((event as { process: ChildProcess }).process);
   starts.subscribe(capture);
   t.after(() => starts.unsubscribe(capture));
-  for (const options of [[], ['--json']]) {
+  for (const options of [[], ['--all'], ['--json']]) {
     const { text } = await project.show(
       { PATH, TEMRAX_EXAMPLE_ONE: 'invented-shell-value-never-real' },
       ...options,

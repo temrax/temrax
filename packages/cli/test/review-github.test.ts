@@ -16,6 +16,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { json, message } from '../../router/test/support/openai.ts';
 import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { makeProject } from './support/agents-world.ts';
 import { gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import {
   NAME,
@@ -633,8 +634,18 @@ function selection(
   const config = {
     ...CONFIG,
     ...(writtenBy ? { schemaVersion: 10, review: { ...CONFIG.review, writtenBy } } : {}),
-    models: [...CONFIG.models, ...names, { ...names[0]!, id: 'outside', effort: 'medium' }],
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: order }] },
+    models: [
+      ...[...CONFIG.models, ...names],
+      { ...names[0]!, id: 'outside', effort: 'medium' },
+      { ...names[0]!, id: 'elsewhere', effort: 'minimal' },
+    ],
+    router: {
+      ...CONFIG.router,
+      assignments: [
+        { role: 'code-review', profiles: order },
+        { role: 'other', profiles: ['elsewhere'] },
+      ],
+    },
     credentials: {
       names: [...CONFIG.credentials.names, { provider: 'google', name: 'TEMRAX_TEST_GOOGLE' }],
     },
@@ -752,9 +763,12 @@ test('selection oracle: the list of the author decides, by itself, on request an
     [listOf('claude', 'high', 'low'), others],
   );
   // Without a declaration any list of the role may hold the named profile.
-  assert.equal(await check('status', 'high'), EXIT.passed, JSON.stringify(p.last()));
-  assert.equal(await check('status', 'outside'), EXIT.refused);
-  assert.equal(p.last().refusal, 'profile_not_eligible');
+  for (const listed of ['high', 'sol'])
+    assert.equal(await check('status', listed), EXIT.passed, JSON.stringify(p.last()));
+  for (const unlisted of ['outside', 'elsewhere']) {
+    assert.equal(await check('status', unlisted), EXIT.refused, unlisted);
+    assert.equal(p.last().refusal, 'profile_not_eligible');
+  }
   // With one only the list of this author counts.
   assert.equal(await check('run', 'sol', [author]), EXIT.refused);
   assert.equal(p.last().refusal, 'profile_not_eligible');
@@ -779,6 +793,56 @@ test('selection oracle: the list of the author decides, by itself, on request an
   assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
   assert.equal(p.last().refusal, 'profile_not_eligible');
   assert.deepEqual(calls, []);
+});
+
+test('after the ring command review run asks the reviewer that temrax agents names for each vendor', async (t) => {
+  const start = selection(t, ['sol', 'high', 'claude-author']);
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const project = makeProject(t, {
+    ...{ ...start.config, schemaVersion: 10 },
+    review: { ...start.config.review, required },
+  });
+  const ring = [
+    ...['--written-by', 'anthropic', '--by', 'openai'],
+    ...['--written-by', 'openai', '--by', 'google'],
+    ...['--written-by', 'google', '--by', 'anthropic'],
+  ];
+  const { exit, text } = await project.run(
+    'agents',
+    'review',
+    '--repository',
+    project.folder,
+    ...ring,
+  );
+  assert.equal(exit, EXIT.passed, text);
+  const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
+  const file = readFileSync(join(project.folder, 'temrax.config.json'), 'utf8');
+  for (const entry of [
+    author,
+    { kind: 'author', family: 'gpt', model: API_MODEL },
+    { kind: 'author', family: 'gemini', model: 'gemini-4-neon' },
+  ]) {
+    const { p, check } = selection(t);
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': file });
+    p.head = p.commitOn(p.tip, { 'example.ts': 'export const changed = 1;\n' });
+    await check('run', undefined, [entry]);
+    const { attempts } = JSON.parse(readFileSync(p.last().result, 'utf8'));
+    const { reviewer } = workingFolder.matrix.pairings.find(
+      ({ author: written }: { author: { family: string } }) => written.family === entry.family,
+    );
+    if (entry.family === 'gemini') {
+      // Anthropic reviews through its client, and none is given here. No other vendor is asked instead.
+      assert.equal(reviewer.provider, 'anthropic');
+      assert.deepEqual([p.last().cause, attempts], ['route_unsupported', []]);
+      assert.match(p.last().message, /provider anthropic /u);
+      continue;
+    }
+    assert.equal(reviewer.id, { claude: 'sol', gpt: 'high' }[entry.family]);
+    assert.deepEqual(
+      attempts.map(({ model, effort }: { model: string; effort: string }) => [model, effort]),
+      [[reviewer.model, reviewer.effort]],
+    );
+  }
 });
 
 test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {

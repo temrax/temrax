@@ -4,7 +4,7 @@
 // collected, the attempt's usage event carries that billing. Files below the test's own folder; no
 // process, no network.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -114,6 +114,7 @@ function client(billing: 'api' | 'subscription', script: ProbeScript) {
   const commands: ProcessCommand[] = [];
   const launch = supervisedFixture(async (command): Promise<ProcessOutcome> => {
     commands.push(command);
+    assert.deepEqual(readdirSync(command.env.TEMP!), [], 'an empty folder');
     if (command.args.includes('auth')) return ran(JSON.stringify(claudeStatus[billing]));
     const model = command.args[command.args.indexOf('--model') + 1]!;
     const probing = command.input.startsWith('This is a file-access check');
@@ -126,7 +127,13 @@ function client(billing: 'api' | 'subscription', script: ProbeScript) {
     adapter: claudeCliProvider({
       billing,
       executable: EXECUTABLE,
-      environment: { PATH: '/usr/bin' },
+      // The folder of the user reaches no client.
+      environment: {
+        PATH: '/usr/bin',
+        TEMP: '/users/own',
+        TMP: '/users/own',
+        TMPDIR: '/users/own',
+      },
       launch,
       maxBudgetUsd: 5,
       ...(billing === 'subscription' ? { personalHost: personalHost() } : {}),

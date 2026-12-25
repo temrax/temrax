@@ -197,6 +197,7 @@ test('what a client does with its folder for temporary files does not touch the 
     const checkout = await openCheckout(await smallView(), ownFolder(t), played?.watch);
     const temporary = temporaryFolder(checkout.path);
     writeFileSync(join(temporary, 'a'), 'one');
+    writeFileSync(join(temporary, 'a'), 'another');
     renameSync(join(temporary, 'a'), join(temporary, 'b'));
     await rm(temporary, { recursive: true });
     mkdirSync(temporary);

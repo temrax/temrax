@@ -11,6 +11,7 @@ import type { DeclaredAuthor } from '@temrax/review';
 import { candidate, inputOf } from '../../review/test/support/world.ts';
 import { EXIT } from '../src/outcome.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
+import type { Author, Setup } from '../src/agents/matrix.ts';
 import { makeProject, READY, verifyOnly } from './support/agents-world.ts';
 
 type Project = ReturnType<typeof makeProject>;
@@ -107,6 +108,75 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   const shown = await project.show({}, '--all');
   assert.match(shown.text, /\n {2}review \(work of Google\) 2 +claude-fable-5-2:high /u);
   assert.match(shown.text, /\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u);
+  const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
+  assert.deepEqual(
+    workingFolder.matrix.pairings
+      .filter(({ agent }: { agent: string }) => agent === 'review')
+      .map(({ author, reviewer }: { author: Author; reviewer: Setup }) => [
+        ...[author.provider, author.model, `${reviewer.model}:${reviewer.effort}`],
+      ]),
+    [
+      ['anthropic', null, ASTRA],
+      ['openai', null, OPUS],
+      ['openai', 'gpt-6.1-sol', OPUS],
+      ['google', null, OPUS],
+    ],
+  );
+
+  // The first of the two works is the general list of the second review.
+  const file = fileOf(project);
+  const listOf = (role: string) =>
+    file.router.assignments.find((entry: { role: string }) => entry.role === role).profiles;
+  const modelsOf = (profiles: readonly string[]) =>
+    profiles.map((id) => {
+      const { model, effort } = file.models.find((entry: { id: string }) => entry.id === id);
+      return `${model}:${effort}`;
+    });
+  assert.deepEqual(modelsOf(listOf('second-review')), [OPUS, ASTRA, CARBON]);
+
+  // Written by hand with names of its own the same file chooses the same.
+  const hand = JSON.parse(textOf(project)) as typeof file;
+  const units = { opus: OPUS, fable: FABLE, astra: ASTRA, neon: NEON, carbon: CARBON };
+  const vendors = { claude: 'anthropic', gpt: 'openai', gemini: 'google' } as const;
+  hand.models = Object.entries(units).map(([id, unit]) => {
+    const [model, effort] = unit.split(':') as [string, string];
+    const family = model.split('-')[0] as keyof typeof vendors;
+    return { id, provider: vendors[family], family, model, effort };
+  });
+  hand.models.push({ ...hand.models[2], id: 'sol', model: 'gpt-6.1-sol' });
+  const [rest, then] = [
+    ['opus', 'fable', 'neon'],
+    ['astra', 'opus', 'carbon'],
+  ];
+  hand.review.writtenBy = [
+    { role: 'review', family: 'claude', profiles: ['astra', 'neon'] },
+    { role: 'review', model: 'gpt-6.1-sol', profiles: ['opus', 'neon'] },
+    { role: 'review', family: 'gpt', profiles: rest },
+    { role: 'review', family: 'gemini', profiles: rest },
+    { role: 'second-review', family: 'claude', profiles: ['opus', 'astra', 'carbon'] },
+    { role: 'second-review', family: 'gpt', profiles: then },
+    { role: 'second-review', family: 'gemini', profiles: then },
+  ];
+  hand.router.assignments = [
+    { role: 'review', profiles: ['astra', 'opus'] },
+    { role: 'second-review', profiles: ['opus', 'astra', 'carbon'] },
+  ];
+  const chosen = () => [
+    ...[claude, sol, astra, neon].map((author) => reviewersOf(project, [author])),
+    reviewersOf(project, [claude], 'gpt-6.3-astra'),
+    ...[astra, neon].map((author) => reviewersOf(project, [author], 'claude-opus-5-6')),
+  ];
+  const byCommand = chosen();
+  project.write(hand);
+  assert.deepEqual(chosen(), byCommand);
+
+  // A setup keeps every line of both lists, over a key with its name, too.
+  project.write(file);
+  await written(project, 'apply', '--setup', 'review', '--pay', 'api');
+  const paid = textOf(project);
+  assert.deepEqual(fileOf(project).review.writtenBy, file.review.writtenBy);
+  assert.match(await written(project, 'apply', '--setup', 'review'), /Nothing was written/u);
+  assert.equal(textOf(project), paid);
 });
 
 test('a vendor stands for the agent it reviews with, and a ring is one command', async (t) => {
@@ -248,6 +318,11 @@ test('what cannot be a reviewer or an author is refused, and the file stays', as
     ['invalid_option', '--written-by', 'claude', '--by', 'openai'],
     ['no_eligible_profile', ...anthropic, '--by', FABLE],
     ['no_eligible_profile', '--written-by', 'gpt-6.1-sol', '--by', 'openai'],
+    // The first work would be fine. Neither is written.
+    [
+      ...['no_eligible_profile', ...anthropic, '--by', 'google'],
+      ...['--written-by', 'openai', '--by', 'openai'],
+    ],
     ['config_changed', ...anthropic, '--by', 'openai', '--expect', '0123456789ab'],
   ] as [string, ...string[]][]) {
     const { exit, text } = await write(project, 'review', ...options);
@@ -322,6 +397,18 @@ test('a list of its own is checked like every other, and its dead end names the 
       ['google', true, 'key_missing'],
     ],
   );
+
+  // A provider that Temrax does not have.
+  const unknown = structuredClone(file);
+  const [listed] = unknown.review.writtenBy[0].profiles;
+  Object.assign(
+    unknown.models.find(({ id }: { id: string }) => id === listed),
+    {
+      ...{ provider: 'example', model: 'example-model' },
+    },
+  );
+  unknown.security.providerData.push({ ...unknown.security.providerData[0], provider: 'example' });
+  assert.deepEqual(codesOf(unknown)[1], ['gpt', 'route_unsupported']);
 
   file.review.writtenBy[0].profiles = ['openai-review'];
   const { hints } = describe(file);

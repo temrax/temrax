@@ -265,6 +265,16 @@ test('the text says STOPS for what ends every review, and Check for what another
   assert.equal(checked.exit, EXIT.passed);
   assert.match(checked.text, /\n {2}Check: .* \(unsupported_profile\)\n {4}Next: /u);
   assert.doesNotMatch(checked.text, /STOPS|delivery_mode/u);
+
+  // No agent can write a QA plan.
+  file.models[0].effort = 'high';
+  file.schemaVersion = 8;
+  assign(file, 'qa-engineer', ['openai-review'], 'any');
+  file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+  project.write(file);
+  const planless = await project.show();
+  assert.equal(planless.exit, EXIT.domainBlocked);
+  assert.match(planless.text, /\n {2}STOPS: .* \(role_unassigned\)\n {4}Next: /u);
 });
 
 test('the main branch counts for the exit code, and the line ends of the file do not count', async (t) => {

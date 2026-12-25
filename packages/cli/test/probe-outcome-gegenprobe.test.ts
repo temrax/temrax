@@ -13,6 +13,7 @@
 // the test's own; no process, no helper, no network.
 import assert from 'node:assert/strict';
 import {
+  existsSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -379,6 +380,7 @@ for (const row of ROWS)
     } as const;
     if (row.expected === 'throws') {
       await assert.rejects(gate(asked));
+      assert.equal(existsSync(input.folders.temp), false);
       assert.equal(entries.length, 1);
       assert.equal(entries[0]!.passed, false);
       assert.equal(entries[0]!.outcome, null);
