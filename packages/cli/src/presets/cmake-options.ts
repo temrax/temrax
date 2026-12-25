@@ -360,6 +360,61 @@ function relevantIndirectVariables(
 }
 
 /**
+ * Filters out `.cmake` helper modules that no `CMakeLists.txt` (or transitively included `.cmake`
+ * module) loads via `include(...)` or `find_package(...)`, such as installed downstream scripts
+ * shipped alongside a library. Fails closed (keeps every file) when an `include(...)` names a
+ * variable basename or when `parsed` has no `CMakeLists.txt`.
+ */
+function reachableCMakeFiles<T extends { readonly path: string; readonly calls: readonly Call[] }>(
+  parsed: readonly T[],
+): readonly T[] {
+  const byBase = new Map<string, number[]>();
+  const queue: number[] = [];
+  const reachable = new Set<number>();
+  for (const [index, { path }] of parsed.entries()) {
+    const base = posix.basename(path);
+    if (base === 'CMakeLists.txt') {
+      reachable.add(index);
+      queue.push(index);
+      continue;
+    }
+    const key = base.toLowerCase();
+    const list = byBase.get(key);
+    if (list) list.push(index);
+    else byBase.set(key, [index]);
+  }
+  if (queue.length === 0 || byBase.size === 0) return parsed;
+  const enqueue = (key: string) => {
+    for (const index of byBase.get(key) ?? []) {
+      if (reachable.has(index)) continue;
+      reachable.add(index);
+      queue.push(index);
+    }
+  };
+  for (let head = 0; head < queue.length; head++) {
+    for (const { name, words } of parsed[queue[head]!]!.calls) {
+      if (name === 'include' && words.length > 0) {
+        const raw = unquote(words[0]!).trim();
+        const tail = raw.split(/[\\/]/u).at(-1) ?? '';
+        if (tail === '' || tail.includes('$')) return parsed;
+        const lower = tail.toLowerCase();
+        enqueue(lower.endsWith('.cmake') ? lower : `${lower}.cmake`);
+      } else if (name === 'find_package' && words.length > 0) {
+        const raw = unquote(words[0]!).trim();
+        if (raw.includes('$')) {
+          for (const key of byBase.keys()) {
+            if (key.startsWith('find') && key.endsWith('.cmake')) enqueue(key);
+          }
+        } else {
+          enqueue(`find${raw.toLowerCase()}.cmake`);
+        }
+      }
+    }
+  }
+  return parsed.filter((_, index) => reachable.has(index));
+}
+
+/**
  * The options that are off and named after the tests. No test is registered without the `deciding`
  * ones. `other` holds options that block setup because no tests would be built without them.
  * `notRun` names off options that only add tests beside a suite that already runs.
@@ -399,12 +454,14 @@ export function testOptions(
   const switches = ({ name, words }: Call) =>
     name === 'enable_testing' || (name === 'include' && /^"?CTest"?$/iu.test(words[0] ?? ''));
 
-  const parsed = files.map(({ path, text }) => {
-    const calls = callsIn(text);
-    const isTest = (call: Call) =>
-      registers(call) || switches(call) || addedBy(call, path) !== null;
-    return { path, calls, isTest };
-  });
+  const parsed = reachableCMakeFiles(
+    files.map(({ path, text }) => {
+      const calls = callsIn(text);
+      const isTest = (call: Call) =>
+        registers(call) || switches(call) || addedBy(call, path) !== null;
+      return { path, calls, isTest };
+    }),
+  );
 
   const offOptions = new Map<string, string>();
   const optionFiles = new Map<string, string>();

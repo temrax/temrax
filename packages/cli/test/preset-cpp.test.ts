@@ -648,6 +648,17 @@ test('V1.143: cmake_dependent_option turns on parent switch (Catch2 shape) and n
     ].join('\n'),
     'tests/CMakeLists.txt': 'add_test(NAME SelfTest COMMAND SelfTest)\n',
     'tests/ExtraTests/CMakeLists.txt': 'add_test(NAME ExtraTest COMMAND ExtraTest)\n',
+    'extras/ParseAndAddCatchTests.cmake': [
+      'option(PARSE_CATCH_TESTS_NO_HIDDEN_TESTS "Exclude hidden tests" OFF)',
+      'function(ParseAndAddCatchTests_ParseFile)',
+      '  if(PARSE_CATCH_TESTS_NO_HIDDEN_TESTS)',
+      '    message("skip")',
+      '  else()',
+      '    set(CTestName "unit")',
+      '    add_test(NAME "${CTestName}" COMMAND SelfTest)',
+      '  endif()',
+      'endfunction()',
+    ].join('\n'),
     'conanfile.py':
       'from conan import ConanFile\nclass CatchConan(ConanFile):\n    name = "catch2"\n',
   };
@@ -664,6 +675,30 @@ test('V1.143: cmake_dependent_option turns on parent switch (Catch2 shape) and n
       reason: 'leaves option CATCH_BUILD_EXTRA_TESTS off',
     },
   ]);
+
+  // Refusal twin: when a `.cmake` helper IS included (directly or through a variable include),
+  // its off test options remain in scope and refuse when they reach tests indirectly.
+  const helperModule = [
+    'option(HELPER_EXTRA_TESTS "Build helper tests" OFF)',
+    'set(RUN_HELPER ${HELPER_EXTRA_TESTS})',
+    'if(RUN_HELPER)',
+    '  add_test(NAME helper COMMAND helper)',
+    'endif()',
+  ].join('\n');
+  for (const [label, includeLine] of [
+    ['direct include', 'include(extras/HelperTests.cmake)'],
+    ['dynamic include fails closed', 'include(${EXTRA_HELPER_MODULE})'],
+  ] as const) {
+    assert.match(
+      refusalOf({
+        ...shop,
+        'CMakeLists.txt': `${shop['CMakeLists.txt']}${includeLine}\n`,
+        'extras/HelperTests.cmake': helperModule,
+      }),
+      /HELPER_EXTRA_TESTS/u,
+      label,
+    );
+  }
 
   // Refusal twin: parent option with only an OFF dependent test sub-option still refuses
   // (turning on DEV_EXTRA_TESTS without DEV_BUILD would still evaluate to OFF in CMake).
