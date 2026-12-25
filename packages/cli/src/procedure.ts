@@ -162,9 +162,8 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ],
   [
     'Open a draft pull request with the package ID first in the title.',
-    'Open a draft PR from an empty commit, package ID first in title.',
+    'Open a draft PR from an empty commit, package ID first.',
   ],
-  ['separate Git worktree', 'separate worktree'],
   [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
   ['the matching valid case', 'its valid counterpart'],
   ['Run the affected\ntests.', 'Run affected\ntests.'],
@@ -177,7 +176,7 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ],
   [
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
-    "Watch the merge and main's checks. Fix or revert broken deliveries first.",
+    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
   ],
   [
     `For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
