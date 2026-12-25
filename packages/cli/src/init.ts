@@ -652,8 +652,12 @@ export async function init(argv: readonly string[], host: Host) {
         throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
       throw error;
     }
-    if (!(await checkLauncher(host)))
-      throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
+    const steps: string[] = [];
+    if (!(await checkLauncher(host, steps)))
+      throw new CliRefusal(
+        'launcher_failed',
+        [...steps, 'Run temrax doctor to diagnose host supervision.'].join('\n'),
+      );
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
