@@ -1,6 +1,6 @@
 // The Windows supervisor's folders: job directories and the helper store's folders are created
 // private to the user and checked alike before use (record 0009 decision 11).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -44,6 +44,28 @@ export function step(
       ),
       since,
     );
+  }
+}
+
+/** An observation for operator advice only. A failed or ambiguous query gives no advice. */
+export function administratorsOwnProject(folder: string): boolean {
+  try {
+    const windows = systemRoot();
+    const result = spawnSync(
+      join(windows, 'System32', 'cscript.exe'),
+      [
+        '//nologo',
+        '//E:JScript',
+        directoryCheck,
+        resolve(folder),
+        currentUser(windows),
+        'project-owner',
+      ],
+      { ...quiet, encoding: 'utf8' },
+    );
+    return result.status === 1 && result.stdout.trim() === 'administrators';
+  } catch {
+    return false;
   }
 }
 

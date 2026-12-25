@@ -30,7 +30,7 @@ import {
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder } from './folders.ts';
+import { checkOwnedFolder, ownFolder } from './folders.ts';
 import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
 
 export interface Ticket {
@@ -444,9 +444,11 @@ export async function start(
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const attempt = join(slot, 'attempt-' + ticket.token);
   mkdirSync(attempt);
+  ownFolder(attempt);
   const folder = directory(ticket);
   const staged = join(attempt, 'reservation');
   mkdirSync(staged);
+  ownFolder(staged);
   // Before the reservation exists: a failure here proves the job never started.
   const birth = native(exe, ['birth', String(process.pid)]);
   if (!birth.ran || birth.status !== 0) throw birth.failure();

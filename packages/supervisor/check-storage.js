@@ -13,6 +13,11 @@ var setting = wmi.Get(settingPath);
 var result = setting.ExecMethod_('GetSecurityDescriptor');
 if (result.ReturnValue !== 0 || !result.Descriptor) WScript.Quit(1);
 var descriptor = result.Descriptor;
+// A diagnostic query never authorizes a directory for use as a job folder.
+if (WScript.Arguments.length === 3 && WScript.Arguments(2) === 'project-owner') {
+  if (descriptor.Owner.SIDString === 'S-1-5-32-544') WScript.Echo('administrators');
+  WScript.Quit(1);
+}
 if (
   descriptor.Owner.SIDString !== user ||
   !(descriptor.ControlFlags & 4) ||

@@ -74,6 +74,7 @@ import {
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
@@ -774,7 +775,11 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       if (error instanceof PlanStopped)
         throw new CliRefusal(
           error.stop,
-          baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+          (operation === 'run' && error.stop === 'base_unresolved'
+            ? projectOwnerAdvice(host.platform, request.repository)
+            : null) ??
+            baseCure(error.stop, error.detail) ??
+            'the verification base was refused',
         );
       if (error instanceof VerifyRefusal)
         throw refusedBy(error, request.git, 'verification refused');

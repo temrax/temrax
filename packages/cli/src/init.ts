@@ -24,6 +24,7 @@ import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
@@ -644,7 +645,8 @@ export async function init(argv: readonly string[], host: Host) {
       if (error instanceof CliRefusal && error.code === 'checkout_refused')
         throw new CliRefusal(
           'checkout_refused',
-          diagnoseCheckoutRefusal(host, root, error.message),
+          projectOwnerAdvice(host.platform, root) ??
+            diagnoseCheckoutRefusal(host, root, error.message),
         );
       throw error;
     }

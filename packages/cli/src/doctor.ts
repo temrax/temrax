@@ -54,6 +54,7 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { instructionFile, procedureState } from './init.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -940,13 +941,14 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     jobRecord: string | null,
   ): ExitCode {
     const configDir = options.value('--config-dir');
+    const directory =
+      verifyRequest?.candidate.repository ??
+      (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
+    const advice = projectOwnerAdvice(host.platform, directory);
+    if (advice) steps.unshift(advice);
     const report: DoctorReport = {
       command: 'doctor',
-      procedure: readProcedure(
-        host.platform,
-        verifyRequest?.candidate.repository ??
-          (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd()),
-      ),
+      procedure: readProcedure(host.platform, directory),
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },
       places: {
