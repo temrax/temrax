@@ -84,6 +84,10 @@ test('a named writer stays one, whoever else has a profile of the family', async
     assert.equal(await refused(project, 'apply', ...only), 'no_eligible_profile');
     assert.match(await apply(project, 'review'), /Nothing was written/u);
     await apply(project, 'review', '--writers', 'claude');
+    assert.deepEqual(
+      ids(project).filter((id: string) => id.endsWith('-author')),
+      ['claude-author'],
+    );
     assert.match(await apply(project, 'review'), /Nothing was written/u);
   }
 
@@ -192,6 +196,18 @@ test('an agent by hand gets no release because of its name', async (t) => {
     assert.deepEqual(releases(project), [], role);
     assert.deepEqual(listOf(project, role), ['fable']);
   }
+  // A setup with plans takes the agent of that name as the one that plans, and says so.
+  const planned = projectWith(t, (file) => {
+    file.schemaVersion = 8;
+    file.models.push(fable);
+    byHand(file, 'qa-engineer', ['fable'], 'any');
+  });
+  assert.match(
+    await apply(planned, 'review-and-qa'),
+    /Check: Anthropic may receive project data: qa, base\./u,
+  );
+  assert.deepEqual(releases(planned), [...start, 'anthropic: qa of base']);
+  assert.deepEqual(listOf(planned, 'qa-engineer'), ['fable']);
 });
 
 test('a release ends with the last job that needs it, and with no other', async (t) => {

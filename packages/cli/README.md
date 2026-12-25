@@ -338,8 +338,9 @@ can write these down too:
 
 `temrax agents` then shows one table with every agent, a column for each client and one for the Smart API
 Router. The first word of the name that stands in this list decides its place: architect, define,
-harness, QA, implementer, advisor, co-author, helper, runner, review and image. Other agents follow in
-the order of the file. With `--json` the same table is
+harness, QA, implementer, advisor, co-author, helper, runner, review and image. An agent that plans tests stands
+with QA whatever its name. Another agent of Temrax without such a word stands where its job does, for
+example with review, and an agent of a client at the end in the order of the file. With `--json` the same table is
 `matrix` in `inEffect` and `workingFolder`.
 
 ## `temrax agents apply`

@@ -65,7 +65,7 @@ test('a helper in a client is no writer, so a repeated setup brings no new provi
   assert.match(text, /Check: Anthropic may receive project data/u);
 });
 
-for (const policyByHand of ['other-family', 'any'])
+for (const policyByHand of ['other-family', 'other-model', 'any'])
   test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, async (t) => {
     const file = example();
     for (const [role, policy] of [
@@ -148,9 +148,15 @@ test('every layout of a file stays as its author wrote it', async (t) => {
     writeFileSync(place(project), text);
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
     const lines = new Set(textOf(project).split('\n'));
-    // Only the lines of the reviewers, their profiles and the releases may differ.
+    // Only the line of the list and the effort of the first reviewer differ.
     const gone = text.split('\n').filter((line) => !lines.has(line));
-    assert.ok(gone.length <= 3, `${what}: ${gone.join('|')}`);
+    assert.deepEqual(
+      gone.map((line) => line.trim()),
+      what === 'a list on one line'
+        ? [`"assignments": [{ "role": "review", "profiles": ["openai-review"] }, ${spaced}]`]
+        : ['"openai-review"', '"effort": "xhigh"'],
+      what,
+    );
     if (what === 'a list on one line')
       assert.ok(
         textOf(project).includes(`["openai-review-2", "anthropic-review"] }, ${spaced}]`),
@@ -284,6 +290,13 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   assert.match(
     again,
     /git switch -c temrax-agents-2\n[\s\S]*git push -u origin temrax-agents-2\n/u,
+  );
+  // Somebody else has pushed one of this name.
+  git('push', '--quiet', 'origin', 'HEAD:refs/heads/temrax-agents-2');
+  git('fetch', '--quiet');
+  assert.match(
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
+    /git switch -c temrax-agents-3\n/u,
   );
 });
 

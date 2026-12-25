@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import {
@@ -111,40 +111,78 @@ test('only what stops every review is blocking', () => {
   );
 });
 
-test('a reviewer that the router never starts is shown as nobody, with what is wrong', () => {
+test('a reviewer that the router never starts is shown as nobody, and no setup is written with it', async (t) => {
+  const names = ['google', 'openai'].map((provider) => ({
+    ...{ provider, name: `TEMRAX_${provider.toUpperCase()}_API_KEY` },
+  }));
   const byKey = { route: 'api-first', maxBudgetUsd: 5 };
-  const names = [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }];
-  const cases = {
-    provider_mismatch: { model: { provider: 'google' } },
-    route_unsupported: { model: { provider: 'example', model: 'example-model' } },
-    unsupported_profile: { model: { effort: 'extreme' } },
-    endpoint_mismatch: { model: { endpoint: 'https://proxy.example.test/v1' }, router: byKey },
-    budget_exceeded: { model: { model: 'gpt-example' }, router: byKey },
-  } as const;
-  for (const [code, { model, ...more }] of Object.entries(cases)) {
-    const file = example();
-    Object.assign(file.models[0], model);
-    file.security.providerData[0].provider = file.models[0].provider;
-    if ('router' in more) Object.assign(file, { credentials: { names } });
-    if ('router' in more) Object.assign(file.router, more.router);
-    const own = describe(file).pairings.find(({ author }) => author.family === 'claude')!;
-    assert.deepEqual([own.reviewer?.id, own.code], ['openai-review', code]);
-    assert.deepEqual(blocking(file), [['blocking', code]]);
-    // Beside a reviewer that starts it is a warning.
+  const project = makeProject(t, verifyOnly);
+  const place = join(project.folder, 'temrax.config.json');
+  const setUp = () =>
+    project.run('agents', 'apply', '--repository', project.folder, '--setup', 'review');
+  /** The same reviewer behind one that starts, each with its release. */
+  const behindAnother = (file: ReturnType<typeof example>) => {
     file.models.push(gemini);
     file.router.assignments[0].profiles = ['google-review', 'openai-review'];
-    file.router.route = 'subscription-only';
     file.security.providerData = ['example', 'google', 'openai'].map((provider) => ({
       ...file.security.providerData[0],
       provider,
     }));
-    if ('router' in more || code === 'provider_mismatch') continue;
-    assert.deepEqual(blocking(file), [], code);
-    assert.ok(
-      hints(file).some(([level, name]) => level === 'warning' && name === code),
-      code,
+    return file;
+  };
+  const isChecked = (file: object, code: string) =>
+    hints(file).some(([level, name]) => level === 'warning' && name === code);
+  const nova = { provider: 'google', family: 'gemini', model: 'gemini-9-nova' };
+  for (const [code, model, router] of [
+    ['provider_mismatch', { provider: 'google' }],
+    ['route_unsupported', { provider: 'example', model: 'example-model' }],
+    ['unsupported_profile', { effort: 'extreme' }],
+    ['unsupported_profile', { model: 'GPT-6.1-Sol' }],
+    ['unsupported_profile', { model: 'gpt 6.1' }],
+    ['unsupported_profile', nova],
+    ['endpoint_mismatch', { endpoint: 'https://proxy.example.test/v1' }, byKey],
+    ['budget_exceeded', { model: 'gpt-example' }, byKey],
+  ] as const) {
+    const what = JSON.stringify(model);
+    const file = example();
+    Object.assign(file.models[0], model);
+    file.security.providerData[0].provider = file.models[0].provider;
+    if (router) Object.assign(file, { credentials: { names } });
+    Object.assign(file.router, router);
+    const own = describe(file).pairings.find(({ author }) => author.family === 'claude')!;
+    assert.deepEqual([own.reviewer?.id, own.code], ['openai-review', code], what);
+    assert.deepEqual(blocking(file), [['blocking', code]], what);
+
+    project.write(file);
+    const before = readFileSync(place, 'utf8');
+    assert.match(
+      (await project.show()).text,
+      new RegExp(`\\n {2}Anthropic +nobody \\(${code}\\) `, 'u'),
+      what,
     );
+    assert.equal(JSON.parse((await setUp()).text).refusal, code, what);
+    assert.equal(readFileSync(place, 'utf8'), before, what);
+
+    behindAnother(file);
+    assert.deepEqual(blocking(file), [], what);
+    assert.ok(isChecked(file, code), what);
   }
+
+  // The name of a key is missing. That one a setup writes itself.
+  const unnamed = () => {
+    const file = example();
+    Object.assign(file, { credentials: { names: names.slice(0, 1) } });
+    Object.assign(file.router, byKey);
+    return file;
+  };
+  project.write(unnamed());
+  assert.match((await project.show()).text, /\n {2}Anthropic +nobody \(key_missing\) /u);
+  assert.equal((await setUp()).exit, EXIT.passed);
+  assert.deepEqual(JSON.parse(readFileSync(place, 'utf8')).credentials.names, names);
+  const behind = behindAnother(unnamed());
+  assert.deepEqual(blocking(behind), []);
+  assert.ok(isChecked(behind, 'key_missing'));
+
   // The address a profile names has to be the one the adapter sends to.
   const file = example();
   Object.assign(file, { credentials: { names } });
@@ -249,12 +287,19 @@ test('an agent shows the model tried first and names the others, or each with --
     text,
     /\n {2}review {2}gpt-6\.1-sol:xhigh .*\n {4}2 more in this order: gemini-4-neon:high, claude-fable-5-2:high\n/u,
   );
+  // The table of the reviewers names the next one of the same vendor only.
+  assert.match(text, /\n {2}Anthropic +gpt-6\.1-sol:xhigh +-\n/u);
   const all = (await project.show({}, '--all')).text;
   assert.match(
     all,
     /\n {2}review 1 {2}gpt-6\.1-sol:xhigh .*\n {2}review 2 {2}gemini-4-neon:high .*\n {2}review 3 {2}claude-fable-5-2:high /u,
   );
   assert.doesNotMatch(all, /more, tried/u);
+  project.write(reviewedBy(['claude-second', 'claude-author']));
+  assert.match(
+    (await project.show()).text,
+    /\n {2}OpenAI +claude-fable-5-2:high +claude-opus-5-5:high\n/u,
+  );
 });
 
 /** A project that also wrote down who works in its clients. */
@@ -316,12 +361,16 @@ test('the matrix joins the agents of the clients and of Temrax, in the order of 
 
 test('the first word of a name that says something decides its place', () => {
   const file = example();
-  const names = ['image-checker', 'qa-engineer', 'co-author', 'harness-architect', 'second-review'];
+  // The last one has no such word, so its job decides. An agent of a client like that stands at the end.
+  const names = [
+    ...['image-checker', 'qa-engineer', 'co-author', 'harness-architect', 'second-review'],
+    'security',
+  ];
   file.schemaVersion = 10;
   file.router.assignments = names.map((role) => ({ role, profiles: ['openai-review'] }));
   file.review.familyPolicy = [];
   delete file.review.required;
-  file.agents = ['define-author', 'architect'].map((agent) => ({
+  file.agents = ['note-taker', 'define-author', 'architect'].map((agent) => ({
     ...{ agent, client: 'codex', profiles: ['openai-review'] },
   }));
   assert.deepEqual(
@@ -333,7 +382,9 @@ test('the first word of a name that says something decides its place', () => {
       'qa-engineer',
       'co-author',
       'second-review',
+      'security',
       'image-checker',
+      'note-taker',
     ],
   );
 });
@@ -354,6 +405,28 @@ test('the table shows each client beside Temrax, and a file without such agents 
   const all = (await project.show({}, '--all')).text;
   assert.match(all, /\n {2}helper +model of the caller .*\n +claude-fable-5-2:high\n/u);
   assert.doesNotMatch(all, /\(\+1\)/u);
+
+  // With --json every profile stands there, and without the field the other answers are the same.
+  project.write({ ...file, agents: undefined });
+  const { inEffect, workingFolder } = JSON.parse(
+    (await project.show({}, '--json')).text,
+  ) as AgentsReport;
+  assert.ok(inEffect.state === 'read' && workingFolder.state === 'read');
+  const { matrix: stated, ...decided } = inEffect.matrix;
+  const { matrix: routed, ...plain } = workingFolder.matrix;
+  assert.deepEqual(decided, plain);
+  for (const name of ['agents', 'pairings', 'shares', 'limits', 'hints'])
+    assert.ok(Object.hasOwn(plain, name), name);
+  assert.deepEqual(
+    stated
+      .find(({ agent }) => agent === 'architect')
+      ?.set['claude-code']?.profiles.map(({ id }) => id),
+    ['claude-second', 'claude-author'],
+  );
+  assert.deepEqual(
+    routed.map(({ agent }) => agent),
+    ['review'],
+  );
 
   file.agents.push({ agent: 'review', client: 'codex', profiles: ['openai-review'] });
   project.write(file);
@@ -457,7 +530,14 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     execFileSync(gitPath(), ['-C', project.folder, 'status', '--porcelain', '--ignored'], {
       encoding: 'utf8',
     });
-  // It starts Git and no client.
+  // It starts Git and no client, also when it finds one.
+  const clients = join(project.root, 'clients');
+  mkdirSync(clients);
+  for (const name of ['claude', 'codex', 'agy'])
+    writeFileSync(join(clients, process.platform === 'win32' ? `${name}.exe` : name), '', {
+      mode: 0o755,
+    });
+  const PATH = clients + delimiter + process.env.PATH;
   const starts = channel('child_process');
   const children: ChildProcess[] = [];
   const capture = (event: unknown) =>
@@ -466,7 +546,7 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
   t.after(() => starts.unsubscribe(capture));
   for (const options of [[], ['--json']]) {
     const { text } = await project.show(
-      { TEMRAX_EXAMPLE_ONE: 'invented-shell-value-never-real' },
+      { PATH, TEMRAX_EXAMPLE_ONE: 'invented-shell-value-never-real' },
       ...options,
     );
     assert.doesNotMatch(text, /never-real/u);
@@ -476,5 +556,6 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
   assert.deepEqual([...programs], [basename(gitPath()).toLowerCase()]);
   const { computer } = JSON.parse(project.lines.at(-1)!) as AgentsReport;
   assert.deepEqual(computer.keys, { TEMRAX_EXAMPLE_ONE: 'set', TEMRAX_EXAMPLE_TWO: 'unknown' });
+  assert.deepEqual(computer.clients, { claude: true, codex: true, agy: true });
   assert.equal(status(), '');
 });

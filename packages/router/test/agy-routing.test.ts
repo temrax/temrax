@@ -165,10 +165,14 @@ async function run(s: Scenario) {
   }
 }
 
+const helium = 'gemini-helium';
+const costs = { [neon]: 0.000309, [carbon]: 0.000412, [helium]: 0.000155 } as const;
+
 test('the subscription goes straight to the selected read-only client at every supported level', async () => {
   for (const [model, levels] of [
     [neon, ['low', 'medium', 'high', 'xhigh']],
     [carbon, ['low', 'medium', 'high']],
+    [helium, ['low', 'medium', 'high', 'xhigh']],
   ] as const)
     for (const level of levels) {
       const { result, events, commands } = await run({ route: 'subscription-only', model, level });
@@ -179,8 +183,8 @@ test('the subscription goes straight to the selected read-only client at every s
       assert.equal(a.channel, 'agy-cli');
       assert.deepEqual(a.usage, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 10 });
       assert.equal(a.amountPaidUsd, null);
-      // 40 fresh, 60 cached and 10 outputs at the upper input rate.
-      assert.equal(a.apiEquivalentCostUsd, model === neon ? 0.000309 : 0.000412);
+      // 40 fresh, 60 cached and 10 outputs at the upper input rate, rounded to a millionth.
+      assert.equal(a.apiEquivalentCostUsd, costs[model]);
       const client = commands[1]!;
       const scratch = client.env.TEMP!;
       const own = { TEMP: scratch, TMP: scratch, TMPDIR: scratch };
@@ -198,6 +202,12 @@ test('the subscription goes straight to the selected read-only client at every s
       assert.ok(settings.permissions.deny.includes('write_file(*)'));
       assert.equal(client.input.trim().split('\n').length, 1);
     }
+  // A level that the client does not have for the model ends the job before any start.
+  const { result, commands } = await run({
+    ...{ route: 'subscription-only', model: carbon, level: 'xhigh' },
+  });
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(commands, []);
 });
 
 // Independent transition table. No production decision, retry or price function supplies the expectations.

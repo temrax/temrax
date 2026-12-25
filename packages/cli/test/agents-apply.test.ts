@@ -118,6 +118,14 @@ test('the commands of a first setup bring every file of init to the main branch'
   const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
   assert.ok(changed.includes('.cmake/temrax-ctest.cmake'), init.text);
   assert.deepEqual(inCommit.toSorted(), changed.toSorted());
+
+  // The last command, in a clone that knows its branch there.
+  git('branch', '--quiet', '--set-upstream-to', 'origin/trunk');
+  git('push', '--quiet');
+  assert.match(
+    (await project.show()).text,
+    /In effect on origin\/trunk [\s\S]*In the working folder \([0-9a-f]{12}\): the same\./u,
+  );
 });
 
 test('once the file is on the main branch the command says it is in effect', async (t) => {
@@ -242,13 +250,14 @@ test('a review over an API key gets a budget, since without one it would never s
 
   const none = { ...verifyOnly, router: { maxBudgetUsd: 0 } };
   project.write(none);
+  const before = textOf(project);
   const refused = await project.run(
     ...['agents', 'apply', '--repository', project.folder],
     ...[...setup, '--pay', 'api'],
   );
   assert.equal(refused.exit, EXIT.refused);
   assert.match(refused.text, /budget_exceeded/u);
-  assert.deepEqual(fileOf(project), none);
+  assert.equal(textOf(project), before);
 });
 
 test('text the command has no part in stays byte for byte', async (t) => {
@@ -306,15 +315,18 @@ test('a setup leaves the agents of the clients and their profiles alone', async 
 
 test('the help of each command that writes names its options, and asks for no project', async (t) => {
   const { host, lines } = makeHost(t);
-  for (const flag of ['--help', '-h']) {
-    assert.equal(await run(['agents', 'apply', flag], host), EXIT.passed);
-    const text = lines.at(-1)!;
-    assert.match(text, /^temrax agents apply --setup /u);
-    for (const option of ['--writers', '--reviewers', '--qa', '--scope', '--pay', '--expect'])
-      assert.ok(text.includes(option), option);
-    assert.equal(await run(['agents', 'review', flag], host), EXIT.passed);
-    assert.match(lines.at(-1)!, /^temrax agents review --written-by .*--by .*\n.*--second /u);
-  }
+  const place = ['--expect', '--repository', '--git'];
+  const own = {
+    apply: ['--setup', '--writers', '--reviewers', '--qa', '--scope', '--pay', ...place],
+    review: ['--written-by', '--by', '--second', ...place],
+  };
+  for (const flag of ['--help', '-h'])
+    for (const [command, options] of Object.entries(own)) {
+      assert.equal(await run(['agents', command, flag], host), EXIT.passed);
+      const text = lines.at(-1)!;
+      assert.ok(text.startsWith(`temrax agents ${command} ${options[0]} `), text);
+      for (const option of options) assert.ok(text.includes(`${option} `), option);
+    }
 });
 
 test('a refusal names its code and writes nothing', async (t) => {
@@ -326,6 +338,7 @@ test('a refusal names its code and writes nothing', async (t) => {
     invalid_option: [
       ['--setup', 'everything'],
       ['--setup', 'verify', '--pay', 'api'],
+      ['--setup', 'verify', '--colour', 'red'],
       ['--setup', 'review', '--writers', 'claude,nobody'],
       ['--setup', 'review', '--writers', 'claude', '--reviewers', 'gpt-6.1-sol'],
       ['--setup', 'review', '--writers', 'claude', '--reviewers', 'gpt-6.1-sol:extreme'],

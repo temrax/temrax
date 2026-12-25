@@ -60,7 +60,10 @@ test('only configuration 10 writes down agents of a client, each once and with a
   for (const agents of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
     assert.equal(code(text(agents)), 'accepted');
   assert.equal(code(text(whole, 10, ['review'])), 'accepted');
-  assert.equal(code(text([architect], 9)), 'invalid_document');
+  for (let version = 1; version < 10; version += 1) {
+    assert.equal(code(text([architect], version)), 'invalid_document', `version ${version}`);
+    assert.equal(code(text(undefined, version)), 'accepted', `version ${version}`);
+  }
   for (const [reason, agent] of [
     ['no model', { agent: 'architect', client: 'codex' }],
     ['no profile in the list', { ...architect, profiles: [] }],

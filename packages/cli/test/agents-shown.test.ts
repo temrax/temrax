@@ -226,7 +226,10 @@ test('the text says when a second review comes, hides what cannot run and lets n
 
   file.security.providerData = file.security.providerData.slice(0, 2);
   project.write(file);
-  assert.match((await project.show()).text, /nobody \(provider_data_unreleased\) +- +review\n/u);
+  const unreleased = (await project.show()).text;
+  assert.match(unreleased, /nobody \(provider_data_unreleased\) +- +review\n/u);
+  // The second review waits for the first one.
+  assert.match(unreleased, /nobody \(first_review_missing\) +- +second-review\n/u);
 
   const drawn = 'gpt-6.1-sol\n  OpenAI  everybody\u001b[2J';
   file.models[0].model = drawn;
@@ -234,6 +237,27 @@ test('the text says when a second review comes, hides what cannot run and lets n
   const shown = (await project.show()).text;
   assert.doesNotMatch(shown, /\n {2}OpenAI {2}everybody|\u001b/u);
   assert.match(shown, /gpt-6\.1-sol\? {2}OpenAI {2}everybody\?\[2J/u);
+});
+
+test('the text says STOPS for what ends every review, and Check for what another reviewer makes up for', async (t) => {
+  const project = makeProject(t, example());
+  const file = withProfiles(neon);
+  file.models[0].effort = 'extreme';
+  file.mergeGovernance.gate.effectLevel = 'observing';
+  project.write(file);
+  const stopped = await project.show();
+  // The main branch is right. The file in the working folder is not.
+  assert.equal(stopped.exit, EXIT.domainBlocked);
+  assert.match(stopped.text, /\n {2}STOPS: .* \(unsupported_profile\)\n {4}Next: /u);
+  assert.match(stopped.text, /\n {2}Check: .* \(delivery_mode\)\n {4}Next: /u);
+
+  file.router.assignments[0].profiles.push('neon');
+  file.mergeGovernance.gate.effectLevel = 'required';
+  project.write(file);
+  const checked = await project.show();
+  assert.equal(checked.exit, EXIT.passed);
+  assert.match(checked.text, /\n {2}Check: .* \(unsupported_profile\)\n {4}Next: /u);
+  assert.doesNotMatch(checked.text, /STOPS|delivery_mode/u);
 });
 
 test('the main branch counts for the exit code, and the line ends of the file do not count', async (t) => {
