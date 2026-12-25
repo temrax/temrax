@@ -2,21 +2,31 @@
 
 Install Go on PATH outside the repository. Run `temrax init` from the root
 after committing your module files and tests. Setup reads tracked names without
-starting Go. Each `go.mod` with a `*_test.go` file gets one command. A nested
-module owns its own tests. Setup skips vendored code, `testdata`, hidden names
+starting Go. Each `go.mod` with a `*_test.go` file defining a `Test`, `Example` or `Fuzz`
+function gets one command; modules with only benchmarks or helpers are listed
+under `notCovered`. A nested module owns its own tests. Setup skips vendored code, `testdata`, hidden names
 and names starting with an underscore.
 
 For example, with a [workspace](https://go.dev/ref/mod#workspaces) containing
 `orders` and `tax`, Temrax runs both commands and requires a result from each.
+When a root `go.work` lists `use` directories, setup runs only the modules
+listed in `go.work` and names other tested `go.mod` folders under `notRun`.
 
 ```sh
 go -C orders test -json -count=1 -run=. -skip= -short=false ./...
 go -C tax test -json -count=1 -run=. -skip= -short=false ./...
 ```
 
-A root module runs without `-C`. To include tests guarded by
-`//go:build integration` that the generated command skips by default, specify
-a test command with `-tags integration`. Go selects the workspace and the
+A root module runs without `-C`. Tests guarded by a custom build tag such as
+`//go:build integration` are named under `notRun` (grouped into one line per
+tag with the number of folders) rather than run silently; to
+include them, specify a test command with `-tags integration`. When a package
+uses a negated tag with an untracked `//go:embed` beside a positive-tag stub
+(such as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags`
+automatically and names any test files switched off by that tag under `notRun`.
+When a module has unit tests alongside a smaller `e2e` or `test/bench`
+(`tests/bench`) folder, setup leaves that folder out of the package list and
+names it under `notRun` with the command to run it too. Go selects the workspace and the
 [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep
 the workspace members in the checkout. A module outside the checkout has no
 test command. Check the configured commands when adding or moving modules.

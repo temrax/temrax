@@ -104,7 +104,8 @@ test('the three commands are the same for every client and wait for the user', a
       /^name: temrax-[a-z]+\ndescription: [^\n]+ Runs only when the user calls it\.\n/u,
     );
     assert.ok(header!.startsWith(`name: ${name}\n`) && header!.endsWith(guard));
-    assert.equal(others, claude.replace(guard, ''));
+    // The same field serves the clients that read the other folder.
+    assert.equal(others, claude);
     assert.equal(
       p.read(`.agents/skills/${name}/agents/openai.yaml`),
       'policy:\n  allow_implicit_invocation: false\n',

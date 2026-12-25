@@ -1,3 +1,5 @@
+// What a worker leaves whose client crashed, was never launched or may still run. A turn stopped
+// before the client starts is in work-native-stop.test.ts.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -7,50 +9,11 @@ import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
 import { readWorkStatus, reapWork } from '../src/work/files.ts';
 import { runNativeWork } from '../src/work/native.ts';
-import { runWorkTurn, type WorkerInput } from '../src/work/turn.ts';
+import { runWorkTurn } from '../src/work/turn.ts';
 import { removeWorkFixtures, workFixture } from './support/work.ts';
+import { terminal } from './support/native-worker.ts';
 
 after(removeWorkFixtures);
-
-// Supply the terminal proof independently of the stream. A crash cleanup proves
-// the process ran even if no output was captured. A launch failure proves it did not.
-function terminal(
-  state: 'crash-cleanup' | 'launch-failed',
-  events: readonly object[],
-  stop?: 'aborted' | 'deadline',
-) {
-  let launches = 0;
-  return {
-    count: () => launches,
-    run(input: WorkerInput) {
-      return runNativeWork(
-        join(input.directory, 'client'),
-        {
-          executable: process.execPath,
-          cwd: input.tree,
-          args: [],
-          env: {},
-          input: '',
-          deadline: stop === 'deadline' ? 0 : input.deadline,
-          signal: stop === 'aborted' ? AbortSignal.abort() : input.signal,
-        },
-        input.progress,
-        () => input.starting('client'),
-        {
-          async start(slot, command) {
-            launches++;
-            for (const event of events)
-              command.capture!.output('stdout', Buffer.from(JSON.stringify(event) + '\n'));
-            command.capture!.closed();
-            return { slot, generation: 1, token: randomUUID() };
-          },
-          inspect: () => ({ state }),
-          cancel: () => assert.fail('a terminal proof needs no cancellation'),
-        },
-      );
-    },
-  };
-}
 
 describe('Native worker termination', { concurrency: 2 }, () => {
   for (const measured of [true, false]) {
@@ -120,41 +83,6 @@ describe('Native worker termination', { concurrency: 2 }, () => {
     assert.equal(client.count(), 1);
     assert.equal((await runWorkTurn(f.request())).cause, null);
   });
-
-  for (const code of ['aborted', 'deadline'] as const) {
-    test(
-      code + ' has the same refusal at Git, before the adapter and before client launch',
-      async () => {
-        const f = workFixture();
-        const stop = code === 'aborted' ? { signal: AbortSignal.abort() } : { deadline: 0 };
-        await assert.rejects(runWorkTurn({ ...f.request(), ...stop }), { code });
-
-        // The client identity is bound after inspection, just before the adapter runs.
-        const request = f.request();
-        const beforeAdapter = {
-          ...request,
-          adapter: {
-            ...request.adapter,
-            get client() {
-              Object.assign(beforeAdapter, stop);
-              return request.adapter.client;
-            },
-          },
-        };
-        await assert.rejects(runWorkTurn(beforeAdapter), { code });
-        assert.equal(f.starts, 0);
-
-        const next = f.request();
-        const client = terminal('launch-failed', [], code);
-        await assert.rejects(
-          runWorkTurn({ ...next, adapter: { ...next.adapter, run: client.run } }),
-          { code },
-        );
-        assert.equal(client.count(), 0);
-        assert.equal((await runWorkTurn(f.request())).cause, null);
-      },
-    );
-  }
 
   for (const reserved of [false, true]) {
     test('start throws ' + (reserved ? 'after' : 'before') + ' reservation', async () => {
