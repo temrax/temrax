@@ -6,6 +6,7 @@ import { decodeNativePath } from './path-encoding.ts';
 
 // Node 24.12 rmSync can leave a dangling link or treat a directory link as a directory.
 // Callers supply a final entry name under a parent they already trust.
+// Recursion applies only to a real directory, even when the final link points to a file.
 export function removeEntry(
   path: string,
   options: { recursive?: boolean; maxRetries?: number } = {},
