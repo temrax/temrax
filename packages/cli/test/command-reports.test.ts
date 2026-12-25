@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs, {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -12,9 +13,11 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { linkTarget } from '../../core/test/support/link-target.ts';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { reportFolder } from '../src/commands/judge.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { indexPath } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
@@ -197,11 +200,12 @@ test('a folder that is gone holds no report; one that stays unreadable is named'
   assert.deepEqual(await searchFiles(root, 'target/**/*.xml', listed), { files, unreadable: [] });
 });
 
-/** While `act` runs, nobody can list a folder named `locked` that is there. */
-async function unlisted<T>(act: () => Promise<T>): Promise<T> {
+/** While `act` runs, nobody can list a folder named `locked` that is there, the first `times` times. */
+async function unlisted<T>(act: () => Promise<T>, times = Infinity): Promise<T> {
   const real = fs.readdirSync;
   const readdirSync = (folder: string, ...rest: []) => {
-    if (basename(String(folder)) !== 'locked' || !existsSync(folder)) return real(folder, ...rest);
+    if (basename(String(folder)) !== 'locked' || !existsSync(folder) || times-- <= 0)
+      return real(folder, ...rest);
     throw Object.assign(new Error('as the system says it'), { code: 'EACCES' });
   };
   Object.assign(fs, { readdirSync });
@@ -258,6 +262,13 @@ for (const real of [true, false])
       assert.equal(existsSync(witness), false);
     },
   );
+
+test('a folder that can be read at the second try blocks nothing', async (t) => {
+  const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+  const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': PASSED };
+  const { evidence } = await unlisted(() => runOnce(t, own, plan({ write })), 1);
+  assert.deepEqual(evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+});
 
 test('a file behind a link is neither deleted nor read', async (t) => {
   const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };
@@ -478,3 +489,21 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
   }
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the private report folder replaces a link to a ${kind} directory with fresh reports`, async (t) => {
+    const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+    const result = await runOnce(
+      t,
+      own,
+      plan({ write: { '{reports}/a.xml': PASSED } }),
+      (_repository, root) => {
+        const folder = join(root, 'private', reportFolder(own.name));
+        mkdirSync(dirname(folder), { recursive: true });
+        symlinkSync(linkTarget(t, kind), folder, 'junction');
+      },
+    );
+    assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+    assert.deepEqual(result.evidence, ONE);
+  });
+}

@@ -43,6 +43,7 @@ export interface PlannedTarget {
   readonly addRun?: boolean;
   readonly nodePositional?: boolean;
   readonly wrapped?: boolean;
+  readonly fromWorkspaceRoot?: boolean;
   readonly coverage?: boolean;
   readonly config?: string;
   readonly projects?: readonly string[];
@@ -62,7 +63,7 @@ export interface ScriptContext {
 }
 
 export const OWN_LAUNCHER_REFUSAL =
-  '`test` is a launcher of your own. Name the command that runs the tests and writes a report.';
+  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
 
 export { MAXIMUM_COMMANDS as MAX_COMMANDS } from '../commands/setup.ts';
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -76,11 +77,19 @@ const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   mocha:
     'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
-const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
+export const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
 const EXAMPLE = EXAMPLES.jest;
 export const refuse = (message: string) => `${message} ${EXAMPLE}`;
-export function fitRefusalAdvice(message: string, runner: TestRunner | 'generic' | null): string {
-  if (!message.endsWith(` ${EXAMPLE}`) || runner === null || runner === 'jest') return message;
+export function fitRefusalAdvice(
+  message: string,
+  runner: TestRunner | 'generic' | null,
+  customAdvice?: string | null,
+): string {
+  if (!message.endsWith(` ${EXAMPLE}`)) return message;
+  if (customAdvice) {
+    return `${message.slice(0, -EXAMPLE.length)}${customAdvice}`;
+  }
+  if (runner === null || runner === 'jest') return message;
   const replacement = runner === 'generic' ? GENERIC_EXAMPLE : EXAMPLES[runner];
   return `${message.slice(0, -EXAMPLE.length)}${replacement}`;
 }
@@ -623,7 +632,7 @@ export interface VitestProjectInfo {
   readonly omittedProjects: readonly string[];
 }
 
-function stripJsComments(text: string): string {
+export function stripJsComments(text: string): string {
   let out = '';
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;
@@ -708,7 +717,12 @@ function extractTopLevelProps(objectLiteral: string): Map<string, string> | null
   return props;
 }
 
-function extractBalancedBracket(text: string, openIndex: number): string | null {
+function extractBalancedDelim(
+  text: string,
+  openIndex: number,
+  openChar: '[' | '{',
+  closeChar: ']' | '}',
+): string | null {
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;
@@ -724,13 +738,21 @@ function extractBalancedBracket(text: string, openIndex: number): string | null 
       quote = ch;
       continue;
     }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) return text.slice(openIndex + 1, index);
     }
   }
   return null;
+}
+
+function browserObjectEnabled(rawBrowser: string): boolean {
+  const browserProps = extractTopLevelProps(rawBrowser);
+  if (!browserProps) return false;
+  const enabled = browserProps.get('enabled');
+  const provider = browserProps.get('provider') ?? '';
+  return enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
 }
 
 /**
@@ -749,7 +771,7 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
   const projectsMatch = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(stripped);
   if (!projectsMatch) return empty;
   const openBracket = projectsMatch.index + projectsMatch[0].length - 1;
-  const arrayBody = extractBalancedBracket(stripped, openBracket);
+  const arrayBody = extractBalancedDelim(stripped, openBracket, '[', ']');
   if (arrayBody === null) return empty;
   const elements = splitTopLevelItems(arrayBody);
   if (!elements || elements.length === 0) return empty;
@@ -786,14 +808,8 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
     const rawBrowser = testProps.get('browser');
     if (rawBrowser !== undefined) {
       const browserProps = extractTopLevelProps(rawBrowser);
-      if (browserProps) {
-        const enabled = browserProps.get('enabled');
-        const provider = browserProps.get('provider') ?? '';
-        isBrowser =
-          enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
-      } else {
-        complete = false;
-      }
+      if (browserProps) isBrowser = browserObjectEnabled(rawBrowser);
+      else complete = false;
     }
     if (isBrowser) {
       hasBrowserProject = true;
@@ -805,6 +821,98 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
     }
   }
   return { hasBrowserProject, complete, unitProjects, omittedProjects };
+}
+
+/** Whether a Vitest config enables top-level `browser` mode (outside inline `projects`). */
+export function vitestHasTopLevelBrowser(configText: string | null): boolean {
+  if (!configText) return false;
+  const stripped = stripJsComments(configText);
+  if (/(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.test(stripped)) return false;
+  const browserPattern = /(?:^|[{,\s])['"]?browser['"]?\s*:\s*\{/gu;
+  for (const match of stripped.matchAll(browserPattern)) {
+    const openBrace = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, openBrace, '{', '}');
+    if (body !== null && browserObjectEnabled(`{${body}}`)) return true;
+  }
+  return false;
+}
+
+/** Whether a Vitest config enables browser mode in top-level `browser` or an inline `projects` entry. */
+export function vitestHasBrowserConfig(configText: string | null): boolean {
+  if (!configText) return false;
+  return vitestProjectInfo(configText).hasBrowserProject || vitestHasTopLevelBrowser(configText);
+}
+
+/**
+ * Classifies an enabled Vitest browser mode as Playwright (`'playwright'`) or another browser
+ * provider (`'other'`), or `null` when browser mode is not enabled in the config.
+ */
+export function vitestBrowserProvider(configText: string | null): 'playwright' | 'other' | null {
+  if (!configText || !vitestHasBrowserConfig(configText)) return null;
+  const clean = stripJsComments(configText);
+  return /@vitest\/browser-playwright|\bprovider\s*:\s*(?:playwright\s*\(|['"]playwright['"])/u.test(
+    clean,
+  )
+    ? 'playwright'
+    : 'other';
+}
+
+/** Extracts string patterns from Vitest `projects`/`workspace` arrays or a `vitest.workspace.*` file. */
+function vitestReferencedPatterns(configPath: string, configText: string | null): string[] {
+  if (!configText) return [];
+  const stripped = stripJsComments(configText);
+  const bodies: string[] = [];
+  if (/^vitest\.workspace\./u.test(posix.basename(configPath))) {
+    const open = stripped.indexOf('[');
+    if (open >= 0) {
+      const body = extractBalancedDelim(stripped, open, '[', ']');
+      if (body !== null) bodies.push(body);
+    }
+  }
+  for (const match of stripped.matchAll(
+    /(?:^|[{,\s])['"]?(?:projects|workspace)['"]?\s*:\s*\[/gu,
+  )) {
+    const open = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, open, '[', ']');
+    if (body !== null) bodies.push(body);
+  }
+  const patterns: string[] = [];
+  for (const body of bodies) {
+    for (const item of splitTopLevelItems(body) ?? []) {
+      const quoted = /^(['"])([^'"]+)\1$/u.exec(item);
+      if (quoted && !quoted[2]!.startsWith('!')) patterns.push(quoted[2]!);
+    }
+  }
+  return patterns;
+}
+
+/** Returns the first nested Vitest config referenced by the root config that enables browser mode. */
+export function vitestNestedBrowserConfig(
+  paths: readonly string[],
+  read: (path: string) => string | null,
+  rootConfigPath: string | undefined,
+  memberConfigs: readonly string[],
+): string | null {
+  const candidates = new Set<string>(memberConfigs);
+  if (rootConfigPath) {
+    const patterns = vitestReferencedPatterns(rootConfigPath, read(rootConfigPath));
+    const matchers = patterns.map((pattern) => globToRegExp(pattern));
+    if (matchers.length > 0) {
+      for (const file of paths) {
+        if (file === rootConfigPath) continue;
+        if (!VITEST_CONFIG.test(posix.basename(file))) continue;
+        const dir = posix.dirname(file);
+        if (matchers.some((rx) => rx.test(file) || (dir !== '.' && rx.test(dir)))) {
+          candidates.add(file);
+        }
+      }
+    }
+  }
+  for (const cfgPath of [...candidates].sort()) {
+    if (cfgPath === rootConfigPath) continue;
+    if (vitestHasBrowserConfig(read(cfgPath))) return cfgPath;
+  }
+  return null;
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {

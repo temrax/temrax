@@ -87,7 +87,7 @@ precedence) support:
   `--workspace`, `pnpm -w` / `--workspace-root`, `npm --prefix <dir>` / `pnpm --dir <dir>` /
   `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
   `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager command per
-  matching suite (plus Turbo `//#<task>` root tasks), up to 32 commands (more than 32 refuses with
+  matching suite (plus Turbo `//#<task>` root tasks), up to 64 commands (more than 64 refuses with
   the exact count). Workspace members not selected by a filtered root `test` script are named under
   `notRun` instead of added as extra commands; Temrax follows the project's own selection rather
   than comparing test file counts against unselected members. When a `turbo.json` test task declares
@@ -96,8 +96,9 @@ precedence) support:
   `notRun` names the build command to run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
   filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
-  hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to
-  a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
+  hops (`node --run`, `npm/pnpm/yarn/bun run`, including up to two hops through `pnpm`/`yarn`
+  environment wrappers such as `cross-env TEST_SCOPE=node pnpm test:unit`) emit one command per link
+  when every link resolves to a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
   single trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation
   inside the script; a test runner followed by another command refuses by name. A link, regex match,
   or `pre*`/`post*` lifecycle hook is skipped only when its own command text proves it makes nothing
@@ -141,7 +142,7 @@ precedence) support:
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.
 - **Other runners and syntax:** AVA, Karma, Jasmine, Tap, Cypress, WebdriverIO, uvu, Tape,
   QUnit, `@web/test-runner`, Nightwatch, TestCafe, CodeceptJS, Cucumber, `@hapi/lab`, Deno,
-  `||`/`;`/`|` shell operators, more than 32 commands, and nested non-workspace `package.json`
+  `||`/`;`/`|` shell operators, more than 64 commands, and nested non-workspace `package.json`
   projects when they hold more test files than the configured main project.
 
 ## Discovery limits

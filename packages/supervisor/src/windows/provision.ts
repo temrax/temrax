@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { manifestDigest, provisionHelper } from '../artifact.ts';
+import { checkedHelper, manifestDigest, provisionHelper } from '../artifact.ts';
 import type { ArtifactRecord, HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
 import { checkOwnedFolder, createOwnedFolder, ownFolder, systemRoot } from './folders.ts';
@@ -56,6 +56,12 @@ function platformFiles(): Map<string, string> {
   return files;
 }
 
+/**
+ * How long the first start of a new copy may take. A scanner can send a program it has never seen
+ * to be checked elsewhere before it lets it run, which takes longer than a start does otherwise.
+ */
+export const FIRST_START_MS = 15_000;
+
 /** The Windows keeper: `keeper.py` and the pinned runtime, copied into the helper store. */
 export const windowsBuilder: HelperBuilder = {
   variant: 'win32-x64-python',
@@ -65,6 +71,7 @@ export const windowsBuilder: HelperBuilder = {
   createFolder: createOwnedFolder,
   ownFolder,
   checkFolder: checkOwnedFolder,
+  prebuilt: true,
   files: pinned.map((file) => file.name),
   authorised: [manifestDigest(pinned)],
   build(temporary) {
@@ -81,7 +88,7 @@ export const windowsBuilder: HelperBuilder = {
     const since = Date.now();
     const result = spawnSync(file, keeperArguments(file, ['birth', String(process.pid)]), {
       windowsHide: true,
-      timeout: 5000,
+      timeout: FIRST_START_MS,
       encoding: 'utf8',
     });
     if (result.error !== undefined || result.status !== 0)
@@ -90,6 +97,21 @@ export const windowsBuilder: HelperBuilder = {
       throw classifyHelper(callCause('verify', file, result, 'unreadable-answer'), since);
   },
 };
+
+// Existing jobs must keep using exactly the helper they recorded. Only the former complete
+// manifest is allowed in that version folder. Provisioning always uses the current pins.
+const previousVersionFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
+const previousDigest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
+
+export function checkedWindowsHelper(record: ArtifactRecord): string {
+  if (basename(dirname(record.path)) !== previousVersionFolder)
+    return checkedHelper(record, windowsBuilder);
+  return checkedHelper(record, {
+    ...windowsBuilder,
+    files: [...pinned.map((file) => file.name), ...(KEEPER_RUNTIME.omitted ?? [])],
+    authorised: [previousDigest],
+  });
+}
 
 /**
  * Whether a job's artifact record names a version of the retired keeper, compiled at run time

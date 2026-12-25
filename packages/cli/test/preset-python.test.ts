@@ -443,6 +443,17 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.deepEqual(globOnlySuite.stack().commands, [UV_COMMAND]);
   assert.equal(globOnlyRes.answer.notRun, undefined);
 
+  // Redundant current-directory segments inside testpaths globs (e.g. pkg/*/./tests) must match.
+  const dottedGlobSuite = project(t, {
+    'pytest.ini': '[pytest]\ntestpaths = pkg/*/./tests\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
+  });
+  const dottedGlobRes = await dottedGlobSuite.init();
+  assert.equal(dottedGlobRes.exit, EXIT.passed, JSON.stringify(dottedGlobRes.answer));
+  assert.deepEqual(dottedGlobSuite.stack().commands, [UV_COMMAND]);
+  assert.equal(dottedGlobRes.answer.notRun, undefined);
+
   const doubleStarTestpaths = project(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/**/tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
@@ -499,6 +510,52 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   const customLosesRes = await customPythonFilesLoses.init();
   assert.equal(customLosesRes.exit, EXIT.refused, JSON.stringify(customLosesRes.answer));
   assert.equal(customLosesRes.answer.refusal, 'stack_unsupported');
+
+  // Nested Python command counts from its own cwd's pytest.ini (custom python_files and testpaths).
+  const nestedCustomTie = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'sub/pytest.ini': '[pytest]\npython_files = check_*.py\n',
+    'sub/check_a.py': 'def test_a():\n    assert True\n',
+    'sub/check_b.py': 'def test_b():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const nestedTieRes = await nestedCustomTie.init();
+  assert.equal(nestedTieRes.exit, EXIT.passed, JSON.stringify(nestedTieRes.answer));
+  assert.equal(nestedCustomTie.stack().commands?.[0]?.cwd, 'sub');
+  assert.equal(nestedTieRes.answer.notRun?.length, 1);
+
+  const nestedTestpathsLoses = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'sub/pytest.ini': '[pytest]\ntestpaths = tests\n',
+    'sub/tests/test_a.py': 'def test_a():\n    assert True\n',
+    'sub/other/test_b.py': 'def test_b():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const nestedLosesRes = await nestedTestpathsLoses.init();
+  assert.equal(nestedLosesRes.exit, EXIT.refused, JSON.stringify(nestedLosesRes.answer));
+  assert.equal(nestedLosesRes.answer.refusal, 'stack_unsupported');
+
+  // Known zero in a nested selection (all tests excluded via addopts --ignore) must stay 0 in
+  // Rule 1 instead of falling back to the generic tracked-file count.
+  const nestedZeroSelected = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'sub/pytest.ini': '[pytest]\naddopts = --ignore=tests --ignore=other\n',
+    'sub/tests/test_a.py': 'def test_a():\n    assert True\n',
+    'sub/other/test_b.py': 'def test_b():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const nestedZeroRes = await nestedZeroSelected.init();
+  assert.equal(nestedZeroRes.exit, EXIT.refused, JSON.stringify(nestedZeroRes.answer));
+  assert.equal(nestedZeroRes.answer.refusal, 'stack_unsupported');
 });
 
 test('init refuses competing Python managers, bare unsupported managers, and empty uv/Poetry repos', async (t) => {

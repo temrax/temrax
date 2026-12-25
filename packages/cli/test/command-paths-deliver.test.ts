@@ -32,13 +32,10 @@ test('scoped delivery does not reuse a green record after main moves', async (t)
   const initialStarts = starts();
   row.base = world.commitOn(world.base, { 'docs-moved.md': 'upstream move\n' }, 'Move the base');
   git(world.work, ['checkout', '--quiet', row.branch]);
-  const blockedExit = await deliverProject(hostFor([row]), target);
-  const blockedLine = JSON.parse(world.world.lines.at(-1)!);
-  assert.equal(blockedExit, EXIT.domainBlocked, JSON.stringify(blockedLine));
-  assert.ok(
-    blockedLine.decision.reasons.some((entry: { code: string }) => entry.code === 'verify_stale'),
-    JSON.stringify(blockedLine),
-  );
+  await assert.rejects(deliverProject(hostFor([row]), target), {
+    code: 'base_changed',
+    message: /behind main.*git fetch origin.*git merge origin\/main/u,
+  });
   assert.equal(service.advances().length, firstAdvances);
   assert.equal(starts(), initialStarts);
   git(world.work, ['merge', '--no-edit', row.base]);

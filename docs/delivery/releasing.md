@@ -19,7 +19,14 @@ embeddable runtime, besides its licence files. Git never holds the runtime: the 
 from the pinned archive (`packages/supervisor/src/windows/runtime-pin.ts`), downloaded from
 python.org and checked against the archive's pinned SHA-256, and every runtime file and `keeper.py`
 are checked against their pins before packing and again in the packed tarball. A platform package
-without pins is refused.
+without pins is refused. The package keeps 33 files (17,052,637 bytes) unchanged from the official CPython 3.15.3
+archive, including the publisher-signed binaries, `LICENSE.txt` and `python.cat`.
+Packing leaves out the OpenSSL and SQLite files `_hashlib.pyd`, `_ssl.pyd`,
+`libcrypto-3.dll`, `libssl-3.dll`, `_sqlite3.pyd` and `sqlite3.dll`.
+If a checkout still has the 39-file package runtime, move that generated folder aside before
+installing again. Leave the helper store of running jobs alone. After a rollback to the
+39-file release, use a fresh job directory if the previous job used the 33-file release.
+The older release cannot verify the newer helper.
 
 The supervisor selects `@temrax/keeper-darwin-arm64` or `@temrax/keeper-darwin-x64` on
 macOS. For each platform package the macOS packer checks `os`, `cpu` and the target-specific SHA-256 of
@@ -52,18 +59,18 @@ After a source or compiler change, reproduce both outputs independently before u
 `node scripts/release.ts <verb>`; each verb builds its own command lines and refuses any other
 argument.
 
-| Verb                                    | Effect                                                                                                                                                                                                          |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pack --out <dir>`                      | checks the manifests, builds and packs the release set (fetching and checking the platform package's runtime), checks every tarball against the file list derived from the sources, writes `<dir>/release.json` |
-| `digests --from <dir>`                  | checks every tarball against `release.json` and prints one line per tarball: its sha512 digest, file name, package and version                                                                                  |
-| `publish --from <dir> --dry-run`        | checks every tarball against `release.json` and the registry, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                                    |
-| `suite --from <dir>`                    | runs the tests of every shipped package with their sources replaced by the files of the packed tarballs                                                                                                         |
-| `check-tag <tag>`                       | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                                                       |
-| `check-candidate <tag>`                 | refuses a tag that is not `v<x.y.z>-rc.<n>` (`n` from 1), and one whose final tag `v<x.y.z>` `check-tag` would refuse at the same commit                                                                        |
-| `check-workflows`                       | checks `release.yml`, `release-candidate.yml` and `ci.yml` against the release rules below                                                                                                                      |
-| `version <x.y.z>`                       | sets the release set to that version, pins internal ordinary, optional and development dependencies to it and removes `private`                                                                                 |
-| `publish --from <dir>`                  | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1; see "Registry check"                                                                                    |
-| `publish --from <dir> --new-names-only` | publishes only the names the registry does not know at all; see "A release with new names"                                                                                                                      |
+| Verb                                    | Effect                                                                                                                                                                                                           |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pack --out <dir>`                      | checks the manifests, builds and packs the release set (fetching and checking the platform package's runtime), checks every tarball against the file list derived from the sources, writes `<dir>/release.json`  |
+| `digests --from <dir>`                  | checks every tarball against `release.json` and prints one line per tarball: its sha512 digest, file name, package and version                                                                                   |
+| `publish --from <dir> --dry-run`        | checks every tarball against `release.json` and the registry, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                                     |
+| `suite --from <dir> --part <k>/<n>`     | runs part k of n of the tests of every shipped package with their sources replaced by the files of the packed tarballs; the n parts together run every test file once, and the command is refused without a part |
+| `check-tag <tag>`                       | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                                                        |
+| `check-candidate <tag>`                 | refuses a tag that is not `v<x.y.z>-rc.<n>` (`n` from 1), and one whose final tag `v<x.y.z>` `check-tag` would refuse at the same commit                                                                         |
+| `check-workflows`                       | checks `release.yml`, `release-candidate.yml` and `ci.yml` against the release rules below                                                                                                                       |
+| `version <x.y.z>`                       | sets the release set to that version, pins internal ordinary, optional and development dependencies to it and removes `private`                                                                                  |
+| `publish --from <dir>`                  | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1; see "Registry check"                                                                                     |
+| `publish --from <dir> --new-names-only` | publishes only the names the registry does not know at all; see "A release with new names"                                                                                                                       |
 
 `node scripts/release-install.ts --from <dir>` is the Windows install proof: see below.
 
@@ -113,7 +120,9 @@ Do no local work that repeats CI.
   Required server verification installs from the frozen lock and runs the release
   consistency test. The main audit checks the landed revision.
 - The final tag builds once. Each consumer checks the manifest digest from that build.
-  The packed suites and Windows installs run on Node 24.12 and 26. Only after all pass
+  The packed suites and Windows installs run on Node 24.12 and 26. The suite of each line runs in
+  four parts at the same time; each part deals the test files of its checkout the same way, so the
+  parts together run every file once, and the workflow rules hold the four parts. Only after all pass
   can `publish` request the protected `npm-release` deployment. It checks the exact
   tarballs against that manifest. Only this job gets `id-token: write`.
 - After publication, `registry` on Windows x64 waits up to ten minutes for npm.

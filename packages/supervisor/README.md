@@ -121,10 +121,10 @@ version's digest in `sha256`.
   unchanged, publisher-signed `python.exe` of the pinned CPython embeddable runtime as
   `python.exe -I -S -B keeper.py <verb> …` (isolated, without `site`, writing no bytecode). Both
   come only from the installed platform package `@temrax/keeper-win32-x64`, found through the
-  module resolver; the supervisor pins the runtime's 39 files and `keeper.py` by SHA-256
+  module resolver; the supervisor pins the runtime's 33 files and `keeper.py` by SHA-256
   (`src/windows/runtime-pin.ts`). A version, named by the SHA-256 of the variant and the pins,
-  holds exactly those 40 files; its digest is the SHA-256 of their manifest (`<name> <sha256>`
-  lines, sorted), and only the pinned manifest's digest may run. Nothing is compiled. A missing
+  holds exactly those 34 files. Its digest is the SHA-256 of their manifest (`<name> <sha256>`
+  lines, sorted). New jobs use only this manifest. Nothing is compiled. A missing
   runtime refuses `helper-runtime-missing` and one that differs from the pins
   `helper-runtime-changed`, before any reservation and without a record: in a checkout,
   `node scripts/keeper-runtime.ts install` puts the pinned runtime into the platform package, the
@@ -152,9 +152,12 @@ user) and checked like job directories (owned by the user, writable by no one el
   has one of the new files open: while no version exists the rename is tried again for up to five
   seconds, then refused as `helper-publish-failed` with the folder and the advice to start
   again. A version is never rewritten in place: a folder that is not a complete version
-  (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build is
-  recorded as `failed-<key>` and answers every later provisioning of that version; remove that
-  folder to allow one new build. Every refusal while provisioning or registering a version comes
+  (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build of a
+  helper that is compiled on the computer is recorded as `failed-<key>` and answers every later
+  provisioning of that version; remove that folder to allow one new build. A prebuilt helper (the
+  Windows keeper, the macOS keeper, the packaged Linux keeper) keeps no such record: a failed first
+  check answers the later provisions of the same process, and the next start of Temrax tries again.
+  The first start of a new Windows keeper may take fifteen seconds. Every refusal while provisioning or registering a version comes
   before any reservation and is a `HelperFailure` of the call `provision` (its reason, with the
   folder, as detail): the job is proven not started, never an unconfirmed end.
 - **Jobs** record the version they start with (`artifact` in the generation folder: path and
@@ -168,7 +171,9 @@ user) and checked like job directories (owned by the user, writable by no one el
   version only after one check: the path is a version folder's executable of the variant, the
   variant and version folders pass the ownership and redirection check, the version's `sha256`
   file names the expected digest (on Windows the pinned one), and the version's content has that
-  digest now: on Windows every one of its 40 files, and no other file beside them. The identity probe repeats
+  digest now. Windows checks all 34 files and refuses extra files. For a job recorded with the
+  previous Windows version, only its original folder and exact 40-file manifest are accepted.
+  The identity probe repeats
   it before every call. A recorded failed build answers before any version of its key.
 - **Pruning** (after a new version is published) removes a version only when it is not the current
   one, is at least a week old and no job that may still need it references it: a

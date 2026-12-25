@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { checkoutOf } from '@temrax/core/project-files';
 import { folderKey } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { createPrivateFolder, placesOf, realHome } from './places.ts';
@@ -31,17 +32,7 @@ export function rootState(
   return folderKey(platform, real) === folderKey(platform, resolved) ? 'folder' : 'refused';
 }
 
-// A linked checkout has a .git file. The hook can check the ancestry without
-// opening the client input or asking a possibly unrelated repository for its refs.
-export function checkoutOf(root: string): string | null {
-  let folder = resolve(root);
-  for (;;) {
-    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return folder;
-    const parent = dirname(folder);
-    if (parent === folder) return null;
-    folder = parent;
-  }
-}
+export { checkoutOf };
 
 export const insideCheckout = (root: string) => checkoutOf(root) !== null;
 

@@ -8,8 +8,8 @@ Read the [open gaps](gaps.md) before choosing a host, review profile or approval
 
 - **One user, no merge queue.** `temrax deliver` passes the checked revision to
   the local gate and lands only that commit, where the rules of the default branch allow it to move
-  the branch. Elsewhere it lands nothing: it tests and judges the commit and names the command with which
-  GitHub merges it. GitHub's rules and whoever runs the command decide then, and a base that moves in
+  the branch. Elsewhere it lands nothing: it tests and judges the commit and names the command for the
+  merge on GitHub. GitHub's rules and whoever runs the command decide then, and a base that moves in
   between is not tested again. This catches mistakes in that path. The caller controls local tools
   and credentials. Someone with push rights can use a substitute tool or merge outside
   Temrax. Local success gives no server enforcement.

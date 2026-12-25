@@ -13,9 +13,11 @@ const OWN_COMMAND =
 const ENVIRONMENT_FAILURE =
   /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
 
+const RUST_BACKTRACE_LINE = /^[^\n]*\bRUST_BACKTRACE\b[^\n]*$/gmu;
+
 /** Whether failure text looks like a test that could depend on a shell environment variable. */
 export function mayNeedEnvironment(text: string): boolean {
-  return ENVIRONMENT_FAILURE.test(text);
+  return ENVIRONMENT_FAILURE.test(text.replaceAll(RUST_BACKTRACE_LINE, ''));
 }
 
 /** One-sentence summary placed first in a merged delivery answer. */
@@ -71,6 +73,8 @@ interface Verified {
   readonly head: string;
   /** The command that merges, or `null` when the rules allow none that Temrax knows. */
   readonly merge: string | null;
+  /** The project, when the command that collects does not name it. */
+  readonly folder: string | null;
 }
 
 export const cures = {
@@ -100,7 +104,7 @@ export const cures = {
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
   noReport:
-    'A test command ended without a result that counts: "problems" says why. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
+    'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   untracked: (paths: readonly string[]) =>
@@ -109,12 +113,12 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
-  verified: ({ target, base, head, merge }: Verified) =>
+  verified: ({ target, base, head, merge, folder }: Verified) =>
     `Nothing has landed yet. The rules of ${target} let only GitHub land a change, so Temrax has tested and judged it and changed nothing. ${
       merge === null
         ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
-        : 'Run the command "merge" under "next" once: it merges exactly this commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.'
-    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.`,
+        : `First check that ${target} still points to ${base}. If it moved, run temrax deliver again instead. Run the command "merge" under "next" once. It checks the pull request head only. GitHub may create a different commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.`
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.${folder === null ? '' : ` Run "collect" in the project folder: ${folder}`}`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
@@ -128,6 +132,7 @@ export const cures = {
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
+  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. ${AGAIN}`,
   redTestOfCommandEnvironment:
     'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   otherHost: (host: string) =>
@@ -232,7 +237,10 @@ export function runCure(
         return failures.some(({ details }) => details !== undefined)
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
-      if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      if (commands.some(({ failed }) => failed.length > 0))
+        return commands.some(({ failed, output }) => failed.length > 0 && output !== undefined)
+          ? cures.redTestOfCommand
+          : cures.redTestOfSilentCommand;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;

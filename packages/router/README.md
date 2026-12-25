@@ -296,8 +296,6 @@ outcomes per operation after which the job may switch to the same provider's sub
   requires the full read profile, passes literal deny paths and denies commands, writes,
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
-  It lets the model read below the folder that `TEMP` names even with access outside the
-  workspace turned off (seen with 1.6.3), so each attempt gets an empty folder of its own.
   The probe checks the allowed read and each refusal. After a soft denial a second message in the same
   probe goes on with the files that are left, and a third asks for the four lines. The review itself has a
   single turn.
@@ -509,14 +507,11 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
   range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
   location are not counted.
-- **Report state.** The first line of a QA or role answer, with an optional `State:` or `Status:`
-  label. Below an opening heading the next line that is not blank counts as well, there only with the
-  label and at the end of a line or a sentence. A list of the possible states is none, and neither is a
-  state with another one right behind it. An answer with two different states has none: every line that
-  begins with a labelled state counts as one, also in a heading, a list, a task or a quotation, in any
-  capitals and however it goes on, and so does each further one on the same line. A code block and a
-  table count for nothing. After `Status:` a word right behind makes it a property, such as in
-  `Status: blocked jobs`, and no state. Otherwise `state_missing`.
+- **Report state.** Read from the opening of a QA or role answer alone: its first line, with an
+  optional `State:` or `Status:` label, or below an opening heading the next line that is not blank,
+  there only with the label and with the end of the line, a dash or one of `.,;:!` behind it. An
+  opening that names a second state, such as a list of the possible ones, or that opens a code block
+  is none. What stands further down is not read. Otherwise `state_missing`.
 
 ## The `qa` writing job
 

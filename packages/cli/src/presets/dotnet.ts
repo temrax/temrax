@@ -49,12 +49,15 @@ class Unclear extends Error {
   }
 }
 
+type StepCondition = 'active' | 'inactive' | 'unknown';
+
 type PropertyStep =
   | {
       readonly kind: 'property';
       readonly name: string;
       readonly raw: string;
-      readonly conditional: boolean;
+      readonly condition: StepCondition;
+      readonly osDependent: boolean;
     }
   | { readonly kind: 'parent-import'; readonly levels: number }
   | { readonly kind: 'file-import'; readonly project: string }
@@ -119,12 +122,52 @@ function literalImportTarget(
   return pathByLower.get(resolved.toLowerCase()) ?? null;
 }
 
-function propertyStepsOf(source: string): readonly PropertyStep[] {
+function parseOsToken(raw: string): 'os' | 'windows' | null {
+  const trimmed = raw.trim();
+  const quoted =
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'));
+  if (!quoted || trimmed.length < 2) return null;
+  const inner = trimmed.slice(1, -1);
+  if (/^\$\(OS\)$/iu.test(inner)) return 'os';
+  if (/^Windows_NT$/iu.test(inner)) return 'windows';
+  return null;
+}
+
+/**
+ * Evaluates only plain MSBuild OS conditions of the form `'$(OS)' == 'Windows_NT'` and
+ * `'$(OS)' != 'Windows_NT'` (either operand order, single or double quotes) for the host OS.
+ * Every other condition stays `'unknown'` so setup keeps refusing it.
+ */
+function evaluateOsCondition(condition: string, isWindows: boolean): StepCondition {
+  const match = /^\s*([^=!]+?)\s*(==|!=)\s*([^=!]+?)\s*$/u.exec(condition);
+  if (!match) return 'unknown';
+  const left = parseOsToken(match[1]!);
+  const right = parseOsToken(match[3]!);
+  if (left === null || right === null || left === right) return 'unknown';
+  const active = match[2] === '==' ? isWindows : !isWindows;
+  return active ? 'active' : 'inactive';
+}
+
+function combineCondition(
+  parent: StepCondition,
+  own: StepCondition,
+  inChoose: boolean,
+): StepCondition {
+  if (inChoose) return 'unknown';
+  if (parent === 'inactive' || own === 'inactive') return 'inactive';
+  if (parent === 'unknown' || own === 'unknown') return 'unknown';
+  return 'active';
+}
+
+function propertyStepsOf(source: string, isWindows: boolean): readonly PropertyStep[] {
   const steps: PropertyStep[] = [];
   const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
   const stack: {
     readonly name: string;
-    readonly conditional: boolean;
+    readonly condition: StepCondition;
+    readonly osDependent: boolean;
+    readonly inChoose: boolean;
     readonly contentStart: number;
     hasChildren: boolean;
   }[] = [];
@@ -144,14 +187,17 @@ function propertyStepsOf(source: string): readonly PropertyStep[] {
           kind: 'property',
           name: frame.name,
           raw: decodeXmlText(source.slice(frame.contentStart, start)).trim(),
-          conditional: frame.conditional,
+          condition: frame.condition,
+          osDependent: frame.osDependent,
         });
       }
       continue;
     }
     const parent = stack.at(-1);
     if (parent) parent.hasChildren = true;
-    const parentConditional = parent?.conditional ?? false;
+    const parentCondition = parent?.condition ?? 'active';
+    const parentInChoose = parent?.inChoose ?? false;
+    const parentConditional = parentCondition !== 'active' || parentInChoose;
     if (local === 'import') {
       const projectAttr = attributeValue(attrs, 'Project');
       const condition = attributeValue(attrs, 'Condition');
@@ -166,14 +212,35 @@ function propertyStepsOf(source: string): readonly PropertyStep[] {
         steps.push({ kind: 'unread-import' });
       }
     }
-    const conditional = parentConditional || local === 'choose' || /\bCondition\s*=/iu.test(attrs);
+    const inChoose = parentInChoose || local === 'choose';
+    const hasConditionAttr = /\bCondition\s*=/iu.test(attrs);
+    const conditionAttr = hasConditionAttr ? attributeValue(attrs, 'Condition') : undefined;
+    const ownCondition: StepCondition =
+      local === 'choose'
+        ? 'unknown'
+        : !hasConditionAttr
+          ? 'active'
+          : conditionAttr === undefined
+            ? 'unknown'
+            : evaluateOsCondition(conditionAttr, isWindows);
+    const ownOsDependent =
+      !inChoose && hasConditionAttr && conditionAttr !== undefined && ownCondition !== 'unknown';
+    const condition = combineCondition(parentCondition, ownCondition, inChoose);
+    const osDependent = (parent?.osDependent ?? false) || ownOsDependent;
     if (selfClosing) {
       if (parent?.name === 'propertygroup') {
-        steps.push({ kind: 'property', name: local, raw: '', conditional });
+        steps.push({ kind: 'property', name: local, raw: '', condition, osDependent });
       }
       continue;
     }
-    stack.push({ name: local, conditional, contentStart: end, hasChildren: false });
+    stack.push({
+      name: local,
+      condition,
+      osDependent,
+      inChoose,
+      contentStart: end,
+      hasChildren: false,
+    });
   }
   return steps;
 }
@@ -217,18 +284,31 @@ function findPropsAtOrAbove(
   return null;
 }
 
-function resolveTargetProperties(
+function evaluateTargetProperties(
   own: ParsedDeclarations,
   propsByFile: ReadonlyMap<string, ParsedDeclarations>,
   nearestProps: ParsedDeclarations | undefined,
   late: ParsedDeclarations | undefined,
   index: ProjectIndex,
   readImport: (file: string) => ParsedDeclarations,
-): { readonly single: string | undefined; readonly multiple: string | undefined } {
+  flipOs: boolean,
+): {
+  readonly single: string | undefined;
+  readonly multiple: string | undefined;
+  readonly sawOsDependent: boolean;
+} {
   const env = new Map<string, string | '?'>();
   const deps = new Map<string, ReadonlySet<string>>();
   const tainted = new Set<string>();
   const seen = new Set<string>();
+  let sawOsDependent = false;
+
+  const effectiveCondition = (step: Extract<PropertyStep, { kind: 'property' }>) => {
+    if (!flipOs || !step.osDependent) return step.condition;
+    if (step.condition === 'active') return 'inactive' as const;
+    if (step.condition === 'inactive') return 'active' as const;
+    return step.condition;
+  };
 
   const apply = (item: ParsedDeclarations) => {
     if (seen.has(item.file)) return;
@@ -264,7 +344,16 @@ function resolveTargetProperties(
         for (const key of env.keys()) tainted.add(key);
         continue;
       }
-      if (step.conditional) {
+      if (step.osDependent) sawOsDependent = true;
+      if (step.osDependent && env.has('os')) {
+        env.set(step.name, '?');
+        deps.delete(step.name);
+        tainted.delete(step.name);
+        continue;
+      }
+      const condition = effectiveCondition(step);
+      if (condition === 'inactive') continue;
+      if (condition === 'unknown') {
         env.set(step.name, '?');
         deps.delete(step.name);
         tainted.delete(step.name);
@@ -283,7 +372,9 @@ function resolveTargetProperties(
   const lateNames = new Set(
     (late?.steps ?? [])
       .filter(
-        (step): step is Extract<PropertyStep, { kind: 'property' }> => step.kind === 'property',
+        (step): step is Extract<PropertyStep, { kind: 'property' }> =>
+          step.kind === 'property' &&
+          (effectiveCondition(step) !== 'inactive' || (step.osDependent && env.has('os'))),
       )
       .map((entry) => entry.name),
   );
@@ -310,7 +401,62 @@ function resolveTargetProperties(
   return {
     single: singleRaw === undefined || singleRaw === '' ? undefined : singleRaw,
     multiple: multipleRaw === undefined || multipleRaw === '' ? undefined : multipleRaw,
+    sawOsDependent,
   };
+}
+
+function isSupportedTargetToken(target: string): boolean {
+  return (
+    frameworkTargets.has(target) || /^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target)
+  );
+}
+
+function resolveTargetProperties(
+  own: ParsedDeclarations,
+  propsByFile: ReadonlyMap<string, ParsedDeclarations>,
+  nearestProps: ParsedDeclarations | undefined,
+  late: ParsedDeclarations | undefined,
+  index: ProjectIndex,
+  readImport: (file: string) => ParsedDeclarations,
+): {
+  readonly single: string | undefined;
+  readonly multiple: string | undefined;
+  readonly otherOsTargets: readonly string[];
+} {
+  const active = evaluateTargetProperties(
+    own,
+    propsByFile,
+    nearestProps,
+    late,
+    index,
+    readImport,
+    false,
+  );
+  if (!active.sawOsDependent) {
+    return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
+  }
+  try {
+    const other = evaluateTargetProperties(
+      own,
+      propsByFile,
+      nearestProps,
+      late,
+      index,
+      readImport,
+      true,
+    );
+    const otherTargets = (other.single ?? other.multiple ?? '')
+      .split(';')
+      .map((target) => target.trim())
+      .filter((target) => target.length > 0 && isSupportedTargetToken(target));
+    return {
+      single: active.single,
+      multiple: active.multiple,
+      otherOsTargets: [...new Set(otherTargets)],
+    };
+  } catch {
+    return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
+  }
 }
 
 const solutionFolderGuid = '2150e333-8fdc-42a3-9474-1a3956d46de8';
@@ -436,6 +582,7 @@ interface ProjectIndex {
   readonly pathSet: ReadonlySet<string>;
   readonly pathByLower: ReadonlyMap<string, string>;
   readonly declarationsCache: Map<string, ParsedDeclarations>;
+  readonly isWindows: boolean;
   nativePlatform?: boolean;
 }
 
@@ -542,7 +689,7 @@ function parentLevels(root: XmlElement): number {
 
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
-function declarations(text: string) {
+function declarations(text: string, isWindows: boolean) {
   const root = readXml(Buffer.from(text));
   if (root.name !== 'Project') throw new Unclear('Project');
   const sdk = root.attributes.get('Sdk')?.toLowerCase().split('/')[0];
@@ -584,7 +731,7 @@ function declarations(text: string) {
     sdk,
     packages,
     values,
-    steps: propertyStepsOf(source),
+    steps: propertyStepsOf(source, isWindows),
     testReference,
     parent: parentLevels(root),
   };
@@ -598,7 +745,7 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
     }
     const text = project.read(file);
     if (!text) throw new Unclear(file);
-    const parsed = { file, ...declarations(text) };
+    const parsed = { file, ...declarations(text, index.isWindows) };
     if (cache) index.declarationsCache.set(file, parsed);
     return parsed;
   };
@@ -736,7 +883,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
       );
     }
   }
-  const { single, multiple } = resolveTargetProperties(
+  const { single, multiple, otherOsTargets } = resolveTargetProperties(
     own,
     propsByFile,
     nearestProps,
@@ -753,17 +900,15 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     targets.length === 0 ||
     (single && targets.length !== 1) ||
     new Set(targets).size !== targets.length ||
-    targets.some(
-      (target) =>
-        !frameworkTargets.has(target) &&
-        !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target),
-    )
+    targets.some((target) => !isSupportedTargetToken(target))
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
   const framework = targets.find((target) => frameworkTargets.has(target));
-  if (framework && (native || process.platform !== 'win32'))
+  if (framework && (native || !index.isWindows))
     throw new Unclear(framework + ' requires Windows and VSTest');
-  return { native, targets };
+  const activeSet = new Set(targets);
+  const skippedByOs = otherOsTargets.filter((target) => !activeSet.has(target));
+  return { native, targets, skippedByOs };
 }
 
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
@@ -806,22 +951,363 @@ function sourceCountsByProjectDir(
   return counts;
 }
 
-export function commands(project: PresetProject): PresetAnswer {
+const workflowFilePattern = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
+const dotnetTestCommand = /^dotnet(?:\.exe)?\s+test(?=\s|$)(.*)$/iu;
+const containsDotnetTest = /\bdotnet(?:\.exe)?\s+test(?=\s|$|["';)&|}`])/iu;
+const shellDirChange = /^(?:cd|pushd|set-location|sl)(?=\s|$)(.*)$/iu;
+const runKeyPattern = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/u;
+const blockScalarPattern = /^[|>][+-]?\d*(?:\s+#.*)?$/u;
+const dotnetValueFlags = new Set([
+  '-a',
+  '--arch',
+  '--artifacts-path',
+  '--blame-crash-dump-type',
+  '--blame-hang-dump-type',
+  '--blame-hang-timeout',
+  '-c',
+  '--collect',
+  '--configuration',
+  '-d',
+  '--diag',
+  '-e',
+  '--environment',
+  '-f',
+  '--filter',
+  '--framework',
+  '-l',
+  '--logger',
+  '-o',
+  '--os',
+  '--output',
+  '-r',
+  '--results-directory',
+  '--runtime',
+  '-s',
+  '--settings',
+  '--test-adapter-path',
+  '-v',
+  '--verbosity',
+]);
+const nonRootWorkingDir = /^\s*(?:-\s+)?working-directory\s*:\s*(.+)$/u;
+
+/** Extracts shell lines from YAML `run:` steps only (ignoring `name:`, comments, etc.). */
+function extractWorkflowRunLines(rawLines: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i]!;
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const match = runKeyPattern.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length + (line.slice(match[1]!.length).startsWith('-') ? 2 : 0);
+    const value = match[2]!.trim();
+    if (value === '' || blockScalarPattern.test(value)) {
+      while (i + 1 < rawLines.length) {
+        const next = rawLines[i + 1]!;
+        const nextTrimmed = next.trim();
+        if (nextTrimmed === '') {
+          i += 1;
+          continue;
+        }
+        const nextIndent = next.length - next.trimStart().length;
+        if (nextIndent <= indent) break;
+        i += 1;
+        if (!nextTrimmed.startsWith('#')) out.push(nextTrimmed);
+      }
+      continue;
+    }
+    const unquoted =
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+        ? value.slice(1, -1)
+        : value;
+    out.push(unquoted);
+  }
+  return out;
+}
+
+/** Splits a shell line into command segments separated by `&&`, `||`, `;`, or `|` outside quotes. */
+function splitShellCommands(line: string): readonly string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        current += ch + line[i + 1]!;
+        i += 1;
+        continue;
+      }
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/u.test(line[i - 1]!))) break;
+    if (ch === ';') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && line[i + 1] === '&') || (ch === '|' && line[i + 1] === '|')) {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== '') segments.push(current.trim());
+  return segments;
+}
+
+/**
+ * Strips leading PowerShell `&`, plain `env`, and POSIX `NAME=value` command-local assignments
+ * from a shell segment and returns the trailing arguments if it starts with `dotnet test`.
+ */
+function parseDotnetTestArgs(segment: string): string | null {
+  let i = 0;
+  const len = segment.length;
+  const skipSpace = () => {
+    while (i < len && /\s/u.test(segment[i]!)) i += 1;
+  };
+  skipSpace();
+  if (segment[i] === '&' && i + 1 < len && /\s/u.test(segment[i + 1]!)) {
+    i += 1;
+    skipSpace();
+  }
+  while (i < len) {
+    if (/^env\s+(?!-)/u.test(segment.slice(i))) {
+      i += 3;
+      skipSpace();
+      continue;
+    }
+    const assign = /^[A-Za-z_][A-Za-z0-9_]*=/u.exec(segment.slice(i));
+    if (!assign) break;
+    i += assign[0].length;
+    let quote: '"' | "'" | null = null;
+    while (i < len) {
+      const ch = segment[i]!;
+      if (quote !== null) {
+        if (quote === '"' && ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (/\s/u.test(ch)) break;
+      if (ch === '&' || ch === '|' || ch === ';' || ch === '<' || ch === '>') return null;
+      i += 1;
+    }
+    if (quote !== null) return null;
+    if (i >= len || !/\s/u.test(segment[i]!)) return null;
+    skipSpace();
+  }
+  const match = dotnetTestCommand.exec(segment.slice(i));
+  return match ? match[1]! : null;
+}
+
+function tokenizeShellArgs(rest: string): readonly string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < rest.length) {
+        current += rest[i + 1]!;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && current === '') break;
+    if (ch === '&' || ch === '|' || ch === ';' || ch === '>' || ch === '<') break;
+    if (/\s/u.test(ch)) {
+      if (current !== '') {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== '') tokens.push(current);
+  return tokens;
+}
+
+function dotnetTestTarget(tokens: readonly string[]): 'whole' | 'dynamic' | string {
+  let positional: string | null = null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === '--') break;
+    const lower = token.toLowerCase();
+    if (lower === '--solution') return 'whole';
+    if (lower.startsWith('--solution=')) return 'whole';
+    if (lower === '--project') {
+      const value = tokens[i + 1];
+      if (!value) return 'dynamic';
+      i += 1;
+      if (/[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (lower.startsWith('--project=')) {
+      const value = token.slice('--project='.length);
+      if (!value || /[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (dotnetValueFlags.has(lower)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-') || token.startsWith('/')) continue;
+    if (/[$*%]/u.test(token)) return 'dynamic';
+    if (positional === null) positional = token;
+  }
+  if (positional === null) return 'whole';
+  if (/\.slnx?$/iu.test(positional)) return 'whole';
+  return positional;
+}
+
+/**
+ * When GitHub Actions workflows explicitly run `dotnet test` only on specific test projects
+ * (and never on the root/solution or a dynamic target), returns that selected project set so
+ * projects CI intentionally omits or comments out are named in `notRun` rather than run.
+ */
+function workflowSelectedProjects(
+  project: PresetProject,
+  candidates: readonly string[],
+): { readonly selected: ReadonlySet<string>; readonly file: string } | null {
+  const workflows = project.paths.filter((path) => workflowFilePattern.test(path)).sort();
+  if (workflows.length === 0) return null;
+  const candidateLowers = candidates.map((file) => ({
+    lower: file.toLowerCase(),
+    dirLower: posix.dirname(file).toLowerCase(),
+  }));
+  const selected = new Set<string>();
+  let sourceFile: string | null = null;
+
+  for (const workflow of workflows) {
+    const text = project.read(workflow);
+    if (text === null) continue;
+    const rawLines = text.split(/\r\n|\n|\r/u);
+    let hasCustomWorkingDir = false;
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '' || trimmed.startsWith('#')) continue;
+      const wd = nonRootWorkingDir.exec(trimmed);
+      if (wd) {
+        const val = wd[1]!.replace(/^['"]|['"]$/gu, '').trim();
+        if (val !== '.' && val !== './') hasCustomWorkingDir = true;
+      }
+    }
+    const runLines = extractWorkflowRunLines(rawLines);
+    let foundInWorkflow = false;
+    for (let i = 0; i < runLines.length; i += 1) {
+      let combined = runLines[i]!;
+      while (/[`\\]$/u.test(combined.trimEnd()) && i + 1 < runLines.length) {
+        combined = `${combined.trimEnd().slice(0, -1)} ${runLines[i + 1]!}`;
+        i += 1;
+      }
+      for (const segment of splitShellCommands(combined)) {
+        const dirChange = shellDirChange.exec(segment);
+        if (dirChange) {
+          const dest = dirChange[1]!.trim().replace(/^['"]|['"]$/gu, '');
+          if (dest !== '.' && dest !== './') hasCustomWorkingDir = true;
+          continue;
+        }
+        const argsText = parseDotnetTestArgs(segment);
+        if (argsText === null) {
+          if (containsDotnetTest.test(segment)) return null;
+          continue;
+        }
+        foundInWorkflow = true;
+        const target = dotnetTestTarget(tokenizeShellArgs(argsText));
+        if (target === 'whole' || target === 'dynamic') return null;
+        const norm = target
+          .replaceAll('\\', '/')
+          .replace(/^\.\/+/u, '')
+          .replace(/\/+$/u, '')
+          .toLowerCase();
+        if (norm === '' || norm === '.') return null;
+        let matchedAny = false;
+        for (const { lower, dirLower } of candidateLowers) {
+          if (lower === norm || dirLower === norm || lower.startsWith(`${norm}/`)) {
+            selected.add(lower);
+            matchedAny = true;
+          }
+        }
+        if (!matchedAny) return null;
+        if (sourceFile === null) sourceFile = workflow;
+      }
+    }
+    if (foundInWorkflow && hasCustomWorkingDir) return null;
+  }
+
+  return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
+}
+
+function testAdvice(reason: string): string {
+  const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  if (reason.startsWith('conditional PackageReference '))
+    return (
+      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
+      flags
+    );
+  if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
+    return 'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.';
+  return flags;
+}
+
+export function commands(
+  project: PresetProject,
+  options?: { readonly platform?: NodeJS.Platform },
+): PresetAnswer {
   const pathByLower = new Map<string, string>();
   for (const path of project.paths) {
     const key = path.toLowerCase();
     if (!pathByLower.has(key)) pathByLower.set(key, path);
   }
+  const platform = options?.platform ?? process.platform;
+  const hostOsLabel = platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux';
+  const otherOsLabel = platform === 'win32' ? 'non-Windows' : 'Windows';
   const index: ProjectIndex = {
     pathSet: new Set(project.paths),
     pathByLower,
     declarationsCache: new Map(),
+    isWindows: platform === 'win32',
   };
   const listed = solutionListedProjects(project);
   const solution = solutionMembership(project, index);
   const candidates = project.paths.filter(
     (file) => /\.(?:cs|fs|vb)proj$/iu.test(file) && nonTemplateProjectPath(file),
   );
+  const workflow = workflowSelectedProjects(project, candidates);
   const sourceCounts = sourceCountsByProjectDir(
     project.paths,
     new Set(candidates.map((file) => posix.dirname(file))),
@@ -860,6 +1346,16 @@ export function commands(project: PresetProject): PresetAnswer {
       }
       continue;
     }
+    if (workflow !== null && !workflow.selected.has(file.toLowerCase())) {
+      if (isTestProjectCandidate(project, file, index)) {
+        notRun.push({
+          folder,
+          file: workflow.file,
+          reason: `does not run "${file}"`,
+        });
+      }
+      continue;
+    }
     try {
       const test = settings(project, file, index);
       if (!test) continue;
@@ -890,13 +1386,20 @@ export function commands(project: PresetProject): PresetAnswer {
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+      for (const skipped of test.skippedByOs) {
+        notRun.push({
+          folder,
+          file,
+          reason: `leaves out target framework "${skipped}" (for ${otherOsLabel} only; this setup was made on ${hostOsLabel})`,
+        });
+      }
       clearTestFiles += testFiles;
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;
       const message =
         error instanceof Unclear && error.fullMessage
           ? error.fullMessage
-          : `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;
+          : `Cannot determine how to test "${file}" (${error.message}). ${testAdvice(error.message)}`;
       unclear.push({
         folder,
         file,
@@ -929,13 +1432,36 @@ export function commands(project: PresetProject): PresetAnswer {
   };
 }
 
-/** One-line `temrax init` note for Microsoft.Testing.Platform projects on .NET 10+. */
+const windowsOnlyTarget = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+
+/** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {
+  const notes: string[] = [];
   const usesMtp = configured.some(
     (command) => command.tool === 'dotnet' && (command.args ?? []).includes('--project'),
   );
-  if (!usesMtp) return [];
-  return [
-    'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
-  ];
+  if (usesMtp) {
+    notes.push(
+      'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
+    );
+  }
+  const windowsTargets = new Set<string>();
+  for (const command of configured) {
+    if (command.tool !== 'dotnet') continue;
+    const args = command.args ?? [];
+    for (let i = 0; i < args.length - 1; i += 1) {
+      if (args[i] === '-f' && windowsOnlyTarget.test(args[i + 1]!)) {
+        windowsTargets.add(args[i + 1]!);
+      }
+    }
+  }
+  if (windowsTargets.size > 0) {
+    const sorted = [...windowsTargets].sort();
+    notes.push(
+      sorted.length === 1
+        ? `Configured .NET target framework "${sorted[0]}" requires Windows to run tests.`
+        : `Configured .NET target frameworks (${sorted.join(', ')}) require Windows to run tests.`,
+    );
+  }
+  return notes;
 }

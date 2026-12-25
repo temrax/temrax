@@ -8,7 +8,9 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { userInfo } from 'node:os';
+import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
+import { isInside } from '@temrax/core/project-files';
 import {
   addCheckout,
   githubDefaultBranch,
@@ -85,8 +87,41 @@ export function pythonProgram(host: Host, root: string) {
 /** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */
 const SNAP_GH = '/snap/bin/gh';
 
+function accountHome(): string | undefined {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return undefined;
+  }
+}
+
+// Use the account directory supplied by the OS, never a search path or a project setting.
+function extraLocations(
+  platform: NodeJS.Platform,
+  home: () => string | undefined,
+): [string, string][] {
+  if (platform === 'linux') {
+    const brew = posix.join('/home', 'linuxbrew', '.linuxbrew');
+    return [
+      [brew + '/bin/gh', brew],
+      ['/run/current-system/sw/bin/gh', '/nix/store'],
+      ['/nix/var/nix/profiles/default/bin/gh', '/nix/store'],
+    ];
+  }
+  if (platform !== 'win32') return [];
+  const folder = home();
+  if (!folder || !/^[a-z]:[\\/]/iu.test(folder)) return [];
+  const scoop = win32.join(folder, 'scoop', 'apps', 'gh');
+  return [[win32.join(scoop, 'current', 'bin', 'gh.exe'), scoop]];
+}
+
 /** GitHub CLI at one of its usual places. `installed` looks for the file; tests replace it. */
-export function githubProgram({ platform }: Pick<Host, 'platform'>, installed = installedProgram) {
+export function githubProgram(
+  { platform }: Pick<Host, 'platform'>,
+  installed = installedProgram,
+  root = process.cwd(),
+  home = accountHome,
+) {
   const places =
     platform === 'win32'
       ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
@@ -96,6 +131,22 @@ export function githubProgram({ platform }: Pick<Host, 'platform'>, installed = 
   if (platform !== 'win32') {
     if (installed([SNAP_GH]) !== undefined) return SNAP_GH;
     places.push(SNAP_GH);
+  }
+
+  const paths = platform === 'win32' ? win32 : posix;
+  const inCheckout = (file: string) =>
+    paths.relative(root, file) === '' || isInside(root, file, paths);
+  for (const [name, prefix] of extraLocations(platform, home)) {
+    places.push(platform === 'win32' ? 'Scoop in your account' : name);
+    if (inCheckout(name)) continue;
+    const target = installed([name]);
+    if (
+      target &&
+      paths.isAbsolute(target) &&
+      isInside(prefix, target, paths) &&
+      !inCheckout(target)
+    )
+      return target;
   }
   throw new CliRefusal(
     'missing_gh',
@@ -126,11 +177,7 @@ async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
   }
   try {
     const untrusted = await untrustedConfigurationKeys(repo);
-    if (untrusted.length > 0) {
-      const shown = untrusted.slice(0, 5).map((key) => JSON.stringify(key));
-      const more = untrusted.length > 5 ? ` and ${untrusted.length - 5} more` : '';
-      return `This repository has Git settings that Temrax does not trust yet: ${shown.join(', ')}${more}. Remove them from .git/config or move them to your global Git configuration with "git config --global", then run "temrax deliver" again.`;
-    }
+    if (untrusted.length > 0) return cures.gitSettings(untrusted);
   } catch {
     /* Fall through to remote and branch checks. */
   }
@@ -150,7 +197,11 @@ async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
   return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
 }
 
-export async function project(host: Host, root: string, gh = githubProgram(host)) {
+export async function project(
+  host: Host,
+  root: string,
+  gh = githubProgram(host, installedProgram, root),
+) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
   let keys: readonly string[] = [];
@@ -196,7 +247,7 @@ const isPullNumber = (value: unknown): value is number =>
 const githubUnavailable = (failure?: GhFailure) => {
   const message =
     failure === 'auth'
-      ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login" and try again.'
+      ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
       : failure === 'network'
         ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
         : 'Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access.';
@@ -295,7 +346,6 @@ function genericPullRefusal(purpose: 'deliver' | 'qa' | 'review', main: string) 
       : `Push this branch and open one pull request to ${main} in the same repository.`,
   );
 }
-
 export async function checkoutPull(
   host: Host,
   target: Project,
@@ -451,10 +501,10 @@ export async function baseImpactBeforeVerify(
       throw error;
     }
     const checkout = { repository: folder, git: repo.git };
-    return await ownCheckout(host, folder, async (owned) => {
+    return await ownCheckout(host, folder, async (verifying) => {
       const adapter = installedAdapter(host, checkout, configuration, merge.tree, {
         profile: { environment },
-        places: owned,
+        places: verifying,
       });
       return await baseChangeImpact(
         { repository: repo, base: pullBase, adapter },
@@ -517,7 +567,8 @@ async function decide(
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
-  if (!configuration || !base) throw new CliRefusal('base_changed', unusable ?? staleBaseHint(pull.main));
+  if (!configuration || !base)
+    throw new CliRefusal('base_changed', unusable ?? staleBaseHint(pull.main));
   if (base === head)
     throw new CliRefusal(
       'base_changed',
@@ -623,8 +674,7 @@ async function decide(
     commands,
     retried,
     skippedCommands,
-  } =
-    JSON.parse(line);
+  } = JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),
@@ -683,10 +733,9 @@ async function decide(
     ...host,
     write: (answer) => {
       const parsed = JSON.parse(answer) as Record<string, unknown>;
-      const cure =
-        parsed['decision'] !== undefined
-          ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
-          : null;
+      const cure = parsed['decision']
+        ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
+        : null;
       const message =
         parsed['outcome'] === 'merged'
           ? deliveryMergedMessage({

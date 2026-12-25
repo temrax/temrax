@@ -76,6 +76,7 @@ import {
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
@@ -92,6 +93,7 @@ import { gitCure, refusedBy } from './git-version.ts';
 import { checkedPythonEnvironment } from './python-env.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import {
+  commandFailuresMayNeedEnvironment,
   failuresMayNeedEnvironment,
   greenCaseCounts,
   redSteps,
@@ -682,24 +684,21 @@ async function causeView(
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
             : null,
         );
-  const envFiles =
+  const needsEnvironment =
     cure === cures.redTest
-      ? (red.failures ?? [])
-          .map(({ details }) => details)
-          .filter((file): file is string => file !== undefined)
-      : cure === cures.redTestOfCommand
-        ? (answer.commands ?? []).flatMap(({ failed, output, reports }) =>
-            failed.length === 0
-              ? []
-              : [...(output === undefined ? [] : [output]), ...(reports ?? [])],
-          )
-        : [];
-  const environmentHint =
-    envFiles.length > 0 && failuresMayNeedEnvironment(envFiles)
-      ? cure === cures.redTest
-        ? cures.redTestEnvironment
-        : cures.redTestOfCommandEnvironment
-      : null;
+      ? failuresMayNeedEnvironment(
+          (red.failures ?? [])
+            .map(({ details }) => details)
+            .filter((file): file is string => file !== undefined),
+        )
+      : cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand
+        ? commandFailuresMayNeedEnvironment(answer.commands ?? [])
+        : false;
+  const environmentHint = needsEnvironment
+    ? cure === cures.redTest
+      ? cures.redTestEnvironment
+      : cures.redTestOfCommandEnvironment
+    : null;
   return {
     ...(cure === null ? {} : { hint: cure }),
     ...(environmentHint === null ? {} : { environmentHint }),
@@ -857,7 +856,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       if (error instanceof PlanStopped)
         throw new CliRefusal(
           error.stop,
-          baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+          (await planAdvice(host, request, error)) ?? 'the verification base was refused',
         );
       if (error instanceof VerifyRefusal)
         throw refusedBy(error, request.git, 'verification refused');
@@ -1183,6 +1182,16 @@ async function verifyOperation(
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
 }
 
+async function planAdvice(host: Host, request: VerifyRequest, error: PlanStopped) {
+  if (request.operation === 'run' && error.stop === 'base_unresolved') {
+    const advice = projectOwnerAdvice(host.platform, request.repository);
+    // A readable checkout with a missing base still needs the ordinary fetch advice.
+    if (advice && (await resolveCommit(request, 'HEAD').catch(() => undefined)) === null)
+      return advice;
+  }
+  return baseCure(error.stop, error.detail);
+}
+
 function blockedAggregate(
   host: Host,
   request: VerifyRequest,
@@ -1296,7 +1305,7 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
-          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
+          detail: { hint: (await planAdvice(host, request, error)) ?? undefined, ...error.detail },
         }),
       );
       return EXIT.domainBlocked;

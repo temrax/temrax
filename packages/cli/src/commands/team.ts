@@ -48,7 +48,7 @@ async function configuration(repo: GitRepository, commit: string, optional: bool
     if (code === 'team_check_mode_conflict' || code === 'team_check_unknown')
       throw new TeamBlocked(code);
     if (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
-      throw new TeamBlocked(error.stop);
+      throw new TeamBlocked(error.stop, typeof code === 'string' ? code : error.stop);
     throw new TeamBlocked('configuration_refused', typeof code === 'string' ? code : error.stop);
   }
 }
@@ -95,7 +95,7 @@ export async function verifyRules(
       python = pythonProgram(host, repo.repository);
     } catch (error) {
       if (error instanceof CliRefusal)
-        return { commands: [], reason: error.code, detail: undefined };
+        return { commands: [], reason: error.code, hint: error.message };
       throw error;
     }
   }
@@ -247,7 +247,7 @@ export async function team(argv: readonly string[], host: Host) {
     } else result = await judgeTeam(host, repo, event, base);
   } catch (error) {
     if (!(error instanceof TeamBlocked)) throw error;
-    result = blocked(error.reason);
+    result = { ...blocked(error.reason), detail: error.detail };
   }
   if (env.GITHUB_STEP_SUMMARY && (operation === 'check' || result.outcome === 'blocked'))
     summary(
@@ -259,6 +259,7 @@ export async function team(argv: readonly string[], host: Host) {
       env.GITHUB_EVENT_NAME,
     );
   const exit = result.outcome === 'blocked' ? EXIT.domainBlocked : EXIT.passed;
+  const { hint: _hint, ...answer } = result;
   host.write(
     JSON.stringify({
       command: 'team',
@@ -266,7 +267,7 @@ export async function team(argv: readonly string[], host: Host) {
       exit,
       commit,
       base,
-      ...result,
+      ...answer,
       commands: result.commands?.map(({ tail, ...command }) => command),
     }),
   );

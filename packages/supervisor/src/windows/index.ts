@@ -2,15 +2,7 @@ import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts'
 import type { CommandIO } from '../io.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -22,18 +14,26 @@ import {
   withFirstCause,
 } from '../helper.ts';
 import type { HelperFailureRecord } from '../helper.ts';
-import type { ArtifactRecord } from '../artifact.ts';
+import type { ArtifactRecord, PublishHost } from '../artifact.ts';
 import {
-  checkedHelper,
+  heldDetail,
+  publishHost,
+  publishVersion,
   readArtifactRecord,
   releaseArtifact,
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder } from './folders.ts';
+import { checkOwnedFolder, ownFolder } from './folders.ts';
+import {
+  checkedWindowsHelper,
+  keeperArguments,
+  provision,
+  retiredKeeper,
+  windowsBuilder,
+} from './provision.ts';
 
 export { checkOwnedFolder };
-import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -72,6 +72,8 @@ export type State =
       readonly lostBytes: number;
     };
 
+/** The refusal of a start whose reservation another program held, as the cause's detail begins. */
+export const RESERVATION_HELD = 'reservation-held';
 const nonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const unknown = (reason: string, failure?: HelperFailure): State =>
   failure === undefined
@@ -147,7 +149,7 @@ interface Helper {
 }
 const helperOfArtifact = (artifact: ArtifactRecord): Helper => ({
   path: artifact.path,
-  checked: () => checkedHelper(artifact, windowsBuilder),
+  checked: () => checkedWindowsHelper(artifact),
 });
 function native(exe: Helper, args: string[]) {
   // The version passes the one check immediately before every call; a refusal throws, nothing runs.
@@ -397,6 +399,7 @@ export async function start(
   slot: string,
   command: Command,
   requestId: string = randomUUID(),
+  host: PublishHost = publishHost,
 ): Promise<Ticket> {
   if (!nonce.test(requestId)) throw new Error('invalid-request-id');
   validateIO(command);
@@ -446,9 +449,11 @@ export async function start(
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const attempt = join(slot, 'attempt-' + ticket.token);
   mkdirSync(attempt);
+  ownFolder(attempt);
   const folder = directory(ticket);
   const staged = join(attempt, 'reservation');
   mkdirSync(staged);
+  ownFolder(staged);
   // Before the reservation exists: a failure here proves the job never started.
   const birth = native(exe, ['birth', String(process.pid)]);
   if (!birth.ran || birth.status !== 0) throw birth.failure();
@@ -461,18 +466,26 @@ export async function start(
   // The generation records the helper version it starts with; every later answer runs that one.
   writeArtifactRecord(staged, artifact);
   useArtifact(artifact, folder, ticket.token, windowsBuilder);
+  // The reservation is new files in a new folder, as a helper version is: the rename waits the
+  // same way while another program holds them and no reservation stands at the name.
+  let placed: ReturnType<typeof publishVersion>;
   try {
-    renameSync(staged, folder);
+    placed = publishVersion(staged, folder, host);
   } catch (error) {
     releaseArtifact(artifact, ticket.token);
-    if (
-      !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
-        (error as NodeJS.ErrnoException).code ?? '',
-      ) ||
-      !lstatSync(folder).isDirectory()
-    )
-      throw error;
-    return start(slot, command, requestId);
+    throw error;
+  }
+  if (placed !== 'published') {
+    releaseArtifact(artifact, ticket.token);
+    // Held for the whole wait: nothing was reserved, so the job is proven not started.
+    if (placed === 'held')
+      throw classifyHelper(
+        callCause('reserve', slot, {}, heldDetail(RESERVATION_HELD, attempt)),
+        Date.now(),
+      );
+    // Another start reserved this generation first; the request is judged against it anew.
+    if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
+    return start(slot, command, requestId, host);
   }
   try {
     return await launchReserved(exe, ticket, attempt, command, timeout);

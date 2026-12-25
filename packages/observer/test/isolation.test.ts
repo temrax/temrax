@@ -36,8 +36,11 @@ const allowed = new Set([
   'node:child_process',
   'node:crypto',
   'node:fs',
+  'node:os',
   'node:path',
+  '@temrax/core',
   '@temrax/core/observation',
+  '@temrax/core/project-files',
   '@temrax/pricing',
   '@temrax/schema/observer-event',
 ]);
@@ -77,10 +80,13 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'first-parent-log',
     'is-ancestor',
     'known-commits',
+    'main-log',
+    'merged-trees',
     'off-main-graph',
     'origin',
     'origin-default',
     'process-history',
+    'pull-heads',
     'range-graph',
     'record-additions',
     'record-blob',
@@ -121,7 +127,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
 });
 
-test('the journal passes Git a hooks folder whose parent is a regular file', async (t) => {
+test('the journal and observer reads give Git a hooks folder below a regular file', async (t) => {
   const root = world(t);
   const children: ChildProcess[] = [];
   const starts = channel('child_process');
@@ -133,9 +139,16 @@ test('the journal passes Git a hooks folder whose parent is a regular file', asy
   });
   assert.equal((await runGit(root, ['for-each-ref'])).code, 0);
   const prefix = 'core.hooksPath=';
-  const folder = children[0]?.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
-  assert.ok(folder && isAbsolute(folder));
-  assert.ok(statSync(dirname(folder)).isFile());
+  await commonGitFolder(root, testGit);
+  assert.equal(children.length, 2);
+  for (const child of children) {
+    const folder = child.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+    assert.ok(folder && isAbsolute(folder));
+    assert.ok(statSync(dirname(folder)).isFile());
+  }
+  const args = children[1]!.spawnargs;
+  for (const setting of ['core.fsmonitor=false', 'log.showSignature=false', 'protocol.allow=never'])
+    assert.ok(args.includes(setting), setting);
 });
 
 test('readers honor explicit Git paths and refuse names that depend on the checkout', async (t) => {

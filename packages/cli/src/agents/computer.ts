@@ -2,6 +2,7 @@
 // and the names of keys. It reads no key file and keeps no value.
 import { lstatSync } from 'node:fs';
 import { environmentCredentials, inspectPersonalHost } from '@temrax/router';
+import { callingSession } from '@temrax/telemetry';
 import { clientPlaces } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import { personalHostPlace } from '../host.ts';
@@ -32,6 +33,13 @@ export const PROVIDERS = {
   },
 } as const;
 type Program = (typeof PROVIDERS)[keyof typeof PROVIDERS]['program'];
+
+const WRITERS = { 'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity' } as const;
+/** What `--writers` takes for the client that runs this command; the names to choose from when it is open. */
+export function writerHere(environment: Host['environment'] = {}): string {
+  const caller = callingSession(environment);
+  return caller === null ? '<claude, codex or antigravity>' : WRITERS[caller.client];
+}
 
 export const providerOf = (id: string) =>
   Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id as keyof typeof PROVIDERS] : null;

@@ -22,12 +22,18 @@ const PY_TARGET_EXT = /\.(?:py|pyi|pyx|pxd|so|pyd|dll)$/iu;
 // Languages whose files must be named explicitly; every other extension uses Point 4 (by place).
 const NAMED_LANG_EXT =
   /\.(?:[cm]?[jt]sx?|vue|svelte|pyi?|rb|php|rs|c|h|cc|cpp|cxx|hh|hpp|hxx|ipp|tpp|inl)$/iu;
-const GENERIC_STEMS = new Set(['index', 'init', 'mod', 'package', 'main']);
+const FOLDER_AND_SELF_STEMS = new Set(['index', 'init', 'mod', 'package', 'main']);
 
 const JS_SPECIFIER = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu;
 const JS_DYNAMIC_OR_LOADER =
-  /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n${]*['"`]\s*[),])|\bcreateRequire\b|\brequire\s*\.\s*(?:context|resolve)\b|\bimport\s*\.\s*meta\s*\.\s*(?:glob\w*|url|resolve)\b|\b(?:vi|jest)\s*\.\s*(?:mock|doMock|importActual|importMock)\b|\bmock\s*\.\s*module\b|\/\/\/\s*<reference\b/u;
-const PY_LOADER = /\b(?:importlib|__import__|runpy|pytest_plugins|importorskip)\b/u;
+  /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n]*['"`]\s*[),])|\bcreateRequire\b|\brequire\s*\.\s*context\b|\bimport\s*\.\s*meta\s*\.\s*glob\w*/u;
+const PY_LOADER = /\b(?:importlib|__import__|runpy|pytest_plugins)\b/u;
+const PY_STRING_OR_COMMENT =
+  /(?:[rRuUbBfF]{0,2})(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*")|#[^\r\n]*/gu;
+const PY_IDENT = /^[\p{L}\p{N}_]+$/u;
+const PY_DOTTED = /^[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*$/u;
+const PY_IMPORT_ITEM = /^([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
+const PY_FROM_ITEM = /^([\p{L}\p{N}_]+)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
 const QUOTED_NO_SPACE = /['"`]([^\s'"`\r\n]+)['"`]/gu;
 
 /** Case- and trailing-dot/space-folded POSIX path for QA reference matching. */
@@ -82,31 +88,145 @@ function barePackageRoot(specifier: string): string {
 
 interface ExtractedReferences {
   readonly relativePaths: readonly string[];
+  readonly indexOnlyDirs: readonly string[];
   readonly pyRelativeDirs: readonly string[];
-  readonly pathSuffixes: readonly string[];
-  readonly moduleSuffixes: readonly string[];
+  readonly importPathSuffixes: readonly string[];
+  readonly importModuleSuffixes: readonly string[];
+  readonly stringPathSuffixes: readonly string[];
+  readonly stringModuleSuffixes: readonly string[];
   readonly workspaceDirs: readonly string[];
   readonly refWords: ReadonlySet<string>;
   readonly fallback: boolean;
 }
 
-function extractPythonImportLines(text: string): string[] {
-  const joined = text.replace(/\\\r?\n/gu, ' ');
+interface ParsedPythonImport {
+  readonly dots: number;
+  readonly mod: string;
+  readonly names: readonly string[];
+  readonly wildcard: boolean;
+}
+
+function stripPythonStringsAndComments(text: string): string {
+  return text.replace(PY_STRING_OR_COMMENT, (match) => match.replace(/[^\r\n]/gu, ' '));
+}
+
+function unclosedParens(line: string): number {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+  }
+  return depth;
+}
+
+function splitTopLevel(line: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth -= 1;
+    else if (depth === 0 && ch === sep) {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
+}
+
+function stripPythonCompoundHeader(stmt: string): string {
+  if (/^(?:from(?:\s|\.)|import(?:\s|\())/u.test(stmt)) return stmt;
+  let depth = 0;
+  let lastColon = -1;
+  for (let i = 0; i < stmt.length; i += 1) {
+    const ch = stmt[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth -= 1;
+    else if (depth === 0 && ch === ':') lastColon = i;
+  }
+  return lastColon === -1 ? stmt : stmt.slice(lastColon + 1).trim();
+}
+
+function parsePythonImport(stmt: string): ParsedPythonImport | null {
+  const plain = /^import\s+(.+)$/u.exec(stmt);
+  if (plain) {
+    const names: string[] = [];
+    for (const part of plain[1]!.split(',')) {
+      const match = PY_IMPORT_ITEM.exec(part.trim());
+      if (!match) return null;
+      names.push(match[1]!);
+    }
+    return names.length ? { dots: 0, mod: '', names, wildcard: false } : null;
+  }
+  const fromMatch = /^from(?:\s+|\s*(?=\.))([\p{L}\p{N}_.]+)\s+import(?:\s+|\s*(?=\())(.+)$/u.exec(
+    stmt,
+  );
+  if (!fromMatch) return null;
+  const parent = fromMatch[1]!;
+  const dots = /^\.*/u.exec(parent)![0].length;
+  const rawMod = parent.slice(dots);
+  if (rawMod && !PY_DOTTED.test(rawMod)) return null;
+  if (dots === 0 && !rawMod) return null;
+  let rhs = fromMatch[2]!.trim();
+  if (rhs === '*') {
+    return { dots, mod: rawMod.replaceAll('.', '/'), names: [], wildcard: true };
+  }
+  const grouped = rhs.startsWith('(');
+  if (grouped) {
+    if (!rhs.endsWith(')')) return null;
+    rhs = rhs.slice(1, -1).trim();
+  }
+  if (rhs.includes('(') || rhs.includes(')')) return null;
+  const parts = rhs.split(',');
+  if (grouped && parts.length > 1 && parts[parts.length - 1]!.trim() === '') parts.pop();
+  const names: string[] = [];
+  for (const part of parts) {
+    const match = PY_FROM_ITEM.exec(part.trim());
+    if (!match || !PY_IDENT.test(match[1]!)) return null;
+    names.push(match[1]!);
+  }
+  return names.length ? { dots, mod: rawMod.replaceAll('.', '/'), names, wildcard: false } : null;
+}
+
+function extractPythonImportStatements(text: string): {
+  readonly statements: readonly string[];
+  readonly parsed: readonly ParsedPythonImport[];
+  readonly fallback: boolean;
+} {
+  const joined = stripPythonStringsAndComments(text).replace(/\\\r?\n/gu, ' ');
   const rawLines = joined.split(/\r?\n/u);
-  const lines: string[] = [];
+  const statements: string[] = [];
+  const parsed: ParsedPythonImport[] = [];
+  let fallback = false;
   for (let index = 0; index < rawLines.length; index += 1) {
-    let line = rawLines[index]!.replace(/#.*$/u, '');
-    if (!/^\s*(?:from\s+[\p{L}\p{N}_.]+\s+import\b|import\s+)/u.test(line)) continue;
-    let open = (line.match(/\(/gu) ?? []).length - (line.match(/\)/gu) ?? []).length;
+    let line = rawLines[index]!;
+    if (!/\bimport\b/u.test(line)) continue;
+    let open = unclosedParens(line);
     while (open > 0 && index + 1 < rawLines.length) {
       index += 1;
-      const next = rawLines[index]!.replace(/#.*$/u, '');
+      const next = rawLines[index]!;
       line += ' ' + next;
-      open += (next.match(/\(/gu) ?? []).length - (next.match(/\)/gu) ?? []).length;
+      for (const ch of next) {
+        if (ch === '(') open += 1;
+        else if (ch === ')' && open > 0) open -= 1;
+      }
     }
-    lines.push(line);
+    for (const rawStmt of splitTopLevel(line, ';')) {
+      if (!/\bimport\b/u.test(rawStmt)) continue;
+      const stmt = stripPythonCompoundHeader(rawStmt.trim());
+      const entry = parsePythonImport(stmt);
+      if (!entry) {
+        fallback = true;
+        continue;
+      }
+      if (entry.wildcard) fallback = true;
+      statements.push(stmt);
+      parsed.push(entry);
+    }
   }
-  return lines;
+  return { statements, parsed, fallback };
 }
 
 function extractReferences(
@@ -116,26 +236,32 @@ function extractReferences(
 ): ExtractedReferences {
   const judgedDir = posix.dirname(judgedPath);
   const relativePaths: string[] = [];
+  const indexOnlyDirs: string[] = [];
   const pyRelativeDirs: string[] = [];
-  const pathSuffixes: string[] = [];
-  const moduleSuffixes: string[] = [];
+  const importPathSuffixes: string[] = [];
+  const importModuleSuffixes: string[] = [];
+  const stringPathSuffixes: string[] = [];
+  const stringModuleSuffixes: string[] = [];
   const workspaceDirs: string[] = [];
   let fallback = false;
 
-  // Point 2 (string path/module suffixes): any string without whitespace naming a path end.
+  // Point 2 (string path/module suffixes, in-role only per Point 5): strings without whitespace.
   for (const [, raw] of text.matchAll(QUOTED_NO_SPACE)) {
-    if (!raw || raw.includes('://')) continue;
-    if (/^\.\.?(?:\/|$)/u.test(raw)) {
-      relativePaths.push(foldPath(posix.join(judgedDir, raw)).replace(/\/+$/u, ''));
+    if (!raw || raw.includes('://') || /^[./]+$/u.test(raw)) continue;
+    const cleanRaw = raw.replace(/[?#].*$/u, '');
+    if (!cleanRaw || /^[./]+$/u.test(cleanRaw)) continue;
+    if (/^\.\.?\//u.test(cleanRaw)) {
+      const joined = foldPath(posix.join(judgedDir, cleanRaw)).replace(/\/+$/u, '');
+      if (joined && joined !== '.') relativePaths.push(joined);
       continue;
     }
-    const stripped = raw.replace(/^[/~$@#]+/u, '');
+    const stripped = cleanRaw.replace(/^[~$@#]+\/?|^\/+/u, '');
     if (!stripped) continue;
     if (stripped.includes('/')) {
-      pathSuffixes.push(foldPath(stripped).replace(/\/+$/u, ''));
+      stringPathSuffixes.push(foldPath(stripped).replace(/\/+$/u, ''));
     } else if (stripped.includes('.')) {
-      pathSuffixes.push(foldPath(stripped));
-      moduleSuffixes.push(foldPath(stripped.replaceAll('.', '/')));
+      stringPathSuffixes.push(foldPath(stripped));
+      stringModuleSuffixes.push(foldPath(stripped.replaceAll('.', '/')));
     }
   }
 
@@ -150,33 +276,48 @@ function extractReferences(
         fallback = true;
         continue;
       }
-      if (/^\.\.?(?:\/|$)/u.test(specifier)) {
-        relativePaths.push(foldPath(posix.join(judgedDir, specifier)).replace(/\/+$/u, ''));
-        refText.push(specifier);
+      const cleanSpec = specifier.replace(/[?#].*$/u, '');
+      if (/^\.\.?(?:\/\.\.?)*\/?$/u.test(cleanSpec)) {
+        const dir = foldPath(posix.join(judgedDir, cleanSpec)).replace(/\/+$/u, '');
+        indexOnlyDirs.push(dir === '.' ? '' : dir);
         continue;
       }
-      if (specifier.startsWith('/')) {
-        pathSuffixes.push(foldPath(specifier.slice(1)).replace(/\/+$/u, ''));
-        refText.push(specifier);
+      if (/^\.\.?\//u.test(cleanSpec)) {
+        relativePaths.push(foldPath(posix.join(judgedDir, cleanSpec)).replace(/\/+$/u, ''));
         continue;
       }
-      if (specifier.toLowerCase().startsWith('node:')) continue;
-      refText.push(specifier);
-      const stripped = specifier.replace(/^[~$@#]+/u, '');
-      if (stripped.includes('/')) pathSuffixes.push(foldPath(stripped).replace(/\/+$/u, ''));
-      const pkg = barePackageRoot(specifier);
+      if (cleanSpec.startsWith('/')) {
+        const stripped = cleanSpec.replace(/^\/+/u, '');
+        if (stripped) {
+          importPathSuffixes.push(foldPath(stripped).replace(/\/+$/u, ''));
+          refText.push(stripped);
+        }
+        continue;
+      }
+      if (cleanSpec.toLowerCase().startsWith('node:')) continue;
+      refText.push(cleanSpec);
+      const stripped = cleanSpec.replace(/^[~$@#]+\/?/u, '');
+      if (stripped.includes('/')) {
+        importPathSuffixes.push(foldPath(stripped).replace(/\/+$/u, ''));
+      } else if (stripped) {
+        importModuleSuffixes.push(foldPath(stripped));
+      }
+      const pkg = barePackageRoot(cleanSpec);
       const wsRoot = side.workspaceRoots.get(pkg);
       if (wsRoot !== undefined) {
         workspaceDirs.push(wsRoot);
-      } else if (!side.knownJsPackages.has(pkg) && !isBuiltin(specifier)) {
+      } else if (!side.knownJsPackages.has(pkg) && !isBuiltin(cleanSpec)) {
         fallback = true;
       }
     }
     return {
       relativePaths,
+      indexOnlyDirs,
       pyRelativeDirs,
-      pathSuffixes,
-      moduleSuffixes,
+      importPathSuffixes,
+      importModuleSuffixes,
+      stringPathSuffixes,
+      stringModuleSuffixes,
       workspaceDirs,
       refWords: wordsOf(refText.join(' ')),
       fallback,
@@ -185,54 +326,88 @@ function extractReferences(
 
   if (PY_EXT.test(judgedPath)) {
     if (PY_LOADER.test(text)) fallback = true;
-    const importLines = extractPythonImportLines(text);
-    for (const line of importLines) {
-      for (const stmt of line.split(';')) {
-        const match = /^\s*(?:from\s+([\p{L}\p{N}_.]+)\s+)?import\s+(.+)/u.exec(stmt);
-        if (!match) continue;
-        const parent = match[1] ?? '';
-        const dots = /^\.*/u.exec(parent)![0].length;
-        const mod = parent.slice(dots).replaceAll('.', '/');
-        const names = match[2]!
-          .replace(/[()]/gu, ' ')
-          .split(',')
-          .map((part) => /^\s*([\p{L}\p{N}_.]+)/u.exec(part)?.[1])
-          .filter((name): name is string => Boolean(name));
-        if (dots > 0) {
-          const base = posix.join(judgedDir, '../'.repeat(dots - 1));
-          const prefix = mod ? posix.join(base, mod) : base;
-          if (mod) pyRelativeDirs.push(foldPath(prefix));
-          for (const name of names)
-            pyRelativeDirs.push(foldPath(posix.join(prefix, name.replaceAll('.', '/'))));
-        } else {
-          if (mod) moduleSuffixes.push(foldPath(mod));
-          for (const name of names) {
-            const full = mod ? `${mod}/${name.replaceAll('.', '/')}` : name.replaceAll('.', '/');
-            if (full.includes('/')) moduleSuffixes.push(foldPath(full));
-          }
+    const pyImports = extractPythonImportStatements(text);
+    if (pyImports.fallback) fallback = true;
+    for (const { dots, mod, names } of pyImports.parsed) {
+      if (dots > 0) {
+        const base = posix.join(judgedDir, '../'.repeat(dots - 1));
+        const prefix = mod ? posix.join(base, mod) : base;
+        if (mod) pyRelativeDirs.push(foldPath(prefix));
+        for (const name of names)
+          pyRelativeDirs.push(foldPath(posix.join(prefix, name.replaceAll('.', '/'))));
+      } else {
+        if (mod) importModuleSuffixes.push(foldPath(mod));
+        for (const name of names) {
+          const full = mod ? `${mod}/${name.replaceAll('.', '/')}` : name.replaceAll('.', '/');
+          importModuleSuffixes.push(foldPath(full));
         }
       }
     }
     return {
       relativePaths,
+      indexOnlyDirs,
       pyRelativeDirs,
-      pathSuffixes,
-      moduleSuffixes,
+      importPathSuffixes,
+      importModuleSuffixes,
+      stringPathSuffixes,
+      stringModuleSuffixes,
       workspaceDirs,
-      refWords: wordsOf(importLines.join('\n')),
+      refWords: wordsOf(pyImports.statements.join('\n')),
       fallback,
     };
   }
 
   return {
     relativePaths,
+    indexOnlyDirs,
     pyRelativeDirs,
-    pathSuffixes,
-    moduleSuffixes,
+    importPathSuffixes,
+    importModuleSuffixes,
+    stringPathSuffixes,
+    stringModuleSuffixes,
     workspaceDirs,
     refWords: wordsOf(text),
     fallback,
   };
+}
+
+function matchesSuffixes(
+  foldedTarget: string,
+  targetStemPath: string,
+  suffixes: readonly string[],
+): boolean {
+  for (const suffix of suffixes) {
+    if (foldedTarget === suffix || foldedTarget.endsWith(`/${suffix}`)) return true;
+    if (suffix.includes('/')) {
+      const suffixStem = stemPath(suffix);
+      if (targetStemPath === suffixStem || targetStemPath.endsWith(`/${suffixStem}`)) return true;
+    }
+  }
+  return false;
+}
+
+function matchesModules(
+  foldedTarget: string,
+  targetStemPath: string,
+  targetDir: string,
+  targetStem: string,
+  isJs: boolean,
+  isPy: boolean,
+  modules: readonly string[],
+): boolean {
+  if (isPy && !PY_TARGET_EXT.test(foldedTarget)) return false;
+  if (isJs && !JS_EXT.test(foldedTarget)) return false;
+  for (const mod of modules) {
+    if (
+      targetStemPath === mod ||
+      targetStemPath.endsWith(`/${mod}`) ||
+      ((wordKey(targetStem) === 'init' || wordKey(targetStem) === 'index') &&
+        (targetDir === mod || targetDir.endsWith(`/${mod}`)))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function matchesTarget(
@@ -254,36 +429,35 @@ function matchesTarget(
   const isPy = PY_EXT.test(judgedPath);
 
   // Point 2a: relative references (same path up to first dot, or file directly in that folder;
-  // for Python relative imports, only that path stem or its __init__).
+  // bare `.` / `..` imports match index in that folder; Python relative imports match stem or __init__).
   for (const rel of refs.relativePaths) {
     const relStem = stemPath(rel);
     if (targetStemPath === relStem || targetDir === rel) return true;
   }
+  for (const dir of refs.indexOnlyDirs) {
+    if (targetDir === dir && wordKey(targetStem) === 'index') return true;
+  }
   for (const rel of refs.pyRelativeDirs) {
-    if (targetStemPath === rel || (targetDir === rel && wordKey(targetStem) === 'init'))
-      return true;
+    if (targetStemPath === rel || (targetDir === rel && targetStem === '__init__')) return true;
   }
 
-  // Point 2b + workspace packages: string path suffixes or full module names of imports.
+  // Point 2b + Point 5: workspace packages and full import paths/module names count inside and outside the role.
   for (const ws of refs.workspaceDirs) {
     if (ws === '' || foldedTarget === ws || foldedTarget.startsWith(`${ws}/`)) return true;
   }
-  for (const suffix of refs.pathSuffixes) {
-    if (foldedTarget === suffix || foldedTarget.endsWith(`/${suffix}`)) return true;
-    if (suffix.includes('/')) {
-      const suffixStem = stemPath(suffix);
-      if (targetStemPath === suffixStem || targetStemPath.endsWith(`/${suffixStem}`)) return true;
-    }
-  }
-  for (const mod of refs.moduleSuffixes) {
-    if (isPy && !PY_TARGET_EXT.test(foldedTarget)) continue;
-    if (
-      targetStemPath === mod ||
-      targetStemPath.endsWith(`/${mod}`) ||
-      (wordKey(targetStem) === 'init' && (targetDir === mod || targetDir.endsWith(`/${mod}`)))
-    ) {
-      return true;
-    }
+  if (matchesSuffixes(foldedTarget, targetStemPath, refs.importPathSuffixes)) return true;
+  if (
+    matchesModules(
+      foldedTarget,
+      targetStemPath,
+      targetDir,
+      targetStem,
+      isJs,
+      isPy,
+      refs.importModuleSuffixes,
+    )
+  ) {
+    return true;
   }
 
   // Point 4 (Python conftest.py): applies for every Python file below it.
@@ -292,8 +466,24 @@ function matchesTarget(
     targetDir === '' || judgedDir === targetDir || judgedDir.startsWith(`${targetDir}/`);
   if (isPy && targetBase === 'conftest.py' && inSameOrAncestorDir) return true;
 
-  // Point 5: outside the role's paths, only relative references and full module/path names count.
+  // Point 5: outside the role's paths, only relative references and full import paths/module names count.
   if (!inRole) return false;
+
+  // Point 2 (string path/module suffixes): apply within the role's paths.
+  if (matchesSuffixes(foldedTarget, targetStemPath, refs.stringPathSuffixes)) return true;
+  if (
+    matchesModules(
+      foldedTarget,
+      targetStemPath,
+      targetDir,
+      targetStem,
+      false,
+      isPy,
+      refs.stringModuleSuffixes,
+    )
+  ) {
+    return true;
+  }
 
   // Point 4 (by place): all languages outside the named-import list match same ending in same/ancestor dir.
   const isPlaceLang = !NAMED_LANG_EXT.test(judgedPath);
@@ -305,9 +495,16 @@ function matchesTarget(
   // Point 3: by name, only below the role's paths.
   if (isPy && !PY_TARGET_EXT.test(foldedTarget)) return false;
   const stemKey = wordKey(targetStem);
-  const effectiveKey =
-    GENERIC_STEMS.has(stemKey) && targetDir ? wordKey(posix.basename(targetDir)) : stemKey;
-  if (effectiveKey && refs.refWords.has(effectiveKey)) return true;
+  if (targetStem === '__init__') {
+    const folderKey = targetDir ? wordKey(posix.basename(targetDir)) : '';
+    if (folderKey && refs.refWords.has(folderKey)) return true;
+  } else {
+    if (stemKey && refs.refWords.has(stemKey)) return true;
+    if (FOLDER_AND_SELF_STEMS.has(stemKey) && targetDir) {
+      const folderKey = wordKey(posix.basename(targetDir));
+      if (folderKey && refs.refWords.has(folderKey)) return true;
+    }
+  }
 
   // For JS and Point 4 languages, folder names of target count when judged is not below that folder name.
   if ((isJs || isPlaceLang) && targetDir) {
@@ -316,6 +513,20 @@ function matchesTarget(
       const segKey = wordKey(seg);
       if (segKey && !judgedFolders.has(segKey) && refs.refWords.has(segKey)) return true;
     }
+  }
+  return false;
+}
+
+function hitsSymlink(
+  judgedPath: string,
+  refs: ExtractedReferences,
+  link: string,
+  inRole: boolean,
+): boolean {
+  if (matchesTarget(judgedPath, refs, link, inRole)) return true;
+  // A relative reference passing through a symlinked ancestor directory also falls back.
+  for (const rel of [...refs.relativePaths, ...refs.pyRelativeDirs, ...refs.indexOnlyDirs]) {
+    if (rel === link || rel.startsWith(`${link}/`)) return true;
   }
   return false;
 }
@@ -337,10 +548,10 @@ export function isJudgedAffected(
   for (const path of moved) {
     if (matchesTarget(judgedPath, refs, path, inRole(path))) return true;
   }
-  // Point 6: any reference hitting a tracked symlink falls back to the base-path rule.
+  // Point 6: any reference hitting or passing through a tracked symlink falls back to the base-path rule.
   if (planMoved && side.links.size > 0) {
     for (const link of side.links) {
-      if (matchesTarget(judgedPath, refs, link, inRole(link))) return true;
+      if (hitsSymlink(judgedPath, refs, link, inRole(link))) return true;
     }
   }
   return false;

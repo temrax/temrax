@@ -135,16 +135,29 @@ export function summary(
   if (head) lines.push(`Head ${head}`);
   if (result.reason) {
     const reason = result.reason;
+    // Planning refusals carry the verifier's hint inside the detail.
+    let detail = result.detail;
+    let hint = result.hint;
+    if (
+      detail &&
+      typeof detail === 'object' &&
+      'hint' in detail &&
+      typeof detail.hint === 'string'
+    ) {
+      const { hint: advice, ...facts } = detail;
+      hint ??= advice;
+      detail = Object.keys(facts).length ? facts : undefined;
+    }
     const sentence =
       reason === 'red_evidence'
         ? result.commands?.some((c) => c.failed.length)
           ? 'Tests failed.'
           : 'The test command failed.'
-        : (messages[aliases[reason] ?? reason] ?? result.hint);
+        : (messages[aliases[reason] ?? reason] ?? hint);
     lines.push([sentence, '(' + reason + ')'].filter(Boolean).join(' '));
-    if (result.detail !== undefined)
-      lines.push(typeof result.detail === 'string' ? result.detail : JSON.stringify(result.detail));
-    if (result.hint && result.hint !== sentence) lines.push(result.hint);
+    if (detail !== undefined)
+      lines.push(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    if (hint && hint !== sentence && !result.commands?.length) lines.push(hint);
     if (result.failedRules) lines.push('Failed: ' + origin(result.failedRules));
   }
   if (result.outcome === 'not_set_up') lines.push('No team check is set up on main. No tests ran.');
@@ -162,7 +175,11 @@ export function summary(
   }
   for (const n of Object.values(result.remaining ?? {}))
     if (n) lines.push(n + (n === 1 ? ' more command did not run.' : ' more commands did not run.'));
-  for (const item of result.notices ?? []) lines.push(item.code, ...item.files);
+  for (const item of result.notices ?? [])
+    lines.push(
+      'This pull request changes files that decide what a test command of main does. That is no fault; it is named so that a reviewer sees it:',
+      ...item.files,
+    );
   if (result.commands?.some((c) => c.outcome !== 'passed'))
     lines.push('The whole output of the command is in the log of this step.');
   // Project output is text, never instructions or markup for the summary renderer.

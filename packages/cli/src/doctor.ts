@@ -57,6 +57,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
 import { programOnPath } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
@@ -257,6 +258,13 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A rename that Windows refused for the whole wait, of a new helper version or of a job's
+  // reservation: the detail names the cause and the folder after the refusal's own word.
+  const held =
+    /^(?:helper-publish-failed|reservation-held): a(nother program, probably a virus scanner, holds the new files in .+); start again$/u.exec(
+      cause.detail ?? '',
+    );
+  if (held) return `A${held[1]}. Start the command again. No process was started.`;
   // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
@@ -301,8 +309,28 @@ const storeName = () => {
   }
 };
 
+const administratorAdvice =
+  'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
+
+// Only a slot in this probe's fresh directory qualifies. An existing store or state
+// directory can fail the same check for unrelated ownership or write grants.
+export function explainNewSlot(
+  steps: string[],
+  slot: string,
+  failure: HelperFailureRecord | null,
+  elevation: ReturnType<typeof processElevation>,
+) {
+  if (
+    elevation === 'elevated' &&
+    failure?.cause.call === 'owner-check' &&
+    failure.cause.detail === 'not owned by the user alone, or writable by others: ' + slot &&
+    !steps.includes(administratorAdvice)
+  )
+    steps.unshift(administratorAdvice);
+}
+
 /** Setup needs the real launcher, without running the optional reviewer and client probes. */
-export async function checkLauncher(host: Host) {
+export async function checkLauncher(host: Host, steps: string[] = []) {
   let work: Work | undefined;
   try {
     work = disposableWork(host);
@@ -316,6 +344,8 @@ export async function checkLauncher(host: Host) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
+    if (work && host.platform === 'win32' && error instanceof HelperFailure)
+      explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
   } finally {
     if (work && !work.retained) rmSync(work.folder, { recursive: true, force: true });
@@ -326,7 +356,12 @@ export async function checkLauncher(host: Host) {
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
 // application-control state is context, never the cause.
-async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Check> {
+async function helperCheck(
+  host: Host,
+  work: Work,
+  steps: string[],
+  elevation: ReturnType<typeof processElevation>,
+): Promise<Check> {
   const folder = work.slot('helper');
   const store = exerciseHelper();
   let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
@@ -371,10 +406,8 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  const diagnosis = helperDiagnosis(
-    failures,
-    host.platform === 'win32' ? processElevation() : 'unknown',
-  );
+  const diagnosis = helperDiagnosis(failures, elevation);
+  explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
@@ -703,6 +736,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const root = join(places.state, 'tmp');
     if (error instanceof HelperFailure) steps.push(helperStep(error.record));
     else if (
+      host.platform === 'win32' &&
+      process.arch === 'arm64' &&
+      error instanceof Error &&
+      error.message === 'unsupported-windows-slot'
+    )
+      steps.push(
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
+    else if (
       error instanceof Error &&
       ['redirected-work-folder', 'redirected-slot'].includes(error.message)
     )
@@ -717,7 +759,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   }
   try {
     // The supervisor's helper, then the native launcher through it.
-    checks.push(await helperCheck(host, work, steps));
+    const elevation = host.platform === 'win32' ? processElevation() : 'unknown';
+    checks.push(await helperCheck(host, work, steps, elevation));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -727,6 +770,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(nativeCheck);
     const failure = nativeCheck.detail.helper as HelperFailureRecord | undefined;
     if (failure?.cause.call === 'owner-check') {
+      explainNewSlot(steps, work.slot('launcher'), failure, elevation);
       const step = helperStep(failure);
       if (!steps.includes(step)) steps.push(step);
     }
@@ -1013,6 +1057,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const projectDir =
       verifyRequest?.candidate.repository ??
       (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
+    const advice = projectOwnerAdvice(host.platform, projectDir);
+    if (advice) steps.unshift(advice);
     const projectConfig = verifyRequest
       ? (base?.read?.config ?? null)
       : (installed ?? readProjectConfig(projectDir));

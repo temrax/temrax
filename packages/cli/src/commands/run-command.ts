@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
 import { treePaths } from '@temrax/verify';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
@@ -79,11 +80,7 @@ function start(
     const child = spawn(program, vector, {
       cwd: folder,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
-      stdio: [
-        'ignore',
-        output ?? (command.tail ? 'pipe' : log),
-        command.tail ? 'pipe' : log,
-      ],
+      stdio: ['ignore', output ?? (command.tail ? 'pipe' : log), command.tail ? 'pipe' : log],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
@@ -93,17 +90,17 @@ function start(
       try {
         writeSync(log, chunk);
       } catch {
-        // An unavailable log file cannot change the command's verdict.
+        // Best-effort mirror to the output file when piping for team summary.
       }
       tail = Buffer.concat([tail, chunk.subarray(-limit)]).subarray(-limit);
     };
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     child.once('error', reject);
-    // Only the team capture needs the last bytes from the streams.
-    child.once(
-      command.tail ? 'close' : 'exit',
-      (code: number | null, signal: NodeJS.Signals | null) => {
+    // Wait for trailing output, but never for a build server that inherited the pipes.
+    child.once('exit', (code, signal) => {
+      const endedAt = Date.now();
+      const finish = () => {
         if (command.tail) {
           try {
             // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
@@ -122,10 +119,19 @@ function start(
         resolve({
           pid: child.pid ?? null,
           exit: code ?? 128 + (constants.signals[signal!] ?? 0),
-          endedAt: Date.now(),
+          endedAt,
         });
-      },
-    );
+      };
+      if (!command.tail) return finish();
+      const timeout = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 2000);
+      child.once('close', () => {
+        clearTimeout(timeout);
+        finish();
+      });
+    });
   });
 }
 
@@ -164,7 +170,7 @@ export async function runCommand(
   };
   const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
 
-  rmSync(own, { recursive: true, force: true });
+  removeEntry(own, { recursive: true });
   mkdirSync(fresh, { recursive: true });
   mkdirSync(copies);
   if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);

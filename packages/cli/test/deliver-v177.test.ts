@@ -16,8 +16,9 @@ import { classifyGhFailure, ghCommand, type GhRunner } from '@temrax/core';
 import type { StackAdapter } from '@temrax/core/evidence';
 import { mergeCommit } from '@temrax/vcs-github';
 import { changedPaths, localEvidenceStore, recheck } from '@temrax/verify';
-import { run } from '../src/cli.ts';
 import { ownCheckout } from '../src/checkout-owner.ts';
+import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import {
   baseImpactBeforeVerify,
   checkDefaultBranch,
@@ -29,16 +30,10 @@ import type { DoctorReport } from '../src/doctor.ts';
 import { gateVerified } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { placesOf } from '../src/places.ts';
-import {
-  checkedBase,
-  installedAdapter,
-  stepEnvironment,
-  verifyPlaces,
-} from '../src/verify-plan.ts';
+import { checkedBase, installedAdapter, stepEnvironment } from '../src/verify-plan.ts';
 import { journalFolder } from '../src/verify-marker.ts';
 import { setup } from './support/delivery.ts';
-import { git, NAME } from './support/gate-world.ts';
+import { gateWorld, git, NAME } from './support/gate-world.ts';
 import { commitAll, makeRepository, PASSED, TOOL } from './support/test-command.ts';
 import { gitPath, makeDoctorWorld, makeHost } from './support/world.ts';
 
@@ -66,9 +61,6 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
   const listingsBefore = listings();
   const advancesBefore = service.advances().length;
 
-  const verifying = verifyPlaces(placesOf(world.world.home).state);
-  const jobs = join(verifying.jobRoot, 'recheck');
-  const places = { ...verifying, jobs, reports: join(verifying.root, 'reports') };
   const env = stepEnvironment(world.host.platform, world.host.environment)!;
 
   type AdapterMode = 'normal' | 'null-layout' | 'refuse-layout' | 'omit-layout' | 'refuse-affected';
@@ -228,11 +220,11 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
         profile: { environment: env },
         places: owned,
       });
-      const journal = await journalFolder(repo, configuration.settings.git.approvalRef, places);
+      const journal = await journalFolder(repo, configuration.settings.git.approvalRef, owned);
       return await recheck({
         repository: repo,
         store: { ...repo, ref: configuration.settings.git.approvalRef },
-        evidence: localEvidenceStore(places.evidence),
+        evidence: localEvidenceStore(owned.evidence),
         journal,
         green: greenDigest,
         candidate: merged.commit,
@@ -1391,4 +1383,165 @@ test('T33: no new CLI options accepted on deliver or qa', async (t) => {
     assert.equal(await run(argv, host), EXIT.refused, argv.join(' '));
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'invalid_option', argv.join(' '));
   }
+});
+
+test('checkoutPull accepts draft PRs for review and refuses malformed or wrong-target review PRs', async (t) => {
+  const { target, row, hostFor } = await setup(t, 'pass', 'develop');
+  const draft = { ...row, draft: true };
+
+  // A draft PR to the default branch is accepted for review, while deliver refuses it.
+  const reviewed = await checkoutPull(hostFor([draft]), target, 'review');
+  assert.deepEqual(reviewed, {
+    number: row.number,
+    base: row.base,
+    pullBase: row.base,
+    head: row.head,
+    main: 'develop',
+  });
+  await assert.rejects(checkoutPull(hostFor([draft]), target, 'deliver'), {
+    code: 'pull_refused',
+    message: /still a draft\. Mark it ready for review/u,
+  });
+
+  // Malformed PR row for review uses the non-deliver generic message (open one PR, not ready).
+  await assert.rejects(checkoutPull(hostFor('not-an-array'), target, 'review'), (err: unknown) => {
+    assert.ok(err instanceof Error && 'code' in err && err.code === 'pull_refused');
+    assert.match(err.message, /open one pull request to develop in the same repository/u);
+    assert.doesNotMatch(err.message, /ready/u);
+    return true;
+  });
+
+  // Wrong target for review is still refused cleanly.
+  await assert.rejects(checkoutPull(hostFor([{ ...draft, ref: 'main' }]), target, 'review'), {
+    code: 'pull_refused',
+    message: /targets main, not the default branch develop/u,
+  });
+});
+
+test('T30: exit-zero command without report gives no_results and names prerequisites and problems before config edit in verify run and deliver', async (t) => {
+  const assertNoReportOrder = (hint: unknown) => {
+    assert.equal(hint, cures.noReport);
+    const text = String(hint);
+    const problemsAt = text.indexOf('"problems"');
+    const outputAt = text.indexOf('"output"');
+    const prereqAt = text.indexOf('dependencies are installed and built');
+    const configAt = text.indexOf('temrax.config.json');
+    assert.ok(problemsAt >= 0, text);
+    assert.ok(outputAt >= 0, text);
+    assert.ok(prereqAt >= 0, text);
+    assert.ok(configAt >= 0, text);
+    assert.ok(problemsAt < configAt, `problems must precede config edit: ${text}`);
+    assert.ok(outputAt < configAt, `output must precede config edit: ${text}`);
+    assert.ok(prereqAt < configAt, `prerequisites must precede config edit: ${text}`);
+  };
+
+  // 1. Command project whose exit-0 command prints output and writes no report.
+  const silent = await setup(t, 'command');
+  const silentUnit = JSON.stringify({
+    write: {},
+    print: 'Missing restored dependency\n',
+    exit: 0,
+  });
+  const silentSlow = JSON.stringify({
+    write: {},
+    print: 'Build prerequisite missing\n',
+    exit: 0,
+  });
+  writeFileSync(join(silent.world.work, 'unit.json'), silentUnit);
+  writeFileSync(join(silent.world.work, 'slow.json'), silentSlow);
+  git(silent.world.work, ['add', 'unit.json', 'slow.json']);
+  git(silent.world.work, ['commit', '-qm', 'Exit zero without reports']);
+  silent.row.head = git(silent.world.work, ['rev-parse', 'HEAD']).trim();
+
+  // (a) verify run
+  const verifyExit = await run(
+    [
+      'verify',
+      'run',
+      '--repository',
+      silent.world.work,
+      '--base',
+      silent.row.base,
+      '--git',
+      gitPath(),
+    ],
+    silent.world.host,
+  );
+  const verifyLine = silent.world.last();
+  assert.equal(verifyExit, EXIT.domainBlocked, JSON.stringify(verifyLine));
+  assert.equal(verifyLine.reason, 'no_results');
+  assert.equal(verifyLine.commands[0].exit, 0);
+  assert.ok(verifyLine.commands[0].problems.length > 0, JSON.stringify(verifyLine.commands));
+  assert.ok(typeof verifyLine.commands[0].output === 'string');
+  assertNoReportOrder(verifyLine.hint);
+
+  // (b) deliver
+  const deliverHost = silent.hostFor([silent.row]);
+  const deliverExit = await deliverProject(
+    deliverHost,
+    await project(deliverHost, silent.world.work, gitPath()),
+  );
+  const deliverLine = silent.world.last();
+  assert.equal(deliverExit, EXIT.domainBlocked, JSON.stringify(deliverLine));
+  assert.equal(deliverLine.outcome, 'blocked');
+  assert.equal(deliverLine.reason, 'no_results');
+  assert.equal(deliverLine.commands[0].exit, 0);
+  assert.ok(deliverLine.commands[0].problems.length > 0, JSON.stringify(deliverLine.commands));
+  assertNoReportOrder(deliverLine.hint);
+  assert.equal(silent.service.advances().length, 0);
+
+  // 2. Control 1: non-command (Node) stack with no results (all tests skipped) gives cures.noResult.
+  const skipped = await gateWorld(t, {
+    config: {
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    files: {
+      '.gitignore': '.temrax/\n',
+      'package.json': JSON.stringify({ name: 'skipped', scripts: { test: 'node --test' } }),
+      'src/a.js': 'export const a = 1;\n',
+      'test/a.test.mjs':
+        "import test from 'node:test';\ntest('only skipped', { skip: true }, () => {});\n",
+    },
+  });
+  const skipVerifyExit = await run(
+    ['verify', 'run', '--repository', skipped.work, '--base', skipped.base, '--git', gitPath()],
+    skipped.host,
+  );
+  const skipVerifyLine = skipped.last();
+  assert.equal(skipVerifyExit, EXIT.domainBlocked, JSON.stringify(skipVerifyLine));
+  assert.equal(skipVerifyLine.reason, 'no_results');
+  assert.equal(skipVerifyLine.hint, cures.noResult);
+  assert.doesNotMatch(skipVerifyLine.hint, /"problems"|temrax\.config\.json/u);
+
+  // 3. Control 2: exit-0 command writing a valid passing report passes with no hint in verify run and deliver.
+  const passing = await setup(t, 'command');
+  const passVerifyExit = await run(
+    [
+      'verify',
+      'run',
+      '--repository',
+      passing.world.work,
+      '--base',
+      passing.row.base,
+      '--git',
+      gitPath(),
+    ],
+    passing.world.host,
+  );
+  const passVerifyLine = passing.world.last();
+  assert.equal(passVerifyExit, EXIT.passed, JSON.stringify(passVerifyLine));
+  assert.equal(passVerifyLine.outcome, 'passed');
+  assert.equal(passVerifyLine.hint, undefined);
+
+  const passHost = passing.hostFor([passing.row]);
+  const passDeliverExit = await deliverProject(
+    passHost,
+    await project(passHost, passing.world.work, gitPath()),
+  );
+  const passDeliverLine = passing.world.last();
+  assert.equal(passDeliverExit, EXIT.passed, JSON.stringify(passDeliverLine));
+  assert.equal(passDeliverLine.outcome, 'merged');
+  assert.equal(passDeliverLine.hint, undefined);
+  assert.equal(passing.service.advances().length, 1);
 });

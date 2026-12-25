@@ -91,7 +91,7 @@ export function readZip(bytes: Buffer): Map<string, Buffer> {
  * changed or irregular entry (a link or a folder is irregular). Empty when it matches.
  */
 export function runtimeProblems(folder: string, files: readonly PinnedFile[]): string[] {
-  const pinned = new Map(files.map((file) => [file.name, file.sha256]));
+  const pinned = new Map(files.map((file) => [file.name, file]));
   const problems: string[] = [];
   const present = new Set<string>();
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -100,8 +100,11 @@ export function runtimeProblems(folder: string, files: readonly PinnedFile[]): s
     if (expected === undefined) problems.push('unexpected ' + entry.name);
     else if (!lstatSync(join(folder, entry.name)).isFile())
       problems.push('irregular ' + entry.name);
-    else if (sha256(readFileSync(join(folder, entry.name))) !== expected)
-      problems.push('changed ' + entry.name);
+    else {
+      const bytes = readFileSync(join(folder, entry.name));
+      if (bytes.length !== expected.size || sha256(bytes) !== expected.sha256)
+        problems.push('changed ' + entry.name);
+    }
   }
   for (const name of pinned.keys()) if (!present.has(name)) problems.push('missing ' + name);
   return problems.sort();
@@ -195,12 +198,18 @@ export async function install(options: {
   const pin = options.pin ?? KEEPER_RUNTIME;
   if (existsSync(target)) return presentRuntime(target, pin);
   const entries = readZip(await pinnedArchive(pin, cache, options.fetcher));
+  // The whole archive is authenticated first. Account for every entry, even those left out.
+  for (const name of pin.omitted ?? [])
+    if (!entries.delete(name)) throw new Error('the archive holds other files than the pins name');
   const names = [...entries.keys()].sort();
   const pinned = pin.files.map((file) => file.name).sort();
   if (names.join('\n') !== pinned.join('\n'))
     throw new Error('the archive holds other files than the pins name');
   for (const file of pin.files)
-    if (sha256(entries.get(file.name)!) !== file.sha256)
+    if (
+      entries.get(file.name)!.length !== file.size ||
+      sha256(entries.get(file.name)!) !== file.sha256
+    )
       throw new Error('the archive entry differs from its pin: ' + file.name);
   const partial = target + '.' + randomUUID() + '.part';
   mkdirSync(partial);

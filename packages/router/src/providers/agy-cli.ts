@@ -1,6 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { isSupervised, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { isAbsolute } from 'node:path';
+import { isSupervised } from '@temrax/supervisor/execution';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { launcherBinding } from '../launchers/index.ts';
 import { RouterRefusal } from '../refusal.ts';
@@ -88,7 +87,7 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
     /^(?:AGY|GOOGLE|GEMINI|GCLOUD|CLOUDSDK|ANTIGRAVITY)_/iu.test(name);
 
   async function attempt(request: AttemptRequest) {
-    const { checkout, profiles } = request.release;
+    const { checkout, profiles, viewSha256 } = request.release;
     const slug = slugFor(request.model, request.effort);
     if (!slug)
       return { ...report('invalid_response', { detail: 'unsupported_model' }), modelCall: false };
@@ -101,15 +100,6 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
       profiles.denyPaths.some((path) => !isAbsolute(path) || /[()*\r\n]/u.test(path))
     )
       return { ...report('invalid_response', { detail: 'unsupported_profile' }), modelCall: false };
-    return reviewed(request, { checkout, slug });
-  }
-
-  async function reviewed(
-    request: AttemptRequest,
-    place: { readonly checkout: string; readonly slug: string },
-  ) {
-    const { checkout, slug } = place;
-    const { profiles, viewSha256 } = request.release;
     const common = {
       executable,
       cwd: checkout,

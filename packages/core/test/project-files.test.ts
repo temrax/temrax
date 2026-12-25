@@ -2,13 +2,22 @@
 // read as npm and pnpm read them, and a package's launcher contained in the checkout (claim 8 at
 // the manifest). Projects and packages are invented.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   dependsOn,
   findPackageBin,
+  programOnPath,
   readProjectManifest,
   scriptsName,
 } from '@temrax/core/project-files';
@@ -22,6 +31,39 @@ function project(t: TestContext, files: Readonly<Record<string, string>>): strin
   }
   return root;
 }
+
+test('program lookup checks both a link and its target and keeps the first usable name', (t) => {
+  const root = project(t, {
+    'work/tool': '',
+    'work/..tools/tool': '',
+    'node_modules/.bin/tool': '',
+    'Node_Modules/.bin/tool': '',
+    'outside/tool': '',
+    'last/tool': '',
+  });
+  const checkout = join(root, 'work');
+  const unsafe = ['work', 'work/..tools', 'node_modules/.bin', 'Node_Modules/.bin'];
+  for (const dir of [...unsafe, 'outside', 'last']) chmodSync(join(root, dir, 'tool'), 0o755);
+  const folders = unsafe.map((dir) => join(root, dir));
+  if (process.platform !== 'win32') {
+    for (const dir of ['work', 'node_modules/.bin']) {
+      const alias = join(root, 'link-' + folders.length);
+      mkdirSync(alias);
+      symlinkSync(join(root, dir, 'tool'), join(alias, 'tool'));
+      folders.push(alias);
+    }
+  }
+  const find = (...dirs: string[]) => programOnPath([checkout], ['tool'], dirs.join(delimiter));
+  assert.equal(find('', '.', 'outside', ...folders), null);
+  const last = join(root, 'last');
+  assert.equal(
+    programOnPath([checkout], ['tool'], join(root, 'outside'), [last])?.found,
+    join(last, 'tool'),
+  );
+  const outside = join(root, 'outside');
+  const file = join(outside, 'tool');
+  assert.deepEqual(find(...folders, outside, join(root, 'last')), { found: file, file });
+});
 
 test('a dependency is a name with a version string; any other entry is unknown', () => {
   assert.equal(dependsOn({ devDependencies: { toy: '1.0.0' } }, 'toy'), true);

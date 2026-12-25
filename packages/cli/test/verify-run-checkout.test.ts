@@ -185,14 +185,15 @@ test('two first runs keep a new Node project clean and foreign files still block
   rmSync(left, { recursive: true });
   // Five names are enough to find the cause.
   const six = ['1', '2', '3', '4', '5', '6'].map((name) => join(w.repository, `left-${name}`));
-  for (const file of six) writeFileSync(file, '');
+  for (const file of six) if (file !== six[2]) writeFileSync(file, '');
+  mkdirSync(six[2]!);
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.match(
     w.line().hint,
-    /: "left-1", "left-2", "left-3", "left-4", "left-5" and 1 more\. Commit what belongs to your change, and add what a command left behind to \.gitignore/u,
+    /: "left-1", "left-2", "left-3\/", "left-4", "left-5" and 1 more\. Commit what belongs to your change, and add what a command left behind to \.gitignore/u,
   );
   assert.doesNotMatch(w.line().hint, /remove|delete/iu);
-  for (const file of six) rmSync(file);
+  for (const file of six) rmSync(file, { recursive: true });
   // A change of a tracked file is no entry beside the commit.
   const manifest = join(w.repository, 'package.json');
   const committed = readFileSync(manifest);
@@ -200,7 +201,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.equal(
     w.line().hint,
-    'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run temrax verify run again.',
   );
   writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
@@ -247,10 +248,25 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
     /40-character commit SHA.*default branch.*git rev-parse origin\/<default-branch>/u,
   );
 
+  // Tracked modified files (including a path with spaces) list up to three paths via dirtyTreeHint
+  // even under poisoned user Git config, while untracked files use untrackedCure.
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  execFileSync(gitPath(), ['-C', w.repository, 'add', 'a file.txt', 'b.txt', 'c.txt', 'd.txt']);
+  execFileSync(gitPath(), [
+    '-C',
+    w.repository,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@temrax.invalid',
+    'commit',
+    '-qm',
+    'Add tracked files for dirty_tree check',
+  ]);
   assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
   const approval = w.line().approval;
-  // Poisoned user config (`status.showUntrackedFiles=no`) must not hide untracked files, and
-  // paths with spaces are parsed intact from `-z` output.
   const poisonedCfg = join(w.root, 'poisoned.gitconfig');
   writeFileSync(poisonedCfg, '[status]\n\tshowUntrackedFiles = no\n');
   const poisonedHost = {
@@ -270,4 +286,17 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   assert.match(dirty.hint, /"a file\.txt", "b\.txt", "c\.txt" and 1 more/u);
   assert.doesNotMatch(dirty.hint, /"d\.txt"/u);
   assert.match(dirty.hint, /git status.*temrax verify run/u);
+
+  // Untracked file under poisoned user config still reports via untrackedCure.
+  for (const name of ['a file.txt', 'b.txt', 'c.txt', 'd.txt']) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  writeFileSync(join(w.repository, 'u file.txt'), 'untracked\n');
+  const untrackedExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(untrackedExit, EXIT.domainBlocked);
+  assert.equal(w.line().reason, 'dirty_tree');
+  assert.equal(w.line().hint, cures.untracked(['u file.txt']));
 });

@@ -66,6 +66,7 @@ for (const transition of [
   'other repository',
   'protected',
   'lost ack',
+  'clear refusal',
   'lost reads',
 ]) {
   test(`a fast-forward with delayed PR state: ${transition}`, async (t) => {
@@ -77,9 +78,14 @@ for (const transition of [
       read: () => assert.fail('unexpected queue read'),
       advance: () => {
         writes++;
-        return transition === 'lost ack'
-          ? { exit: null, stdout: '' }
-          : ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
+        if (transition === 'lost ack') return { exit: null, stdout: '' };
+        if (transition === 'clear refusal')
+          return {
+            exit: 1,
+            stdout:
+              '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Update is not a fast forward"}]}',
+          };
+        return ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
       },
       landing: () => {
         if (!writes) return ok(JSON.stringify(landingAnswer(base, head)));
@@ -101,12 +107,12 @@ for (const transition of [
     const pause = async (wait: number) => waits.push(wait);
     const vcs = adapter(github.runner, local, undefined, { pause });
     const step = vcs.fastForward!({ id: 7, base, head, tree });
-    if (transition === 'merged' || transition === 'lost reads') {
+    if (transition === 'merged' || transition === 'lost reads' || transition === 'lost ack') {
       assert.equal((await step).outcome, 'merged');
       assert.equal(observations, 3);
     } else {
       await assert.rejects(step, { reason: 'update_unconfirmed' });
-      if (transition === 'lost ack') assert.ok(observations <= 1);
+      if (transition === 'clear refusal') assert.equal(observations, 0);
       else assert.equal(observations, transition === 'open' ? 6 : 2);
       if (transition === 'open') assert.deepEqual(waits, [500, 1000, 1500, 3000, 4000]);
     }
@@ -246,7 +252,8 @@ for (const diverged of [false, true]) {
             if (field === 'state') repo.pullRequest.state = 'OPEN';
             if (field === 'commit') repo.pullRequest.mergeCommit!.oid = base;
             if (field === 'head') repo.pullRequest.headRefOid = base;
-            if (field === 'tip') repo.defaultBranchRef.target.oid = base;
+            if (field === 'tip' || field === 'lost response')
+              repo.defaultBranchRef.target.oid = base;
           }
           return ok(JSON.stringify(answer));
         },
@@ -254,7 +261,11 @@ for (const diverged of [false, true]) {
           field === 'lost response'
             ? { exit: null, stdout: '' }
             : field === 'rejected'
-              ? { exit: 1, stdout: '{}' }
+              ? {
+                  exit: 1,
+                  stdout:
+                    '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Update is not a fast forward"}]}',
+                }
               : field === 'ambiguous'
                 ? ok('{"data":{"updateRefs":null}}')
                 : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
@@ -265,6 +276,7 @@ for (const diverged of [false, true]) {
         field,
       );
       if (field === 'still open') assert.equal(observed, 6);
+      if (field === 'rejected' || field === 'ambiguous') assert.equal(observed, 0);
       assert.equal(github.advances().length, 1);
     }
   });
@@ -358,7 +370,7 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
       'lost reply',
       'lost confirmation',
     ].includes(fault);
-    if (fault === 'none') {
+    if (fault === 'none' || fault === 'lost reply') {
       const result = await answer;
       assert.equal(result.outcome, 'merged');
       assert.equal(result.pull.head, head);
@@ -386,5 +398,115 @@ test('a diverged branch lands only the exact two-parent commit, with a condition
       fault === 'race' ? clash : attempted ? commit : base,
       fault,
     );
+  }
+});
+
+test('lost and landed', async (t) => {
+  const { local, git, fork: base, head } = records(t);
+  const tree = git(['rev-parse', head + '^{tree}']);
+  const lostAnswers = [
+    { label: '502 empty', reply: { exit: 1, stdout: '' } },
+    { label: '502 html', reply: { exit: 1, stdout: '<html>502 Bad Gateway</html>' } },
+    { label: '502 json', reply: { exit: 1, stdout: '{"message":"Bad Gateway"}' } },
+    { label: 'dropped connection', reply: { exit: null, stdout: '' } },
+  ] as const;
+  for (const { label, reply } of lostAnswers) {
+    let observations = 0;
+    const waits: number[] = [];
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      advance: () => reply,
+      landing: (n) => {
+        if (n === 1) return ok(JSON.stringify(landingAnswer(base, head)));
+        observations++;
+        if (observations === 1) return { exit: 1, stdout: '' };
+        const answer = landingAnswer(base, head, observations >= 3);
+        answer.data.repository.defaultBranchRef.target.oid = head;
+        return ok(JSON.stringify(answer));
+      },
+    });
+    const vcs = adapter(github.runner, local, undefined, {
+      pause: async (wait) => {
+        waits.push(wait);
+      },
+    });
+    const result = await vcs.fastForward!({ id: 7, base, head, tree });
+    assert.deepEqual(
+      result,
+      { outcome: 'merged', pull: { version: 1, id: 7, state: 'merged', base, head } },
+      label,
+    );
+    assert.equal(github.advances().length, 1, label);
+    assert.equal(observations, 3, label);
+    assert.deepEqual(waits, [500, 1000], label);
+  }
+});
+
+test('lost and not landed', async (t) => {
+  const { local, git, fork: base, head, clash } = records(t);
+  const tree = git(['rev-parse', head + '^{tree}']);
+  const cases = [
+    { label: '502 tip unchanged', reply: { exit: 1, stdout: '' }, tip: base },
+    {
+      label: '502 json tip unchanged',
+      reply: { exit: 1, stdout: '{"message":"Bad Gateway"}' },
+      tip: base,
+    },
+    { label: 'dropped tip unchanged', reply: { exit: null, stdout: '' }, tip: base },
+    { label: '502 competing commit', reply: { exit: 1, stdout: '' }, tip: clash },
+  ] as const;
+  for (const { label, reply, tip } of cases) {
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      advance: () => reply,
+      landing: (n) => {
+        if (n === 1) return ok(JSON.stringify(landingAnswer(base, head)));
+        const answer = landingAnswer(base, head, false);
+        answer.data.repository.defaultBranchRef.target.oid = tip;
+        return ok(JSON.stringify(answer));
+      },
+    });
+    const vcs = adapter(github.runner, local, undefined, { pause: async () => {} });
+    await assert.rejects(
+      vcs.fastForward!({ id: 7, base, head, tree }),
+      { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
+      label,
+    );
+    assert.equal(github.advances().length, 1, label);
+  }
+
+  // Clear GraphQL refusals (both `data.updateRefs: null` + `errors` and errors-only without `data`)
+  // stay update_unconfirmed without confirmation reads even if the branch matches.
+  for (const [label, body] of [
+    [
+      'errors with null updateRefs',
+      '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Ref update failed"}]}',
+    ],
+    ['errors only without data', '{"errors":[{"type":"FORBIDDEN","message":"Ref update denied"}]}'],
+  ] as const) {
+    let refusalReads = 0;
+    const refusedGithub = platform({
+      read: () => assert.fail('unexpected queue read'),
+      advance: () => ({ exit: 1, stdout: body }),
+      landing: (n) => {
+        if (n === 1) return ok(JSON.stringify(landingAnswer(base, head)));
+        refusalReads++;
+        const answer = landingAnswer(base, head, true);
+        answer.data.repository.defaultBranchRef.target.oid = head;
+        return ok(JSON.stringify(answer));
+      },
+    });
+    await assert.rejects(
+      adapter(refusedGithub.runner, local, undefined, { pause: async () => {} }).fastForward!({
+        id: 7,
+        base,
+        head,
+        tree,
+      }),
+      { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
+      label,
+    );
+    assert.equal(refusedGithub.advances().length, 1, label);
+    assert.equal(refusalReads, 0, label);
   }
 });

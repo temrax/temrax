@@ -303,6 +303,8 @@ test(
     for (const ref of refs)
       assert.throws(() => w.local('grep', 'PLAN-MARK', ref), { status: 1 }, ref);
     await w.judge('result_blocked');
+    const review = await w.review('CHECK-MARK');
+    assert.ok(review.includes('No current QA plan.') && !review.includes('PLAN-MARK'), review);
     // The same plan with its state below the heading counts, and the engineer was told the form.
     const kept = '# Test plan\n\n**State: finished.** No goal is missing.\n\nPLAN-MARK';
     w.respond(kept);
@@ -313,7 +315,7 @@ test(
     assert.ok((await w.records()).some(({ state }) => state === 'finished'));
     await w.judge();
     // At the end, so that nothing in the order can speak last. Only the note about the view follows.
-    for (const { input } of w.calls()) {
+    for (const { input } of w.calls().filter((call) => !call.input.includes('CHECK-MARK'))) {
       const [before, after, ...more] = input.split(STATE_FORMAT);
       assert.ok(before!.includes('BODY-MARK') && more.length === 0, input);
       assert.match(after!, /^\s*QA view [0-9a-f]{64} at base [0-9a-f]{40}\. Read .*\.\s*$/u);
@@ -371,6 +373,11 @@ test(
     assert.match(
       JSON.stringify(line),
       /request_refused.*diff headers or key-like strings.*pull request text/u,
+    );
+    // The answer names the kind and the line in the title and body, never the text.
+    assert.equal(
+      line.results[0].message,
+      'Remove diff headers or key-like strings from the pull request text. Found: a diff header, line 4 of that text.',
     );
     assert.deepEqual(w.stub.calls(), []);
     assert.deepEqual(
@@ -499,9 +506,12 @@ for (const movedFile of [
       assert.deepEqual(await w.records(), []);
       if (movedFile === 'src/direct.ts') {
         const delivery = await w.invoke('deliver');
-        assert.notEqual(delivery.exit, 0);
-        assert.match(JSON.stringify(delivery.line), /merge main first/iu);
-        assert.match(JSON.stringify(delivery.line), /temrax qa/iu);
+        assert.equal(delivery.exit, 3);
+        assert.equal(delivery.line.refusal, 'base_changed');
+        assert.match(
+          delivery.line.message,
+          /behind main.*git fetch origin.*git merge origin\/main.*push.*temrax deliver/u,
+        );
       }
       // Merging main into the branch clears the refusal and lets QA finish cleanly.
       w.local('merge', '-X', 'ours', '--no-edit', 'upstream');

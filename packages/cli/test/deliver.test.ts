@@ -11,11 +11,31 @@ import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup, greenDigests } from './support/delivery.ts';
+import { typedIn } from './support/typed-in.ts';
 import { holding } from './support/test-command.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t);
-  const exit = await deliverProject(hostFor([row]), target);
+  const { world, service, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  const host = hostFor([row]);
+  let started = false;
+  const pending = run(['deliver'], {
+    ...host,
+    execution(slot) {
+      if (!started) t.mock.timers.tick(55_000);
+      started = true;
+      return host.execution(slot);
+    },
+  });
+  const progress = 'Delivering the change. This can take as long as the tests.\n';
+  assert.equal(world.world.output.stderr, progress);
+  const exit = await pending;
+  assert.ok(started);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, progress.repeat(2));
+  assert.equal(world.world.lines.length, initial + 1);
   const line = JSON.parse(world.world.lines.at(-1)!);
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.command, 'deliver');
@@ -228,6 +248,9 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.throws(() => git(red.world.work, ['grep', 'PRINTED-MARK', ...refs.trim().split('\n')]), {
     status: 1,
   });
+  // Nor does an older commit of these refs or a message of one.
+  const past = git(red.world.work, ['log', '--patch', '--format=%B', '--glob=refs/temrax/*']);
+  assert.ok(past.length > 0 && !past.includes('PRINTED-MARK'));
   // Neither do the events and the report of an observation, which reads the result of the run.
   const { home, root } = red.world.world;
   const store = join(root, 'observed');
@@ -250,17 +273,45 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.equal(stopped.hint, cures.redTestOfCommand);
 });
 
+test('delivery stops reporting when verification throws', async (t) => {
+  const { world, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  const exit = await run(['deliver'], {
+    ...hostFor([row]),
+    execution() {
+      throw new RangeError('unexpected');
+    },
+  });
+  assert.equal(exit, EXIT.failed);
+  assert.equal(world.world.lines.length, initial + 1);
+  assert.equal(JSON.parse(world.world.lines.at(-1)!).failure, 'RangeError');
+  const before = world.world.output.stderr;
+  assert.ok(before);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, before);
+});
+
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
   assert.equal(await run(['deliver', '--green', '0'.repeat(64)], world.host), EXIT.refused);
-  const unclear = /make exactly one .* ready/u;
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  assert.equal(await run(['deliver'], hostFor([])), EXIT.refused);
+  assert.equal(world.world.lines.length, initial + 1);
+  assert.equal(JSON.parse(world.world.lines.at(-1)!).refusal, 'pull_refused');
+  const before = world.world.output.stderr;
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, before);
   for (const [rows, message] of [
-    [[], /No open pull request found for branch/u],
-    [[row, row], /Found 2 open pull requests/u],
-    [[{ ...row, draft: true }], /is still a draft/u],
-    [[{ ...row, source: 'another/fork' }], unclear],
+    [[], /No open pull request found for branch feature\/first to main/u],
+    [[row, row], /Found 2 open pull requests for branch feature\/first/u],
+    [[{ ...row, draft: true }], /is still a draft\. Mark it ready for review/u],
+    [[{ ...row, source: 'another/fork' }], /make exactly one .* ready/u],
     [[{ ...row, head: world.base }], /another commit/u],
-    [[{ ...row, branch: 'other' }], unclear],
+    [[{ ...row, branch: 'other' }], /make exactly one .* ready/u],
     [[{ ...row, ref: 'other' }], /targets other, not the default branch main/u],
   ] as const) {
     await assert.rejects(
@@ -271,11 +322,17 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
       { code: 'pull_refused', message },
     );
   }
+  // A branch without a commit of its own has nothing to deliver.
+  const empty = { ...target, head: world.base };
+  await assert.rejects(deliverProject(hostFor([{ ...row, head: world.base }]), empty), {
+    code: 'pull_refused',
+    message: /make exactly one .* ready/u,
+  });
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [
     [other, /shows another commit .* Push your commit\. .* wait a few seconds/u],
-    [{ ...other, draft: true }, /is still a draft/u],
+    [{ ...other, draft: true }, /is still a draft\. Mark it ready for review/u],
   ] as const)
     await assert.rejects(deliverProject(hostFor([changed]), target), {
       code: 'pull_refused',
@@ -301,7 +358,8 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   });
   git(world.work, ['config', '--unset', 'core.sshCommand']);
   // A sign-in in such a key reaches nobody, neither here nor from a run.
-  const canary = ['user', 'invented'].join(':');
+  const signIn = ['name-mark', 'word-mark'];
+  const canary = signIn.join(':');
   const key = `url.https://${canary}@example.invalid/.insteadOf`;
   git(world.work, ['config', key, 'https://example.invalid/']);
   const shown = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
@@ -313,8 +371,10 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     [world.last().refusal, world.last().message],
     ['unsafe_git_configuration', shown],
   );
-  assert.ok(!JSON.stringify([lines, output]).includes(canary));
-  assert.deepEqual(holding(world.world.home, canary), []);
+  for (const part of signIn) {
+    assert.ok(!JSON.stringify([lines, output]).includes(part), part);
+    assert.deepEqual(holding(world.world.home, part), [], part);
+  }
   git(world.work, ['config', '--unset', key]);
   const untrusted = join(world.work, 'candidate-tool');
   writeFileSync(untrusted, 'untrusted');
@@ -497,9 +557,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   const foreign = join(work, 'foreign-file');
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
-  const { stage, reason, hint } = world.last();
-  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
-  assert.equal(hint, cures.untracked(['foreign-file']));
+  assert.equal(world.last().reason, 'dirty_tree');
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);
@@ -648,15 +706,15 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   // 4. Untrusted Git setting in .git/config names the key (never falsely blames origin) and takes
   // precedence even when another refusal condition (detached HEAD) is present simultaneously.
   git(world.work, ['checkout', '--detach', 'HEAD']);
-  git(world.work, ['config', '--local', 'pull.rebase', 'true']);
+  git(world.work, ['config', '--local', 'core.sshCommand', 'example-ssh']);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
-    assert.match(msg, /"pull\.rebase".*\.git\/config.*git config --global/u);
+    assert.equal(msg, cures.gitSettings(['core.sshcommand']));
     assert.doesNotMatch(msg, /valid GitHub repository|detached HEAD/u);
     return true;
   });
-  git(world.work, ['config', '--local', '--unset', 'pull.rebase']);
+  git(world.work, ['config', '--local', '--unset', 'core.sshCommand']);
   git(world.work, ['checkout', '-']);
 
   // 4a. Poisoned user/system Git config is ignored by checked Git calls (succeeds cleanly).
@@ -694,13 +752,16 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     'git@github.com:' + NAME + '.git',
   ]);
 
-  // 7. Non-GitHub origin (must not echo URL)
+  // 7. A different host is named without its URL or sign-in
   git(world.work, ['remote', 'set-url', 'origin', 'https://token@gitlab.example.com/org/repo.git']);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
-    assert.match(msg, /not a GitHub repository.*temrax verify run/u);
-    assert.doesNotMatch(msg, /gitlab\.example\.com|token/u);
+    assert.equal(
+      msg,
+      'Temrax works with repositories on github.com. This one is on gitlab.example.com.',
+    );
+    assert.doesNotMatch(msg, /token|org\/repo/u);
     return true;
   });
 

@@ -56,7 +56,7 @@ export interface Judgement {
 
 export const STDOUT_REPORT = '(standard output)';
 
-export { commandIndex as indexPath } from '@temrax/verify';
+export { commandIndex as indexPath, commandReportFolder as reportFolder } from '@temrax/verify';
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
 /** What the command printed, without the standard output when that is the report itself. */
 export const outputPath = (name: string) => `${reportFolder(name)}/output`;

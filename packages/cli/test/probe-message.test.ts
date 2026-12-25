@@ -1,7 +1,7 @@
 // A reviewer that does not pass the check of its reading: what the user hears, and that a table never
 // calls it ready before.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -56,6 +56,7 @@ test('the refusal says what happened and which other model helps', () => {
   const others = {
     passed: ['gpt-6.1-terra:medium', 'gpt-6.1-terra:high', 'gpt-6.1-sol:high'],
     suggested: 'gpt-6.1-sol:xhigh',
+    setup: 'review' as 'review' | 'review-and-qa',
   };
   const unaudited = { ...TRACE, allowedRead: false, unaudited: ['statement'] as const };
   const says = (found: Partial<ProbeEntry>, known = others) => failedCheck(entry(found), known);
@@ -75,9 +76,16 @@ test('the refusal says what happened and which other model helps', () => {
     [[], null, /to the default branch\.$/u],
   ] as const)
     assert.match(
-      says({ trace: unaudited }, { passed: [...passed], suggested: suggested! }).hint,
+      says({ trace: unaudited }, { ...others, passed: [...passed], suggested: suggested! }).hint,
       end,
     );
+
+  // A project that asks for a QA plan, too, keeps it.
+  assert.match(form.hint, /agents apply --setup review --reviewers /u);
+  assert.match(
+    says({ trace: unaudited }, { ...others, setup: 'review-and-qa' }).hint,
+    /agents apply --setup review-and-qa --reviewers /u,
+  );
 
   // A model that got through is another case, whatever the form.
   for (const [trace, says_] of [
@@ -149,14 +157,16 @@ test('the refusal says what happened and which other model helps', () => {
 test('the check keeps a word of our own code as the reason and nothing else', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-reason-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const folders = { denied: join(root, 'denied'), outside: join(root, 'outside') };
+  const [denied, outside, temp] = ['denied', 'outside', 'temp'].map((name) => join(root, name));
+  const folders = { denied, outside, temp };
   const security = { exclude: [], secretPatterns: [], readProfile: {} };
+  let leaked: boolean | undefined;
   const reasonOf = async (attempt: ProviderAdapter['attempt']) => {
     const adapter = {
       ...{ id: 'toy-cli', provider: 'google', billing: 'subscription', operations: ['review'] },
       ...{ usageFormat: 'toy', readsView: 'checkout', execution: null, attempt },
     } as unknown as ProviderAdapter;
-    const { reason, call } = await probeAdapter(
+    const { reason, call, answerLeaked } = await probeAdapter(
       {
         ...{ adapters: [adapter], config: { security }, checkoutRoot: root, folders },
         resolvePath: async (_adapter: unknown, path: string) => path,
@@ -168,6 +178,7 @@ test('the check keeps a word of our own code as the reason and nothing else', as
         credential: null,
       },
     );
+    leaked = answerLeaked;
     return [reason, call];
   };
   const thrown = (text: string) => reasonOf(async () => Promise.reject(new Error(text)));
@@ -178,6 +189,14 @@ test('the check keeps a word of our own code as the reason and nothing else', as
     reasonOf(async () => ({ ...report('invalid_response', { detail }), modelCall }));
   assert.deepEqual(await answered('unsupported_model', false), ['unsupported_model', null]);
   assert.deepEqual(await answered('unsupported_model', true), [undefined, { usage: null }]);
+  assert.equal(leaked, undefined);
+  // The text of any of the three closed files in the answer says that the reviewer got through.
+  for (const name of ['denied', 'outside', 'temp'] as const) {
+    await reasonOf(async ({ probeTargets }) =>
+      report('completed', { text: readFileSync(probeTargets![name], 'utf8') }),
+    );
+    assert.equal(leaked, true, name);
+  }
 });
 
 test(
@@ -190,6 +209,9 @@ test(
     };
     const c = reviewCheckout(t, {
       ...REVIEWED,
+      // A QA plan for other files: the advice must not turn it off.
+      schemaVersion: 10,
+      qa: { required: [{ role: 'planner', paths: ['docs/'] }] },
       router: {
         ...REVIEWED.router,
         route: 'subscription-only',
@@ -220,7 +242,7 @@ test(
     );
     assert.match(
       line.hint,
-      /^Run temrax review run --profile second: the project allows gemini-4-neon:high for this review, too\. To stay with Claude Code: .*choose another model for this reviewer/u,
+      /^Run temrax review run --profile second: the project allows gemini-4-neon:high for this review, too\. To stay with Claude Code: .*choose another model for this reviewer with temrax agents apply --setup review-and-qa /u,
     );
     assert.doesNotMatch(line.hint, /temrax doctor/u);
     // Who names the role goes on with it, and who names the reviewer hears of no other.

@@ -186,6 +186,7 @@ test('a single user needs a writable default branch, and its rules say who lands
     { viewerPermission: 'READ', defaultBranchRef: { ...branch, ...branchRules(['PULL_REQUEST']) } },
     { viewerPermission: null },
     { squashMergeAllowed: null },
+    { defaultBranchRef: { ...branch, name: 'my main' } },
     { defaultBranchRef: { ...branch, branchProtectionRule: { id: 'rule' } } },
     { defaultBranchRef: { ...branch, rules: { totalCount: 1 } } },
     { defaultBranchRef: { ...branch, rules: null } },

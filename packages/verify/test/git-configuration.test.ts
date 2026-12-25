@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, cpSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import { admitPlan, untrustedConfigurationKeys, type Admission } from '../src/index.ts';
+import { admitPlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { DOUBTFUL, HARMLESS } from './support/git-settings.ts';
 import { temporaryFolder } from './support/world.ts';
@@ -68,12 +68,13 @@ test('includes, a moved work tree and drivers refuse; inert keys pass', async (t
 
 test('an ordinary setting of a project passes, and its doubtful neighbour is named', async (t) => {
   const world = await toyWorld(t);
-  const target = { repository: world.toy.repository, git: world.admission().candidate.git };
+  /** The keys with which the admission refuses. None when it lets the plan start. */
   const named = async (key: string, value: string) => {
     world.toy.run('config', key, value);
-    const keys = await untrustedConfigurationKeys(target);
+    const answer = await admitPlan(world.admission());
     world.toy.run('config', '--unset', key);
-    return keys;
+    if (reasonOf(answer) !== 'admitted') assert.equal(reasonOf(answer), 'unsafe_git_configuration');
+    return 'keys' in answer ? answer.keys : [];
   };
   for (const [key, value, reason] of HARMLESS)
     assert.deepEqual(await named(key, value), [], `${key}: ${reason}`);
@@ -87,6 +88,9 @@ test('an ordinary setting of a project passes, and its doubtful neighbour is nam
   const address = 'url.https://user:' + 'invented-token' + '@example.invalid/';
   assert.deepEqual(await named(`${address}.insteadOf`, 'https://example.invalid/'), [
     'url.https://***@example.invalid/.insteadof',
+  ]);
+  assert.deepEqual(await named('url.https://example.invalid/.insteadOf', 'https://a.invalid/'), [
+    'url.https://example.invalid/.insteadof',
   ]);
   for (const [key, value] of HARMLESS) world.toy.run('config', key, value);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');

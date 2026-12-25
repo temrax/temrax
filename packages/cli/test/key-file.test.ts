@@ -13,6 +13,7 @@ import fs, {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -353,7 +354,7 @@ test('a link, a folder, other names and unreadable text are refused before anyth
   mkdirSync(elsewhere);
   symlinkSync(elsewhere, file, 'junction');
   refused();
-  rmSync(file);
+  unlinkSync(file);
   if (process.platform !== 'win32') {
     writeFileSync(join(elsewhere, 'keys.env'), 'TEMRAX_OTHER=x\n');
     symlinkSync(join(elsewhere, 'keys.env'), file);
@@ -372,7 +373,7 @@ test('a link, a folder, other names and unreadable text are refused before anyth
   renameSync(folder, join(root, 'moved'));
   symlinkSync(join(root, 'moved'), folder, 'junction');
   refused();
-  rmSync(folder);
+  unlinkSync(folder);
   writeFileSync(folder, '');
   refused();
   // A home folder behind a link is fine.

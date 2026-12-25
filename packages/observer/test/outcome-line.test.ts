@@ -29,6 +29,7 @@ function sentence(
     deliveries: names.map((delivery, index) => ({
       delivery,
       state: 'checked',
+      reasons: [],
       cost: { valued: valued[index], gaps },
       coverage: {
         sources: {},

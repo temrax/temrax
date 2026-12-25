@@ -80,7 +80,7 @@ test('only configuration 10 writes down agents of a client, each once and with a
   assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('configuration 10 adds only the test commands, environment names, two switches, agents of a client and reviewers for an author', () => {
+test('configuration 10 adds only the test commands, environment names, switches, agents of a client and reviewers for an author', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),

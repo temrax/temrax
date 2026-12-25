@@ -1,18 +1,33 @@
 // A default branch whose rules keep the landing for GitHub: the tests run, the gate decides, nothing is
 // sent, and the answer says what is left to do. The expected command and record are written by hand.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execSync } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { run } from '../src/cli.ts';
 import { deliverProject } from '../src/deliver.ts';
+import { observe } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
+import { printedPath } from '../src/printed-path.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
+import { typedIn } from './support/typed-in.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
 
 type World = Awaited<ReturnType<typeof setup>>;
 const deliver = ({ target, row, hostFor }: World) => deliverProject(hostFor([row]), target);
+/** The words that Temrax gets when the shell of this system reads the printed command. */
+const typed = (command: string): string[] => {
+  const echo = `"${process.execPath}" -p "JSON.stringify(process.argv.slice(1))"`;
+  return JSON.parse(
+    execSync(
+      command.replace(/^temrax/u, () => echo),
+      { encoding: 'utf8' },
+    ),
+  );
+};
 /** A branch that takes a change only through a pull request, merged in one of these ways. */
 const pullRule = (...methods: string[]) => ({
   ...branchRules(['PULL_REQUEST']),
@@ -50,7 +65,9 @@ test('a protected default branch is tested and judged, and the answer hands the 
     [
       'Nothing has landed yet.',
       'The rules of develop let only GitHub land a change, so Temrax has tested and judged it and changed nothing.',
-      'Run the command "merge" under "next" once: it merges exactly this commit.',
+      `First check that develop still points to ${row.base}. If it moved, run temrax deliver again instead.`,
+      'Run the command "merge" under "next" once. It checks the pull request head only.',
+      'GitHub may create a different commit.',
       'Then read whether the pull request is merged, and say so.',
       'When GitHub refuses, for example while a check or an approval is missing, name the reason and stop:',
       'never repeat the command, add an option or go around a rule.',
@@ -74,6 +91,42 @@ test('a protected default branch is tested and judged, and the answer hands the 
   assert.equal(line.report.status, 'reported');
   assert.deepEqual(service.advances(), []);
   assert.deepEqual(service.enqueues(), []);
+
+  // Called on its own the gate need not run in the project. The command that it prints finds it from there.
+  const elsewhere = join(world.world.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  typedIn(t, elsewhere);
+  const { gh, repo } = at.target;
+  const named = ['--repository', world.work, '--repository-name', NAME, '--pull-request', '7'];
+  const programs = ['--vcs', 'github', '--gh', gh, '--git', repo.git];
+  assert.equal(
+    await run(['gate', ...named, ...programs, '--green', line.green], host),
+    EXIT.passed,
+  );
+  const alone = world.last();
+  assert.equal(alone.outcome, 'verified');
+  assert.equal(alone.next.merge, line.next.merge);
+  assert.equal(alone.hint, line.hint);
+  // Nothing here asks the network: the fetch ends at once.
+  git(world.work, ['remote', 'set-url', 'origin', join(elsewhere, 'none')]);
+  git(world.work, ['update-ref', 'refs/remotes/origin/develop', row.base]);
+  assert.equal(await run(typed(alone.next.collect), host), EXIT.passed);
+  assert.equal(world.last().command, 'observe');
+  // Shells read this folder in different ways, so the sentence names it, and the command is for there.
+  const odd = join(world.world.root, 'Shop! 2026');
+  git(world.work, ['worktree', 'add', '--quiet', '--detach', odd, row.head]);
+  const there = ['--repository', odd, ...named.slice(2)];
+  assert.equal(
+    await run(['gate', ...there, ...programs, '--green', line.green], host),
+    EXIT.passed,
+  );
+  const told = world.last();
+  assert.equal(told.next.collect, line.next.collect);
+  assert.equal(told.hint, `${line.hint} Run "collect" in the project folder: ${odd}`);
+  // The one that `deliver` prints is for the project as well, where it was typed.
+  await assert.rejects(observe(typed(line.next.collect).slice(1), host), {
+    code: 'missing_option',
+  });
 
   // The stored decision is the one of a landing.
   const [record, ...more] = decided(at);
@@ -144,4 +197,16 @@ test('a change that does not pass is stopped as before, whatever the rules are',
   assert.equal(await deliver(at), EXIT.jobBlocked);
   assert.equal(at.world.last().merge.refused, 'invalid_record');
   assert.deepEqual([...red.service.advances(), ...at.service.advances()], []);
+});
+
+test('a printed path is one word in the shell of this system, and any other is not printed', () => {
+  const isWindows = process.platform === 'win32';
+  const inRoot = (path: string) => (isWindows ? `C:\\${path.replaceAll('/', '\\')}` : `/${path}`);
+  for (const path of ['work/shop', 'work/my shop', 'büro/shop_2.0-b'].map(inRoot))
+    assert.equal(resolve(typed(`temrax ${printedPath(path, process.platform)}`)[0]!), path);
+  for (const sign of '!$%&`\'"^()[]{}<>|;,=+@#~*?:\n')
+    for (const platform of ['win32', 'linux', 'darwin'] as const)
+      assert.equal(printedPath(`/work/Shop${sign} 2026`, platform), null, `${platform} ${sign}`);
+  assert.equal(printedPath('/work\\shop', 'linux'), null);
+  assert.equal(printedPath('C:/work', 'linux'), null);
 });

@@ -285,7 +285,7 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
   await inFolder(gitlab.dir, async () => {
     assert.equal(await run(['init'], gitlab.client), EXIT.refused);
     assert.equal(gitlab.answer().refusal, 'checkout_refused');
-    assert.match(gitlab.answer().message, /not on github\.com.*temrax verify run/u);
+    assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
   });
 
   // READING-602 Should 2: existing 1.0.0 standard node config stays untouched and prints one note when preset now emits commands.
@@ -358,14 +358,19 @@ test('setup says once that the section holds for every agent in the repository',
   assert.doesNotMatch(p.shown.join('\n'), note);
 });
 
-test('the ship command tells an agent that a delivery is silent as long as the tests run', async (t) => {
+test('both ship skills distinguish selected checks from a confirmed merge', async (t) => {
   const p = repository(t);
   assert.equal(await p.init(), EXIT.passed);
-  for (const file of ['.claude/skills/temrax-ship/SKILL.md', '.agents/skills/temrax-ship/SKILL.md'])
-    assert.match(
-      p.read(file),
-      /prints nothing until it ends\. Give the command as\nlong as the tests take/u,
-    );
+  for (const file of [
+    '.claude/skills/temrax-ship/SKILL.md',
+    '.agents/skills/temrax-ship/SKILL.md',
+  ]) {
+    const skill = p.read(file).replace(/\s+/gu, ' ');
+    assert.match(skill, /checks required for this change and can reuse matching results/u);
+    assert.match(skill, /Give the command as long as the tests take/u);
+    assert.match(skill, /Confirm that the pull request has merged before reporting delivery/u);
+    assert.doesNotMatch(skill, /checked and merged|prints nothing until/u);
+  }
 });
 
 const GEMINI_IMPORT = '@./AGENTS.md\n';

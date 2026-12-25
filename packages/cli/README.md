@@ -260,15 +260,19 @@ the outcome `verified` and exit 0:
 }
 ```
 
-- `next.merge` lets GitHub merge exactly the checked commit, in the first way that the repository and its
-  rules allow: a squash, a merge commit, a rebase. It is `null` when they leave none. A linear history rules out the merge commit, and signed
+- `next.merge` lets GitHub merge the pull request while its head is the checked commit, in the first way that
+  the repository and its rules allow: a squash, a merge commit, a rebase. GitHub writes a commit of its own for it. It is `null` when they leave none. A linear history rules out the merge commit, and signed
   commits the rebase.
 - Run it once. GitHub refuses while an approval or a check is missing, and says why. When it is there, run
   `temrax deliver` again: it repeats no test for the same change and gives the command again.
-- The result holds for the head and the base in the answer alone. When one of them has moved, run
+- The result holds for the head and the base in the answer alone. The merge command checks only the head, so
+  look first that the default branch still points to that base. When one of them has moved, run
   `temrax deliver` again. **A merge on a base that has moved lands files that nobody has tested together**,
   unless the rules ask for branches that are up to date.
-- `next.collect` fetches what landed, so that `temrax observe` shows the change with its times and cost.
+- `next.collect` fetches what landed, so that `temrax observe` shows the change with its times and cost. Run it in
+  the project. After `temrax gate` on its own it names the project folder and works from anywhere. A path with
+  other signs than letters, digits, dots, hyphens, underscores and spaces stands at the end of `hint` instead,
+  because shells read such signs in different ways: run the command in that folder.
 
 Someone without admin rights sees that a classic protection exists and not what it asks. Temrax hands over
 then, too.
@@ -1504,10 +1508,12 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. So does work before a session's first call that is older
+  that did not land stays without an outcome, unless its last delivery was refused. So does work before a session's first call that is older
   than the branch, when the session was elsewhere or made other commits by then, and so do the closing
-  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
-  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
+  answers after the merge, because a change ends when it lands. A change that somebody merged on GitHub
+  by hand counts, too. Where its branch is not known here, the page of `temrax ui` shows the `git fetch`
+  that brings it. Claude Code, Codex and Antigravity name their session to the commands they start.
+  `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
   client can keep the note from being written. The answer then says `not_marked` and what to do. With
@@ -1634,7 +1640,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
-`report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
+`report` (the full path of the report for a person), `reportJson` (the same report for programs, its place relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
@@ -1648,8 +1654,10 @@ the report then shows what the journal held; 3 for a refused command line or con
 The report's sections, states and gaps are fixed English identifiers; the observer package's
 README lists them. A display per locale is a later phase.
 
-Git runs only the observer's read-only forms (no transport, no user or system configuration); unlike
-`route`, `observe` takes the `git` the search path names, as the observer package does.
+The observer uses read-only Git commands without transport, user or system configuration.
+It checks the usual installation first, then absolute search path entries outside the checkout.
+It skips `node_modules` folders, including those above the checkout. Use `--git` to specify
+a trusted executable for the reads that accept it.
 
 ## `temrax ui`
 
@@ -1674,7 +1682,8 @@ cases.
 
 What worked stands first. A role is "not used" when its records were read and hold none for this change.
 It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
-block "Measurement" repeats the reason. A cost that is missing is never a zero, and a cost or a time that
+block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another branch than main, or a change that
+somebody merged by hand, can leave open which change a part of the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero, and a cost or a time that
 only some runs of a role have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
@@ -1693,6 +1702,13 @@ experimental.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
   `git fetch` first. The page says so when it finds a decision whose change it cannot see yet, also when that
   change still waits for its merge on GitHub.
+- **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
+  as part of the all-in cost. The row stays until the change lands. When
+  somebody merges it by hand under a title without its number after the main branch had moved, nothing shows that
+  landing, and the row stays. What refused it has to be recorded on
+  this computer, as a test run or a decision of the gate. After a failed test only the collection that
+  `temrax deliver` starts knows the pull request, so with `collectAfterDelivery` off the work stays without an
+  outcome.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
@@ -1703,7 +1719,12 @@ experimental.
   nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
   without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
   example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
-  Windows uses.
+  Windows uses. Windows opens the page with `explorer.exe` from the Windows folder.
+  On Windows and WSL, `opened: true` means the page existed and Explorer started.
+  Explorer exited with code 0 or 1 or was still running after three seconds.
+  The command cannot confirm that the browser displayed the page.
+  WSL passes the path from `wslpath -w` to `explorer.exe`. WSL and Linux skip relative
+  search path entries, the checkout and `node_modules` when looking for desktop programs.
 - **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
   your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody

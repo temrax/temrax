@@ -381,8 +381,12 @@ function parseAddoptsOption(raw: string | undefined, isToml: boolean): readonly 
 }
 
 function normalizeRelativeFolder(raw: string): string {
-  const cleaned = raw.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
-  return cleaned.length === 0 ? '.' : cleaned;
+  const segments: string[] = [];
+  for (const segment of raw.replaceAll('\\', '/').split('/')) {
+    if (segment === '' || segment === '.') continue;
+    segments.push(segment);
+  }
+  return segments.length === 0 ? '.' : segments.join('/');
 }
 
 function inspectAddopts(args: readonly string[]): {
@@ -1000,12 +1004,41 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     }
     const folderTestCount = (folder: string): number => {
       const prefix = `${folder}/`;
+      const relPaths = ownPaths
+        .filter((path) => path.startsWith(prefix))
+        .map((path) => path.slice(prefix.length));
+      const relTracked = new Set(relPaths);
+      const subConfig = parsePytestConfig(relTracked, (rel) => read(`${prefix}${rel}`));
+      const subMatchesFile = compilePythonFileMatcher(subConfig.pythonFiles);
+      const subTestpaths = compileTestpathMatcher(subConfig.testpaths);
+      const explicitSubExamples =
+        subConfig.testpaths.length > 0
+          ? paths
+              .filter((path) => path.startsWith(prefix))
+              .map((path) => path.slice(prefix.length))
+              .filter(
+                (rel) =>
+                  !nonExampleIgnoredPath.test(rel) &&
+                  examplePyFile.test(rel) &&
+                  subTestpaths.matches(rel),
+              )
+          : [];
+      const candidates = new Set([...relPaths, ...explicitSubExamples]);
       let count = 0;
-      for (const path of ownPaths) {
-        if (!path.startsWith(prefix) || !path.endsWith('.py')) continue;
-        const base = posix.basename(path);
+      for (const rel of candidates) {
+        if (!rel.endsWith('.py')) continue;
+        const base = posix.basename(rel);
         if (base === 'conftest.py' || base === '__init__.py') continue;
-        if (matchesPythonFile(path)) count += 1;
+        if (!subMatchesFile(rel)) continue;
+        if (subConfig.ignorePaths.length > 0 && isWithinAnyPrefix(rel, subConfig.ignorePaths))
+          continue;
+        if (
+          subConfig.testpaths.length > 0 &&
+          !subTestpaths.indeterminate &&
+          !subTestpaths.matches(rel)
+        )
+          continue;
+        count += 1;
       }
       return count;
     };
@@ -1018,7 +1051,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       commands: nestedCommands,
       environment: [...nestedEnv],
       keepAdapter: false,
-      ...(nestedTestFiles > 0 ? { testFiles: nestedTestFiles } : {}),
+      testFiles: nestedTestFiles,
       ...leftNested,
     };
   }

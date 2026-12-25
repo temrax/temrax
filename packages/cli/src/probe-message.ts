@@ -28,6 +28,13 @@ export interface FailedCheck {
   readonly hint: string;
 }
 
+interface Others {
+  readonly passed: readonly string[];
+  readonly suggested: string | null;
+  /** What the project has turned on; `--setup` turns off what it does not name. */
+  readonly setup: 'review' | 'review-and-qa';
+}
+
 /**
  * `others` are models of the same vendor to name instead, the best first. `next` is a reviewer of another
  * vendor that the project allows for this change, with the options that choose it. It is named and
@@ -35,7 +42,7 @@ export interface FailedCheck {
  */
 export function failedCheck(
   entry: ProbeEntry,
-  others: { readonly passed: readonly string[]; readonly suggested: string | null },
+  others: Others,
   next: { readonly options: string; readonly unit: string } | null = null,
 ): FailedCheck {
   const found = explained(entry, others);
@@ -49,7 +56,7 @@ export function failedCheck(
 
 function explained(
   { channel, model, effort, failed, trace, outcome, call, reason, answerLeaked }: ProbeEntry,
-  others: { readonly passed: readonly string[]; readonly suggested: string | null },
+  others: Others,
 ): FailedCheck {
   const client = CLIENTS[channel] ?? 'The client';
   const reviewer = `${client} with ${model}:${effort}`;
@@ -69,7 +76,7 @@ function explained(
       : others.suggested !== null && !others.suggested.startsWith(`${model}:`)
         ? ` Temrax suggests ${others.suggested}.`
         : '';
-  const change = `choose another model for this reviewer with temrax agents apply --setup review --reviewers <model>:<effort> and bring temrax.config.json to the default branch.${instead}`;
+  const change = `choose another model for this reviewer with temrax agents apply --setup ${others.setup} --reviewers <model>:<effort> and bring temrax.config.json to the default branch.${instead}`;
   const isOpen = ({ attempts, refused }: { attempts: number; refused: number }) =>
     attempts > refused;
   const update = `Update ${client} and run temrax review run again. If it stays so, ${change}`;

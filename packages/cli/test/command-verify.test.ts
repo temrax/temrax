@@ -17,12 +17,12 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, delimiter, isAbsolute, join, relative } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { Execution } from '@temrax/supervisor/execution';
-import { watchCommands } from '../src/commands/answer.ts';
+import { shown, watchCommands } from '../src/commands/answer.ts';
 import { copyPath, indexPath, outputPath } from '../src/commands/judge.ts';
 import { leftoversOf, type ListedProcess, type RunningStep } from '../src/commands/leftovers.ts';
 import { run } from '../src/cli.ts';
@@ -114,14 +114,18 @@ test('a red command names its first twenty failed cases in the order of the repo
   ).verify();
   const [{ failed, reports }] = line.commands;
   assert.deepEqual([failed, reports.length], [names.slice(0, 20), 1]);
+  assert.deepEqual(shown(names.slice(0, 20)), names.slice(0, 20));
 });
 
 test('a run without a change against the base says so and starts nothing', async (t) => {
   const witness = join(makeHost(t).root, 'runs');
   const world = commandWorld(t, plan({ write: { 'target/a.xml': PASSED }, witness }), own);
   git(world.repository, ['checkout', '--quiet', world.base]);
+  const state = join(world.home, '.temrax', 'state');
+  const greenRecords = () => (existsSync(state) ? holding(state, '"kind":"green-record"') : []);
   const refused = async () => {
-    const { exit, line } = await world.verify();
+    const execution = () => assert.fail('nothing may start');
+    const { exit, line } = await world.verify({}, { execution });
     assert.equal(exit, EXIT.domainBlocked);
     assert.deepEqual(
       [line.outcome, line.reason, line.detail],
@@ -129,6 +133,7 @@ test('a run without a change against the base says so and starts nothing', async
     );
     assert.equal(line.green ?? null, null);
     assert.equal(existsSync(witness), false);
+    assert.deepEqual(greenRecords(), []);
   };
   await refused();
   // An empty commit is another commit with the same files.
@@ -138,6 +143,7 @@ test('a run without a change against the base says so and starts nothing', async
   const changed = await world.verify();
   assert.equal(changed.exit, EXIT.passed, JSON.stringify(changed.line));
   assert.equal(existsSync(witness), true);
+  assert.ok(greenRecords().length > 0);
 });
 
 test('only a command that did not pass leaves its output, in one private file', async (t) => {
@@ -145,7 +151,7 @@ test('only a command that did not pass leaves its output, in one private file', 
   const COMPLAINT = 'The build has failed.\n';
   const run = async (tool: ToolPlan) => {
     const world = commandWorld(t, plan({ print: PRINTED, complain: COMPLAINT, ...tool }), own);
-    const { line } = await world.verify();
+    const { exit, line } = await world.verify();
     const { output } = line.commands[0];
     const state = join(world.home, '.temrax', 'state');
     // Nothing else of the private state holds it, neither a record nor a journal.
@@ -153,24 +159,26 @@ test('only a command that did not pass leaves its output, in one private file', 
       assert.deepEqual(holding(state, text), output === undefined ? [] : [output]);
       assert.ok(!JSON.stringify(line).includes(text.trim()));
     }
-    assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
+    // A command that did not pass leaves nothing in the checkout, not even something ignored.
+    const ignored = output === undefined ? '--ignored=no' : '--ignored';
+    assert.equal(git(world.repository, ['status', '--porcelain', ignored]), '');
     assert.deepEqual(holding(world.repository, COMPLAINT.trim()), [
       join(world.repository, 'plan.json'),
     ]);
-    return { line, output, state };
+    return { exit, line, output, state };
   };
   const [build, silent, green] = await Promise.all([
     run({ exit: 1 }),
     run({}),
     run({ write: { 'target/a.xml': PASSED } }),
   ]);
-  for (const [{ line, output, state }, reason, hint] of [
+  for (const [{ exit, line, output, state }, reason, hint] of [
     [build, 'red_evidence', cures.redCommand],
     [silent, 'no_results', cures.noReport],
   ] as const) {
-    assert.equal(line.reason, reason, JSON.stringify(line));
+    assert.deepEqual([exit, line.reason], [EXIT.domainBlocked, reason], JSON.stringify(line));
     assert.equal(line.hint, hint);
-    assert.equal(basename(output), 'output-tests.log');
+    assert.equal(output, join(dirname(line.resultFile), 'output-tests.log'));
     assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
     // Windows has no such mode. There the private folder above it keeps others out.
     if (process.platform !== 'win32') assert.equal(statSync(output).mode & 0o777, 0o600);
@@ -184,20 +192,27 @@ test('only a command that did not pass leaves its output, in one private file', 
 test('a command that is stopped leaves what it had printed until then', async (t) => {
   const witness = join(makeHost(t).root, 'runs');
   const tool = { print: 'Compiling\n', complain: 'still waiting\n', witness, hang: true };
-  // The time that the base gives a command is up while it still works.
-  const limited = { ...own, execution: { slots: { runtimeLimitMs: 15_000 } } };
-  const world = commandWorld(t, plan(tool), limited);
-  const { exit, line } = await world.verify();
-  assert.ok(existsSync(witness));
+  const world = commandWorld(t, plan(tool), own);
+  // Somebody ends the verification while the command works. This process itself gets no signal.
+  const before = process.listeners('SIGTERM');
+  const running = world.verify();
+  for (const end = Date.now() + 60_000; !existsSync(witness); await delay(20))
+    assert.ok(Date.now() < end, 'the command did not begin');
+  await delay(500);
+  for (const listener of process.listeners('SIGTERM'))
+    if (!before.includes(listener)) listener('SIGTERM');
+  const { exit, line } = await running;
   assert.equal(exit, EXIT.domainBlocked);
   assert.equal(line.outcome, 'blocked', JSON.stringify(line));
-  assert.deepEqual([line.reason, line.hint], ['interrupted', cures.timeUp(15_000)]);
+  // More time would be no cure.
+  assert.deepEqual([line.reason, line.hint], ['interrupted', undefined]);
   const [{ output, ...answer }] = line.commands;
   assert.deepEqual([answer.exit, answer.problems], [null, ['The command did not finish.']]);
   assert.equal(readFileSync(output, 'utf8'), 'Compiling\nstill waiting\n');
+  assert.equal(output, join(dirname(line.resultFile), 'output-tests.log'));
   const state = join(world.home, '.temrax', 'state');
   assert.ok(isAbsolute(output) && !relative(state, output).startsWith('..'), output);
-  assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
+  assert.equal(git(world.repository, ['status', '--porcelain', '--ignored']), '');
   const asked = join(world.repository, 'plan.json');
   assert.deepEqual(holding(world.repository, 'still waiting'), [asked]);
 });
@@ -219,21 +234,20 @@ test('a red report on standard output is kept as it was written, and the log has
 
 test('a run whose output cannot be kept ends like one whose output is kept', async (t) => {
   const tool = plan({ print: 'an error', exit: 1, write: { 'target/a.xml': FAILED } });
-  const end = async (blocked: boolean) => {
+  const end = async (...blocked: string[]) => {
     const world = commandWorld(t, tool, own);
     const verifying = join(world.home, '.temrax', 'state', 'verify');
     const execution = (slot: string): Execution => {
       const real = world.host.execution(slot);
-      if (!blocked || basename(slot) !== 'adapter') return real;
+      if (blocked.length === 0 || basename(slot) !== 'adapter') return real;
       return async (request) => {
         // The report is read after the command ended and before anything of it is kept.
         if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
         const [run] = readdirSync(join(verifying, 'journal', journal!));
         const folder = join(verifying, 'results', createHash('sha256').update(run!).digest('hex'));
-        // Folders stand where the two files have to be.
-        for (const name of ['output-tests.log', 'report-tests-1.xml'])
-          mkdirSync(join(folder, name), { recursive: true });
+        // Folders stand where these files have to be.
+        for (const name of blocked) mkdirSync(join(folder, name), { recursive: true });
         return real(request);
       };
     };
@@ -242,10 +256,15 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
     const { outcome, stopped, reason, hint } = line;
     return { kept: [output, reports], told: { exit, outcome, stopped, reason, hint, answer } };
   };
-  const [free, blocked] = await Promise.all([end(false), end(true)]);
+  const [free, blocked, silent] = await Promise.all([
+    end(),
+    end('output-tests.log', 'report-tests-1.xml'),
+    end('output-tests.log'),
+  ]);
   assert.ok(free!.kept.every((entry) => entry !== undefined));
   assert.deepEqual(blocked!.kept, [undefined, undefined]);
-  assert.deepEqual(blocked!.told, free!.told);
+  assert.deepEqual([silent!.kept[0], silent!.kept[1].length], [undefined, 1]);
+  for (const { told } of [blocked!, silent!]) assert.deepEqual(told, free!.told);
   assert.deepEqual([free!.told.reason, free!.told.answer.failed], ['red_evidence', ['keeps']]);
 });
 
@@ -304,6 +323,7 @@ test('a file that disappears while Temrax looks blocks nothing, and one it canno
   };
   assert.deepEqual(await ended('ENOENT'), ['passed', null, undefined]);
   const hint = cures.unread(['target/cache/entry.txt']);
+  assert.ok(hint.includes('"target/cache/entry.txt"'), hint);
   assert.deepEqual(await ended('EACCES'), ['blocked', 'no_results', hint]);
   assert.deepEqual(await ended('EACCES', 1), ['failed', 'red_evidence', cures.silentCommand]);
 });
@@ -366,6 +386,7 @@ test('a case that passed only in a second try of the tool is green and named', a
 });
 
 test('a command that passed only on its second attempt is green, and its first failure is named', async (t) => {
+  const notice = 'Verifying the change. This can take as long as the tests.\n';
   const until = join(makeHost(t).root, 'once');
   const green = { write: { 'target/a.xml': PASSED } };
   // Without a failed case the exit code alone was red.
@@ -378,12 +399,12 @@ test('a command that passed only on its second attempt is green, and its first f
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.deepEqual(line.retried, [{ step: 'tests', failed }]);
     assert.deepEqual(line.commands[0].failed, []);
-    assert.equal(world.output.stderr, `${passedOnSecond(line.retried)}\n`);
+    assert.equal(world.output.stderr, `${notice}${passedOnSecond(line.retried)}\n`);
     rmSync(until);
   }
   const steady = commandWorld(t, plan(green), own);
   const { line } = await steady.verify();
-  assert.deepEqual([line.retried, steady.output.stderr], [undefined, '']);
+  assert.deepEqual([line.retried, steady.output.stderr], [undefined, notice]);
 });
 
 test('a red command beside a green one is red, wherever the change lies', async (t) => {
@@ -576,6 +597,9 @@ test('a base without a usable setup says what is missing and where to change it'
   const unknown = JSON.parse(lines.at(-1)!);
   assert.equal(unknown.refusal, 'base_unresolved');
   assert.match(unknown.message, /no commit with the ID given to --base\. Fetch the base and pass/u);
+  assert.equal(await run([...plan.slice(0, -1), 'a'.repeat(40)], host), EXIT.domainBlocked);
+  const nowhere = JSON.parse(lines.at(-1)!);
+  assert.deepEqual([nowhere.reason, nowhere.detail.hint], [unknown.refusal, unknown.message]);
 });
 
 test('a plan that cannot run says why before anything starts', async (t) => {
@@ -766,6 +790,7 @@ test('a process that outlives its command is named while the step waits for it',
     shown[0]!,
     new RegExp(`"tests" has ended, but node[^,]* \\(process ${left()}\\) is still`, 'u'),
   );
-  const named = line.commands[0].stillRunning.find(({ pid }: { pid: number }) => pid === left());
+  const [named, ...others] = line.commands[0].stillRunning;
+  assert.deepEqual([named.pid, others], [left(), []]);
   assert.match(named.name, /^node/u);
 });

@@ -83,7 +83,7 @@ export interface Host {
   readonly github?: (gh: string) => GitHubRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
-  readonly showPage?: (file: string) => Promise<boolean>;
+  readonly showPage?: (file: string, repository: string) => Promise<boolean>;
 }
 
 // Where the router reads this host's personal-host mark: the platform, the environment as the
@@ -180,7 +180,7 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
-    showPage: (file) => showPage(file, process.platform, process.env),
+    showPage: (file, repository) => showPage(file, process.platform, process.env, repository),
     background: startAlone(MAIN),
   };
 }

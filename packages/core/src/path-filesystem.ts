@@ -1,8 +1,22 @@
-import { realpath } from 'node:fs';
+import { lstatSync, realpath, rmSync, unlinkSync } from 'node:fs';
 import { lstat, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import type { FileFacts, Lookup, PathFileSystem } from './access-types.ts';
 import { decodeNativePath } from './path-encoding.ts';
+
+// Node 24.12 rmSync can leave a dangling link or treat a directory link as a directory.
+// Callers supply a final entry name under a parent they already trust.
+export function removeEntry(
+  path: string,
+  options: { recursive?: boolean; maxRetries?: number } = {},
+): void {
+  try {
+    if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
+    else rmSync(path, { ...options, force: true });
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+}
 
 function resolveNativePath(path: string): Promise<string> {
   return new Promise((resolve, reject) => {

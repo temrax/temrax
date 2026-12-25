@@ -27,8 +27,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
   requires that check. The separate `teamCheck` workflow can run project commands
   with `operation.mode` set to `single-user`.
-- **Output of a red test command.** Local delivery names the failed cases and the file with what the
-  command printed. It does not show the text itself, and Temrax never deletes that file. The
+- **Output of a red test command.** Local delivery names the failed cases and the file with what
+  the command printed (it does not show the text itself, and Temrax never deletes that file). The
   runner's step summary includes the end of the output.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the
@@ -160,13 +160,27 @@ Read these limits alongside the [guarantees](guarantees.md). The
   drive can prevent a Windows worker from starting. An unsupported route can
   leave a partial workspace.
 - Local reports can retain sensitive field names, the first word of a merge
-  subject and parts of paths with spaces in optional free text. The observer's
-  Git calls on Windows assume trusted host settings and directories. Protect
-  local records even when no prompts or answers are retained.
+  subject and parts of paths with spaces in optional free text. Protect local
+  records even when no prompts or answers are retained.
+- On Windows, the observer looks for Git in the usual installation folders
+  first, then in absolute `PATH` entries. It skips the checkout and disables
+  Git hooks when writing the journal. Use trusted folders for this search
+  and choose a trusted executable if you pass `--git`.
 - Some internal readers accept duplicate fields, rounded numbers, byte-order
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- **A push to main without `temrax deliver`.** When such a push brings a branch that had merged main, the first
+  parents of main lead along that branch. A collection that sees the project for the first time then does not
+  show the changes that landed before. A journal that holds them keeps their cost, but not their result
+  and their time.
+- **A branch that took in another one after the gate and was pushed by hand.** The gate let an earlier head of it
+  through, so the change has a name. The work of the other branch came to main with the push and belongs to no
+  change, and the change that took it in does not say so. The same holds for a session that only named the
+  number of such a change after the gate, and for a commit made after the gate that "Rebase and merge" landed.
+- **An issue number at the end of a commit message.** "Rebase and merge" on GitHub keeps the messages. The
+  observer takes a number in parentheses at the end for a pull request, so a commit "Fix the total (#7)" shows
+  up as a change 7.
 - `temrax observe` and `temrax ui` read the full first-parent history of the
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),

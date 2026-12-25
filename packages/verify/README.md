@@ -320,26 +320,26 @@ decides:
    checkers, before Git runs at all.
 2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
-   call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc`, `gui` and
-   `temrax`, ordinary `remote.<name>.*` keys (everything under a plain non-empty remote name that
-   is neither `.`/`..` nor contains `/`, `\`, or `:`, except Git's dangerous keys `uploadpack`,
-   `receivepack`, `vcs`, `proxy`, `proxyAuthMethod` and `serverOption`), 2-part
-   `remote.pushDefault`, 2-part `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`, `sort`) and
-   3-part `branch.<name>.*` keys under any non-empty branch name except `mergeOptions` (which can
-   invoke `-s <strategy>`), the keys `pull.rebase`, `pull.ff`, `fetch.prune`, `fetch.prunetags`,
-   `rerere.enabled`, `rerere.autoupdate`, `push.default`, `push.autosetupremote`,
-   `push.followtags`, `commit.gpgsign`, `commit.template`, `commit.verbose`, `maintenance.auto`
-   and `maintenance.strategy` (the reason of each is in `src/git.ts`), the `core` keys
-   `repositoryformatversion`, `bare`, `filemode`, `logallrefupdates`, `ignorecase`, `symlinks`,
-   `longpaths`, `precomposeunicode`, `autocrlf`, `eol`, `safecrlf`, `checkstat`, `trustctime`,
-   `untrackedcache`, `fscache`, `preloadindex`, `protectntfs`, `protecthfs`, `quotepath`,
-   `hookspath` and `fsmonitor` (the last two are overridden on every call), and the single key
-   `lfs.repositoryformatversion` (written by Git for Windows on clone; every other `lfs.*` key and
-   every filter still refuses). Anything else (filters, diff and merge drivers, includes,
+   call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc`, `gui` and `temrax`,
+   ordinary `remote.<name>.*` keys (everything under a plain non-empty remote name that is neither
+   `.`/`..` nor contains `/`, `\`, or `:`, except Git's dangerous keys `uploadpack`,
+   `receivepack`, `vcs`, `proxy`, `proxyAuthMethod` and `serverOption`),
+   2-part `remote.pushDefault`, 2-part `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
+   `sort`) and 3-part `branch.<name>.*` keys under any non-empty branch name except
+   `mergeOptions` (which can invoke `-s <strategy>`), the keys `pull.rebase`, `pull.ff`,
+   `fetch.prune`, `fetch.prunetags`, `rerere.enabled`, `rerere.autoupdate`, `push.default`,
+   `push.autosetupremote`, `push.followtags`, `commit.gpgsign`, `commit.template`, `commit.verbose`,
+   `maintenance.auto` and `maintenance.strategy` (the reason of each is in `src/git.ts`),
+   the `core` keys `repositoryformatversion`, `bare`, `filemode`,
+   `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
+   `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
+   `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
+   overridden on every call), and the single key `lfs.repositoryformatversion` (written by Git for
+   Windows on clone; every other `lfs.*` key and every filter still refuses). Anything else (filters, diff and merge drivers, includes,
    `core.worktree`, remote `uploadpack`/`vcs`/`proxy`, URL- or path-named remotes,
-   `branch.<name>.mergeOptions`, attribute and exclude files, signing, editors, credential helpers,
-   sparse checkout, ...) refuses with the keys as Git names them, without a sign-in that an address
-   in a key holds.
+   `branch.<name>.mergeOptions`, attribute and exclude files, signing, editors, credential helpers, sparse
+   checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key
+   holds.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
 4. `unsupported_submodule`: the head's tree holds a gitlink.

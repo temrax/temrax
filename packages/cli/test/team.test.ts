@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyRules } from '../src/commands/team.ts';
+import { runCommand } from '../src/commands/run-command.ts';
 import { commandNotices, commandLog, endLines, summary } from '../src/commands/team-summary.ts';
 import { fetchTeam, teamBase } from '../src/commands/team-git.ts';
 import { teamEvent } from '@temrax/vcs-github';
@@ -13,6 +14,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
@@ -168,6 +170,9 @@ test('changed commands run under both sets of rules and the failing set blocks',
   const answer = await f.check(undefined, { GITHUB_TOKEN: 'absent-from-command' });
   assert.equal(answer.reason, 'red_evidence', JSON.stringify(answer));
   assert.equal(answer.failedRules, 'change');
+  for (const command of answer.commands) {
+    assert.ok(!('output' in command || 'reports' in command || 'tail' in command));
+  }
   // The verifier retries a red case once within the same run.
   assert.deepEqual(answer.runs, { base: 1, change: 1 });
   assert.deepEqual(f.calls(), ['original false', 'fails false', 'fails false']);
@@ -205,6 +210,61 @@ test('a failed build strips terminal controls and accounts for the other command
   assert.equal(text.includes('1 more command did not run.'), !ran);
   assert.equal(text.includes('later, rules of main: passed'), ran);
 });
+test('a build server holding a stream cannot hide the command exit or its final line', async (t) => {
+  const world = makeHost(t, null);
+  const repo = makeRepository(world.root, {
+    'build.mjs': `
+      import {spawn} from 'node:child_process';
+      import {existsSync} from 'node:fs';
+      import {setTimeout as delay} from 'node:timers/promises';
+      spawn(process.execPath,['server.mjs'],{stdio:['ignore','ignore','inherit']}).unref();
+      for (let i=0;i<200 && !existsSync('ready');i++) await delay(25);
+      console.error('last diagnostic');
+      process.exitCode=7;
+    `,
+    'server.mjs': `
+      import {existsSync,writeFileSync} from 'node:fs';
+      console.error('server ready');
+      writeFileSync('ready','');
+      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 8000);
+      const poll = setInterval(() => {
+        if (existsSync('done')) { clearInterval(poll); clearTimeout(limit); writeFileSync('stopped',''); }
+      }, 25);
+    `,
+  });
+  const tail = join(world.root, 'build.log');
+  try {
+    const exit = await runCommand(
+      {
+        name: 'build',
+        cwd: '.',
+        start: process.execPath,
+        file: null,
+        args: ['build.mjs'],
+        reports: [],
+        git: gitPath(),
+        tail,
+      },
+      join(world.root, 'build.json'),
+      repo,
+    );
+    assert.equal(exit, 7);
+    assert.deepEqual(readFileSync(tail, 'utf8').trim().split(/\r?\n/u), [
+      'server ready',
+      'last diagnostic',
+    ]);
+    assert.ok(!existsSync(join(repo, 'expired')));
+  } finally {
+    writeFileSync(join(repo, 'done'), '');
+    for (
+      let i = 0;
+      i < 100 && !existsSync(join(repo, 'expired')) && !existsSync(join(repo, 'stopped'));
+      i++
+    )
+      await delay(25);
+  }
+});
+
 test('a summary distinguishes one unstarted command from a complete run', (t) => {
   const world = makeHost(t, null);
   const path = join(world.root, 'summary');
@@ -226,6 +286,9 @@ test('a compiler failure retains only the tail and no report cannot pass', async
   const full = 'a'.repeat(8191) + '\n';
   assert.equal(endLines(Buffer.from('ü\n' + full), 8192), full);
   assert.equal(endLines(Buffer.from('ü' + full), 8192), '');
+  const sample = Buffer.from('before\nBearer ' + 'x'.repeat(20) + '\nafter\n');
+  assert.equal(endLines(sample, 8192), 'before\n[withheld]\nafter\n');
+  assert.match(commandLog('test', sample).toString(), /before\n\[withheld\]\nafter/u);
   const log = () =>
     commandLog('test', Buffer.from('first\n' + 'x'.repeat(1024 * 1024) + '\nlast')).toString();
   const one = log();
@@ -375,7 +438,10 @@ test('a Python run requires the interpreter accepted by delivery', async (t) => 
         return null;
       },
     );
-  assert.equal((await trial()).reason, 'missing_python');
+  const missing = await trial();
+  assert.equal(missing.reason, 'missing_python');
+  summary(f.summary, f.commit, f.base, { outcome: 'blocked', ...missing });
+  assert.match(readFileSync(f.summary, 'utf8'), /Activate a trusted external Python environment/u);
   const result = await trial(process.execPath);
   assert.equal(result.reason, 'inventory_missing');
   summary(f.summary, f.commit, f.base, { outcome: 'blocked', ...result });
@@ -392,6 +458,10 @@ test('new wrapper rules check the original paths before either run', async (t) =
   const f = fixture(t, project('workflow-pr'), proposed, { mvnw: '#!/bin/sh\nexit 0\n' });
   const answer = await f.check();
   assert.equal(answer.reason, 'wrapper_changed');
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /Deliver the other changes first\..*\(wrapper_changed\)/u,
+  );
   assert.equal(answer.failedRules, 'change');
   assert.throws(f.calls);
 });
@@ -408,7 +478,12 @@ test('a changed package script is visible beside a passing run', async (t) => {
   assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
   assert.deepEqual(f.calls(), ['script false']);
   assert.deepEqual(answer.notices, [{ code: 'command_inputs_changed', files: ['package.json'] }]);
-  assert.match(readFileSync(f.summary, 'utf8'), /command_inputs_changed\npackage.json/u);
+  const text = readFileSync(f.summary, 'utf8');
+  assert.match(
+    text,
+    /This pull request changes files that decide what a test command of main does\. That is no fault; it is named so that a reviewer sees it:\npackage\.json/u,
+  );
+  assert.doesNotMatch(text, /command_inputs_changed/u);
 });
 
 test('identical verification base and head run both commands including a wrapper', async (t) => {

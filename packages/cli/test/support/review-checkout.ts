@@ -8,7 +8,12 @@ import type { TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
 import type { Host } from '../../src/host.ts';
 import { markSession } from '../../src/session-mark.ts';
-import { ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { git } from './gate-world.ts';
 import { CONFIG, NAME, onPlatform, PULL } from './review-platform.ts';
 
@@ -114,8 +119,14 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
     base: world.base,
     ref: 'main',
   };
-  const github = { rows: [row] as unknown[], order: ORDER as unknown, calls: 0 };
+  const github = {
+    tip: undefined as string | undefined,
+    rows: [row] as unknown[],
+    order: ORDER as unknown,
+    calls: 0,
+  };
   const service = platform({
+    defaultBranch: () => ok(defaultBranchAnswer('main', github.tip ?? row.base)),
     read: () => ok(pullAnswer({ headRefOid: row.head, baseRef: { target: { oid: row.base } } })),
   });
   const host: Host = {

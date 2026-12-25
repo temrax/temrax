@@ -229,10 +229,16 @@ export function watchCommands(
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
         const judged =
           index === null
-            ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
+            ? {
+                failed: [],
+                flaky: [],
+                problems: ['The command did not finish.'],
+                passed: 0,
+                skipped: 0,
+              }
             : judgeReports(index, reader, read);
         const { failed, flaky, problems } = judged;
-        if ('passed' in judged)
+        if (index !== null)
           teamCounts.getStore()?.set(name, { passed: judged.passed, skipped: judged.skipped });
         const reports =
           index === null || failed.length === 0

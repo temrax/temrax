@@ -462,3 +462,184 @@ test('V1.115 F2: go.work runs only modules listed in use directives and names ot
   );
   assert.equal(singleLineBlock.notRun, undefined);
 });
+
+test('V1.125 S5: Lua (*_spec.lua, specl *_spec.yaml) and ShellSpec (*_spec.sh) suites are named under notRun', async (t) => {
+  // Beside a supported Go project: Lua busted/specl and ShellSpec are named with their folders.
+  const { root, host, lines } = makeHost(t);
+  const repo = makeRepository(root, {
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'pkg/app_test.go': goTest,
+    'spec/router_spec.lua': 'describe("router", function() it("ok", function() end) end)\n',
+    'spec/spec_helper.lua': 'return {}\n',
+    'spec/yaml/cli_spec.yaml': 'specify cli:\n- context ok:\n',
+    'tests/shell/deploy_spec.sh': 'Describe "deploy" End\n',
+    'vendor/dep/ignored_spec.lua': 'describe("x", function() end)\n',
+    'testdata/ignored_spec.sh': 'Describe "x" End\n',
+  });
+  const exit = await run(['init', '--repository', repo], host);
+  const answer = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.notRun.map((e: { technology: string; folder: string; file: string; reason: string }) => [
+      e.technology,
+      e.folder,
+      e.file,
+    ]),
+    [
+      ['Lua', 'spec', 'spec/router_spec.lua'],
+      ['Lua', 'spec/yaml', 'spec/yaml/cli_spec.yaml'],
+      ['ShellSpec', 'tests/shell', 'tests/shell/deploy_spec.sh'],
+    ],
+  );
+
+  // Non-Lua repo with `*_spec.yaml` (e.g. OpenAPI spec) does NOT trigger a false Lua notRun.
+  {
+    const { root: r2, host: h2, lines: l2 } = makeHost(t);
+    const nonLua = makeRepository(r2, {
+      'go.mod': 'module example.com/api\ngo 1.24\n',
+      'api_test.go': goTest,
+      'api/openapi_spec.yaml': 'openapi: 3.1.0\n',
+    });
+    assert.equal(await run(['init', '--repository', nonLua], h2), EXIT.passed);
+    assert.equal(JSON.parse(l2.at(-1)!).notRun, undefined);
+  }
+
+  // Solo unknown suites (no supported stack) refuse init cleanly without claiming "but no test".
+  {
+    const { root: r3, host: h3, lines: l3 } = makeHost(t);
+    const soloLua = makeRepository(r3, {
+      'spec/app_spec.lua': 'describe("app", function() end)\n',
+    });
+    assert.equal(await run(['init', '--repository', soloLua], h3), EXIT.refused);
+    const msg = String(JSON.parse(l3.at(-1)!).message);
+    assert.match(msg, /Found Lua in the repository root\. Temrax has no preset for Lua yet\./u);
+    assert.doesNotMatch(msg, /but no test/u);
+  }
+
+  {
+    const { root: r4, host: h4, lines: l4 } = makeHost(t);
+    const soloShell = makeRepository(r4, {
+      'spec/cli_spec.sh': 'Describe "cli" End\n',
+    });
+    assert.equal(await run(['init', '--repository', soloShell], h4), EXIT.refused);
+    const msg = String(JSON.parse(l4.at(-1)!).message);
+    assert.match(
+      msg,
+      /Found ShellSpec in the repository root\. Temrax has no preset for ShellSpec yet\./u,
+    );
+    assert.doesNotMatch(msg, /but no test/u);
+  }
+});
+
+test('V1.125 S9: Go build tags collapse to one notRun line per tag across 64 folders and multiple modules', () => {
+  const files: Record<string, string> = {
+    'go.mod': 'module example.com/ragflow\n',
+    'unit_test.go': goTest,
+  };
+  // 40 packages in root module + 24 nested modules = 64 distinct folders sharing tag `integration`.
+  for (let i = 1; i <= 40; i += 1) {
+    const pad = String(i).padStart(2, '0');
+    files[`pkg/p${pad}/it_test.go`] = `//go:build integration\n\npackage p${pad}\n${goTest}`;
+  }
+  for (let i = 1; i <= 24; i += 1) {
+    const pad = String(i).padStart(2, '0');
+    files[`mods/m${pad}/go.mod`] = `module example.com/ragflow/mods/m${pad}\n`;
+    files[`mods/m${pad}/sub/it_test.go`] = `//go:build integration\n\npackage sub\n${goTest}`;
+  }
+  files['z/slow_test.go'] = `//go:build slow\n\npackage z\n${goTest}`;
+  const res = setupFiles(files);
+  if (typeof res === 'string') assert.fail(res);
+  assert.deepEqual(res.notRun, [
+    {
+      folder: 'mods/m01/sub',
+      file: 'mods/m01/sub/it_test.go',
+      reason: 'requires build tag "integration" (64 folders), which default go test does not set',
+    },
+    {
+      folder: 'z',
+      file: 'z/slow_test.go',
+      reason: 'requires build tag "slow", which default go test does not set',
+    },
+  ]);
+
+  // Excluded go.work module whose only tests are build-tagged is named by go.work, not merged into
+  // active build-tag counts.
+  const withWork = setupFiles({
+    'go.work': 'go 1.24\nuse .\n',
+    'go.mod': 'module example.com/root\n',
+    'root_test.go': goTest,
+    'a/it_test.go': `//go:build integration\n\npackage a\n${goTest}`,
+    'excluded/go.mod': 'module example.com/excluded\n',
+    'excluded/it_test.go': `//go:build integration\n\npackage excluded\n${goTest}`,
+  });
+  if (typeof withWork === 'string') assert.fail(withWork);
+  assert.deepEqual(withWork.notRun, [
+    {
+      folder: 'a',
+      file: 'a/it_test.go',
+      reason: 'requires build tag "integration", which default go test does not set',
+    },
+    {
+      folder: 'excluded',
+      file: 'go.work',
+      reason: 'is not listed in go.work',
+    },
+  ]);
+});
+
+test('V1.148: Go excludes e2e* and test/integration suites while keeping normal integration packages and integration-only modules', () => {
+  // kubernetes shape: test/e2e, test/e2e_node, test/e2e_kubeadm, test/e2e_dra, and test/integration
+  // are excluded and named in notRun, while pkg/unit and pkg/integration remain in the command.
+  const k8s = setupFiles({
+    'go.mod': 'module k8s.io/kubernetes\n',
+    'pkg/api/api_test.go': goTest,
+    'pkg/core/core_test.go': goTest,
+    'pkg/util/util_test.go': goTest,
+    'pkg/sched/sched_test.go': goTest,
+    'pkg/net/net_test.go': goTest,
+    'pkg/integration/helper_test.go': goTest,
+    'pkg/e2ee/crypto_test.go': goTest,
+    'test/e2e/cluster_test.go': goTest,
+    'test/e2e_node/node_test.go': goTest,
+    'test/e2eNode/camel_test.go': goTest,
+    'test/e2eplain/lower_test.go': goTest,
+    'test/e2e_kubeadm/kubeadm_test.go': goTest,
+    'test/e2e_dra/dra_test.go': goTest,
+    'test/integration/apiserver_test.go': goTest,
+  });
+  if (typeof k8s === 'string') assert.fail(k8s);
+  assert.equal(k8s.commands.length, 1);
+  assert.deepEqual(k8s.commands[0]!.args, [
+    'test',
+    '-json',
+    '-count=1',
+    '-run=.',
+    '-skip=',
+    '-short=false',
+    './pkg/...',
+  ]);
+  assert.deepEqual(
+    k8s.notRun?.map((entry) => [
+      entry.folder,
+      entry.reason.includes('named integration') ? 'integration' : 'e2e',
+    ]),
+    [
+      ['test/e2e', 'e2e'],
+      ['test/e2e_dra', 'e2e'],
+      ['test/e2e_kubeadm', 'e2e'],
+      ['test/e2e_node', 'e2e'],
+      ['test/e2eNode', 'e2e'],
+      ['test/e2eplain', 'e2e'],
+      ['test/integration', 'integration'],
+    ],
+  );
+
+  // Counterpart: a module whose ONLY tests live under test/integration still runs `./...`.
+  const integrationOnly = setupFiles({
+    'go.mod': 'module example.com/itonly\n',
+    'test/integration/server_test.go': goTest,
+  });
+  if (typeof integrationOnly === 'string') assert.fail(integrationOnly);
+  assert.deepEqual(integrationOnly.commands[0]!.args?.at(-1), './...');
+  assert.equal(integrationOnly.notRun, undefined);
+});

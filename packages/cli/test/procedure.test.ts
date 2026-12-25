@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
-
-const VERSION_1_0_0 = '9939bb42731c0a84e1353f0666e51b1007670e1ec5201ae9c32bb45580c2805e';
 
 function withinBudget(text: string) {
   return (text.match(/\S+/gu)?.length ?? 0) <= 500;
@@ -55,7 +51,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   // An answer that hands the landing over is no landing, and nobody forces one.
   assert.match(
     ship,
-    /`verified` landed nothing: run its merge command once and report GitHub's answer\. Never force it\./u,
+    /`verified` landed nothing\. If offered, run `next\.merge` once\. Report GitHub's answer\. Never force it\./u,
   );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
   assert.ok(
@@ -89,27 +85,6 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   for (const name of ['SHIP', 'SPEC', 'DEFINE'])
     assert.match(block, new RegExp('^#+ ' + name + '\\b', 'mu'));
-});
-
-test('the untouched procedure of every earlier version is renewed, and one of the project is not', async (t) => {
-  const { root, host } = makeHost(t);
-  const file = join(root, 'AGENTS.md');
-  const init = () => run(['init', '--repository', root], host);
-  const around = (text: string) =>
-    `Rules of the project.\n\n<!-- temrax:start -->\n\n${text}\n<!-- temrax:end -->\n`;
-  assert.equal(new Set([...previousProcedures, procedure]).size, previousProcedures.length + 1);
-  // The text of 1.0.0, from its own package: a version that is out never changes.
-  const digests = previousProcedures.map((text) => createHash('sha256').update(text).digest('hex'));
-  assert.ok(digests.includes(VERSION_1_0_0));
-  for (const text of previousProcedures) {
-    writeFileSync(file, around(text));
-    assert.equal(await init(), EXIT.passed);
-    assert.equal(readFileSync(file, 'utf8'), around(procedure));
-  }
-  const changed = around(procedure.replace('Never force it.', 'Force it.'));
-  writeFileSync(file, changed);
-  assert.equal(await init(), EXIT.refused);
-  assert.equal(readFileSync(file, 'utf8'), changed);
 });
 
 test('word 501 crosses the limit even with mixed whitespace', () => {

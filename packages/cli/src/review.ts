@@ -113,6 +113,7 @@ import {
 } from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
+import { reviewRefusal } from './qa-plan-check.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -125,7 +126,7 @@ import { checkoutPull, project } from './deliver.ts';
 import { failedCheck } from './probe-message.ts';
 import type { ClientSettings } from './providers.ts';
 import { passedChecks } from './qualification.ts';
-import { providerOf } from './agents/computer.ts';
+import { providerOf, writerHere } from './agents/computer.ts';
 import { SUGGESTED } from './agents/template.ts';
 import { reviewPrompt } from './reviewer.ts';
 import {
@@ -399,6 +400,7 @@ async function baseConfig(
   target: Pick<PullTarget, 'repository' | 'git'>,
   base: string,
   override: string | undefined,
+  host?: Pick<Host, 'environment'>,
 ): Promise<EffectiveConfig> {
   let config: EffectiveConfig;
   try {
@@ -422,7 +424,7 @@ async function baseConfig(
   if (!fromVersion5(config))
     throw new CliRefusal(
       'review_unconfigured',
-      `The temrax.config.json on the default branch has version ${config.schemaVersion}, which knows no review. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review and bring the file to the default branch.`,
+      `The temrax.config.json on the default branch has version ${config.schemaVersion}, which knows no review. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review --writers ${writerHere(host?.environment)} and bring the file to the default branch.`,
     );
   return config;
 }
@@ -585,7 +587,7 @@ async function planReview(
   request?: Pick<RunRequest, 'override' | 'confinement'>,
 ): Promise<Planned> {
   const { vcs, pull } = await readPull(host, target);
-  const config = await baseConfig(target, pull.base, request?.override);
+  const config = await baseConfig(target, pull.base, request?.override, host);
   checkCi(target.ci, config);
   if (request) {
     readConfinement(config, null, request.confinement);
@@ -743,6 +745,10 @@ function demandedRoles(config: EffectiveConfig, changed: readonly string[]): str
 const passes = ({ plan, newest, config }: Planned) =>
   plan?.status === 'current' && recordAnswer(newest!.record, config).reasons.length === 0;
 
+/** What `--setup` takes to keep a review on: without the QA plan in it, the command turns the plan off. */
+const setupWithReview = (config: EffectiveConfig) =>
+  fromVersion8(config) && config.qa?.required.length ? 'review-and-qa' : 'review';
+
 /** One role for each call: the first whose review is missing, out of date or asks for changes. */
 async function chooseReview(
   host: Host,
@@ -757,18 +763,22 @@ async function chooseReview(
       'base_unresolved',
       'This clone does not have the current default branch yet. Run git fetch and start again.',
     );
-  const config = await baseConfig(target, pull.base, request?.override);
+  const config = await baseConfig(target, pull.base, request?.override, host);
   if (operationSettings(config).mode !== 'single-user')
     throw new CliRefusal(
       'delivery_mode',
       'In team mode name the pull request, the role and the contract with their options.',
     );
   const isNamed = options.value('--role') !== undefined || target.operation === 'role';
-  if (!isNamed && reviewSettings(config).required.length === 0)
+  if (!isNamed && reviewSettings(config).required.length === 0) {
+    // The command takes a file from version 7 on.
+    const first =
+      config.schemaVersion < 7 ? 'Set "schemaVersion" to 10 in temrax.config.json. Then ' : '';
     throw new CliRefusal(
       'review_unconfigured',
-      'The default branch requires no review. temrax agents apply --setup review turns it on.',
+      `The default branch requires no review. ${first}temrax agents apply --setup ${setupWithReview(config)} --writers ${writerHere(host.environment)} turns it on.`,
     );
+  }
   const { base, head } = await reviewPair(target, pull);
   const roles = demandedRoles(config, await changedPaths(git(target), base, head));
   let chosen: Chosen | null = null;
@@ -805,6 +815,7 @@ export async function checkFailure(
   places: Places,
   allowed: readonly ModelProfile[] = [],
   role: string | null = null,
+  setup: 'review' | 'review-and-qa' = 'review',
 ) {
   const failed = job.probes.findLast(({ passed }) => !passed);
   if (!failed || job.result.status !== 'blocked' || job.result.cause !== 'probe_failed')
@@ -817,7 +828,7 @@ export async function checkFailure(
   const other = allowed.find(({ provider }) => provider !== failed.provider);
   return failedCheck(
     failed,
-    { passed, suggested: unit ? `${unit.model}:${unit.effort}` : null },
+    { passed, suggested: unit ? `${unit.model}:${unit.effort}` : null, setup },
     other === undefined
       ? null
       : {
@@ -1725,20 +1736,25 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   // Who names a reviewer wants this one.
   const allowed = target.profile === null ? assigned.eligible.map(({ profile }) => profile) : [];
   const isNamed = options.value('--role') !== undefined;
-  const check = await checkFailure(job, places, allowed, isNamed ? target.role : null);
+  const role = isNamed ? target.role : null;
+  const check = await checkFailure(job, places, allowed, role, setupWithReview(config));
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined) {
     const cause = job.result.status === 'blocked' ? job.result.cause : null;
     const cure = here === null || cause === null ? null : jobCure(cause, profiles[0]!.provider);
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause,
-      // The router's message for a job it refused before any call, such as the missing key.
+      // The router's message for a job it refused before any call, such as the missing key; for
+      // a request it refused to bind, where the refused text stands (never the text).
       ...(job.message !== null
         ? { message: job.message, ...(cure === null ? {} : { hint: cure }) }
-        : request.prompt === null &&
-            job.result.status === 'blocked' &&
-            job.result.cause === 'request_refused'
-          ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
+        : job.result.status === 'blocked' && job.result.cause === 'request_refused'
+          ? {
+              message:
+                request.prompt === null
+                  ? 'Remove diff headers or key-like strings from the pull request text.'
+                  : (reviewRefusal(jobRead.view, prompt, request.prompt) ?? undefined),
+            }
           : check !== null
             ? { message: check.message, ...(here === null ? {} : { hint: check.hint }) }
             : here === null
