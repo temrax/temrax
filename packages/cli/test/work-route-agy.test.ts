@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { after, type TestContext } from 'node:test';
+import { STATE_FORMAT } from '@temrax/router';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { parseWorkResult } from '@temrax/schema/work-result';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
@@ -20,7 +21,7 @@ const arg = name => args[args.indexOf(name)+1];
 const settings = args.includes('--settings') && JSON.parse(fs.readFileSync(arg('--settings'),'utf8'));
 fs.appendFileSync(require('node:path').join(__dirname,'calls'),JSON.stringify({args,input,settings})+'\n');
 if (args[0]==='login') {console.log('Signed in (Google OAuth).');return;}
-const task = JSON.parse(input).message.content;
+const task = JSON.parse(input).message.content.split('\n\n## Answer format')[0];
 const resumed = args.includes('--conversation');
 const id = resumed ? arg('--conversation') : require('node:crypto').randomUUID();
 const send = event => console.log(JSON.stringify(event));
@@ -152,6 +153,8 @@ test(
     );
     for (const call of [calls[1]!, calls[3]!]) {
       const { args } = call;
+      const { content } = (JSON.parse(call.input) as { message: { content: string } }).message;
+      assert.ok(content.trimEnd().endsWith(STATE_FORMAT.trimEnd()), content);
       for (const value of [
         '--sandbox',
         '--print-timeout',

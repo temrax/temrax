@@ -6,6 +6,7 @@
 // fixtures in support/verify-state-dir.ts. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { baseCure } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { config, stateWorld } from './support/verify-state-dir.ts';
 
@@ -32,7 +33,10 @@ test('claim 8 at `temrax verify` and `doctor`: an invalid folder or unknown vers
     const stopped = world.line();
     assert.deepEqual(
       [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
-      ['blocked', 'plan', 'configuration_refused', { code }],
+      [
+        ...['blocked', 'plan', 'configuration_refused'],
+        { hint: baseCure('configuration_refused', { code }), code },
+      ],
       name,
     );
     const configuration = await world.doctor();

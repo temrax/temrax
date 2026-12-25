@@ -2,6 +2,7 @@
 // installed package is needed to exercise a refusal and its passing twin.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { writeZip } from '../../packages/ci-github-actions/test/support/zip.ts';
 import { checkRefs, observe, parseCheck, sameBuild } from '../release-check.ts';
@@ -130,12 +131,15 @@ function sample(id: number) {
   };
   const names = [
     'build',
-    'suite (26)',
-    'suite (24.12)',
+    'suite (26, part 1 of 4)',
+    'suite (24.12, part 1 of 4)',
     'windows-install (24.12)',
     'windows-install (26)',
   ];
   if (!candidate) names.push('publish');
+  // The other parts of the suite follow, so that the positions above stay as the tests name them.
+  for (const part of [2, 3, 4])
+    names.push(`suite (26, part ${part} of 4)`, `suite (24.12, part ${part} of 4)`);
   const jobs = names.map((name, i) => ({
     ...(name === 'publish' ? outcome : success),
     name,
@@ -271,7 +275,55 @@ test('only the current first attempt with all five proofs and one waiting deploy
     const jobs = [{ ...rc.jobs[0]!, ...change }, ...rc.jobs.slice(1)];
     assert.throws(() => checkJobs(jobs, rc.run, 'candidate'));
   }
+  // A run that lacks one part of the suite is refused for its job set, whichever part it is,
+  // and so is one with a part twice in place of another.
+  const suiteJobs = final.jobs.filter((job) => job.name.startsWith('suite ('));
+  assert.equal(suiteJobs.length, 8);
+  for (const lost of suiteJobs) {
+    const without = final.jobs.filter((job) => job !== lost);
+    assert.throws(() => checkJobs(without, final.run, 'waiting'), /unexpected job set/, lost.name);
+    const candidate = rc.jobs.filter((job) => job.name !== lost.name);
+    assert.throws(() => checkJobs(candidate, rc.run, 'candidate'), /unexpected job set/, lost.name);
+  }
+  assert.doesNotThrow(() => checkJobs(final.jobs, final.run, 'waiting'));
+  assert.doesNotThrow(() => checkJobs(rc.jobs, rc.run, 'candidate'));
   assert.throws(() => checkJobs(final.jobs.slice(0, -1), final.run, 'waiting'));
+});
+
+// The names the check expects must be the names GitHub gives the jobs: the `name` of job `suite`
+// in the committed release.yml, expanded over its matrix.
+test('the suite job names of the committed release workflow are the eight the check accepts', () => {
+  const text = readFileSync(
+    new URL('../../.github/workflows/release.yml', import.meta.url),
+    'utf8',
+  ).replaceAll('\r\n', '\n');
+  const start = text.indexOf('\n  suite:\n');
+  const block = text.slice(start, text.indexOf('\n    steps:\n', start));
+  const template = /\n {4}name: (.+)\n/.exec(block)![1]!;
+  const entries = [...block.matchAll(/- line: '([^']+)'\n +node: \S+\n +part: (\S+)/g)];
+  const expanded = entries.map((entry) =>
+    template
+      .replaceAll('${{ matrix.line }}', entry[1]!)
+      .replaceAll('${{ matrix.part }}', entry[2]!),
+  );
+  assert.equal(expanded.length, 8);
+  assert.equal(new Set(expanded).size, 8);
+  for (const line of ['24.12', '26'])
+    assert.equal(entries.filter((entry) => entry[1] === line).length, 4, line);
+  const { rc, final } = examples();
+  const suiteJobs = (jobs: readonly { name: string }[]) =>
+    jobs.map((job) => job.name).filter((name) => name.startsWith('suite'));
+  for (const item of [rc, final])
+    assert.deepEqual(suiteJobs(item.jobs).sort(), [...expanded].sort());
+  // A run with exactly the expanded names is accepted, and one name GitHub would not give is not.
+  const first = rc.jobs.find((job) => job.name.startsWith('suite'))!;
+  const run = (names: readonly string[]) => [
+    ...rc.jobs.filter((job) => !job.name.startsWith('suite')),
+    ...names.map((name, i) => ({ ...first, name, id: 900 + i })),
+  ];
+  assert.doesNotThrow(() => checkJobs(run(expanded), rc.run, 'candidate'));
+  const other = [expanded[0]!.replace('of 4', 'of 8'), ...expanded.slice(1)];
+  assert.throws(() => checkJobs(run(other), rc.run, 'candidate'));
 });
 
 test('an incomplete second page cannot hide a duplicate job', () => {
@@ -547,7 +599,11 @@ test('only a spent patch whose deployment never ran can precede a new version', 
     head_branch: failed.head_branch,
     status: 'completed',
     conclusion:
-      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+      job.name === 'publish'
+        ? 'skipped'
+        : job.name === 'suite (26, part 1 of 4)'
+          ? 'failure'
+          : 'success',
     steps: [],
   }));
   records.set(
@@ -559,7 +615,7 @@ test('only a spent patch whose deployment never ran can precede a new version', 
   const inspect = (tag: string) => checkHistory(api, parseCheck(['inspect', '42', sha, tag]).cut);
   assert.equal(inspect('v1.2.4'), '1.2.2');
   assert.throws(() => inspect('v1.2.3'), /already used/);
-  jobs.at(-1)!.conclusion = 'failure';
+  jobs.find((job) => job.name === 'publish')!.conclusion = 'failure';
   assert.throws(() => inspect('v1.2.4'), /publication may have started/);
   failed.run_attempt = 2;
   assert.throws(() => inspect('v1.2.4'), /unresolved prior release/);
@@ -568,7 +624,7 @@ test('only a spent patch whose deployment never ran can precede a new version', 
 function published(pair: ReturnType<typeof examples>) {
   const { records, final } = pair;
   Object.assign(final.run, success);
-  const publish = final.jobs.at(-1)!;
+  const publish = final.jobs.find((job) => job.name === 'publish')!;
   Object.assign(publish, success);
   const result = { ...publish, id: 707, name: 'registry' };
   records.set('actions/runs/14/attempts/1/jobs', list('jobs', [...final.jobs, result]));
@@ -720,7 +776,11 @@ test('a failed minor proof spends the version and the next patch follows it', ()
     ...job,
     status: 'completed',
     conclusion:
-      job.name === 'publish' ? 'skipped' : job.name === 'suite (26)' ? 'failure' : 'success',
+      job.name === 'publish'
+        ? 'skipped'
+        : job.name === 'suite (26, part 1 of 4)'
+          ? 'failure'
+          : 'success',
     steps: [],
   }));
   records.set(
@@ -733,7 +793,7 @@ test('a failed minor proof spends the version and the next patch follows it', ()
   assert.equal(inspect('v1.3.1'), '1.2.2');
   assert.throws(() => inspect('v1.3.0'), /already used/);
   assert.throws(() => inspect('v1.4.0'), /unresolved prior release/);
-  jobs.at(-1)!.conclusion = 'failure';
+  jobs.find((job) => job.name === 'publish')!.conclusion = 'failure';
   assert.throws(() => inspect('v1.3.1'), /publication may have started/);
 });
 
@@ -843,7 +903,7 @@ function transition() {
     );
   function completed() {
     Object.assign(final.run, success);
-    const deployment = final.jobs.at(-1)!;
+    const deployment = final.jobs.find((job) => job.name === 'publish')!;
     Object.assign(deployment, success);
     records.set(
       'actions/runs/14/attempts/1/jobs',
@@ -1069,15 +1129,15 @@ function repeated(
             'Build, pack and check every shipped file',
             'Run actions/upload-artifact@' + '7'.repeat(40),
           ]
-        : i < 3
+        : job.name.startsWith('suite (')
           ? suiteSteps
-          : i < 5
+          : job.name.startsWith('windows-install (')
             ? installSteps
             : [];
     return {
       ...job,
       status: 'completed',
-      conclusion: i === index ? 'cancelled' : i === 5 ? 'skipped' : 'success',
+      conclusion: i === index ? 'cancelled' : job.name === 'publish' ? 'skipped' : 'success',
       started_at: '2029-12-31T23:57:00Z',
       steps: trace(names, i === index ? stop : -1),
     };
@@ -1086,7 +1146,7 @@ function repeated(
   for (const [i, job] of second.entries()) {
     job.id += 200;
     job.run_attempt = 2;
-    if (i === index || i === 5) {
+    if (i === index || job.name === 'publish') {
       const { status, conclusion } = sample.jobs[i]!;
       Object.assign(job, { status, conclusion });
       job.started_at = '2030-01-01T00:02:00Z';
@@ -1135,7 +1195,7 @@ test('only the enumerated setup positions can interrupt a proof before any produ
     first[4]!.steps[2]!.conclusion = reason;
     assert.equal(check().recovered, 'windows-install (26)');
   }
-  assert.equal(repeated('candidate', 1, 4).check().recovered, 'suite (26)');
+  assert.equal(repeated('candidate', 1, 4).check().recovered, 'suite (26, part 1 of 4)');
   assert.throws(repeated('waiting', 0, 0).check, /build cannot repeat/);
 });
 
