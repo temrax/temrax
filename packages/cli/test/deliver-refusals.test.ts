@@ -129,9 +129,9 @@ test('a protected main without a merge queue is named before the tests, with wha
 
 test('GitHub CLI is found at its usual places, and a missing one or a missing sign-in says what to do', async (t) => {
   /** A computer on which the links at `links` lead to the files beside them. */
-  let asked: readonly string[] = [];
+  const asked: string[] = [];
   const at = (links: Readonly<Record<string, string>>) => (paths: readonly string[]) => {
-    asked = paths;
+    asked.push(...paths);
     return paths.map((path) => links[path]).find((file) => file !== undefined);
   };
   const linux = { platform: 'linux' } as const;
@@ -145,6 +145,7 @@ test('GitHub CLI is found at its usual places, and a missing one or a missing si
     ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
     ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
   ] as const) {
+    asked.length = 0;
     assert.throws(() => githubProgram({ platform }, at({})), {
       code: 'missing_gh',
       message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
