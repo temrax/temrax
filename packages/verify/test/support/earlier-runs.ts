@@ -1,6 +1,6 @@
 // Earlier runs of a project, put on disk without running anything: each stored a plan of its own and
-// started that plan's first step. Digests are invented; plan `n` names adapter version `n`, so a
-// plan read for the wrong run shows.
+// started that plan's first step. Digests are invented. Plan `n` names adapter version `n`, also in
+// the label of its first step, so a plan or a step taken for the wrong run shows.
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { EvidenceStore } from '@temrax/core/evidence';
@@ -26,11 +26,14 @@ export interface EarlierRun {
 
 export const earlierRunId = (n: number) => n.toString(16).padStart(32, '0');
 
-/** Stores plans that differ in the adapter's version only: `from`, `from + 1` and so on. */
+/** Stores plans that differ in the adapter's version and that label: `from`, `from + 1` and so on. */
 export async function storePlans(world: ToyWorld, from: number, count: number) {
   const plans = Array.from({ length: count }, (_, index) => ({
     ...world.plan,
     adapter: { ...world.plan.adapter, version: from + index },
+    steps: world.plan.steps.map((step, at) =>
+      at === 0 ? { ...step, label: `plan-${from + index}` } : step,
+    ),
   }));
   await addToStore(world.store, {
     texts: plans.map((plan) => canonicalText(plan)),
