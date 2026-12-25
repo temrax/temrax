@@ -468,6 +468,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
     } catch {
       assert.ok(!process.env.CI, 'the runner of CI can make links');
       canMakeSymlink = false;
+      t.diagnostic('without the half with real links: this host refuses to make one');
     }
   }
 

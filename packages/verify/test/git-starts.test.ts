@@ -14,7 +14,6 @@ import {
   canonicalText,
   executePlan,
   gitMarkerStore,
-  isWorkingTreeClean,
   readApproval,
   readStoredRecord,
   recordDigest,
@@ -208,8 +207,8 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
       }
       world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Stubs ${count}`);
       const head = world.toy.run('rev-parse', 'HEAD');
-      const run = await countGitStarts(world.toy.git, () => isWorkingTreeClean(world.toy, head));
-      assert.equal(run.result, true);
+      const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
+      assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
       return subcommands(run.starts);
     };
@@ -233,8 +232,8 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
       created = count;
       world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Real ${count}`);
       const head = world.toy.run('rev-parse', 'HEAD');
-      const run = await countGitStarts(world.toy.git, () => isWorkingTreeClean(world.toy, head));
-      assert.equal(run.result, true);
+      const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
+      assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
       return subcommands(run.starts);
     };

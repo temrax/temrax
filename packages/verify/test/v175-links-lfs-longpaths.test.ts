@@ -26,7 +26,6 @@ import {
   admitPlan,
   gitBlobDigest,
   gitSettings,
-  isWorkingTreeClean,
   planBinding,
   planScaffold,
   runBounded,
@@ -231,8 +230,7 @@ test('in-process link hashing performs zero per-symlink git hash-object spawns',
     };
     syncBuiltinESMExports();
     try {
-      const clean = await isWorkingTreeClean(world.toy, head);
-      assert.equal(clean, true);
+      assert.equal(await workingTreeDifference(world.toy, head), null);
     } finally {
       target.execFile = original;
       syncBuiltinESMExports();
@@ -303,26 +301,27 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
       'dirty_tree',
       `mutated target: ${mutated}`,
     );
+    world.toy.write({ 'docs/link.txt': 'target.txt' });
+    assert.equal(await workingTreeDifference(world.toy, head), null, `undone: ${mutated}`);
   }
-  world.toy.write({ 'docs/link.txt': 'target.txt' });
-  assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // L2(b) (1-R3): link turned into real file holding dereferenced content instead of target path.
   // The same target with the separators of Windows is another text.
   for (const text of ['# Hello real README content\n', '..\\b\\README.md']) {
     world.toy.write({ 'packages/a/rel.md': text });
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', text);
+    world.toy.write({ 'packages/a/rel.md': '../b/README.md' });
+    assert.equal(await workingTreeDifference(world.toy, head), null, `undone: ${text}`);
   }
-  world.toy.write({ 'packages/a/rel.md': '../b/README.md' });
-  assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // L2(c) (1-R6): under core.autocrlf=true, stub + LF, stub + CRLF, and committed LF target with CRLF stub.
   world.toy.run('config', 'core.autocrlf', 'true');
   for (const eol of ['target.txt\n', 'target.txt\r\n']) {
     world.toy.write({ 'docs/link.txt': eol });
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', 'eol mutation');
+    world.toy.write({ 'docs/link.txt': 'target.txt' });
+    assert.equal(await workingTreeDifference(world.toy, head), null, 'eol undone');
   }
-  world.toy.write({ 'docs/link.txt': 'target.txt' });
   world.toy.write({ 'docs/lf-link.txt': 'target.txt\r\n' });
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   world.toy.write({ 'docs/lf-link.txt': 'target.txt\n' });
@@ -334,6 +333,15 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   world.toy.write({ 'docs/uni.md': 'docs/über-café.md' });
   assert.equal(await workingTreeDifference(world.toy, head), null);
+
+  // L2(e): an execute bit, where the file system has one.
+  if (process.platform !== 'win32') {
+    const link = join(world.toy.repository, 'docs', 'link.txt');
+    chmodSync(link, 0o744);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', 'execute bit');
+    chmodSync(link, 0o644);
+    assert.equal(await workingTreeDifference(world.toy, head), null, 'execute bit undone');
+  }
 
   // L4(i): core.symlinks unset everywhere (empty global, nosystem, unset local) -> dirty_tree.
   world.toy.run('config', '--unset', 'core.symlinks');
@@ -604,18 +612,18 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
   assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree');
   writeFileSync(join(repo, 'plain.txt'), 'target.txt');
   writeFileSync(join(repo, 'link.txt'), '../shared/other.txt');
-  assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), false);
+  assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree');
   if (process.platform === 'win32') return;
   execFileSync(git, ['-C', repo, 'config', 'core.symlinks', 'true']);
   unlinkSync(join(repo, 'plain.txt'));
   symlinkSync('target.txt', join(repo, 'plain.txt'));
-  for (const [target, clean] of [
-    ['../shared/café.txt', true],
-    ['../shared/other.txt', false],
+  for (const [target, expected] of [
+    ['../shared/café.txt', null],
+    ['../shared/other.txt', 'dirty_tree'],
   ] as const) {
     unlinkSync(join(repo, 'link.txt'));
     symlinkSync(target, join(repo, 'link.txt'));
-    assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), clean, target);
+    assert.equal(await workingTreeDifference({ repository: repo, git }, head), expected, target);
   }
 });
 
@@ -838,8 +846,6 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
       items.map((item) => item * 10),
     );
   }
-  assert.equal(TREE_WALK_CONCURRENCY, 32);
-
   // Rejecting tasks (including two simultaneous failures): no unhandled rejection, 0 pending at settlement.
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -865,11 +871,12 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
       () => (settled = true),
       () => (settled = true),
     );
-    gates[0]!.reject(first);
+    // Not the first one in the list, so that the answer is the first in time.
+    gates[1]!.reject(first);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(settled, false);
     assert.equal(active, 2);
-    gates[1]!.reject(new Error('second-boom'));
+    gates[0]!.reject(new Error('second-boom'));
     gates[2]!.resolve();
     await assert.rejects(failing, (error) => error === first);
     // What was still waiting did not start.
@@ -921,11 +928,16 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
   }
   world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 35 walk folders');
   const head = world.toy.run('rev-parse', 'HEAD');
+  assert.ok(TREE_WALK_CONCURRENCY < 35, 'the folders need more than one turn of the pool');
   assert.equal(await workingTreeDifference(world.toy, head), null);
   assert.equal(await isTreeIntact(world.toy, head), true);
 
-  // W4: Last tracked file in tree order deleted, then restored -> dirty_tree, then null.
+  // W4: Last tracked file in tree order changed, then deleted, each restored -> dirty_tree, then null.
   const lastFileB = join(world.toy.repository, 'walk', 'd-34', 'file-b.txt');
+  writeFileSync(lastFileB, 'line-b-3x\n');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  writeFileSync(lastFileB, 'line-b-34\n');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
   rmSync(lastFileB);
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   writeFileSync(lastFileB, 'line-b-34\n');
