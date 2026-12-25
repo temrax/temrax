@@ -34,8 +34,8 @@ function isAttempt(value: unknown): value is Attempt {
 }
 
 /**
- * The deliveries that did not land yet. Only `temrax deliver` knows the number of such a pull request, and
- * the collection it starts asks GitHub for the head. Later ones find both here.
+ * The deliveries that did not land yet. Only `temrax deliver` knows the number of such a pull request. The
+ * collection it starts notes that number with the head, and later ones find both here.
  */
 export function attemptMemory(layout: StreamLayout) {
   const file = (create: boolean) =>

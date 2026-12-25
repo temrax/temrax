@@ -1279,9 +1279,9 @@ experimental.
   `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
 - **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
   as part of the all-in cost. The row stays until the change lands. What refused it has to be recorded on
-  this computer, as a test run or a decision of the gate. After a failed test the collection that
-  `temrax deliver` starts asks GitHub which commit the open pull request has. Without that answer the work
-  stays without an outcome.
+  this computer, as a test run or a decision of the gate. After a failed test only the collection that
+  `temrax deliver` starts knows the pull request, so with `collectAfterDelivery` off the work stays without an
+  outcome.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an

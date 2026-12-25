@@ -45,7 +45,7 @@ import {
   onPlatform,
   PULL as REVIEWED,
 } from './support/review-platform.ts';
-import { mergedPull, store } from './support/timing-pull.ts';
+import { store } from './support/timing-pull.ts';
 import { gitPath, makeWorld, MODEL, type World } from './support/world.ts';
 
 const PULL = 3;
@@ -2082,14 +2082,15 @@ function delivering(t: TestContext) {
       join(results, name, 'verify-result.json'),
       JSON.stringify({ ...run, candidate, verdict, reason }),
     );
-    const answer = mergedPull(candidate, hand.main());
-    const { pullRequest } = answer.data.repository;
-    const baseRef = { target: { oid: hand.main() } };
-    Object.assign(pullRequest, { number: pull, state: 'OPEN', baseRef, mergeCommit: null });
-    const stdout = new TextEncoder().encode(JSON.stringify(answer));
-    const host = { ...world.host, github: () => ({ run: async () => ({ exit: 0, stdout }) }) };
-    const github = ['--github-repository', 'toy-org/toy-repo', '--github-pull-request', `${pull}`];
-    const { exit, line } = await typed(t, { ...world, host }, repository, {}, github);
+    const host = { ...world.host, github: () => assert.fail('nobody asks GitHub') };
+    const github = [
+      '--fetch',
+      '--github-repository',
+      'toy-org/toy-repo',
+      '--github-pull-request',
+      `${pull}`,
+    ];
+    const { exit, line } = await typed(t, { ...world, host }, folder, {}, github);
     assert.equal(exit, EXIT.passed);
     return line;
   }

@@ -1,7 +1,16 @@
 // The deliveries that Temrax refused. `temrax deliver` tells a person why, and this is what `temrax ui`
 // shows of it afterwards. A change counts as refused only while a record of this computer shows it: the
 // last test run on the head that was delivered, or the gate's own decision.
-import { openCommits, type Attempt, type OpenCommits, type StoredDecision } from '@temrax/observer';
+import {
+  checkedOutCommit,
+  openCommits,
+  type Attempt,
+  type OpenCommits,
+  type StoredDecision,
+} from '@temrax/observer';
+import type { GitHubObservation } from './observe-github.ts';
+
+const GIT_TIMEOUT_MS = 2000;
 
 export interface Refused extends Attempt {
   /** Why, by the codes of the test run or of the gate. */
@@ -18,6 +27,24 @@ export interface TestRun {
   readonly head: string;
   readonly at: string;
   readonly reason: string | null;
+}
+
+/**
+ * The delivery that this collection follows: `temrax deliver` starts one in the checkout it delivered and names
+ * the pull request, whose head that commit is. Nobody has to ask GitHub for it. A record can name another
+ * pull request for the commit, and then the number says nothing.
+ */
+export async function attemptOf(
+  repository: string,
+  github: GitHubObservation,
+  decisions: readonly StoredDecision[],
+  at: string,
+): Promise<readonly Attempt[]> {
+  if (!github?.pullRequest) return [];
+  const { pullRequest, git } = github;
+  const head = await checkedOutCommit(repository, git, GIT_TIMEOUT_MS);
+  const others = decisions.some((item) => item.head === head && item.pullRequest !== pullRequest);
+  return head === null || others ? [] : [{ pullRequest, head, at }];
 }
 
 /** The attempts on changes that did not land, with the commits that belong to them. */

@@ -162,7 +162,13 @@ import {
   type GitHubObservation,
 } from './observe-github.ts';
 import { unreadableProject } from './observe-git.ts';
-import { openAttempts, refusedOf, type Refused, type TestRun } from './observe-refused.ts';
+import {
+  attemptOf,
+  openAttempts,
+  refusedOf,
+  type Refused,
+  type TestRun,
+} from './observe-refused.ts';
 
 const TARGET_OPTIONS = {
   '--vcs': 'value',
@@ -1912,11 +1918,14 @@ async function collectProject(
   }
   // The mode of a team delivers through a queue, and its journal is shared.
   const memory = team ? null : attemptMemory(layout);
+  const followed = options.flag('--fetch')
+    ? await attemptOf(request.repository, request.github, project.decisions, observedAt)
+    : [];
   const { attempts, commits: openOnes } = await openAttempts(
     request.repository,
     request.main,
     merges,
-    [...(memory?.read() ?? []), ...(github?.open ? [{ ...github.open, at: observedAt }] : [])],
+    [...(memory?.read() ?? []), ...(memory ? followed : [])],
     team ? [] : project.decisions,
   );
   const jobRecordFiles = readJobRecordFiles(request, collected);

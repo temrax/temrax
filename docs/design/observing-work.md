@@ -77,8 +77,8 @@ can copy them again. When Git cannot read these references, the report counts it
 A change whose delivery was refused has not landed. A later delivery can still land it, and then its windows are other
 ones. So each collection works out anew what belongs to such a change, by the marks of its sessions, and the journal
 holds nothing of it. The report and the page show it until the change lands. A decision of the gate names its pull
-request. A test run does not: the collection that `temrax deliver` starts asks GitHub for the head of the pull request
-and keeps the answer beside the journal, in `attempts.json`.
+request. A test run does not: the collection that `temrax deliver` starts knows the number and stands in the checkout that was
+delivered. It keeps both beside the journal, in `attempts.json`, and asks no service for them.
 
 The time of a landing is that of its commit. Where the main line holds the pull request's own commit, it is the time of
 the decision. When its branch had merged the main line before, the first parents of the main line lead along that
