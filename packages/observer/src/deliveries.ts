@@ -320,12 +320,14 @@ export async function readMainLine(
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = known ?? decision?.pullRequest;
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
-    line.push({ commit, tree, base, mergedAt: committedAt, named: pullRequest !== undefined });
+    // The marks go by this time, too: the pull request's own commit is written before its landing.
+    const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
+    line.push({ commit, tree, base, mergedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,
       base: own?.merge.base ?? parents[0] ?? null,
-      mergedAt: landedAt({ commit, committedAt, titled: titled !== null }, decision),
+      mergedAt,
     };
     landings.push(landing);
     if (pullRequest === undefined) continue;
