@@ -477,6 +477,9 @@ async function readAims(repository: string, input: MarkInput) {
   }
   const madeOf = (mark: PlacedMark) =>
     mark.made ?? madeIn((mark.worktree && lines.get(mark.worktree)) || '', mark.head);
+  /** Whether every landing that brought the commit was over by the time of the mark. */
+  const wasOver = ({ head, at }: PlacedMark) =>
+    landings.get(head)?.merges.every((merge) => before(merge.mergedAt, at)) === true;
   /** Whether the session had divided its work at this commit of its own before. */
   const dividedAt = ({ session, head, at }: PlacedMark) => {
     const first = firstOn.get(head);
@@ -508,8 +511,7 @@ async function readAims(repository: string, input: MarkInput) {
     }
     // It can have been the tip of main, until a push by hand led the first parents along another branch. And
     // nobody works on a branch any more that had landed by then.
-    const over = landings.get(head)?.merges.every((merge) => before(merge.mergedAt, at));
-    return (over ?? mainHas(head)) && 'perhaps';
+    return (landings.has(head) ? wasOver(mark) : mainHas(head)) && 'perhaps';
   };
   const holds = (
     head: string,
@@ -555,9 +557,12 @@ async function readAims(repository: string, input: MarkInput) {
   /** The changes with the files of a commit whose head turned out to be another one. */
   const onlyAlike = ({ head }: PlacedMark) =>
     landings.has(head) ? [] : (alike.get(head) ?? []).map(({ delivery }) => delivery);
-  /** Whether the session stood on a commit of somebody else. The work before can still be for its next change. */
+  /**
+   * Whether the session stood on a commit of somebody else, or on one whose change had landed by then. The work
+   * before can still be for its next change.
+   */
   const borrowed = (mark: PlacedMark) =>
-    !mark.elsewhere && mark.pullRequest == null && madeOf(mark) === false;
+    !mark.elsewhere && mark.pullRequest == null && (madeOf(mark) === false || wasOver(mark));
   const signs = { doubtsOf, perhapsOwn, wentOn, onlyAlike, borrowed };
   return { aimOf, branchOf, folderOf, beganOn, dividedAt, ...signs };
 }

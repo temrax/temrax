@@ -1813,6 +1813,100 @@ for (const [where, sign] of [
     assert.deepEqual(doubted(shown), sign ? ['37'] : []);
   });
 
+test('the next change says so when a session marked its own landed change once more', async (t) => {
+  const { at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  const first = change('first', at('09:50'), main());
+  await mark(first, '09:51', session(1));
+  fetched(21, first);
+  squash(first, at('09:55'), 21);
+  await mark(first, '10:02', session(1));
+  const next = change('next', at('10:03'), main());
+  await mark(next, '10:05', session(1));
+  fetched(37, next);
+  squash(next, at('10:07'), 37);
+  says(session(1), { '09:50': 4, '10:01': 1, '10:04': 2 });
+  const shown = await report();
+  // It can have closed the first change, or have begun the next one there.
+  assert.deepEqual(costsOf(shown), {
+    ...{ 21: [priceOf(4), 0], 37: [priceOf(2), 0], none: priceOf(1) },
+  });
+  assert.deepEqual(doubted(shown), ['37']);
+});
+
+test('a change that got what a session read says so as soon as that session goes on elsewhere', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  const lower = change('lower', at('09:50'), main());
+  const upper = join(dirname(repository), 'upper');
+  git(repository, at('09:58'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+  await mark(upper, '10:02', session(1));
+  fetched(20, lower);
+  squash(lower, at('10:03'), 20);
+  says(session(1), { '10:00': 1 });
+  const early = await report();
+  assert.deepEqual([costsOf(early), doubted(early)], [{ 20: [priceOf(1), 0], none: 0 }, []]);
+  // Its own change is open, so the lower one keeps the work in the journal.
+  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
+  await mark(upper, '10:06', session(1));
+  const shown = await report();
+  assert.deepEqual([costsOf(shown), doubted(shown)], [{ 20: [priceOf(1), 0], none: 0 }, ['20']]);
+});
+
+test('a session that looks at two branches of somebody else counts for each of them', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  const lower = change('lower', at('09:50'), main());
+  const upper = change('upper', at('09:52'), 'lower');
+  const reading = join(dirname(repository), 'reading');
+  git(repository, at('09:58'), 'worktree', 'add', '--quiet', '--detach', reading, 'lower');
+  await mark(reading, '10:02', session(1));
+  git(reading, at('10:03'), 'checkout', '--quiet', '--detach', 'upper');
+  await mark(reading, '10:05', session(1));
+  fetched(20, lower);
+  squash(lower, at('10:07'), 20);
+  fetched(21, upper);
+  squash(upper, at('10:08'), 21);
+  says(session(1), { '10:01': 1, '10:04': 2 });
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 20: [priceOf(1), 0], 21: [priceOf(2), 0], none: 0 },
+  });
+});
+
+test('the mark of a commit hook shows whose commit it is, also when the folder is gone', async (t) => {
+  const {
+    world,
+    repository,
+    at,
+    main,
+    session,
+    says,
+    change,
+    mark,
+    squash,
+    fetched,
+    remove,
+    report,
+  } = byHand(t);
+  const pushed = change('pushed', at('10:01'), main());
+  await mark(pushed, '10:01', session(1));
+  // The hook writes the first form of a mark, without anything but the commit.
+  const { sessionMarks } = placesOf(world.home);
+  const [name] = readdirSync(sessionMarks) as [string];
+  const written = JSON.parse(readFileSync(join(sessionMarks, name), 'utf8'));
+  const { project: _project, role: _role, pullRequest: _number, made: _made, ...first } = written;
+  writeFileSync(join(sessionMarks, name), JSON.stringify({ ...first, schemaVersion: 1 }));
+  const head = git(pushed, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  remove(pushed);
+  // The next branch had begun before the push, so nothing else keeps the work apart.
+  const next = change('next', at('10:03'), `${head}^`);
+  await mark(next, '10:05', session(1));
+  fetched(37, next);
+  squash(next, at('10:07'), 37);
+  says(session(1), { '10:00': 1, '10:04': 2 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 37: [priceOf(2), 0], none: priceOf(1) });
+  assert.deepEqual(doubted(shown), []);
+});
+
 test('the next change says so when a session looked at an open change of somebody else before', async (t) => {
   const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
   change('theirs', at('09:50'), main());
