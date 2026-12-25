@@ -9,7 +9,15 @@ import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { checkRegistryInstall } from '../release-check/registry.ts';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -50,6 +58,11 @@ import {
   newNamePackages,
   npmQualifies,
   parseArguments,
+  parsePart,
+  suitePartFiles,
+  suiteParts,
+  suitePartsProblem,
+  unloadedPackages,
   pendingPackages,
   platformContentProblems,
   PLATFORM_PINS,
@@ -130,7 +143,7 @@ test('release.yml runs on final tags only and publishes after the suite and the 
   assert.ok(checkReleaseWorkflow(linux).includes('job windows-install must run on windows-latest'));
   const noSuite = changed(
     releaseYml,
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
     '        run: echo skipped\n',
   );
   assert.ok(checkReleaseWorkflow(noSuite).some((line) => line.includes('release.ts suite')));
@@ -383,8 +396,8 @@ test('the release workflows keep to the plain layout: what a line shows is what 
     // A value continued on the next line is part of the step name, not a command.
     [
       'release.yml',
-      '      - name: Run the suite against the packed packages\n        shell: bash\n        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
-      '      - name: Run the suite against the packed packages\n          node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n        shell: bash\n        run: echo skipped\n',
+      '      - name: Run the suite against the packed packages\n        shell: bash\n        env:\n          SUITE_PART: ${{ matrix.part }}\n        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
+      '      - name: Run the suite against the packed packages\n          node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n        shell: bash\n        env:\n          SUITE_PART: ${{ matrix.part }}\n        run: echo skipped\n',
       /neither a plain key nor a list item/,
     ],
     // A comment is no flag: this is a real publication.
@@ -438,8 +451,8 @@ test('the release workflows keep to the plain layout: what a line shows is what 
   // Required commands count only as whole command lines, a publication only in its two forms.
   const prefixed = changed(
     releaseYml,
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" || true\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4" || true\n',
   );
   assert.ok(
     checkReleaseWorkflow(prefixed).some((line) =>
@@ -1639,6 +1652,134 @@ test('version moves the development dependency pins on release packages and leav
   assert.deepEqual(setVersion(workspace, '0.5.0'), []);
 });
 
+test('the suite job runs every part on each Node line, and a part taken out or doubled is refused', () => {
+  const refused = 'job suite must run parts 1 to 4 on each Node line, each exactly once';
+  const part = (line: string, node: string, number: number) =>
+    `          - line: '${line}'\n            node: ${node}\n            part: ${number}\n`;
+  for (const [from, to] of [
+    // A part less, one twice, a fifth, another count in the name, a part from elsewhere.
+    [part('26', '26.13.1', 4), ''],
+    [part('24.12', '24.12.0', 2), part('24.12', '24.12.0', 1)],
+    [part('26', '26.13.1', 4), part('26', '26.13.1', 4) + part('26', '26.13.1', 5)],
+    [part('24.12', '24.12.0', 3), part('26', '26.13.1', 3)],
+    ['part ${{ matrix.part }} of 4)', 'part ${{ matrix.part }} of 3)'],
+    ['          SUITE_PART: ${{ matrix.part }}\n', "          SUITE_PART: '1'\n"],
+    ['      fail-fast: false\n', '      fail-fast: true\n'],
+  ] as const) {
+    assert.ok(checkReleaseWorkflow(changed(releaseYml, from, to)).includes(refused), to);
+    assert.ok(checkCandidateWorkflow(changed(candidateYml, from, to)).includes(refused), to);
+  }
+  // The command must hand on the part it is given, with the same count.
+  const whole = changed(releaseYml, '--part "$SUITE_PART/4"', '--part "1/1"');
+  assert.ok(checkReleaseWorkflow(whole).some((line) => line.includes('release.ts suite')));
+});
+
+test('the suite is dealt into parts that hold every test file exactly once, by measured time', () => {
+  const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(
+    (name) => `packages/x/test/${name}.test.ts`,
+  );
+  const times = Object.fromEntries(files.map((file, at) => [file, (at + 1) * 1000]));
+  for (const count of [1, 2, 3, 4, 7]) {
+    const parts = suiteParts(files, count, times);
+    assert.equal(parts.length, count);
+    assert.deepEqual(parts.flat().sort(), files, String(count));
+    assert.equal(suitePartsProblem(parts, files), undefined, String(count));
+  }
+  // Longest first to the lightest part: 7 | 6 | 5 | 4 with 1, then 3 and 2 where the sums are least.
+  assert.deepEqual(
+    suiteParts(files, 4, times).map((part) => part.map((file) => file.slice(16, 17)).join('')),
+    ['g', 'af', 'be', 'cd'],
+  );
+  // The dealing does not depend on the order the files are found in, and a file without a time
+  // weighs as an unmeasured one, never nothing.
+  assert.deepEqual(suiteParts([...files].reverse(), 4, times), suiteParts(files, 4, times));
+  // Every job of a run deals alike: measured, unmeasured and equally heavy files give the same
+  // four parts when the listing is reversed and names every file twice.
+  const mixed = ['packages/x/test/new.test.ts', 'packages/x/test/other.test.ts', ...files];
+  const alike = { ...times, [files[0]!]: times[files[2]!]! };
+  assert.deepEqual(
+    suiteParts([...mixed, ...mixed].reverse(), 4, alike),
+    suiteParts(mixed, 4, alike),
+  );
+  assert.deepEqual(
+    suiteParts(['packages/x/test/new.test.ts', ...files], 2, times).map((part) => part.length),
+    [1, 7],
+  );
+  // Each refusal names what is wrong: the file and both parts, the file that is missing, the
+  // file that does not belong, the part that is empty.
+  const [a, b, c] = files as [string, string, string];
+  assert.equal(suitePartsProblem([[a], [b], [a]], [a, b]), `${a} is in parts 1 and 3`);
+  assert.equal(suitePartsProblem([[a, a], [b]], [a, b]), `${a} is in parts 1 and 1`);
+  assert.equal(suitePartsProblem([[a]], [a, b]), `${b} is in no part`);
+  assert.equal(
+    suitePartsProblem([[a], [c]], [a, b]),
+    `${c} in part 2 is not a test file of the suite`,
+  );
+  // More parts than files leaves a part empty, and a job that runs nothing proves nothing.
+  assert.equal(
+    suitePartsProblem(suiteParts([a, b], 3, times), [a, b]),
+    'part 3 holds no test file',
+  );
+  assert.equal(suitePartsProblem([[a], [], [b]], [a, b]), 'part 2 holds no test file');
+  assert.equal(suitePartsProblem([[a], [b]], [a, b]), undefined);
+  assert.deepEqual(parsePart('3/4'), { part: 3, of: 4 });
+  for (const text of ['0/4', '5/4', '1/0', '1/17', '1', '1/4/2', ' 1/4', '-1/4', '1.5/4'])
+    assert.throws(() => parsePart(text), /is not a part/, text);
+});
+
+test('the parts the suite command runs are the test files of the shipped packages with modules, each once', () => {
+  // The shipped packages with modules, and an own walk of their test folders.
+  const shipped = releaseSet(readWorkspace(root)).filter(
+    (entry) => !PLATFORM_PINS.has(entry.manifest.name),
+  );
+  const walked: string[] = [];
+  const walk = (folder: string, path: string) => {
+    for (const entry of readdirSync(join(root, path), { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(folder, path + '/' + entry.name);
+      else if (entry.name.endsWith('.test.ts')) walked.push(path + '/' + entry.name);
+    }
+  };
+  for (const entry of shipped)
+    if (existsSync(join(root, 'packages', entry.folder, 'test')))
+      walk(entry.folder, `packages/${entry.folder}/test`);
+  const folders = shipped.map((entry) => entry.folder);
+  const asked = [1, 2, 3, 4].map((part) => suitePartFiles(root, folders, part, 4).own);
+  assert.ok(asked.every((part) => part.length > 0));
+  assert.equal(new Set(asked.flat()).size, asked.flat().length);
+  assert.deepEqual(asked.flat().sort(), walked.sort());
+  // A package that is not shipped has tests too, and none of them is in a part.
+  assert.ok(walked.length > 0 && !walked.some((file) => file.startsWith('packages/bench/')));
+  // Fewer test files than parts stops before anything runs.
+  assert.throws(() => suitePartFiles(root, ['stack-python'], 1, 4), /cannot be dealt into 4 parts/);
+});
+
+test('a part is held to the packed files of every package whose tests it runs', () => {
+  const packages = ['a', 'b', 'c', 'bare'].map((folder) => ({ name: '@temrax/' + folder, folder }));
+  const files = ['a', 'b', 'c'].map((folder) => `packages/${folder}/test/one.test.ts`);
+  const own = files.slice(0, 2);
+  // The tests of a and b run here; c is held in another part, and the package without tests in
+  // the first.
+  assert.deepEqual(unloadedPackages(packages, files, own, 2, ['a/src/x.ts', 'b/src/y.ts']), {
+    held: 2,
+    missing: [],
+  });
+  assert.deepEqual(unloadedPackages(packages, files, own, 2, ['a/src/x.ts']), {
+    held: 2,
+    missing: ['@temrax/b'],
+  });
+  // A name that only begins alike is another package, and a load of c serves nobody here.
+  assert.deepEqual(
+    unloadedPackages(packages, files, own, 2, ['a/src/x.ts', 'bare/src/z.ts', 'c/src/c.ts'])
+      .missing,
+    ['@temrax/b'],
+  );
+  assert.deepEqual(unloadedPackages(packages, files, own, 1, ['a/src/x.ts', 'b/src/y.ts']), {
+    held: 3,
+    missing: ['@temrax/bare'],
+  });
+  assert.deepEqual(unloadedPackages(packages, files, [files[2]!], 3, []).missing, ['@temrax/c']);
+});
+
 test('the release command accepts only its own forms', () => {
   assert.deepEqual(parseArguments(['pack', '--out', 'out']), {
     verb: 'pack',
@@ -1646,6 +1787,7 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: false,
     newNamesOnly: false,
+    part: '',
   });
   assert.deepEqual(parseArguments(['publish', '--from', 'out', '--dry-run']), {
     verb: 'publish',
@@ -1653,6 +1795,7 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: true,
     newNamesOnly: false,
+    part: '',
   });
   assert.deepEqual(parseArguments(['publish', '--from', 'out', '--new-names-only', '--dry-run']), {
     verb: 'publish',
@@ -1660,11 +1803,16 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: true,
     newNamesOnly: true,
+    part: '',
   });
   assert.equal(parseArguments(['check-tag', 'v0.1.0']).argument, 'v0.1.0');
   assert.equal(parseArguments(['check-candidate', 'v0.1.0-rc.1']).argument, 'v0.1.0-rc.1');
   assert.equal(parseArguments(['digests', '--from', 'out']).directory, 'out');
   assert.equal(parseArguments(['check-workflows']).verb, 'check-workflows');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '2/4']).part, '2/4');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '1/4']).part, '1/4');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '4/4']).part, '4/4');
+  assert.equal(parseArguments(['suite', '--part', '4/4', '--from', 'out']).directory, 'out');
   for (const args of [
     [],
     ['deploy'],
@@ -1679,6 +1827,17 @@ test('the release command accepts only its own forms', () => {
     ['digests', '--from', 'a', '--new-names-only'],
     ['publish', '--from', 'a', '--registry', 'https://registry.invalid'],
     ['suite', '--from', 'a', 'extra'],
+    // The suite runs only as a named part: without one it would have to be the whole.
+    ['suite', '--from', 'a'],
+    ['suite', '--from', 'a', '--part'],
+    ['suite', '--from', 'a', '--part', 'all'],
+    // A part that does not exist is refused as the command is read, before anything is unpacked.
+    ['suite', '--from', 'a', '--part', '0/4'],
+    ['suite', '--from', 'a', '--part', '5/4'],
+    ['suite', '--from', 'a', '--part', '1/0'],
+    ['suite', '--from', 'a', '--part', '1.5/4'],
+    ['suite', '--from', 'a', '--part', '1/4', '--part', '2/4'],
+    ['digests', '--from', 'a', '--part', '1/4'],
     ['check-tag'],
     ['check-tag', 'v0.1.0', 'v0.2.0'],
     ['check-tag', '--force'],
