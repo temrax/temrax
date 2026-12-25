@@ -5129,7 +5129,9 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(typeof wrappedMulti, 'string', JSON.stringify(wrappedMulti));
 
   // 2. Axios shape: watch-named bare Vitest script (`test:vitest:watch: "vitest"`) beside a project-scoped
-  //    unit run goes to notRun as interactive, AND `bun test --cwd tests/smoke/bun` never hops into root `test`.
+  //    unit run goes to notRun as interactive, `bun test --cwd tests/smoke/bun` never hops into root `test`,
+  //    and secondary `--prefix` hops into nested non-workspace packages stay in notRun (not emitted as
+  //    uninstalled sub-package commands).
   const axios = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -5138,10 +5140,18 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
         'test:vitest:watch': 'vitest',
         'test:smoke:bun': 'bun test --cwd tests/smoke/bun',
         'test:bun': 'bun test',
+        'test:module:cjs': 'npm --prefix tests/module/cjs run test:module:cjs',
       },
       devDependencies: { vitest: '4.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
+    'test/unit/a.test.js': 'test("a", () => {});\n',
+    'test/unit/b.test.js': 'test("b", () => {});\n',
+    'tests/module/cjs/package.json': JSON.stringify({
+      scripts: { 'test:module:cjs': 'mocha "tests/**/*.module.test.cjs"' },
+      devDependencies: { mocha: '9.2.2' },
+    }),
+    'tests/module/cjs/tests/a.module.test.cjs': 'it("cjs", () => {});\n',
     'vitest.config.ts': `export default {
       test: {
         projects: [
@@ -5168,6 +5178,51 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     axios.notRun?.some((e) => e.reason.includes('"test:bun"') && e.reason.includes('Bun')),
     JSON.stringify(axios.notRun),
   );
+  assert.ok(
+    axios.notRun?.some(
+      (e) => e.reason.includes('"test:module:cjs"') && e.reason.includes('tests/module/cjs'),
+    ),
+    JSON.stringify(axios.notRun),
+  );
+
+  // 3. Secondary Playwright script with remote baseURL and no webServer (material-ui `test:e2e-website`)
+  //    goes to notRun beside unit tests, while a local baseURL or webServer config still runs.
+  const remotePw = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:e2e-website':
+          'playwright test test/e2e-website --config test/e2e-website/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/e2e-website/playwright.config.ts':
+      "export default { use: { baseURL: process.env.URL || 'https://example.org' } };\n",
+  });
+  assert.ok(typeof remotePw !== 'string', String(remotePw));
+  assert.equal(remotePw.commands.length, 1, JSON.stringify(remotePw.commands));
+  assert.ok(
+    remotePw.notRun?.some(
+      (e) => e.reason.includes('"test:e2e-website"') && e.reason.includes('remote URL'),
+    ),
+    JSON.stringify(remotePw.notRun),
+  );
+
+  const localPw = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:e2e-local': 'playwright test --config test/e2e/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/e2e/playwright.config.ts':
+      "export default { use: { baseURL: 'http://localhost:3000' } };\n",
+  });
+  assert.ok(typeof localPw !== 'string', String(localPw));
+  assert.equal(localPw.commands.length, 2, JSON.stringify(localPw.commands));
 
   // Valid twin: root `"test": "vitest"` (not watch-named) still runs with `--run`.
   const bareRoot = planPure({

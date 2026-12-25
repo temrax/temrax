@@ -624,7 +624,7 @@ export interface VitestProjectInfo {
   readonly omittedProjects: readonly string[];
 }
 
-function stripJsComments(text: string): string {
+export function stripJsComments(text: string): string {
   let out = '';
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;

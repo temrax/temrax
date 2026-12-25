@@ -36,6 +36,7 @@ import {
   refuse,
   scriptsOf,
   splitFlag,
+  stripJsComments,
   vitestProjectInfo,
   workspaceFolders,
   type Manifest,
@@ -507,6 +508,7 @@ function scanExtraScripts(
   excludedMembers: ReadonlySet<string>,
   rootTestRan: boolean,
   memberOwnScripts: ReadonlyMap<string, PlannedTarget[]>,
+  nestedDirs: ReadonlySet<string>,
   notRun: NotRun[],
 ): boolean | string {
   let added = false;
@@ -556,7 +558,7 @@ function scanExtraScripts(
       for (const candidateKey of orderedKeys) {
         if (!/^test[:_-]/u.test(candidateKey) || !isRealTestScript(scripts[candidateKey])) continue;
         const preview = resolveScript(
-          { ...ctx, notRun: [] },
+          { ...ctx, coveredNested: undefined, notRun: [] },
           scope,
           candidateKey,
           scripts[candidateKey],
@@ -645,7 +647,7 @@ function scanExtraScripts(
       }
       const extraNotRun: NotRun[] = [];
       const resolved = resolveScript(
-        { ...ctx, notRun: extraNotRun },
+        { ...ctx, coveredNested: undefined, notRun: extraNotRun },
         scope,
         key,
         value,
@@ -701,6 +703,41 @@ function scanExtraScripts(
             folder: scope,
             file: manifestPath(scope),
             reason: `runs Bun in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
+        const playwrightHasRemoteBaseUrl = (target: PlannedTarget) => {
+          if (target.runner !== 'playwright') return false;
+          const cfgArg = configArgFrom(target.args ?? []);
+          if (!cfgArg) return false;
+          const rel = target.scope === '.' ? cfgArg : `${target.scope}/${cfgArg}`;
+          const content = read(rel);
+          if (content === null) return false;
+          const stripped = stripJsComments(content);
+          if (/\bwebServer\s*:/u.test(stripped)) return false;
+          return /\bbaseURL\s*:[^\n;]*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::|\/|['"`]))[a-zA-Z0-9.-]+/u.test(
+            stripped,
+          );
+        };
+        if (hasUnitTests && resolved.length > 0 && resolved.every(playwrightHasRemoteBaseUrl)) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`,
+          });
+          continue;
+        }
+        if (
+          hasUnitTests &&
+          scope === '.' &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.scope !== '.' && !memberMap.has(target.scope))
+        ) {
+          const folders = [...new Set(resolved.map((target) => target.scope))].join(', ');
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs a separate nested package (${folders}) in its "${key}" script, not in unit tests`,
           });
           continue;
         }
@@ -768,6 +805,7 @@ function scanExtraScripts(
             : -1;
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
+          if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);
           added = true;
           keptAny = true;
         }
@@ -1598,6 +1636,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       excludedMembers,
       rootTargets.length > 0,
       memberOwnScripts,
+      nestedDirs,
       notRun,
     );
     if (typeof extraResult === 'string') return extraResult;
