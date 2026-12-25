@@ -10,7 +10,7 @@ import { gitExecutable } from './settings.ts';
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
   'Java or Kotlin':
     'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',

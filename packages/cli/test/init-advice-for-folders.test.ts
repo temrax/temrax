@@ -67,6 +67,8 @@ test('an example for a project in a folder works as it is printed, typed in the 
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
     const [command] = one.commands();
     assert.deepEqual([command!.cwd, command!.tool], [folder, tool]);
+    // A build server that outlives the command keeps the run from ending.
+    assert.equal(command!.args!.includes('--disable-build-servers'), tool === 'dotnet');
   }
   // Rust prints its example in other quotes.
   const apart = '[workspace]\nmembers = ["../elsewhere"]\n';
