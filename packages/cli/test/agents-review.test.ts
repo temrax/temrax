@@ -106,6 +106,7 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   assert.equal(text.match(/only gpt-6\.1-sol/gu)!.length, 1);
   const shown = await project.show({}, '--all');
   assert.match(shown.text, /\n {2}review \(work of Google\) 2 +claude-fable-5-2:high /u);
+  assert.match(shown.text, /\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u);
 });
 
 test('a vendor stands for the agent it reviews with, and a ring is one command', async (t) => {
@@ -294,16 +295,29 @@ test('a list of its own is checked like every other, and its dead end names the 
   const [missing] = describe(file, withoutGoogle).hints;
   assert.deepEqual([missing?.level, missing?.code], ['warning', 'route_unsupported']);
 
+  const codesOf = (value: object) =>
+    describe(value).pairings.map(({ author, code }) => [author.family, code]);
+  // Over API keys only the reviewer of this list has no name of a key.
+  const byKey = structuredClone(file);
+  Object.assign(byKey.router, { route: 'api-first', maxBudgetUsd: 5 });
+  byKey.credentials = {
+    names: ['anthropic', 'openai'].map((provider) => ({
+      ...{ provider, name: `TEMRAX_${provider.toUpperCase()}_API_KEY` },
+    })),
+  };
+  assert.deepEqual(codesOf(byKey), [
+    ['claude', null],
+    ['gpt', 'key_missing'],
+    ['gemini', null],
+  ]);
+
   file.review.writtenBy[0].profiles = ['openai-review'];
-  const { hints, pairings } = describe(file);
-  assert.deepEqual(
-    pairings.map(({ author, code }) => [author.family, code]),
-    [
-      ['claude', null],
-      ['gpt', 'no_eligible_profile'],
-      ['gemini', null],
-    ],
-  );
+  const { hints } = describe(file);
+  assert.deepEqual(codesOf(file), [
+    ['claude', null],
+    ['gpt', 'no_eligible_profile'],
+    ['gemini', null],
+  ]);
   const stop = hints.find(({ code }) => code === 'no_eligible_profile')!;
   assert.equal(stop.level, 'warning');
   assert.match(stop.next, /temrax agents review --written-by openai --by/u);

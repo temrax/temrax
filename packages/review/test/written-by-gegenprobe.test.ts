@@ -266,12 +266,20 @@ test('entries of another role leave every answer as it is without the field', ()
   const cases = casesOver(['another role only']);
   const misses: string[] = [];
   for (const c of cases) {
-    const got = assign(c, configOf(c));
-    const want = assign(c, configOf({ ...c, writtenBy: [] }));
+    const [config, without] = [configOf(c), configOf({ ...c, writtenBy: [] })];
+    const got = assign(c, config);
+    const want = assign(c, without);
     misses.push(
       ...missOf(c.label, got, want),
       ...missOf(`${c.label}, text`, json(got), json(want)),
     );
+    // The same for a stored verdict, the cause of a refusal included.
+    const firstReviews = c.firstReview === null ? [] : [c.firstReview];
+    for (const used of PROFILES) {
+      const use = { role: ROLE, authors: c.authors, used, firstReviews };
+      const what = `${c.label} | stored ${used.id}`;
+      misses.push(...missOf(what, eligibleUse(use, config), eligibleUse(use, without)));
+    }
   }
   assertNoMiss(misses, cases.length);
 });

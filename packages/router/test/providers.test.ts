@@ -120,6 +120,19 @@ test('claude-cli: API billing sets only its key; the status check precedes infer
   assert.equal(h.commands[1]!.input, 'Review the change.');
 });
 
+test('claude-cli: a QA plan gets the same empty folder for temporary files as a review', async () => {
+  for (const operation of ['review', 'qa'] as const) {
+    const h = claude('subscription', [
+      ran(JSON.stringify(claudeStatus.subscription)),
+      ran(claudeStream('example-claude-large', 'success')),
+    ]);
+    assert.equal((await h.adapter.attempt(request({ operation }))).outcome, 'completed', operation);
+    assert.equal(h.commands.length, 2, operation);
+    for (const command of h.commands)
+      assert.deepEqual(command.env, { PATH: '/usr/bin', ...OWN }, operation);
+  }
+});
+
 test('claude-cli: the subscription child gets no key and must show the subscription login', async () => {
   const h = claude(
     'subscription',
@@ -335,6 +348,15 @@ test('codex-cli: a client in WSL gets no folder of the host', async () => {
     true,
   );
   for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
+});
+
+test('codex-cli: the reading test gets the empty folder as well', async () => {
+  const h = codex([ran('Logged in'), ran(codexStream('success'))]);
+  const probeTargets = { denied: '/denied/a', outside: '/outside/b', temp: '/users/temporary/c' };
+  await h.adapter.attempt(request({ model: 'example-gpt-large', probeTargets }));
+  assert.equal(h.commands.length, 2);
+  for (const command of h.commands)
+    assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1', ...OWN });
 });
 
 test('codex-cli: direct launcher, subscription login, no key variable, own argument vector', async () => {

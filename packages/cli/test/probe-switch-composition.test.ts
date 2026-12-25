@@ -245,6 +245,13 @@ test('A2-15: the V1 clean rejection at the real API probe switches; the job fini
   assert.equal(api.commands.length, 2);
   assert.ok(subscription.commands.every((command) => command.env.ANTHROPIC_API_KEY === undefined));
   assert.ok(!JSON.stringify(subscription.commands).includes(ANTHROPIC_KEY));
+  // The reading test and the job each have a view and an empty folder of their own beside it.
+  const all = [...api.commands, ...subscription.commands];
+  for (const { cwd, env } of all) {
+    const own = `${cwd}-temp`;
+    assert.deepEqual([env.TEMP, env.TMP, env.TMPDIR], [own, own, own]);
+  }
+  assert.equal(new Set(all.map(({ cwd }) => cwd)).size, 3);
 });
 
 test('A2-15 twin: the 100/50-token credit stream at the probe is no clean rejection: probe_failed, no subscription call', async (t) => {

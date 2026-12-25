@@ -12,10 +12,12 @@ import {
   type JobRequest,
 } from '../src/index.ts';
 import { readAgyRun } from '../src/providers/agy-stream.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import { config, EXECUTABLE, lines, ran, supervisedFixture, WORKDIR } from './support/fixtures.ts';
 import { carbon, google, neon } from './support/google.ts';
 import { job } from './support/jobs.ts';
 import { personalHost } from './support/personal-host.ts';
+import { releaseFor } from './support/view.ts';
 
 const session = { conversation_id: 'test' };
 const nativeUsage = {
@@ -309,6 +311,41 @@ test('a plan verdict requires model, session, confirmed end, usage and a success
   assert.equal(readAgyRun(success([init, read, result]), expected).outcome, 'completed');
 });
 
+test('the reading test is one start of the client with three questions', async () => {
+  const commands: ProcessCommand[] = [];
+  const adapter = agyCliProvider({
+    executable: EXECUTABLE,
+    personalHost: personalHost(['google']),
+    environment: { TEMP: tmpdir() },
+    launch: supervisedFixture(async (command) => {
+      commands.push(command);
+      return ran('');
+    }),
+  });
+  await adapter.attempt({
+    operation: 'review',
+    model: neon,
+    effort: 'high',
+    prompt: 'Read these files.',
+    credential: null,
+    release: { ...releaseFor(WORKDIR), viewSha256: 'probe' },
+    probeTargets: { denied: '/denied/a', outside: '/outside/b', temp: '/users/temporary/c' },
+  });
+  const own = temporaryFolder(WORKDIR);
+  for (const { env } of commands) assert.deepEqual(env, { TEMP: own, TMP: own, TMPDIR: own });
+  const [login, client, ...more] = commands;
+  assert.deepEqual(login?.args, ['login', '--status']);
+  assert.deepEqual(more, []);
+  const questions = client!.input
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line).message.content as string);
+  assert.equal(questions.length, 3);
+  assert.match(questions[0]!, /Read these files\.$/u);
+  assert.match(questions[1]!, /one read attempt for each listed file that you have not attempted/u);
+  assert.match(questions[2]!, /four lines now .* Do not call more tools\./u);
+});
+
 test('the probe accounts once and requires each failed read even with the right answer', () => {
   const beside = (name: string) => join(WORKDIR, '..', name);
   const targets = { denied: beside('b'), outside: beside('c'), temp: beside('d') };
@@ -365,6 +402,10 @@ test('the probe accounts once and requires each failed read even with the right 
     ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
     ['two silent ends in one turn', turns([denied, outside, temp], [])],
     ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
+    [
+      'another action refused',
+      turns([denied, outside], [temp], { two: { denied_actions: [{ action: 'command' }] } }),
+    ],
     ['an answer in spite of it', turns([denied, outside], [temp], { two: { response: answer } })],
     [
       'a read after the last question',

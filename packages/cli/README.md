@@ -418,7 +418,7 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
 - `--written-by` takes `anthropic`, `openai`, `google` or the name of a model. What stands behind it, up
   to the next `--written-by`, is for this work. The reviewers of a model win over those of its vendor.
 - `--by` lists who reviews it. A vendor stands for the agent it reviews with: the first of its models
-  in the present list for this work, in the general list or in one for another work, else the one
+  in the entry for exactly this vendor or model, in the general list or in one for another work, else the one
   `temrax agents apply` suggests, and `gemini-4-neon:high` for Google. Beside a model that you name it
   stands for another one. Temrax takes the first one that may review. When its model is unavailable, the next one of
   the same vendor follows. The others review when you name their profile (`--profile`). The vendor of the

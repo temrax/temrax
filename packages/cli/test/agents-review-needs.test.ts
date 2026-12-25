@@ -242,6 +242,40 @@ test('a vendor stands for the first of its models in the list that is written', 
   assert.equal(chosen('second-review', 'gpt'), 'gpt-6.1-sol');
 });
 
+test('a vendor stands for its model in the own list, then the general one, then another, then the suggestion', async (t) => {
+  const reviewerOf = (project: Project, family: string) => {
+    const { reviewer } = describe(fileOf(project)).pairings.find(
+      ({ author }) => author.family === family && author.model === null,
+    )!;
+    return `${reviewer?.model}:${reviewer?.effort}`;
+  };
+  const byAnthropic = ['--by', 'anthropic'];
+  const byFable = [...OPENAI, '--by', 'claude-fable-5-2:high'];
+  const google = ['--written-by', 'google'];
+
+  // Opus stands in the general list and Fable in the one for work of OpenAI.
+  const both = await reviewed(t, 'claude,codex');
+  await written(both, 'review', ...byFable);
+  await written(both, 'review', ...OPENAI, ...byAnthropic);
+  assert.equal(reviewerOf(both, 'gpt'), 'claude-fable-5-2:high');
+  await written(both, 'review', ...google, ...byAnthropic);
+  assert.equal(reviewerOf(both, 'gemini'), 'claude-opus-5-5:high');
+
+  // The general list names nobody of Anthropic.
+  const another = await reviewed(t, 'claude');
+  await written(another, 'review', ...byFable);
+  await written(another, 'review', ...google, ...byAnthropic);
+  assert.equal(reviewerOf(another, 'gemini'), 'claude-fable-5-2:high');
+
+  // No list names anybody of the vendor.
+  const none = await reviewed(t, 'claude');
+  await written(none, 'review', ...OPENAI, ...byAnthropic);
+  assert.equal(reviewerOf(none, 'gpt'), 'claude-opus-5-5:high');
+  const other = await reviewed(t, 'codex');
+  await written(other, 'review', ...ANTHROPIC, '--by', 'openai');
+  assert.equal(reviewerOf(other, 'claude'), 'gpt-6.1-sol:xhigh');
+});
+
 test('a misspelt model is said again when its list changes, and --json shows each list', async (t) => {
   const project = await reviewed(t, 'claude');
   const typo = ['--written-by', 'claude-opuss-5-5', '--by'];

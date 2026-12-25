@@ -494,6 +494,16 @@ test('strict: the first job probes and remembers the pass; the next one starts w
   assert.equal(s.attempts(), 2);
   assert.equal(await s.gate([], { ...PARTS, effort: 'high' })(s.ask), true);
   assert.equal(s.attempts(), 3);
+
+  // A pass that an earlier version of the test remembered does not count.
+  const older = scene(t);
+  const partsOf = (criteria: number) => ({
+    ...PARTS,
+    builder: builderDigest({ codex: 'e'.repeat(64), prompt: 'invented prompt', criteria }),
+  });
+  assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION - 1))(older.ask), true);
+  assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION))(older.ask), true);
+  assert.equal(older.attempts(), 2);
 });
 
 test('strict: a failed probe blocks, is never remembered, and forgets the pass of its key', async (t) => {
