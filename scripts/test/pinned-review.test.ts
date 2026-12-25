@@ -422,6 +422,11 @@ test('the starter reads pin and configuration at the base and builds its own arg
   );
   assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
   assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
+  // A reviewer of Anthropic stays on the API, as one of OpenAI does.
+  assert.deepEqual(
+    codex.flatMap((arg, at) => (arg === '--route' ? [codex[at + 1]] : [])),
+    ['api-first'],
+  );
   assert.ok(!codex.includes('--codex'));
 });
 
@@ -1542,6 +1547,7 @@ test('client oracle: the first eligible or explicit profile determines the permi
       assert.equal(argv[argv.indexOf('--route') + 1], route, where);
       const run = parseCliOptions(argv.slice(3), REVIEW_RUN_OPTIONS);
       const status = parseCliOptions(checkArgv!.slice(3), REVIEW_STATUS_OPTIONS);
+      assert.equal(run.value('--route'), route, where);
       assert.equal(run.value('--profile') ?? null, profile, where);
       assert.equal(status.value('--profile') ?? null, profile, where);
       assert.equal(argv.includes('--claude'), client === 'claude', where);
@@ -1669,17 +1675,16 @@ test('a Google review gets an empty temporary folder of its own, removed with wh
   const spellings =
     process.platform === 'win32' ? {} : { Temp: second, tmp: second, TmpDir: second };
   // Codex wrote, so the first eligible reviewer is `blue`, of Google. The invented review leaves a
-  // file and a folder behind and asks for changes.
+  // file and a folder behind and approves.
   const args = f.args(join(f.root, 'out'), ...reviewArgs);
   args[1] = 'codex';
   const run = await starter(args, join(f.root, 'home'), '', {
     FIXTURE_CALLS: record,
-    FIXTURE_EXITS: '{"review run":1}',
     FIXTURE_LEAVE: 'files',
     ...shared.environment,
     ...spellings,
   });
-  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
   const [only, ...rest] = calls(record);
   assert.deepEqual(rest, []);
   assert.equal(only!.call, 'review run');
@@ -1699,7 +1704,7 @@ test('a Google review gets an empty temporary folder of its own, removed with wh
   assert.ok(!existsSync(folder!));
   const written = json(join(f.root, 'out', 'starter.json'));
   assert.equal(written.temporaryFolder, 'removed');
-  assert.equal(written.exit, 1);
+  assert.equal(written.exit, 0);
   assert.equal(written.failure, null);
   shared.untouched();
 });
@@ -1724,59 +1729,64 @@ test('the check of a Google review starts in the folder the starter had and reco
   shared.untouched();
 });
 
-test('route path: a folder that cannot be removed is named, and the next review gets a new one', async (t) => {
-  const base = threeProviders();
-  base.delivery.stages = base.delivery.stages.filter(
-    (stage: { component: string }) => stage.component !== 'review',
-  );
-  base.router.assignments[1].profiles = ['blue', 'green'];
-  const f = reviewFixture(t, JSON.stringify(base));
-  const record = join(f.root, 'calls.jsonl');
-  const holder = join(f.root, 'holder');
-  const shared = sharedTemporary(f.root);
-  const start = (out: string, extra: NodeJS.ProcessEnv) => {
-    const args = f.args(join(f.root, out));
-    args[1] = 'codex';
-    return starter(args, join(f.root, 'home'), '', {
-      FIXTURE_CALLS: record,
-      ...shared.environment,
-      ...extra,
-    });
-  };
-  let first: string | undefined;
-  try {
-    const blocked = await start('blocked', { FIXTURE_LEAVE: 'blocked', FIXTURE_HOLDER: holder });
-    assert.equal(blocked.status, 0, blocked.stdout + blocked.stderr);
-    const [call] = calls(record);
-    assert.equal(call!.call, 'route');
-    [first] = temporaryOf(call!);
-    assert.equal(dirname(first!), shared.own);
-    // The block held: the folder is still there, and the record names it.
-    assert.ok(existsSync(first!));
-    const written = json(join(f.root, 'blocked', 'starter.json'));
-    assert.equal(written.exit, 0);
-    assert.equal(realpathSync.native(written.temporaryFolder.left), realpathSync.native(first!));
+test(
+  'a folder that cannot be removed is named with the exit of the review, and the next review gets a new one',
+  { skip: process.getuid?.() === 0 ? 'this user can remove everything' : false },
+  async (t) => {
+    const f = reviewFixture(t, JSON.stringify(threeProviders()));
+    const record = join(f.root, 'calls.jsonl');
+    const holder = join(f.root, 'holder');
+    const shared = sharedTemporary(f.root);
+    const start = (out: string, extra: NodeJS.ProcessEnv) => {
+      const args = f.args(join(f.root, out), ...reviewArgs);
+      args[1] = 'codex';
+      return starter(args, join(f.root, 'home'), '', {
+        FIXTURE_CALLS: record,
+        ...shared.environment,
+        ...extra,
+      });
+    };
+    let first: string | undefined;
+    try {
+      // Exit 2 is neither an approval nor what Node gives a program that fails by itself.
+      const blocked = await start('blocked', {
+        FIXTURE_LEAVE: 'blocked',
+        FIXTURE_HOLDER: holder,
+        FIXTURE_EXITS: '{"review run":2}',
+      });
+      const [call] = calls(record);
+      assert.equal(call!.call, 'review run');
+      [first] = temporaryOf(call!);
+      assert.equal(dirname(first!), shared.own);
+      // First of all the block held: the folder is still there.
+      assert.ok(existsSync(first!));
+      assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+      const written = json(join(f.root, 'blocked', 'starter.json'));
+      assert.equal(written.exit, 2);
+      assert.equal(typeof written.temporaryFolder.left, 'string');
+      assert.equal(realpathSync.native(written.temporaryFolder.left), realpathSync.native(first!));
 
-    const next = await start('next', {});
-    assert.equal(next.status, 0, next.stdout + next.stderr);
-    const [, second, ...rest] = calls(record);
-    assert.deepEqual(rest, []);
-    assert.equal(second!.call, 'route');
-    const [folder] = temporaryOf(second!);
-    assert.deepEqual(temporaryOf(second!), [folder, folder, folder]);
-    assert.equal(dirname(folder!), shared.own);
-    assert.notEqual(folder, first);
-    assert.deepEqual(second!.held, []);
-    assert.ok(!existsSync(folder!));
-    assert.equal(json(join(f.root, 'next', 'starter.json')).temporaryFolder, 'removed');
-    assert.ok(existsSync(first!));
-  } finally {
-    // Take the block away, so that the fixture can be removed.
-    if (existsSync(holder)) process.kill(Number(readFileSync(holder, 'utf8')));
-    else if (first !== undefined && existsSync(join(first, 'nested')))
-      chmodSync(join(first, 'nested'), 0o700);
-  }
-});
+      const next = await start('next', {});
+      assert.equal(next.status, 0, next.stdout + next.stderr);
+      const [, second, ...rest] = calls(record);
+      assert.deepEqual(rest, []);
+      assert.equal(second!.call, 'review run');
+      const [folder] = temporaryOf(second!);
+      assert.deepEqual(temporaryOf(second!), [folder, folder, folder]);
+      assert.equal(dirname(folder!), shared.own);
+      assert.notEqual(folder, first);
+      assert.deepEqual(second!.held, []);
+      assert.ok(!existsSync(folder!));
+      assert.equal(json(join(f.root, 'next', 'starter.json')).temporaryFolder, 'removed');
+      assert.ok(existsSync(first!));
+    } finally {
+      // Take the block away, so that the fixture can be removed.
+      if (existsSync(holder)) process.kill(Number(readFileSync(holder, 'utf8')));
+      else if (first !== undefined && existsSync(join(first, 'nested')))
+        chmodSync(join(first, 'nested'), 0o700);
+    }
+  },
+);
 
 test('a Google review that cannot have a folder of its own does not start', async (t) => {
   const f = reviewFixture(t, JSON.stringify(threeProviders()));
@@ -1827,24 +1837,65 @@ test('a folder that cannot be removed is named and stops nothing', (t) => {
   assert.deepEqual(removedFolder(held), { left: held });
 });
 
+// Main moves after the base of a fixture, and the candidate's repository learns of it.
+function moveMain(f: Fixture, configuration: unknown = null): string {
+  if (configuration === null) write(f.source, 'later.txt', 'another change on main\n');
+  else write(f.source, CONFIG_PATH, JSON.stringify(configuration));
+  git(f.source, 'add', '.');
+  git(f.source, 'commit', '-q', '-m', 'main moves');
+  git(f.source, 'push', '-q', 'origin', 'main');
+  // The name `origin` of a review fixture is an address nothing may fetch from: take main from the folder.
+  git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+  return git(f.source, 'rev-parse', 'HEAD');
+}
+
+test('review path: an older base is refused before a slot or a client, for a review and for a check', async (t) => {
+  // Slots are in use here and the tool carries the slot code, so a review that got through would
+  // leave slot state below the home.
+  const base = threeProviders();
+  base.execution = {
+    slots: { load: 1, acquisitionDeadlineMs: 60000, stateDir: 'fixture-reviews' },
+  };
+  base.delivery.stages.push({
+    component: 'slots',
+    stage: 'observing',
+    date: '2026-01-01',
+    evidence: 'invented',
+    decision: 'invented',
+  });
+  const tool = {
+    ...SLOT_TOOL,
+    'packages/cli/src/main.ts': RECORDING,
+  };
+  const f = fixture(t, JSON.stringify(base), { tool, pin: 'pin-8', origin: GITHUB_ORIGIN });
+  assert.equal(prepare(f.input(reviewInput), STARTER).slots, 'observing');
+  moveMain(f);
+  const record = join(f.root, 'calls.jsonl');
+  const home = join(f.root, 'home');
+  for (const mode of ['review', 'check']) {
+    const args = f.args(join(f.root, mode), ...reviewArgs);
+    if (mode === 'check') args.push('--check');
+    const run = await starter(args, home, '', { FIXTURE_CALLS: record });
+    assert.equal(run.status, 3, mode + run.stdout + run.stderr);
+    assert.deepEqual(
+      starterLines(run.stdout).map(({ starter: line, code }) => [line, code]),
+      [['refused', 'base_not_current']],
+      mode,
+    );
+    assert.ok(!existsSync(record), mode);
+    assert.ok(!existsSync(join(home, '.temrax')), mode);
+    assert.ok(!existsSync(join(f.root, mode)), mode);
+  }
+});
+
 test('review path: the base must be the tip of main, whatever the tip changed', (t) => {
-  // Main moves after the base, and the candidate takes it in. `configuration` is the file of the
-  // new commit, or `null` for a commit that changes another file.
+  // `configuration` is the file of the new commit of main, or `null` for a commit that changes
+  // another file. The candidate takes the new commit in.
   const advanced = (configuration: unknown) => {
     const f = reviewFixture(t, JSON.stringify(threeProviders()));
-    if (configuration === null) write(f.source, 'later.txt', 'another change on main\n');
-    else write(f.source, CONFIG_PATH, JSON.stringify(configuration));
-    git(f.source, 'add', '.');
-    git(f.source, 'commit', '-q', '-m', 'main moves');
-    git(f.source, 'push', '-q', 'origin', 'main');
-    // The name `origin` of this fixture is an address nothing may fetch from: take main from the folder.
-    git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+    const tip = moveMain(f, configuration);
     git(f.candidate, 'merge', '-q', '--no-edit', '-X', 'ours', 'origin/main');
-    return {
-      f,
-      head: git(f.candidate, 'rev-parse', 'HEAD'),
-      tip: git(f.source, 'rev-parse', 'HEAD'),
-    };
+    return { f, head: git(f.candidate, 'rev-parse', 'HEAD'), tip };
   };
   const routeOf = (argv: readonly string[]) => argv[argv.indexOf('--route') + 1];
 
@@ -1886,18 +1937,20 @@ test('review path: the base must be the tip of main, whatever the tip changed', 
   assert.equal(taken.ownTemporaryFolder, false);
 });
 
-test('route path: an older base is taken as before, because the tool reads the base it is given', (t) => {
+test('route path: a review with an older base runs as before, because the tool reads the base it is given', async (t) => {
   const base = threeProviders();
   base.delivery.stages = base.delivery.stages.filter(
     (stage: { component: string }) => stage.component !== 'review',
   );
   const f = reviewFixture(t, JSON.stringify(base));
-  write(f.source, 'later.txt', 'another change on main\n');
-  git(f.source, 'add', '.');
-  git(f.source, 'commit', '-q', '-m', 'main moves');
-  git(f.source, 'push', '-q', 'origin', 'main');
-  git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
-  const prepared = prepare(f.input(), STARTER);
-  assert.equal(prepared.decision.path, 'route');
-  assert.equal(prepared.argv[prepared.argv.indexOf('--base') + 1], f.base);
+  moveMain(f);
+  const record = join(f.root, 'calls.jsonl');
+  const run = await starter(f.args(join(f.root, 'out')), join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const [only, ...rest] = calls(record);
+  assert.deepEqual(rest, []);
+  assert.equal(only!.call, 'route');
+  assert.equal(only!.args[only!.args.indexOf('--base') + 1], f.base);
 });
