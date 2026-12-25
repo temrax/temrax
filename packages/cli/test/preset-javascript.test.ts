@@ -5572,6 +5572,38 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     JSON.stringify(jestWithTypeOnlyPlaywright.notRun),
   );
 
+  // (c) TypeScript import() type queries and semicolon-less import type after a Jest import
+  //     also stay Jest-only (no phantom Playwright).
+  for (const [label, source] of [
+    [
+      'import() type query',
+      "import { test } from '@jest/globals'\ntype P = import('@playwright/test').Page\ntype M = typeof import('@playwright/test')\ntest('ok', () => {})\n",
+    ],
+    [
+      'semicolon-less import type after Jest import',
+      "import { test } from '@jest/globals'\nimport type { Page } from '@playwright/test'\ntest('ok', () => {})\n",
+    ],
+  ] as const) {
+    const typeRefOnly = planPure({
+      'package.json': JSON.stringify({
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'test/math.test.ts': source,
+    });
+    assert.ok(typeof typeRefOnly !== 'string', `${label}: ${String(typeRefOnly)}`);
+    assert.deepEqual(
+      typeRefOnly.commands.map((c) => c.name),
+      ['jest'],
+      `${label}: ${JSON.stringify(typeRefOnly.commands)}`,
+    );
+    assert.ok(
+      typeRefOnly.notRun?.some((e) => e.reason.includes('@playwright/test')),
+      `${label}: ${JSON.stringify(typeRefOnly.notRun)}`,
+    );
+  }
+
   const jestWithMixedPlaywrightImport = planPure({
     'package.json': JSON.stringify({
       scripts: { test: 'jest' },
