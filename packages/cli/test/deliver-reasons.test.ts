@@ -195,6 +195,11 @@ test('a delivery ends what a stopped command left in its checkout, says so once 
       // Its records went with its folder.
     }
   });
+  // The job is at its work before its starter goes.
+  const beat = join(world.host.home, 'beat');
+  const marks = () => (existsSync(beat) ? readFileSync(beat).length : 0);
+  for (const end = Date.now() + 30_000; marks() === 0; await delay(50))
+    assert.ok(Date.now() < end, 'the job did not begin its work');
   stopped.kill('SIGKILL');
   await once(stopped, 'exit');
   assert.equal(hostSupervisor.inspect(ticket).state, 'running');
@@ -210,9 +215,7 @@ test('a delivery ends what a stopped command left in its checkout, says so once 
   assert.equal(said, ENDED_EARLIER + '\n');
   assert.equal(service.advances().length, 1);
   // The job was ended: it leaves no further mark.
-  const marks = () => readFileSync(join(world.host.home, 'beat')).length;
   const after = marks();
-  assert.ok(after > 0);
   await delay(1000);
   assert.equal(marks(), after);
   assert.deepEqual(readdirSync(dirname(dirname(ticket.slot))), ['owners']);
