@@ -1973,3 +1973,46 @@ test('V1.164: MSBuild IsOSPlatform and its negation resolve YamlDotNet and cross
     );
   }
 });
+
+test('nested unknown condition inside an inactive IsOSPlatform branch is ignored, while active refuses', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (file) => files[file] ?? null },
+      { platform },
+    );
+  const files: Files = {
+    'App.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks></PropertyGroup>',
+      '  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform(\'Windows\'))">',
+      "    <TargetFrameworks Condition=\"'$(Configuration)' == 'Release'\">net8.0;net4.7</TargetFrameworks>",
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'AppTests.cs': 'public class AppTests {}',
+  };
+
+  const linux = setupOn(files, 'linux');
+  assert.ok(typeof linux !== 'string', String(linux));
+  assert.deepEqual(
+    linux.commands.map((c) => c.args),
+    [
+      [
+        'test',
+        './App.Tests.csproj',
+        '-f',
+        'net8.0',
+        '--no-restore',
+        '--disable-build-servers',
+        '--results-directory',
+        '{reports}',
+        '--logger',
+        'trx;LogFileName=dotnet-1.trx',
+      ],
+    ],
+  );
+
+  const win = setupOn(files, 'win32');
+  assert.ok(typeof win === 'string' && win.includes('TargetFrameworks'), String(win));
+});

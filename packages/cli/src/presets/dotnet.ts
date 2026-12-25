@@ -53,18 +53,19 @@ type StepCondition = 'active' | 'inactive' | 'unknown';
 type KnownOsPlatform = 'win32' | 'linux' | 'darwin' | 'freebsd';
 const ALL_OS_PLATFORMS: readonly KnownOsPlatform[] = ['win32', 'linux', 'darwin', 'freebsd'];
 
-type OsCondition =
+type ConditionClause =
   | { readonly kind: 'windows-os'; readonly negated: boolean }
   | {
       readonly kind: 'is-os-platform';
       readonly target: KnownOsPlatform;
       readonly negated: boolean;
-    };
+    }
+  | { readonly kind: 'unknown' };
 
 type ParsedCondition =
   | { readonly kind: 'always' }
-  | { readonly kind: 'unknown' }
-  | { readonly kind: 'os'; readonly clauses: readonly OsCondition[] };
+  | { readonly kind: 'choose' }
+  | { readonly kind: 'clauses'; readonly clauses: readonly ConditionClause[] };
 
 type PropertyStep =
   | {
@@ -168,21 +169,26 @@ function parseOsCondition(condition: string): ParsedCondition {
     );
   if (isOsPlatform) {
     const target = msbuildPlatforms[isOsPlatform[3]!.toLowerCase()];
-    if (target === undefined) return { kind: 'unknown' };
+    if (target === undefined) return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
     return {
-      kind: 'os',
+      kind: 'clauses',
       clauses: [{ kind: 'is-os-platform', target, negated: isOsPlatform[1] === '!' }],
     };
   }
   const match = /^\s*([^=!]+?)\s*(==|!=)\s*([^=!]+?)\s*$/u.exec(condition);
-  if (!match) return { kind: 'unknown' };
+  if (!match) return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
   const left = parseOsToken(match[1]!);
   const right = parseOsToken(match[3]!);
-  if (left === null || right === null || left === right) return { kind: 'unknown' };
+  if (left === null || right === null || left === right)
+    return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
   return {
-    kind: 'os',
+    kind: 'clauses',
     clauses: [{ kind: 'windows-os', negated: match[2] === '!=' }],
   };
+}
+
+function hasOsClause(condition: ParsedCondition): boolean {
+  return condition.kind === 'clauses' && condition.clauses.some((c) => c.kind !== 'unknown');
 }
 
 function evaluateCondition(
@@ -191,19 +197,22 @@ function evaluateCondition(
   osOverridden: boolean,
 ): StepCondition {
   if (condition.kind === 'always') return 'active';
-  if (condition.kind === 'unknown') return 'unknown';
-  let allHold = true;
+  if (condition.kind === 'choose') return 'unknown';
+  let hasUnknown = false;
   for (const clause of condition.clauses) {
-    if (clause.kind === 'windows-os') {
-      if (osOverridden) return 'unknown';
-      const holds = (platform === 'win32') !== clause.negated;
-      if (!holds) allHold = false;
-    } else {
-      const holds = (platform === clause.target) !== clause.negated;
-      if (!holds) allHold = false;
+    if (clause.kind === 'unknown') {
+      hasUnknown = true;
+    } else if (clause.kind === 'windows-os') {
+      if (osOverridden) {
+        hasUnknown = true;
+      } else if ((platform === 'win32') === clause.negated) {
+        return 'inactive';
+      }
+    } else if ((platform === clause.target) === clause.negated) {
+      return 'inactive';
     }
   }
-  return allHold ? 'active' : 'inactive';
+  return hasUnknown ? 'unknown' : 'active';
 }
 
 function combineCondition(
@@ -211,10 +220,10 @@ function combineCondition(
   own: ParsedCondition,
   inChoose: boolean,
 ): ParsedCondition {
-  if (inChoose || parent.kind === 'unknown' || own.kind === 'unknown') return { kind: 'unknown' };
+  if (inChoose || parent.kind === 'choose' || own.kind === 'choose') return { kind: 'choose' };
   if (parent.kind === 'always') return own;
   if (own.kind === 'always') return parent;
-  return { kind: 'os', clauses: [...parent.clauses, ...own.clauses] };
+  return { kind: 'clauses', clauses: [...parent.clauses, ...own.clauses] };
 }
 
 function propertyStepsOf(source: string, platform: NodeJS.Platform): readonly PropertyStep[] {
@@ -273,11 +282,11 @@ function propertyStepsOf(source: string, platform: NodeJS.Platform): readonly Pr
     const conditionAttr = hasConditionAttr ? attributeValue(attrs, 'Condition') : undefined;
     const ownCondition: ParsedCondition =
       local === 'choose'
-        ? { kind: 'unknown' }
+        ? { kind: 'choose' }
         : !hasConditionAttr
           ? { kind: 'always' }
           : conditionAttr === undefined
-            ? { kind: 'unknown' }
+            ? { kind: 'clauses', clauses: [{ kind: 'unknown' }] }
             : parseOsCondition(conditionAttr);
     const condition = combineCondition(parentCondition, ownCondition, inChoose);
     if (selfClosing) {
@@ -389,7 +398,7 @@ function evaluateTargetProperties(
         for (const key of env.keys()) tainted.add(key);
         continue;
       }
-      if (step.condition.kind === 'os') sawOsDependent = true;
+      if (hasOsClause(step.condition)) sawOsDependent = true;
       const condition = evaluateCondition(step.condition, platform, env.has('os'));
       if (condition === 'inactive') continue;
       if (condition === 'unknown') {
