@@ -994,7 +994,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
       (mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile))) ||
       (has('tunit') && enabled !== false);
     if (!included && !has('microsoft.testing.extensions.trxreport')) {
-      const plainPath = /^[A-Za-z0-9_./-]+$/u.test(path);
+      const plainPath = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/u.test(path);
       const installAdvice = plainPath
         ? `Add it with \`dotnet add ${path} package Microsoft.Testing.Extensions.TrxReport\``
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
@@ -1412,29 +1412,42 @@ function workflowSelectedProjects(
   return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
 }
 
+const PLAIN_SHELL_WORD = /^[\w./][\w@./+-]*$/u;
+const UNSAFE_SHELL_WORD = /['"\u2018-\u201b\\*?[\p{Cc}\p{Zl}\p{Zp}]|^[-:]/u;
+
+function shellWord(text: string): string | null {
+  if (PLAIN_SHELL_WORD.test(text)) return text;
+  return text === '' || UNSAFE_SHELL_WORD.test(text) ? null : `'${text}'`;
+}
+
 function testAdvice(reason: string, file: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
-  const safeProject = !/[{};\\"]/u.test(file) ? `./${file}` : '<project>.csproj';
+  const projectWord = shellWord(`./${file}`);
   const vstestShape =
-    `dotnet test "${safeProject}" --no-restore --disable-build-servers ` +
-    '--results-directory {reports} --logger "trx;LogFileName=dotnet.trx"';
+    projectWord !== null
+      ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger 'trx;LogFileName=dotnet.trx'`
+      : null;
   if (reason === 'TargetFramework or TargetFrameworks')
     return (
-      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework <target> and write a separate TRX file ' +
-      `(for example \`${vstestShape}\` with --framework <target> and a distinct LogFileName per target). ` +
+      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework <target> and write a separate TRX file' +
+      (vstestShape
+        ? ` (for example \`${vstestShape}\` with --framework <target> and a distinct LogFileName per target). `
+        : '. ') +
       flags
     );
   if (reason.startsWith('conditional PackageReference '))
     return (
-      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) ' +
-      `and write a TRX file, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), ` +
-      'with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".'
+      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file' +
+      (vstestShape
+        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+        : '. ' + flags)
     );
   if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
     return (
       'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. ' +
-      `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it with ` +
-      '--test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".'
+      (vstestShape
+        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+        : 'If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.')
     );
   if (reason === 'Microsoft.Testing.Platform runner property without global.json test.runner')
     return (

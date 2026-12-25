@@ -2033,11 +2033,57 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
   assert.match(String(condRefusal), /under Condition="'\$\(TargetFramework\)' == 'net8\.0'"/u);
   assert.match(
     String(condRefusal),
-    /dotnet test "\.\/tests\/Transports\.AspNetCore\.Tests\/Transports\.AspNetCore\.Tests\.csproj" --no-restore --disable-build-servers --results-directory \{reports\} --logger "trx;LogFileName=dotnet\.trx"/u,
+    /dotnet test \.\/tests\/Transports\.AspNetCore\.Tests\/Transports\.AspNetCore\.Tests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger 'trx;LogFileName=dotnet\.trx'/u,
   );
   assert.match(
     String(condRefusal),
     /--test-format trx and --test-reports "\{reports\}\/dotnet\.trx"/u,
+  );
+
+  // Shell-safety (V1.189): `$label` is single-quoted so PowerShell/bash/zsh do not expand it,
+  // an unsafe single quote falls back to prose, and leading `-` avoids `dotnet add -...`.
+  const dollarRefusal = setup({
+    'tests/Price$label.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+      "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof dollarRefusal, 'string');
+  assert.match(String(dollarRefusal), /dotnet test '\.\/tests\/Price\$label\.csproj'/u);
+  assert.doesNotMatch(String(dollarRefusal), /"\.\/tests\/Price\$label\.csproj"/u);
+
+  const quoteRefusal = setup({
+    "tests/owner's.csproj": [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+      "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof quoteRefusal, 'string');
+  assert.doesNotMatch(String(quoteRefusal), /dotnet test/u);
+  assert.match(String(quoteRefusal), /--test-command, --test-format trx and --test-reports\./u);
+
+  const dashTrxRefusal = setup({
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    '-dash/Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit.v3" Version="2.0.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof dashTrxRefusal, 'string');
+  assert.doesNotMatch(String(dashTrxRefusal), /dotnet add -dash/u);
+  assert.match(
+    String(dashTrxRefusal),
+    /Add the Microsoft\.Testing\.Extensions\.TrxReport package to "-dash\/Tests\.csproj"/u,
   );
 
   const chooseRefusal = setup({
@@ -2074,7 +2120,7 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
   assert.equal(typeof isTestRefusal, 'string');
   assert.match(
     String(isTestRefusal),
-    /dotnet test "\.\/src\/BuildToolsUnitTests\/BuildToolsUnitTests\.csproj".*trx;LogFileName=dotnet\.trx/u,
+    /dotnet test \.\/src\/BuildToolsUnitTests\/BuildToolsUnitTests\.csproj.*trx;LogFileName=dotnet\.trx/u,
   );
 
   // 3. MTP runner property without global.json test.runner explains the exact global.json setting.
