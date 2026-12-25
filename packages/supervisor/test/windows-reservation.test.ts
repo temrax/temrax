@@ -120,3 +120,16 @@ test(
     assert.deepEqual([generations(), references()], [[], []]);
   },
 );
+
+test(
+  'a reservation that was taken and is gone again when the start looks fails with what the system says',
+  onWindows,
+  async (t) => {
+    const { folder, command, references, generations } = world(t);
+    // The system says the name is taken, and nothing stands there when the start looks.
+    const { host, seen } = plantedHost(['EEXIST']);
+    await assert.rejects(start(folder, command, randomUUID(), host), { code: 'ENOENT' });
+    assert.deepEqual(seen, { renames: 1, pauses: [] });
+    assert.deepEqual([generations(), references()], [[], []]);
+  },
+);

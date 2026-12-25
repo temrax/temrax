@@ -251,8 +251,7 @@ function helperStep(failure: HelperFailureRecord): string {
     /^(?:helper-publish-failed|reservation-held): a(nother program, probably a virus scanner, holds the new files in .+); start again$/u.exec(
       cause.detail ?? '',
     );
-  if (held)
-    return `A${held[1]}. Start the command again. Nothing was started, and nothing has to be tidied up.`;
+  if (held) return `A${held[1]}. Start the command again. No process was started.`;
   // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;

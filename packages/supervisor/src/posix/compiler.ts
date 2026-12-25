@@ -61,7 +61,7 @@ function checkedBytes(path: URL | string): Buffer {
 export const posixBuilder: HelperBuilder = {
   variant: `linux-${process.arch}`,
   executable: 'keeper',
-  ...(source ? {} : { authorised: pin ? [pin] : [] }),
+  ...(source ? {} : { prebuilt: true, authorised: pin ? [pin] : [] }),
   identity() {
     if (source) return JSON.stringify([keeperSource, compilerIdentity(), flags]);
     // Reject a damaged installation even when the user already has a warm store.
