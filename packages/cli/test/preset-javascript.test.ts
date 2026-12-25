@@ -6275,3 +6275,182 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof buildBeforeRunner, 'string');
   assert.doesNotMatch(String(buildBeforeRunner), /launcher of your own/u);
 });
+
+test('devEngines.packageManager classifies the package manager and disables pnpm >= 10 self-management', async (t) => {
+  // sql-formatter shape: devEngines.packageManager declares pnpm 11.9.0+sha512 without top-level packageManager.
+  const sqlFormatter = project(t, {
+    'package.json': JSON.stringify({
+      name: 'sql-formatter',
+      devEngines: {
+        packageManager: {
+          name: 'pnpm',
+          version: '11.9.0+sha512.0123456789abcdef',
+          onFail: 'download',
+        },
+      },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const sqlRes = await sqlFormatter.init();
+  assert.equal(sqlRes.exit, EXIT.passed, JSON.stringify(sqlRes.answer));
+  assert.equal(sqlRes.answer.stack, 'command');
+  const [sqlCmd] = sqlFormatter.stack().commands!;
+  assert.equal(sqlCmd!.tool, 'pnpm');
+  assert.deepEqual(sqlCmd!.args?.slice(0, 4), [
+    '--config.manage-package-manager-versions=false',
+    '--silent',
+    'run',
+    'test',
+  ]);
+
+  // Range and array forms of devEngines.packageManager that require pnpm >= 10 enable the flag;
+  // versions allowing pnpm < 10 or malformed values leave it off.
+  for (const [label, packageManager, expectFlag] of [
+    ['pinned 10.0.0', { name: 'pnpm', version: '10.0.0' }, true],
+    ['caret ^10.12.0', { name: 'pnpm', version: '^10.12.0' }, true],
+    ['tilde ~10.2.0', { name: 'pnpm', version: '~10.2.0' }, true],
+    ['bounded >= 10.0.0 < 12.0.0', { name: 'pnpm', version: '>= 10.0.0 < 12.0.0' }, true],
+    ['wildcard 10.x', { name: 'pnpm', version: '10.x' }, true],
+    ['bare major 10', { name: 'pnpm', version: '10' }, true],
+    ['prerelease 10.0.0-rc.1', { name: 'pnpm', version: '10.0.0-rc.1' }, true],
+    ['disjunction >=10.0.0 || >=11.0.0', { name: 'pnpm', version: '>=10.0.0 || >=11.0.0' }, true],
+    ['hyphen range 10.0.0 - 11.9.0', { name: 'pnpm', version: '10.0.0 - 11.9.0' }, true],
+    ['single-element array', [{ name: 'pnpm', version: '11.9.0' }], true],
+    [
+      'multi-entry pnpm >= 10 array',
+      [
+        { name: 'pnpm', version: '10.x' },
+        { name: 'pnpm', version: '11.x' },
+      ],
+      true,
+    ],
+    [
+      'multi-manager array falls back to pnpm-lock.yaml and keeps flag',
+      [
+        { name: 'pnpm', version: '>=10.0.0' },
+        { name: 'npm', version: '>=10.0.0' },
+      ],
+      true,
+    ],
+    ['pnpm 9.15.0', { name: 'pnpm', version: '9.15.0' }, false],
+    ['caret ^9.15.0', { name: 'pnpm', version: '^9.15.0' }, false],
+    ['bounded >=9.0.0 <11.0.0', { name: 'pnpm', version: '>=9.0.0 <11.0.0' }, false],
+    ['disjunction 9.x || 10.x', { name: 'pnpm', version: '9.x || 10.x' }, false],
+    ['hyphen range 9.0.0 - 11.0.0', { name: 'pnpm', version: '9.0.0 - 11.0.0' }, false],
+    ['upper bound only <10.0.0', { name: 'pnpm', version: '<10.0.0' }, false],
+    ['upper bound only <=10.0.0', { name: 'pnpm', version: '<=10.0.0' }, false],
+    ['wildcard *', { name: 'pnpm', version: '*' }, false],
+    ['latest tag', { name: 'pnpm', version: 'latest' }, false],
+    ['missing version', { name: 'pnpm' }, false],
+    [
+      'mixed 9 and 10 pnpm array',
+      [
+        { name: 'pnpm', version: '9.15.0' },
+        { name: 'pnpm', version: '10.0.0' },
+      ],
+      false,
+    ],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        devEngines: { packageManager },
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '3.0.0' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.notEqual(typeof res, 'string', `${label}: ${String(res)}`);
+    const [cmd] = (
+      res as {
+        readonly commands: readonly { readonly tool: string; readonly args?: readonly string[] }[];
+      }
+    ).commands;
+    assert.equal(cmd!.tool, 'pnpm', label);
+    assert.equal(
+      cmd!.args?.[0] === '--config.manage-package-manager-versions=false',
+      expectFlag,
+      `${label}: ${JSON.stringify(cmd!.args)}`,
+    );
+  }
+
+  // Top-level packageManager takes precedence over devEngines.packageManager.
+  const topLevelWins = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@9.15.0',
+      devEngines: { packageManager: { name: 'pnpm', version: '11.9.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof topLevelWins, 'string');
+  assert.equal(
+    (topLevelWins as { readonly commands: readonly { readonly args?: readonly string[] }[] })
+      .commands[0]!.args?.[0],
+    '--silent',
+  );
+
+  // Unique devEngines.packageManager selects pnpm even over a competing lockfile, and flags Yarn Berry PnP.
+  const pnpmOverNpmLock = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'pnpm', version: '11.9.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.notEqual(typeof pnpmOverNpmLock, 'string');
+  assert.equal(
+    (pnpmOverNpmLock as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!
+      .tool,
+    'pnpm',
+  );
+
+  const yarnBerryDevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '^4.5.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+  });
+  assert.equal(typeof yarnBerryDevEngine, 'string');
+  assert.match(String(yarnBerryDevEngine), /Plug'n'Play/u);
+
+  const yarnBerryNodeModules = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '4.5.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    '.yarnrc.yml': 'nodeLinker: node-modules\n',
+  });
+  assert.notEqual(typeof yarnBerryNodeModules, 'string');
+  assert.equal(
+    (yarnBerryNodeModules as { readonly commands: readonly { readonly tool: string }[] })
+      .commands[0]!.tool,
+    'yarn',
+  );
+
+  // Unknown or malformed devEngines.packageManager falls back cleanly to lockfile detection.
+  const malformedDevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: {
+        packageManager: [
+          { name: 'pnpm', version: '11.9.0' },
+          { name: 'custom-pm', version: '1.0.0' },
+        ],
+      },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.notEqual(typeof malformedDevEngine, 'string');
+  assert.equal(
+    (malformedDevEngine as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!
+      .tool,
+    'npm',
+  );
+});
