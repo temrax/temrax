@@ -13,7 +13,6 @@ import {
   GLOB_DEPTH,
   decide,
   INSTRUCTIONS,
-  MAX_OUTPUT_TOKENS,
   ProviderRegistry,
   responsesApiProvider,
   Secret,
@@ -597,8 +596,8 @@ test('openai-agents-api: a completed answer, the key only in the Authorization h
     'truncation',
   ]);
   assert.equal(body.store, false);
-  assert.equal(body.stream, false);
-  assert.equal(body.max_output_tokens, MAX_OUTPUT_TOKENS);
+  assert.equal(body.stream, true);
+  assert.equal(body.max_output_tokens, 128_000);
   assert.deepEqual(body.include, ['reasoning.encrypted_content']);
   assert.deepEqual(body.reasoning, { effort: 'high' });
   assert.equal(body.instructions, INSTRUCTIONS);
