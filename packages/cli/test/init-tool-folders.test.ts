@@ -1,0 +1,221 @@
+// `temrax init` adds the lines for folders that a tool fills anew and hides itself, such as `.husky/_/`.
+// Without them the first `temrax verify run` stops, although `git status` is clean. Every project is invented.
+import assert from 'node:assert/strict';
+import { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { untrackedAdditions } from '@temrax/verify';
+import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
+import { project } from './support/init-project.ts';
+import { commitAll, type Files } from './support/test-command.ts';
+import { gitPath } from './support/world.ts';
+
+type Project = ReturnType<typeof project>;
+
+const go: Files = {
+  'go.mod': 'module example.org/x\n',
+  'x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
+};
+const husky = (scripts: object, more: Files = {}): Files => ({
+  ...go,
+  'package.json': JSON.stringify({ name: 'x', scripts, devDependencies: { husky: '9.0.0' } }),
+  ...more,
+});
+/** What the tool leaves: the folder with a rule of its own that hides everything in it. */
+function leave({ folder }: Project, ...paths: string[]) {
+  for (const path of paths) {
+    mkdirSync(join(folder, path), { recursive: true });
+    writeFileSync(join(folder, path, '.gitignore'), '*\n');
+    writeFileSync(join(folder, path, path.endsWith('_') ? 'husky.sh' : 'content'), '');
+  }
+  assert.equal(git(folder, ['status', '--porcelain', '--', ...paths]), '', 'Git shows nothing');
+}
+const rules = ({ folder }: Project) => readFileSync(join(folder, '.gitignore'), 'utf8');
+/** What a verification of the last commit finds beside it. */
+const beside = ({ folder }: Project) =>
+  untrackedAdditions({ repository: folder, git: gitPath() }, git(folder, ['rev-parse', 'HEAD']));
+
+test('the first verification of a project with Husky finds nothing beside the commit', async (t) => {
+  // Set up after the installation, and before it.
+  for (const installed of [true, false]) {
+    const one = project(t, husky({ prepare: 'husky' }, { '.husky/pre-commit': 'npm test\n' }));
+    if (installed) leave(one, '.husky/_');
+    const { exit, answer } = await one.init();
+    assert.equal(exit, EXIT.passed);
+    assert.deepEqual(answer.gitignore, { lines: ['.husky/_/'], written: true });
+    assert.ok(answer.changed.includes('.gitignore'));
+    assert.match(one.shown(), /Temrax added to \.gitignore: \.husky\/_\/\. A tool fills/u);
+    assert.equal(rules(one), '.husky/_/\n');
+    commitAll(one.folder, {});
+    leave(one, '.husky/_');
+    assert.deepEqual(await beside(one), []);
+    // A second setup has nothing to add.
+    const again = await one.init();
+    assert.deepEqual([again.answer.gitignore, again.answer.changed], [undefined, []]);
+    // Without the line the verification stops at the folder.
+    writeFileSync(join(one.folder, '.gitignore'), '');
+    assert.deepEqual(await beside(one), ['.husky/_/']);
+  }
+});
+
+test('setup finds the folder of Husky by its call or by the committed hooks', async (t) => {
+  const hook = { '.husky/pre-commit': '' };
+  const below = (prepare: string): Files => ({
+    ...go,
+    ...hook,
+    'web/.husky/pre-commit': '',
+    'web/package.json': JSON.stringify({ scripts: { prepare } }),
+  });
+  for (const [files, lines] of [
+    [husky({ prepare: 'husky install' }, hook), ['.husky/_/']],
+    [
+      husky(
+        { postinstall: 'is-ci || husky install .config/husky && echo ok' },
+        { '.config/husky/pre-push': '' },
+      ),
+      ['.config/husky/_/'],
+    ],
+    [husky({ prepare: 'husky || true' }, hook), ['.husky/_/']],
+    [below('cd .. && husky web/.husky'), ['web/.husky/_/']],
+    // A script of its own starts it.
+    [husky({ prepare: 'node .husky/install.mjs' }, { '.husky/install.mjs': '' }), ['.husky/_/']],
+    // Without a hook Git names `.husky/` itself, and no line for `_` would help.
+    [husky({ prepare: 'husky' }), undefined],
+    // Husky does nothing in a folder without `.git`, and neither do other words of it.
+    [below('husky'), undefined],
+    [below('cd .. && husky add .husky/pre-commit && husky uninstall'), undefined],
+    // A sample says nothing about the project, nor do hooks that nothing starts.
+    [
+      { ...go, ...hook, 'examples/a/package.json': '{"scripts":{"prepare":"cd ../.. && husky"}}' },
+      undefined,
+    ],
+    [{ ...go, ...hook, 'package.json': 'no JSON' }, undefined],
+  ] as [Files, string[] | undefined][])
+    assert.deepEqual(
+      (await project(t, files).init()).answer.gitignore?.lines,
+      lines,
+      JSON.stringify(files),
+    );
+});
+
+test('setup adds the folders of Python tools that are used or lie there', async (t) => {
+  const used = project(t, {
+    ...go,
+    'api/pyproject.toml': '[dependency-groups]\ndev = ["pytest", "hypothesis>=6"]\n[tool.ruff]\n',
+    'api/mypy.ini': '[mypy]\n',
+    'api/uv.lock': 'version = 1\n',
+  });
+  const all = ['.hypothesis', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.venv'];
+  assert.deepEqual(
+    (await used.init()).answer.gitignore.lines,
+    all.map((name) => `${name}/`),
+  );
+  commitAll(used.folder, {});
+  leave(used, ...all.map((name) => `api/${name}`));
+  assert.deepEqual(await beside(used), []);
+
+  const there = project(t, { ...go, 'tools/lint.sh': '' });
+  leave(there, 'tools/.ruff_cache', 'other');
+  // Temrax does not know what the other folder is for.
+  assert.deepEqual((await there.init()).answer.gitignore.lines, ['.ruff_cache/']);
+});
+
+test('nothing is added that the project has decided already', async (t) => {
+  const uses: Files = { ...go, 'api/pytest.ini': '[pytest]\n' };
+  const covered = project(t, { ...uses, 'api/.gitignore': '.pytest_cache\n' });
+  assert.equal((await covered.init()).answer.gitignore, undefined);
+  // A line would cover a file that is tracked.
+  const kept = project(t, { ...uses, 'api/.pytest_cache/keep': '' });
+  assert.equal((await kept.init()).answer.gitignore, undefined);
+  // The list of one person and the one of this clone are no rules of the project.
+  const own = project(t, uses);
+  writeFileSync(join(own.folder, '.git', 'info', 'exclude'), '.pytest_cache/\n');
+  assert.deepEqual((await own.init()).answer.gitignore.lines, ['.pytest_cache/']);
+  // Which rules hide the folder itself, asked before it is there. The same rule decides once it is.
+  const hooks = husky(
+    { prepare: 'husky' },
+    { '.husky/pre-commit': '', 'web/.husky/pre-commit': '' },
+  );
+  for (const [rule, lines] of [
+    ['_', undefined],
+    ['**/.husky/_/', undefined],
+    ['.husky/*\n!.husky/pre-commit\nweb/.husky/**\n!web/.husky/pre-commit', undefined],
+    ['/.husky/_\n/web/.husky/_', undefined],
+    ['.husky/_/*\nweb/.husky/_/', ['.husky/_/']],
+    ['.husky/_/**\nweb/.husky/_/', ['.husky/_/']],
+    ['web/.husky/_/\n!*', ['.husky/_/', 'web/.husky/_/']],
+  ] as const) {
+    const one = project(t, { ...hooks, '.gitignore': `${rule}\n` });
+    assert.deepEqual((await one.init()).answer.gitignore?.lines, lines, rule);
+    commitAll(one.folder, {});
+    leave(one, '.husky/_', 'web/.husky/_');
+    assert.deepEqual(await beside(one), [], rule);
+  }
+  // More folders than one command line takes.
+  const many = Object.fromEntries(
+    Array.from({ length: 230 }, (_, n) => [`${'long'.repeat(35)}${n}/conftest.py`, '']),
+  );
+  const rule = { '.gitignore': '.pytest_cache/\n' };
+  assert.equal((await project(t, { ...go, ...many, ...rule }).init()).answer.gitignore, undefined);
+});
+
+test('an unusual .gitignore stays whole, or somebody gets the line to add', async (t) => {
+  const files = husky({ prepare: 'husky' }, { '.husky/pre-commit': '' });
+  for (const [before, after] of [
+    ['', '.husky/_/\n'],
+    ['node_modules', 'node_modules\n.husky/_/\n'],
+    ['a\r\nb\r\n', 'a\r\nb\r\n.husky/_/\r\n'],
+    ['a\r\nb', 'a\r\nb\r\n.husky/_/\r\n'],
+    ['.husky/_/\n!.husky/_/\n', '.husky/_/\n!.husky/_/\n.husky/_/\n'],
+  ] as const) {
+    const one = project(t, { ...files, '.gitignore': before });
+    assert.equal((await one.init()).exit, EXIT.passed);
+    assert.equal(rules(one), after);
+    git(one.folder, ['add', '.gitignore']);
+    assert.match(git(one.folder, ['check-ignore', '--verbose', '.husky/_/x']), /^\.gitignore:/u);
+  }
+  // Bytes that are no UTF-8 stay as they are.
+  const latin = project(t, files);
+  writeFileSync(join(latin.folder, '.gitignore'), Buffer.from([0x23, 0xe4, 0x0a]));
+  commitAll(latin.folder, {});
+  await latin.init();
+  assert.deepEqual(
+    readFileSync(join(latin.folder, '.gitignore')),
+    Buffer.concat([Buffer.from([0x23, 0xe4, 0x0a]), Buffer.from('.husky/_/\n')]),
+  );
+
+  const byHand = async (change: (file: string) => void, reason: RegExp, commit = true) => {
+    const one = project(t, files);
+    const file = join(one.folder, '.gitignore');
+    change(file);
+    if (commit) commitAll(one.folder, {});
+    const before = readFileSync(file);
+    const { exit, answer } = await one.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.deepEqual(answer.gitignore, { lines: ['.husky/_/'], written: false });
+    assert.equal(answer.changed.includes('.gitignore'), false);
+    const said = one.shown();
+    assert.match(said, reason);
+    assert.match(said, /Add there and commit: \.husky\/_\/\./u);
+    assert.deepEqual(readFileSync(file), before);
+    chmodSync(file, 0o644);
+  };
+  await byHand((file) => writeFileSync(file, 'mine\n'), /it has uncommitted changes/u, false);
+  await byHand((file) => writeFileSync(file, Buffer.from('a\n', 'utf16le')), /its encoding/u);
+  await byHand((file) => {
+    writeFileSync(join(dirname(file), 'rules'), 'a\n');
+    linkSync(join(dirname(file), 'rules'), file);
+  }, /no ordinary file/u);
+  if (process.getuid?.() !== 0)
+    await byHand((file) => {
+      writeFileSync(file, 'a\n');
+      chmodSync(file, 0o444);
+    }, /it cannot be written/u);
+  // A user of Windows needs a right of its own for a link to a file.
+  if (process.platform !== 'win32')
+    await byHand((file) => {
+      writeFileSync(join(dirname(file), 'rules'), 'a\n');
+      symlinkSync('rules', file);
+    }, /it is a link/u);
+});
