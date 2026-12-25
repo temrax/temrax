@@ -15,7 +15,7 @@ import {
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import test, { before } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { observationDefaults } from '@temrax/core/observation';
 import {
   fileDestination,
@@ -34,8 +34,16 @@ test(
   { skip: process.platform !== 'win32' },
   () => {
     const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
-    const check =
-      "process.on('exit', () => { if (process.env.NoDefaultCurrentDirectoryInExePath !== '1') process.exitCode = 99 })";
+    const check = `
+        import { registerHooks } from 'node:module';
+        let guarded;
+        registerHooks({ resolve(specifier, context, next) {
+          if (context.parentURL === ${JSON.stringify(pathToFileURL(main).href)})
+            guarded ??= process.env.NoDefaultCurrentDirectoryInExePath === '1';
+          return next(specifier, context);
+        } });
+        process.on('exit', () => { if (!guarded) process.exitCode = 99 });
+      `;
     for (const args of [['--version'], ['observe', 'hook', '--client', 'claude-code']]) {
       const result = spawnSync(
         process.execPath,
@@ -47,6 +55,7 @@ test(
         },
       );
       assert.equal(result.status, 0);
+      if (args[0] === 'observe') assert.equal(result.stdout.length + result.stderr.length, 0);
     }
   },
 );

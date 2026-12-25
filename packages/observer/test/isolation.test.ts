@@ -27,7 +27,7 @@ import {
   readProcessState,
 } from '../src/index.ts';
 import { runGit } from '../src/git-ref-destination.ts';
-import { commitsOffMain, reflog } from '../src/local-git.ts';
+import { changedFiles, commitsOffMain, reflog } from '../src/local-git.ts';
 import { git, world } from './support/world.ts';
 
 const source = join(import.meta.dirname, '..', 'src');
@@ -122,6 +122,10 @@ test('the delivery and process readers run only read-only Git forms, with checke
 
 test('the journal and observer reads give Git a hooks folder below a regular file', async (t) => {
   const root = world(t);
+  writeFileSync(join(root, 'one.txt'), 'one');
+  git(root, 'add', 'one.txt');
+  git(root, 'commit', '--quiet', '--no-gpg-sign', '-m', 'one');
+  const head = git(root, 'rev-parse', 'HEAD').trim();
   const children: ChildProcess[] = [];
   const starts = channel('child_process');
   const capture = (message: unknown) =>
@@ -133,15 +137,23 @@ test('the journal and observer reads give Git a hooks folder below a regular fil
   assert.equal((await runGit(root, ['for-each-ref'])).code, 0);
   const prefix = 'core.hooksPath=';
   await commonGitFolder(root, testGit);
-  assert.equal(children.length, 2);
+  assert.deepEqual((await changedFiles(root, [head])).get(head), new Set(['one.txt']));
+  assert.equal(children.length, 3);
   for (const child of children) {
     const folder = child.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
     assert.ok(folder && isAbsolute(folder));
     assert.ok(statSync(dirname(folder)).isFile());
   }
-  const args = children[1]!.spawnargs;
-  for (const setting of ['core.fsmonitor=false', 'log.showSignature=false', 'protocol.allow=never'])
-    assert.ok(args.includes(setting), setting);
+  for (const child of children.slice(1))
+    for (const setting of [
+      'core.fsmonitor=false',
+      'log.showSignature=false',
+      'protocol.allow=never',
+    ])
+      assert.ok(child.spawnargs.includes(setting), setting);
+  for (const flag of ['diff-tree', '--no-ext-diff', '--no-textconv'])
+    assert.ok(children[2]!.spawnargs.includes(flag), flag);
+  assert.equal(git(root, 'rev-parse', 'HEAD').trim(), head);
 });
 
 test('readers honor explicit Git paths and refuse names that depend on the checkout', async (t) => {

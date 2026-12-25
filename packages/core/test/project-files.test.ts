@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
+  checkoutOf,
   dependsOn,
   findPackageBin,
   programOnPath,
@@ -35,17 +36,34 @@ function project(t: TestContext, files: Readonly<Record<string, string>>): strin
 test('program lookup checks both a link and its target and keeps the first usable name', (t) => {
   const root = project(t, {
     'work/tool': '',
+    'work/.git': 'gitdir: ../metadata',
     'work/..tools/tool': '',
     'node_modules/.bin/tool': '',
+    'node_modules/parent/tools/tool': '',
     'Node_Modules/.bin/tool': '',
+    'empty/tool/child': '',
     'outside/tool': '',
     'last/tool': '',
   });
-  const checkout = join(root, 'work');
-  const unsafe = ['work', 'work/..tools', 'node_modules/.bin', 'Node_Modules/.bin'];
+  const checkout = checkoutOf(join(root, 'work/..tools'));
+  assert.equal(checkout, join(root, 'work'));
+  assert.ok(checkout);
+  const unsafe = [
+    'work',
+    'work/..tools',
+    'node_modules/.bin',
+    'node_modules/parent/tools',
+    'Node_Modules/.bin',
+  ];
   for (const dir of [...unsafe, 'outside', 'last']) chmodSync(join(root, dir, 'tool'), 0o755);
-  const folders = unsafe.map((dir) => join(root, dir));
+  const folders = [...unsafe, 'empty'].map((dir) => join(root, dir));
+  symlinkSync(checkout, join(root, 'alias'), 'junction');
+  folders.push(join(root, 'alias'));
   if (process.platform !== 'win32') {
+    const broken = join(root, 'broken');
+    mkdirSync(broken);
+    symlinkSync(join(root, 'absent'), join(broken, 'tool'));
+    folders.push(broken);
     for (const dir of ['work', 'node_modules/.bin']) {
       const alias = join(root, 'link-' + folders.length);
       mkdirSync(alias);
@@ -63,6 +81,10 @@ test('program lookup checks both a link and its target and keeps the first usabl
   const outside = join(root, 'outside');
   const file = join(outside, 'tool');
   assert.deepEqual(find(...folders, outside, join(root, 'last')), { found: file, file });
+  const sibling = join(root, 'work-node_modules');
+  symlinkSync(outside, sibling, 'junction');
+  assert.deepEqual(find(sibling), { found: join(sibling, 'tool'), file });
+  if (process.platform === 'win32') assert.equal(find(outside.slice(2), 'C:outside'), null);
 });
 
 test(
@@ -84,7 +106,11 @@ test(
     symlinkSync('../lib/node_modules/npm/bin/npm-cli.js', found);
     const work = join(root, 'work');
     assert.deepEqual(programOnPath([work], ['npm'], bin), { found, file });
+    assert.equal(programOnPath([prefix], ['npm'], bin), null);
     assert.equal(programOnPath([work, join(prefix, 'lib')], ['npm'], bin), null);
+    const alias = join(work, 'bin');
+    symlinkSync(bin, alias);
+    assert.equal(programOnPath([work], ['npm'], alias), null);
     assert.equal(programOnPath([work], ['npm-cli.js'], dirname(file)), null);
     const other = join(root, 'bin');
     mkdirSync(other);

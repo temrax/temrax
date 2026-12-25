@@ -389,6 +389,13 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
   process.env.PATH = ['', '.', 'project', folder, alias, installed, linked].join(delimiter);
   assert.equal(observerProgram(folder, 'git'), undefined);
   assert.equal(observerProgram(folder, 'gh'), undefined);
+  assert.equal(
+    await run(['observe', '--repository', folder, '--main', MAIN], world.host),
+    EXIT.refused,
+  );
+  assert.equal(lastLine(world).refusal, 'repository_unreadable');
+  assert.equal(await typed(t, world.host, folder), EXIT.passed);
+  assert.equal(dataOf(pageOf(world)).journal.code, 'repository_unreadable');
   const external = join(world.root, 'external');
   mkdirSync(external);
   const gh = join(external, ghName);
@@ -738,6 +745,21 @@ test('a browser is started only where the user can see it, and no shell reads th
     );
   assert.equal(inWsl(services), null);
   assert.ok(inWsl(services.replace('"Services","0"', '"Console","1"')));
+  const consoleSession = services.replace('"Services","0"', '"Console","1"');
+  const convert = (name: string) => (name.endsWith('tasklist.exe') ? consoleSession : share);
+  for (const name of ['tasklist.exe', 'explorer.exe']) {
+    const only = join(world.root, name);
+    mkdirSync(only);
+    writeFileSync(join(only, name), '', { mode: 0o755 });
+    assert.equal(
+      browserFor(posix, 'linux', { ...wsl, PATH: only, DISPLAY: ':0' }, convert, project),
+      null,
+    );
+  }
+  assert.equal(
+    browserFor(posix, 'linux', wsl, () => consoleSession, project),
+    null,
+  );
   for (const [platform, answer, starts, SESSIONNAME] of [
     ['win32', services, false],
     ['win32', services, false, 'Services'],
@@ -765,7 +787,7 @@ test('a browser is started only where the user can see it, and no shell reads th
 
 test('Explorer can hand off an existing page with exit code one, but a start error is a failure', async (t) => {
   const { root } = makeWorld(t);
-  const page = join(root, 'test page.html');
+  const page = join(root, 'test & page #1.html');
   const project = join(root, 'checkout');
   mkdirSync(project);
   for (const file of ['tasklist.exe', 'explorer.exe'])
@@ -775,13 +797,14 @@ test('Explorer can hand off an existing page with exit code one, but a start err
       ? 'D:\\test page.html'
       : '"tasklist.exe","4711","Console","1","9 K"';
   for (const [platform, environment] of [
-    ['win32', { SystemRoot: 'C:\\Windows' }],
+    ['win32', { SystemRoot: 'D:\\System Root', PATH: root }],
     ['linux', { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: 'yes', PATH: root }],
   ] as const) {
-    let count = 0;
-    const open = (result: number | Error) =>
-      showPage(page, platform, environment, project, desktop, () => {
-        count++;
+    const starts: unknown[] = [];
+    const open = (result: number | Error | 'throw') =>
+      showPage(page, platform, environment, project, desktop, (name, args, options) => {
+        starts.push([name, args, Boolean(options.shell)]);
+        if (result === 'throw') throw new Error('cannot start');
         const child = new ChildProcess();
         queueMicrotask(() => {
           if (result instanceof Error) child.emit('error', result);
@@ -790,13 +813,18 @@ test('Explorer can hand off an existing page with exit code one, but a start err
         return child;
       });
     assert.equal(await open(1), false);
-    assert.equal(count, 0);
+    assert.deepEqual(starts, []);
     writeFileSync(page, '');
     assert.equal(await open(1), true);
     assert.equal(await open(0), true);
     assert.equal(await open(3), false);
     assert.equal(await open(new Error('missing opener')), false);
-    assert.equal(count, 4);
+    assert.equal(await open('throw'), false);
+    const expected =
+      platform === 'win32'
+        ? ['D:\\System Root\\explorer.exe', [page], false]
+        : [join(root, 'explorer.exe'), ['D:\\test page.html'], false];
+    assert.deepEqual(starts, Array(5).fill(expected));
     unlinkSync(page);
   }
 });
@@ -891,6 +919,9 @@ echo "$n" >> '${record}'`;
       const { page, shown } = await seen(entry);
       assert.equal(shown, page, entry);
     }
+    program('xdg-mime', 'exit 1');
+    const original = await type(`printf '%s' "$1" > '${record}'`);
+    assert.equal(readFileSync(record, 'utf8'), original.page);
     assert.ok(!existsSync(join(home, 'snap')));
     const { page, shown } = await seen('toy-browser_web.desktop');
     assert.equal(shown, join(readable, basename(page)));
