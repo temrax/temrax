@@ -233,9 +233,7 @@ async function probe(
 }
 
 // What the operator reads for a failed helper; Temrax never changes an application-control setting.
-type Runtime = Pick<NodeJS.Process, 'platform' | 'arch'>;
-
-function helperStep(failure: HelperFailureRecord, runtime: Runtime = process): string {
+function helperStep(failure: HelperFailureRecord): string {
   const { cause } = failure;
   const reported =
     cause.code !== null
@@ -262,11 +260,8 @@ function helperStep(failure: HelperFailureRecord, runtime: Runtime = process): s
     }
   }
   // The Windows keeper's pinned runtime comes with the platform package; a checkout installs it once.
-  if (cause.call === 'provision' && cause.detail === 'helper-runtime-missing') {
-    if (runtime.platform === 'win32' && runtime.arch === 'arm64')
-      return 'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies. No process was started.';
+  if (cause.call === 'provision' && cause.detail === 'helper-runtime-missing')
     return 'The pinned Python runtime of the Windows keeper is not installed (platform package @temrax/keeper-win32-x64). In a checkout of Temrax, run `node scripts/keeper-runtime.ts install` once. No process was started.';
-  }
   if (cause.call === 'provision' && cause.detail === 'helper-runtime-changed')
     return 'The Python runtime or keeper.py of the platform package @temrax/keeper-win32-x64 differs from the pins of this Temrax. In a checkout, remove packages/keeper-win32-x64/runtime and run `node scripts/keeper-runtime.ts install`; otherwise reinstall Temrax. No process was started.';
   return failure.outcome === 'policy_blocked'
@@ -278,9 +273,8 @@ function helperStep(failure: HelperFailureRecord, runtime: Runtime = process): s
 export function helperDiagnosis(
   failures: readonly HelperFailureRecord[],
   elevation: ReturnType<typeof processElevation>,
-  runtime: Runtime = process,
 ) {
-  return { elevation, steps: failures.map((failure) => helperStep(failure, runtime)) };
+  return { elevation, steps: failures.map(helperStep) };
 }
 
 // The build steps of the helper whose failure the helper store records.
@@ -638,6 +632,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(check('native.launcher', 'not_run', 'work_folder_unavailable'));
     const root = join(places.state, 'tmp');
     if (error instanceof HelperFailure) steps.push(helperStep(error.record));
+    else if (
+      host.platform === 'win32' &&
+      process.arch === 'arm64' &&
+      error instanceof Error &&
+      error.message === 'unsupported-windows-slot'
+    )
+      steps.push(
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
     else if (
       error instanceof Error &&
       ['redirected-work-folder', 'redirected-slot'].includes(error.message)

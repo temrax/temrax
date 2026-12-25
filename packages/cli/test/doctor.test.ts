@@ -102,12 +102,27 @@ test('owner-check names explicit write grants at both elevations without assumin
   }
 });
 
-test('only a missing runtime on Windows ARM64 calls for x64 Node.js', () => {
-  const step = (
-    platform: NodeJS.Platform,
-    arch: NodeJS.Architecture,
-    detail = 'helper-runtime-missing',
-  ) =>
+test(
+  'doctor explains the Windows ARM refusal at the first work folder',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { world } = firstRun(t);
+    const original = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    try {
+      Object.defineProperty(process, 'arch', { ...original, value: 'arm64' });
+      await run(['doctor'], world.host);
+    } finally {
+      Object.defineProperty(process, 'arch', original);
+    }
+    const result = report(world);
+    assert.equal(find(result, 'native.launcher')?.status, 'not_run');
+    assert.match(result.operatorSteps.join(' '), /x64 Node\.js.*optional dependencies/u);
+    assert.doesNotMatch(result.operatorSteps.join(' '), /ownership|write access/u);
+  },
+);
+
+test('doctor distinguishes a missing Windows runtime from a changed one', () => {
+  const step = (detail: string) =>
     helperDiagnosis(
       [
         {
@@ -126,12 +141,9 @@ test('only a missing runtime on Windows ARM64 calls for x64 Node.js', () => {
         },
       ],
       'unknown',
-      { platform, arch },
     ).steps[0]!;
-  assert.match(step('win32', 'arm64'), /x64 Node\.js/u);
-  assert.match(step('win32', 'x64'), /keeper-runtime\.ts install/u);
-  assert.doesNotMatch(step('linux', 'arm64'), /x64 Node\.js/u);
-  assert.match(step('win32', 'arm64', 'helper-runtime-changed'), /differs from the pins/u);
+  assert.match(step('helper-runtime-missing'), /keeper-runtime\.ts install/u);
+  assert.match(step('helper-runtime-changed'), /differs from the pins/u);
 });
 
 function firstRun(t: test.TestContext) {
