@@ -36,13 +36,20 @@ export interface RepositoryTestAccountInput {
   readonly standaloneOnly?: boolean;
 }
 
-// Paths ignored when scanning for Tier 1 named external suites (preserves `.github/` for Bats/etc.).
+// Paths ignored when scanning for Tier 1 named external suites (matches main's ignore list plus
+// `.git` and `examples?`; keeps tracked `build/`, `bin/`, `target/`, `dist/`, `out/`, `obj/`
+// visible for Bats/Pester/Rego/etc.).
 const SUITE_IGNORED =
-  /(?:^|\/)(?:\.git|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out)\//u;
+  /(?:^|\/)(?:\.git|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
 
-// Paths ignored when scanning for Tier 2 generic `test/` and `tests/` folders.
+// Paths ignored when scanning for Tier 2 generic test folders and standalone unmistakable test files.
 const GENERIC_IGNORED =
   /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
+
+const TEST_FOLDER_NAME = /^(?:tests?|specs?|e2e|integration|it|acceptance|features)$/iu;
+const LOCALE_PARENT = /^(?:i18n|l10n|locales?|langs?|languages?|translations?|messages?)$/iu;
+const TEST_DATA_SEGMENT =
+  /^(?:resources|data|assets|golden|snapshots|__snapshots__|__fixtures__|__mocks__)$/iu;
 
 const JS_EXT = /\.[cm]?[jt]sx?$/u;
 const JS_SCRIPT_EXT = /\.[cm]?[jt]s$/u;
@@ -59,22 +66,37 @@ const CYPRESS_ANY_FILE = /(?:^|\/)cypress\/.*\.[cm]?[jt]sx?$/u;
 const CYPRESS_SUPPORT = /\/(?:support|fixtures|plugins|config)\//u;
 const K6_FILE = /\.k6\.[cm]?[jt]s$/u;
 const K6_FOLDER_FILE = /^(?:(.*)\/)?(k6)\/.*\.[cm]?[jt]s$/u;
-const K6_CANDIDATE_FOLDER = /(?:^|\/)(?:tests?|perf|load|bench|benchmarks|stress|e2e|scripts)\//iu;
+const K6_CANDIDATE_FOLDER =
+  /(?:^|\/)(?:tests?|specs?|perf|performance|load|loadtests?|bench|benchmarks|stress|e2e|integration|it|acceptance|scripts|k6[-_]?tests?)\//iu;
 const K6_IMPORT =
   /(?:^|[\s;])(?:import\b[^;\n]*?\bfrom\s*|import\s*|require\s*\(\s*)['"]k6(?:\/[^'"]*)?['"]/mu;
 
 function outermostTestFolder(path: string): string | null {
   const parts = path.split('/');
-  // File must be inside the test folder, not named `test`/`tests` itself.
+  // File must be inside the test folder, not named like the folder itself.
   for (let i = 0; i < parts.length - 1; i += 1) {
-    if (!/^tests?$/iu.test(parts[i]!)) continue;
-    // `src/test/` and `src/tests/` are standard test folders, whereas a namespace deeper inside
-    // `src/<pkg>/Test/` (for example PHP `src/Monolog/Test/`) is library source code.
+    const segment = parts[i]!;
+    if (!TEST_FOLDER_NAME.test(segment)) continue;
+    const lower = segment.toLowerCase();
+    // `locales/it/`, `i18n/it/`, etc. hold Italian translations, not integration tests.
+    if (lower === 'it' && i > 0 && LOCALE_PARENT.test(parts[i - 1]!)) continue;
+    // `src/test/`, `src/tests/`, `src/it/`, `src/spec/`, `src/e2e/`, `src/integration/`,
+    // `src/acceptance/` are standard test folders, whereas a namespace deeper inside
+    // `src/<pkg>/Test/` (for example PHP `src/Monolog/Test/`) or `src/features/` is library code.
     const srcIndex = parts.lastIndexOf('src', i - 1);
-    if (srcIndex >= 0 && srcIndex < i - 1) return null;
+    if (srcIndex >= 0 && (srcIndex < i - 1 || lower === 'features')) return null;
     return parts.slice(0, i + 1).join('/');
   }
   return null;
+}
+
+/** Data/resource/snapshot subtrees below a test folder hold fixtures, not executable tests. */
+function isTestDataPath(path: string): boolean {
+  const outer = outermostTestFolder(path);
+  if (outer === null) return false;
+  const rel = path.slice(outer.length + 1);
+  const dirParts = rel.split('/').slice(0, -1);
+  return dirParts.some((part) => TEST_DATA_SEGMENT.test(part));
 }
 
 function goCommandDir(command: PresetCommand): string {
@@ -88,6 +110,101 @@ const HELPER_BASENAME =
   /^(?:conftest|__init__|test_helper|spec_helper|setup|teardown|helper|helpers|common|util|utils|bootstrap|mod|lib|types|constants|config|fixtures?|mocks?|fakes?|stubs?|data|index)\.[^/]+$/iu;
 
 const NON_CODE_FILE = /\.(?:d\.[cm]?ts|h|hpp|hh|hxx)$/iu;
+
+const NON_TEST_BASENAME =
+  /^(?:makefile|dockerfile|readme|license|copying|notice|cmakelists|rakefile|gemfile|procfile|gradlew|mvnw|justfile|vagrantfile|brewfile)(?:\.[^/]+)?$/iu;
+
+// Extensions that cannot be test files in an uncovered test folder (docs, text, media, binaries,
+// build metadata, and plain non-YAML config/data files).
+const NON_TEST_EXT = new Set([
+  '.md',
+  '.markdown',
+  '.mdx',
+  '.rst',
+  '.adoc',
+  '.txt',
+  '.rtf',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.csv',
+  '.tsv',
+  '.log',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.svg',
+  '.ico',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.avif',
+  '.heic',
+  '.mp3',
+  '.mp4',
+  '.wav',
+  '.ogg',
+  '.webm',
+  '.mov',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.jar',
+  '.war',
+  '.wasm',
+  '.so',
+  '.dll',
+  '.dylib',
+  '.exe',
+  '.o',
+  '.a',
+  '.class',
+  '.pyc',
+  '.map',
+  '.lock',
+  '.snap',
+  '.golden',
+  '.pem',
+  '.crt',
+  '.key',
+  '.p12',
+  '.der',
+  '.json',
+  '.jsonc',
+  '.xml',
+  '.toml',
+  '.ini',
+  '.cfg',
+  '.conf',
+  '.properties',
+  '.env',
+  '.cmake',
+  '.in',
+  '.am',
+  '.ac',
+  '.m4',
+  '.mk',
+  '.csproj',
+  '.fsproj',
+  '.vbproj',
+  '.sln',
+  '.slnx',
+  '.props',
+  '.targets',
+  '.vcxproj',
+  '.robot',
+]);
 
 /** Maps lowercase file extension to technology name for Tier 2 `test/` / `tests/` folders. */
 const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
@@ -139,11 +256,16 @@ const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
  */
 function explicitTestTechnology(path: string): string | null {
   const base = posix.basename(path);
+  if (HELPER_BASENAME.test(base)) return null;
   if (/^(?:test_.*|.*_test)\.py$/u.test(base)) return 'Python';
   if (/_test\.go$/u.test(base)) return 'Go';
   if (JS_TEST_NAME.test(base)) return 'JavaScript';
   if (
-    /(?:(?:Test|Tests|IT)\.(?:java|kt|kts|groovy)|Spec\.(?:kt|groovy)|^Test.*\.java)$/u.test(base)
+    /(?:(?:Test|Tests|IT)\.(?:java|kt|kts|groovy)|Spec\.(?:kt|groovy))$/u.test(base) ||
+    (/^Test[A-Z0-9_].*\.java$/u.test(base) &&
+      !/^Test(?:Helper|Helpers|Util|Utils|Support|Base|Abstract|Fixture|Fixtures|Data|Constants|Mock|Stub|Fake|Case|SuiteBase).*\.java$/u.test(
+        base,
+      ))
   )
     return 'Java or Kotlin';
   if (/(?:Test|Tests|Spec|Suite)\.scala$/u.test(base)) return 'Scala';
@@ -155,7 +277,11 @@ function explicitTestTechnology(path: string): string | null {
   if (/(?:Test|Tests)\.swift$/u.test(base)) return 'Swift';
   if (/^(?:test_.*|.*_test)\.(?:sh|bash)$/u.test(base)) return 'Shell';
   if (/\.t$/u.test(base)) return 'Perl';
-  if (/(?:_test\.(?:zig|nim|jl|r|erl|clj|hs|ml)|^test_.*\.R$|_SUITE\.erl)$/u.test(base))
+  if (
+    /(?:_test\.(?:zig|nim|jl|r|erl|clj|hs|ml|gleam|yaml|yml|sql|el)|^test[-_].*\.(?:R|r|jl|nim|el|gleam|sql)|-test\.el$|_spec\.cr$|\.tftest\.hcl$|_SUITE\.erl$|^(?:runtests\.jl|Spec\.hs)|Spec\.hs)$/u.test(
+      base,
+    )
+  )
     return 'Other';
   return null;
 }
@@ -246,13 +372,14 @@ export function standaloneSuiteTitles(paths: readonly string[]): readonly string
   };
   const luaProject = hasLuaProject(paths);
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path)) continue;
     if (/\.bats$/u.test(path)) add('Bats');
     else if (/_test\.rego$/u.test(path)) add('OPA Rego');
     else if (/\.tests\.ps1$/iu.test(path)) add('Pester');
     else if (/_spec\.lua$/u.test(path) || (/_spec\.yaml$/u.test(path) && luaProject)) add('Lua');
     else if (/_spec\.sh$/u.test(path)) add('ShellSpec');
     else if (/\.robot$/u.test(path)) add('Robot Framework');
+    else if (/\.feature$/u.test(path)) add('Gherkin');
     else if (/_test\.exs$/u.test(path)) add('Elixir');
     else if (
       CYPRESS_FILE.test(path) ||
@@ -321,20 +448,182 @@ function javaCommandCoversFolder(
   return false;
 }
 
+interface RustWorkspaceInfo {
+  readonly members: readonly string[];
+  readonly exclude: readonly string[];
+}
+
+function globMatchesFolder(folder: string, patterns: readonly string[]): boolean {
+  for (const raw of patterns) {
+    const clean = raw.replace(/^\.\/|\/+$/gu, '');
+    if (clean === '.' || clean === '') {
+      if (folder === '.') return true;
+      continue;
+    }
+    const regex = new RegExp(
+      `^${clean
+        .replace(/[\\^$+()[\]{}|.]/gu, '\\$&')
+        .replace(/\*\*/gu, '\0')
+        .replace(/\*/gu, '[^/]*')
+        .replace(/\?/gu, '[^/]')
+        .replaceAll('\0', '.*')}$`,
+      'u',
+    );
+    if (regex.test(folder)) return true;
+  }
+  return false;
+}
+
+function readTomlSection(text: string, header: string): readonly string[] | null {
+  const lines = text.split(/\r?\n/u).map((line) => line.replace(/#.*$/u, '').trim());
+  const start = lines.findIndex((line) => line === header);
+  if (start < 0) return null;
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('['));
+  return lines.slice(start + 1, end < 0 ? undefined : end);
+}
+
+function readTomlStringList(section: readonly string[], key: string): readonly string[] | null {
+  let collecting = false;
+  let buf = '';
+  for (const line of section) {
+    if (!collecting) {
+      const m = /^([a-zA-Z0-9_.-]+)\s*=\s*(.*)$/u.exec(line);
+      if (m?.[1] !== key) continue;
+      const rhs = m[2]!.trim();
+      const single = /^(["'])([^"']+)\1$/u.exec(rhs);
+      if (single) return [single[2]!];
+      if (!rhs.startsWith('[')) return null;
+      collecting = true;
+      buf = rhs;
+    } else {
+      buf += ' ' + line;
+    }
+    const close = buf.indexOf(']');
+    if (close >= 0) {
+      const inner = buf.slice(1, close).trim();
+      if (!inner) return [];
+      const items: string[] = [];
+      for (const match of inner.matchAll(/(["'])([^"']+)\1/gu)) items.push(match[2]!);
+      return items;
+    }
+  }
+  return null;
+}
+
+function readIniSectionOption(
+  text: string,
+  headers: readonly string[],
+  key: string,
+): string | null {
+  const lines = text.split(/\r?\n/u);
+  let inSection = false;
+  let collecting = false;
+  let value = '';
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      if (collecting) return value;
+      inSection = headers.includes(trimmed);
+      continue;
+    }
+    if (!inSection) continue;
+    if (collecting) {
+      if (
+        /^[ \t]+/u.test(raw) &&
+        trimmed.length > 0 &&
+        !trimmed.startsWith('#') &&
+        !trimmed.startsWith(';')
+      ) {
+        value += ' ' + trimmed;
+        continue;
+      }
+      return value;
+    }
+    const m = /^([a-zA-Z0-9_.-]+)\s*=\s*(.*)$/u.exec(trimmed);
+    if (m?.[1] === key) {
+      collecting = true;
+      value = m[2]!.trim();
+    }
+  }
+  return collecting ? value : null;
+}
+
+function readPythonTestpaths(
+  cwd: string,
+  read: (path: string) => string | null,
+): readonly string[] | null {
+  const joinCwd = (entry: string) => {
+    const clean = entry.replace(/^\.\/|\/+$/gu, '');
+    if (!clean || clean === '.') return cwd;
+    return cwd === '.' ? clean : posix.join(cwd, clean);
+  };
+  const pyproject = read(cwd === '.' ? 'pyproject.toml' : `${cwd}/pyproject.toml`);
+  if (pyproject !== null) {
+    const section = readTomlSection(pyproject, '[tool.pytest.ini_options]');
+    const list = section ? readTomlStringList(section, 'testpaths') : null;
+    if (list && list.length > 0) return list.map(joinCwd);
+  }
+  for (const [file, headers] of [
+    ['pytest.ini', ['[pytest]']],
+    ['tox.ini', ['[pytest]']],
+    ['setup.cfg', ['[tool:pytest]', '[pytest]']],
+  ] as const) {
+    const text = read(cwd === '.' ? file : `${cwd}/${file}`);
+    if (text === null) continue;
+    const raw = readIniSectionOption(text, headers, 'testpaths');
+    if (raw === null) continue;
+    const items = raw
+      .split(/[\s,]+/u)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length > 0) return items.map(joinCwd);
+  }
+  return null;
+}
+
+function readRustWorkspace(
+  cwd: string,
+  read: (path: string) => string | null,
+): RustWorkspaceInfo | null {
+  const text = read(cwd === '.' ? 'Cargo.toml' : `${cwd}/Cargo.toml`);
+  if (text === null) return null;
+  const section = readTomlSection(text, '[workspace]');
+  if (section === null) return null;
+  const members = readTomlStringList(section, 'members') ?? [];
+  const exclude = readTomlStringList(section, 'exclude') ?? [];
+  return { members, exclude };
+}
+
+function rustWorkspaceIncludes(relOwner: string, ws: RustWorkspaceInfo): boolean {
+  if (!globMatchesFolder(relOwner, ws.members)) return false;
+  const above = relOwner.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/'));
+  const excluded =
+    above.some((parent) => globMatchesFolder(parent, ws.exclude)) &&
+    !ws.members.some((member) => member.replace(/^\.\/|\/+$/gu, '') === relOwner);
+  return !excluded;
+}
+
+interface CoverageContext {
+  readonly goModDirs: ReadonlySet<string>;
+  readonly pomDirs: ReadonlySet<string>;
+  readonly cargoDirs: ReadonlySet<string>;
+  readonly pythonTestpaths: (cwd: string) => readonly string[] | null;
+  readonly rustWorkspace: (cwd: string) => RustWorkspaceInfo | null;
+}
+
 /** Whether `technology` tests in `folder` are already covered by a command, `notRun`, or `withoutTests`. */
 function isTechnologyCovered(
   folder: string,
   technology: string,
   observed: readonly ObservedPreset[],
   notRun: readonly AccountNotRun[],
-  goModDirs: ReadonlySet<string>,
-  pomDirs: ReadonlySet<string>,
+  ctx: CoverageContext,
 ): boolean {
   if (
     notRun.some((entry) => {
       if (entry.technology !== technology || !isWithin(folder, entry.folder)) return false;
       if (technology === 'Go' && entry.folder === '.' && posix.basename(entry.file) !== 'go.work') {
-        const owner = nearestMarkerFolder(folder, goModDirs);
+        const owner = nearestMarkerFolder(folder, ctx.goModDirs);
         return owner === null || owner === '.';
       }
       return true;
@@ -349,14 +638,23 @@ function isTechnologyCovered(
       if (technology === 'Go') {
         const goDir = goCommandDir(command);
         if (!isWithin(folder, goDir)) continue;
-        const owner = nearestMarkerFolder(folder, goModDirs);
+        const owner = nearestMarkerFolder(folder, ctx.goModDirs);
         if (owner === null || owner === goDir) return true;
         continue;
       }
       const cwd = command.cwd ?? '.';
       if (!isWithin(folder, cwd)) continue;
       if (technology === 'Java or Kotlin') {
-        if (javaCommandCoversFolder(command, folder, pomDirs)) return true;
+        if (javaCommandCoversFolder(command, folder, ctx.pomDirs)) return true;
+      } else if (technology === 'Python') {
+        const testpaths = ctx.pythonTestpaths(cwd);
+        if (testpaths === null || testpaths.some((tp) => isWithin(folder, tp))) return true;
+      } else if (technology === 'Rust') {
+        const owner = nearestMarkerFolder(folder, ctx.cargoDirs);
+        if (owner === null || owner === cwd) return true;
+        const ws = ctx.rustWorkspace(cwd);
+        const relOwner = cwd === '.' ? owner : owner.slice(cwd.length + 1);
+        if (ws !== null && rustWorkspaceIncludes(relOwner, ws)) return true;
       } else {
         return true;
       }
@@ -430,9 +728,19 @@ function fileTechnology(path: string, read: (path: string) => string | null): st
   const explicit = explicitTestTechnology(path);
   if (explicit !== null) return explicit;
   const base = posix.basename(path);
-  if (NON_CODE_FILE.test(base) || HELPER_BASENAME.test(base)) return null;
+  if (
+    base.startsWith('.') ||
+    NON_CODE_FILE.test(base) ||
+    HELPER_BASENAME.test(base) ||
+    NON_TEST_BASENAME.test(base)
+  ) {
+    return null;
+  }
   const ext = posix.extname(base).toLowerCase();
-  if (ext.length > 0) return EXTENSION_TECHNOLOGY[ext] ?? null;
+  if (ext.length > 0) {
+    if (NON_TEST_EXT.has(ext)) return null;
+    return EXTENSION_TECHNOLOGY[ext] ?? 'Other';
+  }
   return shebangTechnology(path, read);
 }
 
@@ -508,12 +816,21 @@ export function accountForRepositoryTests({
       toolPattern: /\brobot\b/u,
       extraCheck: (path) => isRobotTestSuite(path, read),
     },
+    {
+      technology: 'Gherkin',
+      match: (path) => /\.feature$/u.test(path),
+      reason: 'has Gherkin feature tests (Temrax has no preset for Gherkin yet)',
+      toolPattern: /\b(?:cucumber|behave|behat|godog|gherkin)\b/iu,
+    },
   ];
 
   for (const suite of suffixSuites) {
     for (const path of paths) {
-      if (SUITE_IGNORED.test(path) || !suite.match(path)) continue;
-      if (suite.extraCheck && !suite.extraCheck(path)) continue;
+      if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !suite.match(path)) continue;
+      if (suite.extraCheck && !suite.extraCheck(path)) {
+        claimedFiles.add(path);
+        continue;
+      }
       claimedFiles.add(path);
       const folder = posix.dirname(path);
       if (
@@ -534,7 +851,7 @@ export function accountForRepositoryTests({
 
   // 1b. Elixir (`*_test.exs`) not already covered by `mix` or named by the Elixir preset.
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path) || !/_test\.exs$/u.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !/_test\.exs$/u.test(path)) continue;
     claimedFiles.add(path);
     const folder = posix.dirname(path);
     const coveredByMix = commandCoversTool(observed, folder, (command) => command.tool === 'mix');
@@ -558,12 +875,13 @@ export function accountForRepositoryTests({
   // 1c. Cypress (`cypress.config.*` with specs, `*.cy.*`, or `cypress/{e2e,integration,component,tests,features}/**`).
   const cypressConfigFolders: string[] = [];
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path) || !CYPRESS_CONFIG.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !CYPRESS_CONFIG.test(path)) continue;
     const dir = posix.dirname(path);
     const hasSpec = paths.some(
       (candidate) =>
         candidate !== path &&
         !SUITE_IGNORED.test(candidate) &&
+        !isTestDataPath(candidate) &&
         isWithin(posix.dirname(candidate), dir) &&
         !CYPRESS_SUPPORT.test(candidate) &&
         (CYPRESS_FILE.test(candidate) || CYPRESS_FOLDER_FILE.test(candidate)),
@@ -592,7 +910,7 @@ export function accountForRepositoryTests({
     }
   }
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path)) continue;
     const dir = posix.dirname(path);
     if (
       cypressConfigFolders.some((cfgDir) => isWithin(dir, cfgDir)) &&
@@ -633,7 +951,7 @@ export function accountForRepositoryTests({
   // 1d. Playwright (`playwright.config.*` + specs, `playwright/*.spec.*`, or `@playwright/test` imports).
   const playwrightConfigFolders: string[] = [];
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path) || !PLAYWRIGHT_CONFIG.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !PLAYWRIGHT_CONFIG.test(path)) continue;
     if (!hasPlaywrightSpecBelow(paths, path)) continue;
     const dir = posix.dirname(path);
     playwrightConfigFolders.push(dir);
@@ -654,7 +972,7 @@ export function accountForRepositoryTests({
   }
   const checkedPlaywrightFolders = new Set<string>();
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path) || !JS_TEST_NAME.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !JS_TEST_NAME.test(path)) continue;
     const dir = posix.dirname(path);
     if (playwrightConfigFolders.some((cfgDir) => isWithin(dir, cfgDir))) {
       claimedFiles.add(path);
@@ -709,7 +1027,7 @@ export function accountForRepositoryTests({
   const k6DirectFiles: { readonly folder: string; readonly file: string }[] = [];
   const checkedK6Folders = new Set<string>();
   for (const path of paths) {
-    if (SUITE_IGNORED.test(path) || !JS_SCRIPT_EXT.test(path)) continue;
+    if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !JS_SCRIPT_EXT.test(path)) continue;
     const folderMatch = K6_FOLDER_FILE.exec(path);
     if (folderMatch) {
       const folder = folderMatch[1] ? `${folderMatch[1]}/k6` : 'k6';
@@ -766,17 +1084,42 @@ export function accountForRepositoryTests({
 
   if (standaloneOnly) return added;
 
-  // --- Tier 2: Generic `tests/` and `test/` folders with files that no command runs ---
-  const goModDirs = markerFolders(paths, 'go.mod');
-  const pomDirs = markerFolders(paths, 'pom.xml');
+  // --- Tier 2: Test folders (`test(s)`, `spec(s)`, `e2e`, `integration`, `it`, `acceptance`,
+  //     `features`) and unmistakable test files anywhere outside ignored places ---
+  const pythonTestpathsCache = new Map<string, readonly string[] | null>();
+  const rustWorkspaceCache = new Map<string, RustWorkspaceInfo | null>();
+  const ctx: CoverageContext = {
+    goModDirs: markerFolders(paths, 'go.mod'),
+    pomDirs: markerFolders(paths, 'pom.xml'),
+    cargoDirs: markerFolders(paths, 'Cargo.toml'),
+    pythonTestpaths: (cwd) => {
+      if (!pythonTestpathsCache.has(cwd)) {
+        pythonTestpathsCache.set(cwd, readPythonTestpaths(cwd, read));
+      }
+      return pythonTestpathsCache.get(cwd) ?? null;
+    },
+    rustWorkspace: (cwd) => {
+      if (!rustWorkspaceCache.has(cwd)) {
+        rustWorkspaceCache.set(cwd, readRustWorkspace(cwd, read));
+      }
+      return rustWorkspaceCache.get(cwd) ?? null;
+    },
+  };
+
   const byOuterFolder = new Map<string, string[]>();
+  const outsideExplicit: { readonly path: string; readonly technology: string }[] = [];
   for (const path of paths) {
-    if (GENERIC_IGNORED.test(path)) continue;
+    if (GENERIC_IGNORED.test(path) || isTestDataPath(path)) continue;
     const folder = outermostTestFolder(path);
-    if (folder === null) continue;
-    const list = byOuterFolder.get(folder) ?? [];
-    list.push(path);
-    byOuterFolder.set(folder, list);
+    if (folder !== null) {
+      const list = byOuterFolder.get(folder) ?? [];
+      list.push(path);
+      byOuterFolder.set(folder, list);
+      continue;
+    }
+    if (claimedFiles.has(path)) continue;
+    const explicitTech = explicitTestTechnology(path);
+    if (explicitTech !== null) outsideExplicit.push({ path, technology: explicitTech });
   }
 
   for (const [outerFolder, folderPaths] of [...byOuterFolder.entries()].sort(([a], [b]) =>
@@ -785,7 +1128,8 @@ export function accountForRepositoryTests({
     const remaining = folderPaths.filter((path) => !claimedFiles.has(path));
     if (remaining.length === 0) continue;
 
-    // Collect all recognized technologies inside this outermost `test`/`tests` folder.
+    // Collect all recognized technologies (plus `'Other'` for unknown code/test endings) inside
+    // this outermost test folder.
     const candidates: {
       readonly path: string;
       readonly technology: string;
@@ -801,18 +1145,24 @@ export function accountForRepositoryTests({
 
     const currentNotRun = [...notRun, ...added];
     const coveredTechs = new Set<string>();
-    for (const { technology } of candidates) {
+    for (const { path, technology } of candidates) {
+      const dir = posix.dirname(path);
       if (
         !coveredTechs.has(technology) &&
-        isTechnologyCovered(outerFolder, technology, observed, currentNotRun, goModDirs, pomDirs)
+        (isTechnologyCovered(outerFolder, technology, observed, currentNotRun, ctx) ||
+          (dir !== outerFolder &&
+            isTechnologyCovered(dir, technology, observed, currentNotRun, ctx)))
       ) {
         coveredTechs.add(technology);
       }
     }
 
     if (coveredTechs.size === 0) {
-      // No command, `notRun`, or `withoutTests` covers this `test`/`tests` folder at all.
-      const sample = candidates.find((item) => item.explicit) ?? candidates[0]!;
+      // No command, `notRun`, or `withoutTests` covers this test folder at all.
+      const sample =
+        candidates.find((item) => item.explicit) ??
+        candidates.find((item) => item.technology !== 'Other') ??
+        candidates[0]!;
       emit({
         technology: sample.technology,
         folder: outerFolder,
@@ -827,10 +1177,10 @@ export function accountForRepositoryTests({
     const vendored = vendoredSubfoldersIn(outerFolder, folderPaths);
     const foreignByDir = new Map<string, { readonly path: string; readonly technology: string }>();
     for (const item of candidates) {
-      if (!item.explicit || coveredTechs.has(item.technology)) continue;
+      if (!item.explicit) continue;
       const dir = posix.dirname(item.path);
       if (vendored.some((vendorDir) => isWithin(dir, vendorDir))) continue;
-      if (isTechnologyCovered(dir, item.technology, observed, currentNotRun, goModDirs, pomDirs)) {
+      if (isTechnologyCovered(dir, item.technology, observed, currentNotRun, ctx)) {
         continue;
       }
       const key = `${item.technology}\0${dir}`;
@@ -845,6 +1195,23 @@ export function accountForRepositoryTests({
         reason: `is in "${dir}" and no configured command runs it`,
       });
     }
+  }
+
+  // 2b. Unmistakable test files located outside named test folders (e.g. `scripts/test_release.py`,
+  //     `tools/gen.test.ts`, `cs/Foo.Tests/FooTests.cs`).
+  const currentNotRun = [...notRun, ...added];
+  for (const { path, technology } of outsideExplicit) {
+    const dir = posix.dirname(path);
+    if (isTechnologyCovered(dir, technology, observed, currentNotRun, ctx)) continue;
+    emit({
+      technology,
+      folder: dir,
+      file: path,
+      reason:
+        dir === '.'
+          ? 'is in the repository root and no configured command runs it'
+          : `is in "${dir}" and no configured command runs it`,
+    });
   }
 
   return added;

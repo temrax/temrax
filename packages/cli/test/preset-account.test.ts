@@ -106,6 +106,10 @@ test('Tier 1 names every unconfigured suite beside Go (Lua, Elixir, ShellSpec, B
     'k6/load.js': 'import http from "k6/http";\nexport default function () {}\n',
     'perf/spike.k6.ts': 'import http from "k6/http";\n',
     'load/stress.js': 'import http from "k6/http";\n',
+    'loadtest/script.js': 'import http from "k6/http";\n',
+    'features/login.feature': 'Feature: Login\n  Scenario: Ok\n',
+    'build/tests/a.tests.ps1': 'Describe "Build" {}\n',
+    'bin/checks/smoke.bats': '@test "bin" { true; }\n',
     // Noise & ignored folders that must stay silent:
     'vendor/dep/ignored.bats': '@test "no" { true; }\n',
     'testdata/ignored.robot': '*** Test Cases ***\nNo\n',
@@ -122,19 +126,23 @@ test('Tier 1 names every unconfigured suite beside Go (Lua, Elixir, ShellSpec, B
     file,
   ]);
   assert.deepEqual(summary, [
+    ['Bats', 'bin/checks', 'bin/checks/smoke.bats'],
     ['Bats', 'ops', 'ops/smoke.bats'],
     ['OPA Rego', 'policy', 'policy/auth_test.rego'],
+    ['Pester', 'build/tests', 'build/tests/a.tests.ps1'],
     ['Pester', 'win', 'win/Deploy.Tests.ps1'],
     ['Lua', 'spec', 'spec/router_spec.lua'],
     ['Lua', 'spec/yaml', 'spec/yaml/cli_spec.yaml'],
     ['ShellSpec', 'shell', 'shell/deploy_spec.sh'],
     ['Robot Framework', 'acceptance', 'acceptance/login.robot'],
+    ['Gherkin', 'features', 'features/login.feature'],
     ['Elixir', 'scripts', 'scripts/check_test.exs'],
     ['Cypress', 'cypress/e2e', 'cypress/e2e/auth/login.cy.ts'],
     ['Playwright', 'browser', 'browser/playwright.config.ts'],
     ['Playwright', 'pw-only', 'pw-only/login.spec.ts'],
     ['k6', 'k6', 'k6/load.js'],
     ['k6', 'load', 'load/stress.js'],
+    ['k6', 'loadtest', 'loadtest/script.js'],
     ['k6', 'perf', 'perf/spike.k6.ts'],
   ]);
   // Cypress examples/support and Robot keyword-only resource file are excluded cleanly.
@@ -245,18 +253,22 @@ test('Tier 2 names uncovered test/ and tests/ folders, catches foreign tests ins
     'integration/test/check_spec.rb': 'describe "x" do end\n',
     // Data/doc/helper-only test folders must stay silent:
     'docs-only/tests/README.md': '# Tests\n',
+    'docs-only/tests/notes.txt': 'notes\n',
+    'docs-only/tests/shot.png': 'png',
     'docs-only/tests/data.json': '{}',
     'helpers-only/tests/conftest.py': 'import pytest\n',
     'helpers-only/tests/test_helper.rb': 'module Helper; end\n',
     'src/main/java/com/app/test/Helper.java': 'class Helper {}\n',
     'src/App/Test/TestCase.php': '<?php class TestCase {}',
+    'src/features/cart/cart.ts': 'export const x = 1;\n',
+    'locales/it/messages.js': 'export const ok = "si";\n',
     '.github/tests/check.sh': '#!/bin/sh\necho gh\n',
   });
   assert.deepEqual(
     goWithUnrun.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
     [
       ['Shell', 'cli/test', 'cli/test/run_checks'],
-      ['Ruby', 'integration/test', 'integration/test/check_spec.rb'],
+      ['Ruby', 'integration', 'integration/test/check_spec.rb'],
       ['Python', 'tests', 'tests/api/test_api.py'],
     ],
   );
@@ -382,37 +394,195 @@ test('Tier 2 names uncovered test/ and tests/ folders, catches foreign tests ins
   );
 });
 
-test('standalone unconfigured suites refuse init naming the suite, while empty playwright.config stays unknown', async (t) => {
+test('READING-617 cures: unknown endings in test folders, expanded folder names, standalone unmistakable tests, test-data ignores, Python testpaths, and Rust workspace members', () => {
+  // Point 1: unknown file endings in test folders are named as Other, skipping docs/pics/helpers.
+  const unknownEndings = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'r/tests/testthat/test-foo.R': 'test_that("ok", {})\n',
+    'jl/test/runtests.jl': 'using Test\n',
+    'hs/test/Spec.hs': 'main = putStrLn "ok"\n',
+    'gl/test/x_test.gleam': 'pub fn x_test() {}\n',
+    'n/tests/tfoo.nim': 'assert true\n',
+    'infra/tests/main.tftest.hcl': 'run "ok" {}\n',
+    'chart/tests/deployment_test.yaml': 'suite: deploy\n',
+    'db/tests/001_schema.sql': 'SELECT 1;\n',
+    'dbt/tests/assert_positive.sql': 'SELECT 1;\n',
+    'tests/api.http': 'GET http://example.test\n',
+    'api-client/tests/x.bru': 'meta { name: x }\n',
+    'vim/test/x.vader': 'Execute (ok):\n',
+    'el/test/foo-test.el': '(ert-deftest foo () t)\n',
+    'roles/x/tests/test.yml': '- hosts: localhost\n',
+    'only-pics/tests/logo.png': 'png',
+    'only-docs/tests/guide.txt': 'hi\n',
+    'only-helpers/tests/helper.nim': 'let x = 1\n',
+  });
+  assert.deepEqual(
+    unknownEndings.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Other', 'api-client/tests', 'api-client/tests/x.bru'],
+      ['Other', 'chart/tests', 'chart/tests/deployment_test.yaml'],
+      ['Other', 'db/tests', 'db/tests/001_schema.sql'],
+      ['Other', 'dbt/tests', 'dbt/tests/assert_positive.sql'],
+      ['Other', 'el/test', 'el/test/foo-test.el'],
+      ['Other', 'gl/test', 'gl/test/x_test.gleam'],
+      ['Other', 'hs/test', 'hs/test/Spec.hs'],
+      ['Other', 'infra/tests', 'infra/tests/main.tftest.hcl'],
+      ['Other', 'jl/test', 'jl/test/runtests.jl'],
+      ['Other', 'n/tests', 'n/tests/tfoo.nim'],
+      ['Other', 'r/tests', 'r/tests/testthat/test-foo.R'],
+      ['Other', 'roles/x/tests', 'roles/x/tests/test.yml'],
+      ['Other', 'tests', 'tests/api.http'],
+      ['Other', 'vim/test', 'vim/test/x.vader'],
+    ],
+  );
+
+  // Point 2: expanded test folders (spec/specs/e2e/integration/it/acceptance/features),
+  // unmistakable test names anywhere outside ignored places, and *.feature.
+  const expanded = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'e2e/test_flow.py': 'from playwright.sync_api import sync_playwright\n',
+    'spec/run.sh': '#!/bin/sh\necho ok\n',
+    'integration/check.lua': 'assert(true)\n',
+    'it/cases.py': 'assert True\n',
+    'scripts/test_release.py': 'def test_rel(): pass\n',
+    'tools/check_test.py': 'def test_check(): pass\n',
+    'tools/gen.test.ts': 'test("gen", () => {});\n',
+    'rb/spec/foo_spec.rb': 'describe "foo" do end\n',
+    'cs/Foo.Tests/FooTests.cs': 'class FooTests {}\n',
+    'cr/spec/foo_spec.cr': 'describe "cr" do end\n',
+    'features/login.feature': 'Feature: Login\n',
+    'acceptance/x.feature': 'Feature: Accept\n',
+  });
+  assert.deepEqual(
+    expanded.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Gherkin', 'acceptance', 'acceptance/x.feature'],
+      ['Gherkin', 'features', 'features/login.feature'],
+      ['Other', 'cr/spec', 'cr/spec/foo_spec.cr'],
+      ['Python', 'e2e', 'e2e/test_flow.py'],
+      ['Lua', 'integration', 'integration/check.lua'],
+      ['Python', 'it', 'it/cases.py'],
+      ['Ruby', 'rb/spec', 'rb/spec/foo_spec.rb'],
+      ['Shell', 'spec', 'spec/run.sh'],
+      ['.NET', 'cs/Foo.Tests', 'cs/Foo.Tests/FooTests.cs'],
+      ['Python', 'scripts', 'scripts/test_release.py'],
+      ['Python', 'tools', 'tools/check_test.py'],
+      ['JavaScript', 'tools', 'tools/gen.test.ts'],
+    ],
+  );
+
+  // Should 2: resources/data/assets/golden/snapshots below a test folder stay quiet,
+  // while real foreign tests outside those data subfolders are still named.
+  const mavenData = pureAccount({
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': '@Test void ok() {}',
+    'src/test/resources/scripts/check_test.py': 'def test_data(): pass\n',
+    'src/test/resources/data/test_input.sh': '#!/bin/sh\n',
+    'src/test/resources/policy/authz_test.rego': 'package auth\n',
+    'src/test/js/widget.test.js': 'test("w", () => {});\n',
+  });
+  assert.deepEqual(
+    mavenData.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'src/test/js', 'src/test/js/widget.test.js']],
+  );
+
+  const pythonDataAndTestpaths = pureAccount({
+    'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_app.py': 'def test_ok(): pass\n',
+    'tests/data/sample_test.go': goTest,
+    'tests/data/Widget.test.tsx': 'test("w", () => {});\n',
+    'tests/golden/check_test.py': 'def test_g(): pass\n',
+    'services/b/tests/test_b.py': 'def test_b(): pass\n',
+  });
+  assert.deepEqual(
+    pythonDataAndTestpaths.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Python', 'services/b/tests', 'services/b/tests/test_b.py']],
+  );
+
+  // Should 1 (Rust workspace): a crate outside workspace members is not covered by root nextest.
+  const rustOutside = accountForRepositoryTests({
+    paths: [
+      'Cargo.toml',
+      'crates/a/Cargo.toml',
+      'crates/a/tests/a.rs',
+      'tools/b/Cargo.toml',
+      'tools/b/tests/t.rs',
+    ],
+    read: (p) =>
+      p === 'Cargo.toml' ? '[workspace]\nmembers = ["crates/*"]\n' : '[package]\nname = "x"\n',
+    observed: [
+      {
+        folder: '.',
+        technology: 'Rust',
+        commands: [
+          {
+            name: 'rust-1',
+            tool: 'cargo',
+            args: ['nextest', 'run', '--workspace'],
+            format: 'junit-xml',
+            reports: [{ files: 'target/nextest/ci/junit.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    rustOutside.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Rust', 'tools/b/tests', 'tools/b/tests/t.rs']],
+  );
+});
+
+test('standalone unconfigured suites refuse init naming the suite without saying "but no test", while empty playwright.config stays unknown', async (t) => {
   assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts']), []);
   assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts', 'e2e/login.spec.ts']), [
     'Playwright',
   ]);
   assert.deepEqual(standaloneSuiteTitles(['acceptance/login.robot']), ['Robot Framework']);
+  assert.deepEqual(standaloneSuiteTitles(['features/login.feature']), ['Gherkin']);
   assert.deepEqual(standaloneSuiteTitles(['k6/load.js']), ['k6']);
   assert.deepEqual(standaloneSuiteTitles(['scripts/app_test.exs']), ['Elixir']);
 
   for (const [label, files, expected] of [
     [
+      'Lua',
+      { 'spec/app_spec.lua': 'describe("ok", function() end)\n' },
+      /Found Lua in the repository root\. Temrax has no preset for Lua yet\./u,
+    ],
+    [
       'Robot',
       { 'acceptance/login.robot': '*** Test Cases ***\nOk\n' },
-      /Robot Framework tests in "acceptance" do not run/u,
+      /Found Robot Framework in the repository root\. Temrax has no preset for Robot Framework yet\./u,
     ],
-    ['k6', { 'k6/load.js': 'import http from "k6/http";\n' }, /k6 tests in "k6" do not run/u],
+    [
+      'Gherkin',
+      { 'features/login.feature': 'Feature: Login\n' },
+      /Found Gherkin in the repository root\. Temrax has no preset for Gherkin yet\./u,
+    ],
+    [
+      'k6',
+      { 'k6/load.js': 'import http from "k6/http";\n' },
+      /Found k6 in the repository root\. Temrax has no preset for k6 yet\./u,
+    ],
     [
       'Cypress',
       { 'cypress/e2e/login.cy.ts': 'describe("x", () => {});\n' },
-      /Cypress tests in "cypress\/e2e" do not run/u,
+      /Found Cypress in the repository root\. Temrax has no preset for Cypress yet\./u,
     ],
     [
       'Elixir without mix.exs',
       { 'scripts/app_test.exs': 'defmodule A do end\n' },
-      /Elixir tests in "scripts" do not run/u,
+      /Found Elixir in the repository root\. Temrax has no preset for Elixir yet\./u,
     ],
   ] as const) {
     const res = await runInit(t, files);
     assert.equal(res.exit, EXIT.refused, label);
-    assert.equal(res.answer.refusal, 'stack_unknown', label);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
     assert.match(String(res.answer.message), expected, label);
+    assert.doesNotMatch(String(res.answer.message), /but no test/u, label);
   }
 });
 
@@ -516,14 +686,29 @@ test('240-seed generator: every accountable test folder is run or named in one l
     },
     { technology: 'k6', folder: 'k6', files: { 'k6/load.js': 'import http from "k6/http";\n' } },
     {
+      technology: 'Gherkin',
+      folder: 'features',
+      files: { 'features/login.feature': 'Feature: Login\n' },
+    },
+    {
       technology: 'Shell',
-      folder: 'e2e/tests',
-      files: { 'e2e/tests/smoke.sh': '#!/bin/sh\necho ok\n' },
+      folder: 'smoke-sh/tests',
+      files: { 'smoke-sh/tests/smoke.sh': '#!/bin/sh\necho ok\n' },
     },
     {
       technology: 'Ruby',
       folder: 'smoke/test',
       files: { 'smoke/test/api_spec.rb': 'describe "api" do end\n' },
+    },
+    {
+      technology: 'Other',
+      folder: 'infra/tests',
+      files: { 'infra/tests/main.tftest.hcl': 'run "ok" {}\n' },
+    },
+    {
+      technology: 'Ruby',
+      folder: 'scripts',
+      files: { 'scripts/release_spec.rb': 'describe "rel" do end\n' },
     },
   ];
 

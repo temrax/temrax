@@ -62,7 +62,8 @@ function standaloneSuitePreset(title: string): Preset {
   return {
     title,
     markers: [],
-    commands: () => ({ commands: [], environment: [] }),
+    commands: () =>
+      `Temrax has no preset for ${title} yet. Name the test command with --test-command and --test-reports.`,
   };
 }
 

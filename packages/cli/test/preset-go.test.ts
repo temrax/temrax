@@ -503,14 +503,16 @@ test('V1.125 S5: Lua (*_spec.lua, specl *_spec.yaml) and ShellSpec (*_spec.sh) s
     assert.equal(JSON.parse(l2.at(-1)!).notRun, undefined);
   }
 
-  // Solo unknown suites (no supported stack) refuse init cleanly and name the suite folder.
+  // Solo unknown suites (no supported stack) refuse init cleanly without claiming "but no test".
   {
     const { root: r3, host: h3, lines: l3 } = makeHost(t);
     const soloLua = makeRepository(r3, {
       'spec/app_spec.lua': 'describe("app", function() end)\n',
     });
     assert.equal(await run(['init', '--repository', soloLua], h3), EXIT.refused);
-    assert.match(JSON.parse(l3.at(-1)!).message, /Lua tests in "spec" do not run/u);
+    const msg = String(JSON.parse(l3.at(-1)!).message);
+    assert.match(msg, /Found Lua in the repository root\. Temrax has no preset for Lua yet\./u);
+    assert.doesNotMatch(msg, /but no test/u);
   }
 
   {
@@ -519,7 +521,12 @@ test('V1.125 S5: Lua (*_spec.lua, specl *_spec.yaml) and ShellSpec (*_spec.sh) s
       'spec/cli_spec.sh': 'Describe "cli" End\n',
     });
     assert.equal(await run(['init', '--repository', soloShell], h4), EXIT.refused);
-    assert.match(JSON.parse(l4.at(-1)!).message, /ShellSpec tests in "spec" do not run/u);
+    const msg = String(JSON.parse(l4.at(-1)!).message);
+    assert.match(
+      msg,
+      /Found ShellSpec in the repository root\. Temrax has no preset for ShellSpec yet\./u,
+    );
+    assert.doesNotMatch(msg, /but no test/u);
   }
 });
 
