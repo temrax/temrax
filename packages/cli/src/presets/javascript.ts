@@ -616,6 +616,33 @@ function scanExtraScripts(
         continue;
       }
       const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
+      const parentBuildScript = hasUnitTests
+        ? Object.keys(scripts)
+            .sort()
+            .find((otherKey) => {
+              if (otherKey === key || !isRealTestScript(scripts[otherKey])) return false;
+              const otherLinks = splitAndChain(scripts[otherKey]!);
+              if (!otherLinks || otherLinks.length < 2) return false;
+              const callIndex = otherLinks.findIndex(
+                (part) => followScriptHop(part, otherKey, scripts)?.key === key,
+              );
+              if (callIndex <= 0) return false;
+              return otherLinks
+                .slice(0, callIndex)
+                .some(
+                  (part) =>
+                    isBuildOrCheckScript(part, otherKey, scripts, 0) || /\bbuild\b/iu.test(part),
+                );
+            })
+        : undefined;
+      if (parentBuildScript) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `has a separate "${key}" script that requires build steps in "${parentBuildScript}"`,
+        });
+        continue;
+      }
       const extraNotRun: NotRun[] = [];
       const resolved = resolveScript(
         { ...ctx, notRun: extraNotRun },
@@ -661,6 +688,19 @@ function scanExtraScripts(
             folder: scope,
             file: manifestPath(scope),
             reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
+        if (
+          hasUnitTests &&
+          ctx.pm !== 'bun' &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.runner === 'bun')
+        ) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Bun in its separate "${key}" script, not in unit tests`,
           });
           continue;
         }
@@ -1968,7 +2008,16 @@ function accountForTests(
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            (entry.reason.includes(`"${key}"`) ||
+              (key === 'test' &&
+                entry.file === manifestPath(scope) &&
+                entry.reason.includes('has a test script'))),
+        )
+      ) {
         continue;
       }
       if (scope === '.' && skippedRootScripts.has(key)) continue;

@@ -224,7 +224,7 @@ function followScriptHopWords(
     !key ||
     key.startsWith('-') ||
     key === selfKey ||
-    (!isRun && key !== 'test' && BUILTIN_COMMANDS.has(key)) ||
+    (!isRun && (key !== 'test' || first === 'bun') && BUILTIN_COMMANDS.has(key)) ||
     !Object.hasOwn(scripts, key)
   ) {
     return null;
@@ -232,7 +232,7 @@ function followScriptHopWords(
   const rest = words.slice(isRun ? 3 : 2);
   if (
     rest.some((token) =>
-      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir)(?:=|$)/u.test(
+      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir|cwd)(?:=|$)/u.test(
         token,
       ),
     )

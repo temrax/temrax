@@ -5012,7 +5012,8 @@ test('READING-613 second look (03:01Z): debugger conflicts, strict 2-answer acco
 });
 
 test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watch-named bare Vitest scripts (Axios shape)', () => {
-  // 1. MUI shape: pnpm multi-hop through cross-env wrapper + workspace-root member + test:browser env scope.
+  // 1. MUI shape: pnpm multi-hop through cross-env wrapper + workspace-root member + test:browser env scope
+  //    + build-dependent test:regressions:run sub-script + skipped member notRun deduplication.
   const mui = planPure({
     'package.json': JSON.stringify({
       private: true,
@@ -5022,6 +5023,10 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
         'test:node': 'cross-env TEST_SCOPE=node pnpm test:unit',
         'test:browser': 'cross-env TEST_SCOPE=browser pnpm test:unit',
         'test:unit': 'cross-env TZ=UTC vitest',
+        'test:regressions':
+          'cross-env NODE_ENV=production pnpm test:regressions:build && pnpm test:regressions:run && prettier --write "docs/**/*.json"',
+        'test:regressions:build': 'vite build test/regressions',
+        'test:regressions:run': 'vitest run -r ./test/regressions/',
       },
       devDependencies: { vitest: '4.0.0' },
     }),
@@ -5033,6 +5038,12 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       name: '@mui/material',
       scripts: { test: 'pnpm --workspace-root test:unit --project "*:@mui/material"' },
     }),
+    'packages/mui-types/package.json': JSON.stringify({
+      name: '@mui/types',
+      scripts: { test: 'node scripts/check-types.mjs' },
+    }),
+    'packages/mui-material/src/Button.test.tsx': 'export {};\n',
+    'packages/mui-material/src/Box.test.tsx': 'export {};\n',
   });
   assert.ok(typeof mui !== 'string', String(mui));
   assert.equal(mui.commands.length, 1, JSON.stringify(mui.commands));
@@ -5042,6 +5053,19 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.ok(
     mui.notRun?.some((e) => e.reason.includes('"test:browser"') && e.reason.includes('browser')),
     JSON.stringify(mui.notRun),
+  );
+  assert.ok(
+    mui.notRun?.some(
+      (e) =>
+        e.reason.includes('"test:regressions:run"') &&
+        e.reason.includes('requires build steps in "test:regressions"'),
+    ),
+    JSON.stringify(mui.notRun),
+  );
+  assert.equal(
+    (mui.notRun ?? []).filter((e) => e.folder === 'packages/mui-types').length,
+    1,
+    `skipped member should appear once in notRun: ${JSON.stringify(mui.notRun)}`,
   );
 
   // Valid yarn multi-hop wrapped script.
@@ -5105,13 +5129,15 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(typeof wrappedMulti, 'string', JSON.stringify(wrappedMulti));
 
   // 2. Axios shape: watch-named bare Vitest script (`test:vitest:watch: "vitest"`) beside a project-scoped
-  //    unit run goes to notRun as interactive, never emitted as a second command alongside `test:vitest`.
+  //    unit run goes to notRun as interactive, AND `bun test --cwd tests/smoke/bun` never hops into root `test`.
   const axios = planPure({
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run test:vitest',
         'test:vitest': 'vitest run',
         'test:vitest:watch': 'vitest',
+        'test:smoke:bun': 'bun test --cwd tests/smoke/bun',
+        'test:bun': 'bun test',
       },
       devDependencies: { vitest: '4.0.0' },
     }),
@@ -5132,6 +5158,14 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     axios.notRun?.some(
       (e) => e.reason.includes('"test:vitest:watch"') && e.reason.includes('interactive'),
     ),
+    JSON.stringify(axios.notRun),
+  );
+  assert.ok(
+    axios.notRun?.some((e) => e.reason.includes('"test:smoke:bun"') && e.reason.includes('Bun')),
+    JSON.stringify(axios.notRun),
+  );
+  assert.ok(
+    axios.notRun?.some((e) => e.reason.includes('"test:bun"') && e.reason.includes('Bun')),
     JSON.stringify(axios.notRun),
   );
 
