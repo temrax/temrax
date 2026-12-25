@@ -50,6 +50,7 @@ import {
 import {
   DEV_FLAG,
   followScriptHop,
+  followWrappedScriptHop,
   hasRunnerPositionals,
   inspectScriptLink,
   isOwnLauncherCommand,
@@ -574,14 +575,41 @@ function scanExtraScripts(
         }
       }
     }
+    const calledByPlanned = new Set<string>();
+    const collectCalled = (startKey: string) => {
+      if (calledByPlanned.has(startKey)) return;
+      calledByPlanned.add(startKey);
+      const raw = scripts[startKey];
+      if (!isRealTestScript(raw)) return;
+      const links = splitAndChain(raw);
+      if (!links) return;
+      for (const link of links) {
+        const hopped =
+          followScriptHop(link, startKey, scripts) ??
+          followWrappedScriptHop(link, startKey, scripts);
+        if (hopped) collectCalled(hopped.key);
+      }
+    };
+    if (scope === '.' ? rootTestRan : memberOwnScripts.has(scope)) collectCalled('test');
+    for (const entry of planned) {
+      if (entry.scope === scope && entry.scriptKey) collectCalled(entry.scriptKey);
+    }
     for (const key of orderedKeys) {
       if (!/^test[:_-]/u.test(key) || !isRealTestScript(scripts[key])) {
         continue;
       }
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
       if (scope === '.' && skippedRootScripts.has(key)) continue;
+      if (calledByPlanned.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            entry.reason.includes(`"${key}"`) &&
+            !entry.reason.endsWith(`requires build steps in "${key}"`),
+        )
+      ) {
         continue;
       }
       const value = scripts[key]!;
@@ -622,7 +650,9 @@ function scanExtraScripts(
         ? Object.keys(scripts)
             .sort()
             .find((otherKey) => {
-              if (otherKey === key || !isRealTestScript(scripts[otherKey])) return false;
+              if (otherKey === key || !isRealTestScript(scripts[otherKey])) {
+                return false;
+              }
               const otherLinks = splitAndChain(scripts[otherKey]!);
               if (!otherLinks || otherLinks.length < 2) return false;
               const callIndex = otherLinks.findIndex(
@@ -778,11 +808,22 @@ function scanExtraScripts(
               if (canReplaceSynthetic) {
                 planned[syntheticIndex] = target;
                 added = true;
+                keptAny = true;
                 continue;
               }
             }
           }
           if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
+            if (
+              !isInteractiveScript(value, key, scripts) &&
+              (target.wrapped || (target.passthrough && target.passthrough.length > 0))
+            ) {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `runs the same tests with other settings in its separate "${key}" script`,
+              });
+            }
             continue;
           }
           if (isInteractiveScript(value, key, scripts)) {
@@ -809,7 +850,19 @@ function scanExtraScripts(
           added = true;
           keptAny = true;
         }
-        if (keptAny && extraNotRun.length > 0) notRun.push(...extraNotRun);
+        if (keptAny) {
+          collectCalled(key);
+          for (let index = notRun.length - 1; index >= 0; index -= 1) {
+            const entry = notRun[index]!;
+            if (
+              entry.folder === scope &&
+              entry.reason.endsWith(`requires build steps in "${key}"`)
+            ) {
+              notRun.splice(index, 1);
+            }
+          }
+          if (extraNotRun.length > 0) notRun.push(...extraNotRun);
+        }
         continue;
       }
       if (hasUnitTests && isBuildOrCheckScript(value, key, scripts, 0)) {
@@ -1310,19 +1363,30 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       allCoveredBy.add('vitest');
     }
     if (useMemberVitest) {
+      const rootSelectedProjects = new Set(
+        planned
+          .filter((entry) => entry.scope === '.' && entry.runner === 'vitest')
+          .flatMap((entry) => vitestProjectArgs(entry.args ?? [])),
+      );
       for (const member of vitestMembers) {
         const own = memberOwnScripts.get(member.folder)?.filter((t) => t.runner === 'vitest') ?? [];
-        planned.push(
-          ...(own.length
-            ? own
-            : [
-                {
-                  runner: 'vitest' as const,
-                  scope: member.folder,
-                  ...(member.vitestConfig ? { config: member.vitestConfig } : {}),
-                },
-              ]),
-        );
+        const uncoveredOwn = own.filter((target) => {
+          const hopProjects = target.fromWorkspaceRoot ? vitestProjectArgs(target.args ?? []) : [];
+          return !(
+            Boolean(target.fromWorkspaceRoot) &&
+            hopProjects.length > 0 &&
+            hopProjects.every((project) => rootSelectedProjects.has(project))
+          );
+        });
+        if (own.length > 0) {
+          planned.push(...uncoveredOwn);
+        } else {
+          planned.push({
+            runner: 'vitest' as const,
+            scope: member.folder,
+            ...(member.vitestConfig ? { config: member.vitestConfig } : {}),
+          });
+        }
       }
     }
     if (
@@ -1501,16 +1565,26 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       );
     }
   }
+  const rootSelectedVitestProjects = new Set(
+    planned
+      .filter((entry) => entry.scope === '.' && entry.runner === 'vitest')
+      .flatMap((entry) => vitestProjectArgs(entry.args ?? [])),
+  );
   for (const [folder, targets] of memberOwnScripts) {
     for (const target of targets) {
+      const rootHopProjects = target.fromWorkspaceRoot ? vitestProjectArgs(target.args ?? []) : [];
+      const coveredByRootHop =
+        Boolean(target.fromWorkspaceRoot) &&
+        target.runner === 'vitest' &&
+        rootHopProjects.length > 0 &&
+        ((allCoveredBy.has('vitest') && rootVitestCovers) ||
+          rootHopProjects.every((project) => rootSelectedVitestProjects.has(project)));
       const alreadyCovered =
-        allCoveredBy.has(target.runner) &&
-        !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers) &&
-        ((!target.wrapped && !target.args?.length) ||
-          (Boolean(target.fromWorkspaceRoot) &&
-            target.runner === 'vitest' &&
-            rootVitestCovers &&
-            vitestProjectArgs(target.args ?? []).length > 0));
+        coveredByRootHop ||
+        (allCoveredBy.has(target.runner) &&
+          !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers) &&
+          !target.wrapped &&
+          !target.args?.length);
       if (!hasPlanned(target.runner, folder) && !alreadyCovered) planned.push(target);
     }
   }
@@ -1960,7 +2034,8 @@ function isInteractiveScript(
   const links = splitAndChain(value);
   if (!links) return false;
   return links.some((rawLink) => {
-    const hop = followScriptHop(rawLink, key, scripts);
+    const hop =
+      followScriptHop(rawLink, key, scripts) ?? followWrappedScriptHop(rawLink, key, scripts);
     const effective = hop?.value ?? rawLink;
     const parsed = inspectScriptLink(effective);
     const effectiveWords = commandWords(effective);
@@ -2051,7 +2126,8 @@ function accountForTests(
         notRun.some(
           (entry) =>
             entry.folder === scope &&
-            (entry.reason.includes(`"${key}"`) ||
+            ((entry.reason.includes(`"${key}"`) &&
+              !entry.reason.endsWith(`requires build steps in "${key}"`)) ||
               (key === 'test' &&
                 entry.file === manifestPath(scope) &&
                 entry.reason.includes('has a test script'))),

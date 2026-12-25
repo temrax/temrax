@@ -258,7 +258,7 @@ export function followScriptHop(
   return words ? followScriptHopWords(words, selfKey, scripts) : null;
 }
 
-function followWrappedScriptHop(
+export function followWrappedScriptHop(
   link: string,
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -1606,7 +1606,12 @@ function resolveSingleLink(
       : fail(`references pattern "${expanded.pattern}" matching no recognized test script.`);
   }
   if (parsed.kind === 'runner') {
-    if (parsed.conflict) return fail(`uses "${parsed.conflict}", which contradicts a single run.`);
+    const passthroughConflict =
+      parsed.runner === 'mocha'
+        ? inspectMochaConflict(passthrough)
+        : (passthrough.find((arg) => CONFLICTS[parsed.runner].test(arg)) ?? null);
+    const conflict = parsed.conflict ?? passthroughConflict;
+    if (conflict) return fail(`uses "${conflict}", which contradicts a single run.`);
     const addRun = Boolean(
       parsed.addRun && !passthrough.includes('--run') && !passthrough.includes('--watch=false'),
     );

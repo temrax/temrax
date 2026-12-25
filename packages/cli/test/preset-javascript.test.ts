@@ -5235,4 +5235,177 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.ok(typeof bareRoot !== 'string', String(bareRoot));
   assert.equal(bareRoot.commands.length, 1);
   assert.ok(argsOf(bareRoot.commands[0]!).includes('--run'));
+
+  // 4. READING-629 Must: env-wrapped secondary suites (Prettier shape + test:jsdom shape) are named in notRun.
+  const prettierShape = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'jest',
+        'test:production': 'cross-env NODE_ENV=production yarn test',
+        'test:dev-package': 'cross-env INSTALL_PACKAGE=1 yarn test',
+        'test:production-standalone': 'cross-env NODE_ENV=production TEST_STANDALONE=1 yarn test',
+        'test:production:browser': 'cross-env NODE_ENV=production TEST_BROWSER=1 yarn test',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'yarn.lock': '# yarn lockfile v1\n',
+  });
+  assert.ok(typeof prettierShape !== 'string', String(prettierShape));
+  assert.equal(prettierShape.commands.length, 1);
+  for (const scriptName of [
+    'test:production',
+    'test:dev-package',
+    'test:production-standalone',
+    'test:production:browser',
+  ]) {
+    assert.ok(
+      prettierShape.notRun?.some((e) => e.reason.includes(`"${scriptName}"`)),
+      `missing ${scriptName}: ${JSON.stringify(prettierShape.notRun)}`,
+    );
+  }
+
+  const jsdomShape = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'cross-env TEST_SCOPE=node pnpm test:unit',
+        'test:unit': 'vitest run',
+        'test:jsdom': 'cross-env TEST_SCOPE=jsdom pnpm test:unit',
+        'test:browser': 'cross-env TEST_SCOPE=browser pnpm test:unit',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.ok(typeof jsdomShape !== 'string', String(jsdomShape));
+  assert.equal(jsdomShape.commands.length, 1);
+  assert.ok(
+    jsdomShape.notRun?.some(
+      (e) => e.reason.includes('"test:jsdom"') && e.reason.includes('other settings'),
+    ),
+    JSON.stringify(jsdomShape.notRun),
+  );
+  assert.ok(
+    jsdomShape.notRun?.some(
+      (e) => e.reason.includes('"test:browser"') && e.reason.includes('browser or end-to-end'),
+    ),
+    JSON.stringify(jsdomShape.notRun),
+  );
+  assert.ok(
+    !jsdomShape.notRun?.some((e) => e.reason.includes('"test:unit"')),
+    JSON.stringify(jsdomShape.notRun),
+  );
+
+  // 5. READING-629 Should 1: a build-prep test script that IS planned (root `test` or extra `test:*`,
+  //    in either alphabetical order) does not mark its called inner script in notRun.
+  const plannedBuildPrep = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        build: 'tsc',
+        test: 'npm run build && npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof plannedBuildPrep !== 'string', String(plannedBuildPrep));
+  assert.equal(plannedBuildPrep.commands.length, 1);
+  assert.ok(
+    !plannedBuildPrep.notRun?.some((e) => e.reason.includes('"test:unit"')),
+    JSON.stringify(plannedBuildPrep.notRun),
+  );
+
+  const plannedExtraBuildPrep = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        build: 'tsc',
+        test: 'vitest run tests/unit',
+        'test:regressions': 'npm run build && npm run test:regressions:run',
+        'test:regressions:run': 'vitest run tests/regressions',
+        'test:alpha': 'vitest run tests/alpha',
+        'test:beta': 'npm run build && npm run test:alpha',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof plannedExtraBuildPrep !== 'string', String(plannedExtraBuildPrep));
+  assert.equal(plannedExtraBuildPrep.commands.length, 3, JSON.stringify(plannedExtraBuildPrep));
+  assert.ok(
+    !plannedExtraBuildPrep.notRun?.some((e) => e.reason.includes('"test:regressions:run"')),
+    JSON.stringify(plannedExtraBuildPrep.notRun),
+  );
+  assert.ok(
+    !plannedExtraBuildPrep.notRun?.some((e) => e.reason.includes('"test:alpha"')),
+    JSON.stringify(plannedExtraBuildPrep.notRun),
+  );
+
+  // 6. READING-629 Should 2: wrapped hop handing on arguments does not start the inner script a second time.
+  const wrappedHopArgs = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'cross-env A=1 pnpm test:unit --project unit --coverage',
+        'test:unit': 'vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.ok(typeof wrappedHopArgs !== 'string', String(wrappedHopArgs));
+  assert.equal(wrappedHopArgs.commands.length, 1, JSON.stringify(wrappedHopArgs.commands));
+  assert.ok(argsOf(wrappedHopArgs.commands[0]!).includes('test'));
+
+  // 7. READING-629 Should 3: member hopping to root with the same `--project a` as root is deduplicated.
+  const sameProjectMember = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'pnpm test:unit --project a',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/a/package.json': JSON.stringify({
+      name: '@acme/a',
+      scripts: { test: 'pnpm --workspace-root test:unit --project a' },
+    }),
+  });
+  assert.ok(typeof sameProjectMember !== 'string', String(sameProjectMember));
+  assert.equal(sameProjectMember.commands.length, 1, JSON.stringify(sameProjectMember.commands));
+
+  // 8. READING-629 Should 4: hop passing `--watch` is refused as conflicting (never emitted with `--watch --run`)
+  //    and named as interactive when secondary.
+  const watchHopRoot = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'pnpm test:unit --watch',
+        'test:unit': 'vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.equal(typeof watchHopRoot, 'string', JSON.stringify(watchHopRoot));
+  assert.match(String(watchHopRoot), /--watch/u);
+
+  const watchHopSecondary = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:w': 'cross-env A=1 pnpm test:unit --watch',
+        'test:unit': 'vitest',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.ok(typeof watchHopSecondary !== 'string', String(watchHopSecondary));
+  assert.equal(watchHopSecondary.commands.length, 1, JSON.stringify(watchHopSecondary.commands));
+  assert.ok(
+    watchHopSecondary.notRun?.some(
+      (e) => e.reason.includes('"test:w"') && e.reason.includes('interactive'),
+    ),
+    JSON.stringify(watchHopSecondary.notRun),
+  );
 });
