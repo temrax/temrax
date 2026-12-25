@@ -209,6 +209,13 @@ test('what this computer lacks is a warning, and a key it did not look up is unk
       [null, null],
     ],
   );
+  // The next step names the vendor of this key. A CI run has nobody who could type one.
+  const next = (ci: boolean) =>
+    describe(api, { ...withoutCodex, ci, keys: { TEMRAX_OPENAI_API_KEY: 'not_set' } }).hints.find(
+      ({ code }) => code === 'key_missing',
+    )?.next;
+  assert.equal(next(false), 'Run temrax keys set openai in a terminal.');
+  assert.equal(next(true), 'Set the variable TEMRAX_OPENAI_API_KEY for this run.');
 });
 
 test('without a budget nothing starts over an API key, and the reader sees it before', () => {

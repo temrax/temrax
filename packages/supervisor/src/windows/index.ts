@@ -38,6 +38,8 @@ import {
   windowsBuilder,
 } from './provision.ts';
 
+export { checkOwnedFolder };
+
 export interface Ticket {
   readonly slot: string;
   readonly generation: number;

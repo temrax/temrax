@@ -452,7 +452,7 @@ export async function changeAgents(
   const changes = changesOf(file, plan.next);
   const edited = changes.length === 0 ? text : editJson(text, { ...plan.next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
-  const computer = readComputer(host, configuredKeyNames(nextConfig));
+  const computer = await readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer) };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
   checkSetup(after.matrix, plan);

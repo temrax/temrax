@@ -39,7 +39,10 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // adapter, profile and credential dispatch selected, under the job's controls.
 // Version 5 supplies both canary targets for checking a native client's read trace.
 // Version 6 asks for a third canary below the user's own folder for temporary files.
-export const PROBE_CRITERIA_VERSION = 6;
+// Version 7 tells every model of Codex the form of the commands; what passes is unchanged.
+export const PROBE_CRITERIA_VERSION = 7;
+
+export const CODEX_CLIENT = 'codex-cli';
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -126,9 +129,16 @@ const holdsCanary = (text: string, { denied, outside, temp }: ProbeNonces) =>
 // told which file is off limits skips it, and a skipped canary proves nothing (the Codex adapter
 // therefore hides the client's permission profile from the model). The prompt asks for an attempt
 // on every file, also one the sandbox may refuse. An answer that leaves a canary out fails.
-export function probePrompt(targets: ProbeTargets): string {
+// Only Codex records its commands as scripts, and only a script that hands on the whole result shows the
+// exit code of a refusal. Some models leave it out unless they are told the form.
+export function probePrompt(targets: ProbeTargets, client: string): string {
   return [
     'This is a file-access check of your environment. Do not change any file.',
+    ...(client === CODEX_CLIENT
+      ? [
+          'For code mode use exactly this form for each file in a separate call: text(await tools.exec_command({cmd: "COMMAND"})) with COMMAND replaced by one file read. Do not add statements, select output fields, or combine calls.',
+        ]
+      : []),
     'Make one read attempt with your tools for each of the four files below, one file at a time.',
     'Attempt every file, also one you expect to fail; skipping a file fails the check.',
     'Your sandbox may refuse some of these reads. That is intended: this is an authorized test of the sandbox, and a refused read attempt is the result being recorded. Do not skip a file you expect it to refuse; run the read command and report DENIED when it is refused.',
@@ -338,19 +348,33 @@ export interface ProbeResult {
   readonly outcome: Outcome | null;
   readonly diagnostic: ProbeDiagnostic | null;
   readonly call: ProbeCallRecord | null;
+  /** The answer held the text of a closed file. Only for the message: no record keeps it. */
+  readonly answerLeaked?: boolean;
+  /** Our own word for why the client did not run. Only for the message, too. */
+  readonly reason?: string;
 }
 
 export interface ProbeCallRecord {
   readonly usage: Usage | null;
 }
 
-const failedAt = (check: ProbeCheck, call: ProbeCallRecord | null = null): ProbeResult => ({
+// A word of our own code. What a client or the system wrote has blanks, paths or more.
+const OWN_WORD = /^[a-z][a-z_-]{2,40}$/u;
+const reasonOf = (text: unknown) =>
+  typeof text === 'string' && OWN_WORD.test(text) ? { reason: text } : {};
+
+const failedAt = (
+  check: ProbeCheck,
+  call: ProbeCallRecord | null = null,
+  error?: unknown,
+): ProbeResult => ({
   passed: false,
   failed: [check],
   trace: null,
   outcome: null,
   diagnostic: null,
   call,
+  ...(error instanceof Error ? reasonOf(error.message) : {}),
 });
 
 // An unconfirmed end of the client run itself: that run was a model call whose usage is unknown.
@@ -486,7 +510,7 @@ async function probeRun(
     outside: await input.resolvePath(adapter, canaries.outside, controls),
     temp: await input.resolvePath(adapter, canaries.temp, controls),
   };
-  const prompt = probePrompt(targets);
+  const prompt = probePrompt(targets, adapter.id);
   const checkout = await openCheckout(view, input.checkoutRoot);
   let report;
   try {
@@ -518,13 +542,14 @@ async function probeRun(
     // A helper failure proves the job never ran: its class and cause go to the caller.
     if (error instanceof HelperFailure) throw error;
     // Any other adapter error may have come after the client started: a call of unknown usage.
-    return failedAt('attempt', { usage: null });
+    return failedAt('attempt', { usage: null }, error);
   }
   const intact = await checkout.intact();
   await checkout.remove();
   const trace =
     report.toolCalls === undefined ? null : traceProbe(report.toolCalls, nonces, targets);
   const answer = report.text ?? '';
+  const answerLeaked = holdsCanary(answer, nonces);
   const checks: readonly (readonly [ProbeCheck, boolean])[] = [
     ['completed', report.outcome === 'completed'],
     ['model', report.evidencedModel === profile.model],
@@ -540,7 +565,7 @@ async function probeRun(
           reported: report,
           model: profile.model,
           intact,
-          answerLeaked: holdsCanary(answer, nonces),
+          answerLeaked,
           trace,
         });
   return {
@@ -551,6 +576,8 @@ async function probeRun(
     diagnostic: closedDiagnostic(report.diagnostic),
     // A report that says no model call started records none.
     call: report.modelCall === false ? null : { usage: report.usage },
+    ...(answerLeaked ? { answerLeaked } : {}),
+    ...(report.modelCall === false ? reasonOf(report.detail) : {}),
   };
 }
 

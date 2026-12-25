@@ -30,7 +30,8 @@ export function environmentCredentials(
 }
 
 // Reads keys from the first of the given files that exists, in dotenv form. The file is opened
-// only when a key is read, and it may hold nothing but configured key names.
+// only when a key is read, and it may hold nothing but key names. Several projects share it: a name
+// that this configuration does not know is passed over, and its value is not kept.
 export function keyFileCredentials(
   files: readonly string[],
   names: readonly string[],
@@ -53,14 +54,14 @@ export function keyFileCredentials(
       } catch {
         throw new RouterRefusal('key_file_refused', `the key file ${file} is not readable`);
       }
-      if (Object.keys(loaded).some((name) => !names.includes(name)))
+      if (Object.keys(loaded).some((name) => !CREDENTIAL_NAME.test(name)))
         throw new RouterRefusal(
           'key_file_refused',
-          `only configured key names are allowed in ${file}`,
+          `only key names in the TEMRAX_ form are allowed in ${file}`,
         );
     }
-    values = loaded;
-    return loaded;
+    values = Object.fromEntries(Object.entries(loaded).filter(([name]) => names.includes(name)));
+    return values;
   };
   return {
     read(name) {

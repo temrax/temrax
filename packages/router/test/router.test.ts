@@ -345,7 +345,7 @@ test('a key is read from exactly its TEMRAX_ variable; other forms are refused',
     assert.throws(() => source.read(name), RouterRefusal);
 });
 
-test('a key file holds configured names only, opens lazily and never names a value', (t) => {
+test('a key file holds key names only, opens lazily and never names a value', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'router-keys-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const first = join(root, 'shared', 'keys.env');
@@ -356,16 +356,23 @@ test('a key file holds configured names only, opens lazily and never names a val
   assert.equal(source.read(OPENAI_KEY_NAME), 'second-value');
   assert.equal(source.read('TEMRAX_EXAMPLE_UNLISTED'), undefined);
   mkdirSync(join(root, 'shared'));
-  writeFileSync(first, `${OPENAI_KEY_NAME}=first-value\nTEMRAX_EXAMPLE_EXTRA=extra-value\n`);
-  const strict = keyFileCredentials([first, second], [OPENAI_KEY_NAME]);
-  assert.throws(
-    () => strict.read(OPENAI_KEY_NAME),
-    (error: unknown) => {
-      assert.ok(error instanceof RouterRefusal && error.code === 'key_file_refused');
-      assert.ok(!error.message.includes('first-value') && !error.message.includes('extra-value'));
-      return true;
-    },
-  );
+  // The key of another project beside it is passed over.
+  const key = `${OPENAI_KEY_NAME}=first-value\n`;
+  writeFileSync(first, `${key}TEMRAX_EXAMPLE_EXTRA=extra-value\n`);
+  const shared = keyFileCredentials([first, second], [OPENAI_KEY_NAME]);
+  assert.equal(shared.read('TEMRAX_EXAMPLE_EXTRA'), undefined);
+  assert.equal(shared.read(OPENAI_KEY_NAME), 'first-value');
+  for (const name of ['EXTRA', 'OPENAI_API_KEY', 'temrax_example_extra', 'TEMRAX_', 'TEMRAX_1X']) {
+    writeFileSync(first, `${key}${name}=extra-value\n`);
+    assert.throws(
+      () => keyFileCredentials([first, second], [OPENAI_KEY_NAME]).read(OPENAI_KEY_NAME),
+      (error: unknown) => {
+        assert.ok(error instanceof RouterRefusal && error.code === 'key_file_refused', name);
+        assert.ok(!error.message.includes('first-value') && !error.message.includes('extra-value'));
+        return true;
+      },
+    );
+  }
   // A directory in place of a file is skipped, never opened.
   const dir = join(root, 'dir.env');
   mkdirSync(dir);

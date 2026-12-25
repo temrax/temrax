@@ -168,8 +168,15 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ['include current main.', 'include its current base.'],
   ['`venv --copies`', '`python3 -m venv`'],
   ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
-  ['from a different family than the authors', 'from another family than the authors'],
+  [
+    `Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from a different family than the authors.`,
+    `Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote.`,
+  ],
   ['Limit any follow-up', 'Limit follow-up'],
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  ['List minors in the pull request.', 'List minors in a pull request comment.'],
   [
     'Obtain any required acceptance for this head.\n',
     `Obtain required acceptance for this head.
