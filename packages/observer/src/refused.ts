@@ -102,13 +102,16 @@ export async function refusedWindows(
   const { refused, commits } = input;
   const numberOf = ({ pullRequest, head }: PlacedMark) =>
     pullRequest ?? commits.get(head)?.pullRequest;
+  // A landing that has the work, or may have it, comes first.
+  const isOpen = ({ aim, doubts, mark }: MarkedSession['marks'][number]) =>
+    !aim && doubts.length === 0 && !mark.elsewhere;
   const names = new Map<number, string>();
   const aims = new Map(
     refused.map(({ pullRequest, head, at }) => {
       const marks = [...sessions.values()].flatMap((session) => session.marks);
       // What a session said after the refusal still belongs to it.
       const until = marks
-        .filter(({ mark }) => !mark.elsewhere && numberOf(mark) === pullRequest)
+        .filter((item) => isOpen(item) && numberOf(item.mark) === pullRequest)
         .reduce((end, mark) => (instant(end) < instant(mark.at) ? mark.at : end), at);
       const delivery = String(pullRequest);
       names.set(pullRequest, delivery);
@@ -124,8 +127,7 @@ export async function refusedWindows(
   for (const [name, session] of sessions) {
     let works = false;
     const marks = session.marks.map((item) => {
-      // A landing that has the work, or may have it, comes first.
-      if (item.aim || item.doubts.length > 0 || item.mark.elsewhere) return item;
+      if (!isOpen(item)) return item;
       const aim = aims.get(numberOf(item.mark) ?? 0);
       if (!aim) return item;
       works = true;
