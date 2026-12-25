@@ -131,7 +131,8 @@ async function earlierJob(slot: string) {
       },
     });
     return await hostSupervisor.start(slot, {
-      ...quick(slot),
+      executable: process.execPath,
+      cwd: slot,
       args: ['-e', 'setTimeout(()=>{},120000)'],
     });
   } finally {
@@ -211,7 +212,11 @@ async function checkEarlierCopies(t: TestContext, ticket: Ticket, old: string) {
         change,
       );
       await assert.rejects(
-        hostSupervisor.start(ticket.slot, quick(ticket.slot)),
+        hostSupervisor.start(ticket.slot, {
+          executable: process.execPath,
+          cwd: ticket.slot,
+          args: ['-e', ''],
+        }),
         /occupied/,
         change,
       );
