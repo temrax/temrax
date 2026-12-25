@@ -84,7 +84,8 @@ const storePlace = async (candidate: GitRepository, approvalRef: string) =>
  * The journal folder of one approval store: the repository's common Git directory, the base's
  * approval ref and the first commit of that store. Green runs of another repository are no basis here
  * and are never read as one. A clone made anew at the same place starts a store of its own, so the
- * runs of the old one, whose plans it does not have, are not its runs. The answer changes once, when
+ * runs of the old one, whose plans it does not have, are not its runs. One that also fetches that ref
+ * has them and goes on with its runs. The answer changes once, when
  * the first plan is stored: ask after that. A clone that holds only the last part of the store cannot
  * say which one it is. Runs that it wrote under another name would hide a failure later, so it stops.
  */
