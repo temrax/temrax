@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import test from 'node:test';
 import { canonicalJson, environmentProfileDigest, type ToolCommand } from '@temrax/verify';
 import { run } from '../src/cli.ts';
@@ -804,7 +804,7 @@ test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in pytho
           }
           const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
           if (reportFlag) {
-            const reportPath = join(request.cwd, reportFlag.slice('--junitxml='.length));
+            const reportPath = resolve(request.cwd, reportFlag.slice('--junitxml='.length));
             mkdirSync(join(reportPath, '..'), { recursive: true });
             writeFileSync(
               reportPath,
@@ -919,7 +919,7 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
         }
         const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
         if (reportFlag) {
-          const reportPath = join(request.cwd, reportFlag.slice('--junitxml='.length));
+          const reportPath = resolve(request.cwd, reportFlag.slice('--junitxml='.length));
           mkdirSync(join(reportPath, '..'), { recursive: true });
           writeFileSync(
             reportPath,
@@ -956,14 +956,17 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
   writeFileSync(join(localBin, process.platform === 'win32' ? 'python.exe' : 'python'), 'x', {
     mode: 0o700,
   });
-  for (const [label, envPatch] of [
-    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }],
-    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }],
+  for (const [label, envPatch, allowAdapter] of [
+    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }, true],
+    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }, false],
   ] as const) {
     const noExecHost = {
       ...redWorld.host,
       environment: { ...redWorld.host.environment, ...envPatch },
-      execution: () => assert.fail(`${label}: must refuse before starting listing or steps`),
+      execution: (slot: string) =>
+        allowAdapter && basename(slot) === 'adapter'
+          ? redWorld.host.execution(slot)
+          : () => assert.fail(`${label}: must refuse before starting listing or steps`),
     };
     assert.equal(
       await run(['verify', 'run', ...redWorld.shared()], noExecHost),

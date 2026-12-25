@@ -1033,7 +1033,10 @@ async function profileOf(
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);
-      if (!tools.has('python')) {
+      if (
+        !tools.has('python') &&
+        (host.environment.TEMRAX_PYTHON !== undefined || host.environment.VIRTUAL_ENV !== undefined)
+      ) {
         const checked = environmentPython(request.repository, host.environment, host.platform);
         tools.set('python', {
           executable: checked.executable,
@@ -1280,6 +1283,11 @@ async function operateIn(
         return EXIT.passed;
       }
     }
+    if (
+      planned.basePlan.steps.some((step) => step.command.tool === 'python') &&
+      !profile.tools.has('python')
+    )
+      environmentPython(candidate.repository, host.environment, host.platform);
     try {
       inventory = await countInventory(host, planned, profile, places, {
         exact: request.known !== null || request.refresh !== null,
