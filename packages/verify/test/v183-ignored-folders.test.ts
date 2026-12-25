@@ -1,0 +1,497 @@
+// V1.83 addendum counter-tests: an untracked folder whose every file is ignored by committed
+// `.gitignore` rules (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as ignored, while truly
+// empty folders, folders with any unignored file/link, folders with an uncommitted `.gitignore`,
+// and folders holding special files stay `dirty_tree`.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { commitIndex, isWorkingTreeClean, openedName, workingTreeDifference } from '../src/git.ts';
+import { admitPlan, executePlan, type Admission } from '../src/index.ts';
+import { toyWorld } from './support/approved.ts';
+import { ends, executionWorld } from './support/execution.ts';
+import { allGreen } from './support/execution-cases.ts';
+import { temporaryFolder, volumeJunction } from './support/world.ts';
+
+const reasonOf = (admission: Admission) =>
+  admission.outcome === 'refused' ? admission.reason : admission.outcome;
+
+test('an untracked folder holding only ignored files (including nested) is clean; adding an unignored file refuses', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.py[cod]\n*.class\n' },
+  });
+  const root = world.toy.repository;
+
+  // Flat `__pycache__/` with only ignored `*.pyc` files.
+  mkdirSync(join(root, 'toy', '__pycache__'), { recursive: true });
+  writeFileSync(join(root, 'toy', '__pycache__', 'alpha.cpython-312.pyc'), 'bytecode');
+
+  // Nested folders holding only ignored files (`a/b/c/Foo.class`).
+  mkdirSync(join(root, 'nested', 'deep', 'classes'), { recursive: true });
+  writeFileSync(join(root, 'nested', 'deep', 'classes', 'Foo.class'), 'classbytes');
+
+  const target = { repository: root, git: world.toy.git };
+  const idx = commitIndex(target, world.head);
+  try {
+    assert.deepEqual(await idx.untrackedFiles(true), []);
+  } finally {
+    await idx.close();
+  }
+  assert.equal(await workingTreeDifference(target, world.head), null);
+  assert.equal(await isWorkingTreeClean(target, world.head), true);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+
+  // Adding a single unignored file inside the nested folder makes it dirty immediately.
+  const extra = join(root, 'nested', 'deep', 'classes', 'notes.txt');
+  writeFileSync(extra, 'unignored\n');
+  assert.equal(await isWorkingTreeClean(target, world.head), false);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+
+  // Removing that file restores cleanliness.
+  rmSync(extra);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('truly empty folders (flat, nested, or sibling beside ignored files) remain dirty_tree', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+  });
+  const root = world.toy.repository;
+
+  // Flat truly empty folder.
+  mkdirSync(join(root, 'truly-empty'));
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+  rmSync(join(root, 'truly-empty'), { recursive: true });
+
+  // Nested truly empty folder (`outer/inner/`).
+  mkdirSync(join(root, 'outer', 'inner'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+  rmSync(join(root, 'outer'), { recursive: true });
+
+  // Sibling empty subfolder beside an ignored-only branch (`mix/has/a.pyc` + `mix/empty/`).
+  mkdirSync(join(root, 'mix', 'has'), { recursive: true });
+  writeFileSync(join(root, 'mix', 'has', 'a.pyc'), 'pyc');
+  mkdirSync(join(root, 'mix', 'empty'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+
+  // Removing the empty sibling lets the ignored-only branch pass cleanly.
+  rmSync(join(root, 'mix', 'empty'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+  });
+  const root = world.toy.repository;
+  const outside = temporaryFolder(t, 'v183-link-outside');
+  writeFileSync(join(outside, 'secret.txt'), 'outside\n');
+
+  // 1. An uncommitted self-ignoring `.gitignore` (lowercase or uppercase) or `.git` inside an
+  // untracked folder cannot hide it.
+  for (const name of ['.gitignore', '.GITIGNORE']) {
+    mkdirSync(join(root, 'self-ign'));
+    writeFileSync(join(root, 'self-ign', name), '*\n');
+    writeFileSync(join(root, 'self-ign', 'payload.txt'), 'hidden\n');
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', name);
+    rmSync(join(root, 'self-ign'), { recursive: true });
+  }
+  mkdirSync(join(root, 'nested-git', '.git'), { recursive: true });
+  writeFileSync(join(root, 'nested-git', 'a.pyc'), 'pyc');
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+  rmSync(join(root, 'nested-git'), { recursive: true });
+
+  // 2. An unignored link/junction inside an ignored-only folder MUST refuse regardless of its
+  // target (empty folder, only ignored files, bare .git repo, missing/dangling, or file inside).
+  const outEmpty = temporaryFolder(t, 'v183-link-empty');
+  const outIgnored = temporaryFolder(t, 'v183-link-ignored');
+  writeFileSync(join(outIgnored, 'only.pyc'), 'pyc');
+  const outBareGit = temporaryFolder(t, 'v183-link-bare');
+  execFileSync(world.toy.git, ['init', '--bare', '--quiet', outBareGit], { stdio: 'pipe' });
+  const outMissing = join(temporaryFolder(t, 'v183-link-missing-parent'), 'absent');
+
+  mkdirSync(join(root, 'cache'));
+  writeFileSync(join(root, 'cache', 'a.pyc'), 'pyc');
+  const linkKind = process.platform === 'win32' ? 'junction' : 'dir';
+  for (const [label, target] of [
+    ['outside-unignored', outside],
+    ['outside-empty', outEmpty],
+    ['outside-ignored-only', outIgnored],
+    ['outside-bare-git', outBareGit],
+  ] as const) {
+    symlinkSync(target, join(root, 'cache', 'escape'), linkKind);
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', label);
+    unlinkSync(join(root, 'cache', 'escape'));
+  }
+  // Dangling junction/symlink target (create target, link, then remove target).
+  mkdirSync(outMissing);
+  symlinkSync(outMissing, join(root, 'cache', 'escape-missing'), linkKind);
+  rmSync(outMissing, { recursive: true, force: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'dangling-junction');
+  unlinkSync(join(root, 'cache', 'escape-missing'));
+
+  // A link matched only by `.git/info/exclude` (never read) or a negated `!keep.pyc` rule refuses.
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  symlinkSync(outEmpty, join(root, 'cache', 'from-exclude.excl'), linkKind);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'info-exclude');
+  unlinkSync(join(root, 'cache', 'from-exclude.excl'));
+
+  // 3. An ignored link (`*.pyc` in committed `.gitignore`) pointing outside is never followed and counts as ignored.
+  symlinkSync(outside, join(root, 'cache', 'out.pyc'), linkKind);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  rmSync(join(root, 'cache'), { recursive: true });
+
+  // 3b. A negated rule (`!keep.pyc`) in committed `.gitignore` refuses a link matching it.
+  const negWorld = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n!keep.pyc\n' },
+  });
+  mkdirSync(join(negWorld.toy.repository, 'cache'));
+  writeFileSync(join(negWorld.toy.repository, 'cache', 'a.pyc'), 'pyc');
+  symlinkSync(outEmpty, join(negWorld.toy.repository, 'cache', 'keep.pyc'), linkKind);
+  assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'dirty_tree', 'negated-gitignore');
+  unlinkSync(join(negWorld.toy.repository, 'cache', 'keep.pyc'));
+  assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'admitted');
+
+  // 4. POSIX-only: dangling links, self-loop symlink, overlong (>4000B) path, and a FIFO.
+  if (process.platform !== 'win32') {
+    mkdirSync(join(root, 'posix-links'));
+    writeFileSync(join(root, 'posix-links', 'a.pyc'), 'pyc');
+    // Unignored dangling symlink refuses.
+    symlinkSync('/does/not/exist', join(root, 'posix-links', 'dangling'));
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+    unlinkSync(join(root, 'posix-links', 'dangling'));
+
+    // Ignored symlink loop (`..`) never recurses infinitely and passes as ignored.
+    symlinkSync('..', join(root, 'posix-links', 'loop.pyc'));
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+    unlinkSync(join(root, 'posix-links', 'loop.pyc'));
+
+    // A special file (FIFO) inside an ignored-only folder still refuses.
+    execFileSync('mkfifo', [join(root, 'posix-links', 'pipe')]);
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+    rmSync(join(root, 'posix-links'), { recursive: true });
+
+    // An ignored-only folder with a nested path approaching Git's 4096-byte PATH_MAX fails closed. macOS
+    // opens no path of more than 1,024 bytes, so the test cannot make one there.
+    if (process.platform !== 'darwin') {
+      const segment = 'd'.repeat(180);
+      const deepSegments = Array.from({ length: 22 }, () => segment);
+      const deepDir = join(root, 'deep-ignored', ...deepSegments);
+      assert.ok(
+        Buffer.byteLength(deepDir, 'utf8') >= 3900 && Buffer.byteLength(deepDir, 'utf8') < 4080,
+      );
+      mkdirSync(deepDir, { recursive: true });
+      writeFileSync(join(deepDir, 'a.pyc'), 'pyc');
+      writeFileSync(join(root, 'deep-ignored', 'top.pyc'), 'pyc');
+      assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'overlong-path');
+      rmSync(join(root, 'deep-ignored'), { recursive: true });
+    }
+  }
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('one listing names every folder that holds more than ignored files, and no other', async (t) => {
+  // Where case counts, Git takes this name for an ordinary file, which a rule can hide.
+  const capital = process.platform === 'linux' ? '.GITIGNORE\n' : '';
+  // HFS+ passes over the character in it. Elsewhere it is an ordinary name, which a rule can hide.
+  const hidden = '.git\u200cignore';
+  // The last one matches everything in a folder `own-…`, so that only a name in it can count.
+  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${hidden}\n${capital}own-*/*\n`;
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': rules, 'docs/.gitignore': '*.log\n' },
+  });
+  const root = world.toy.repository;
+  const write = (path: string, text = 'x') => {
+    const file = join(root, ...path.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  const link = (target: string, path: string) =>
+    symlinkSync(target, join(root, ...path.split('/')), kind);
+  const outside = temporaryFolder(t, 'v183-outside');
+  writeFileSync(join(outside, 'secret.txt'), 'x');
+  writeFileSync(join(outside, '.gitignore'), '*\n');
+  const outsideIgnored = temporaryFolder(t, 'v183-outside-ignored');
+  writeFileSync(join(outsideIgnored, 'a.pyc'), 'x');
+  const gone = join(temporaryFolder(t, 'v183-gone'), 'target');
+  mkdirSync(gone);
+  // A user's own ignore file, which Git reads by itself.
+  const user = temporaryFolder(t, 'v183-user');
+  writeFileSync(join(user, 'ignore'), '*.user\n');
+  const file = join(user, 'ignore').replaceAll('\\', '/');
+  writeFileSync(join(user, 'gitconfig'), `[core]\n\texcludesFile = "${file}"\n`);
+  const previous = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previous;
+  });
+  process.env.GIT_CONFIG_GLOBAL = join(user, 'gitconfig');
+  mkdirSync(join(user, 'git'));
+  writeFileSync(join(user, 'git', 'ignore'), '*.user\n');
+  const xdg = process.env.XDG_CONFIG_HOME;
+  t.after(() => {
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+  });
+  process.env.XDG_CONFIG_HOME = user;
+
+  // Only ignored files, and ignored links that nobody follows: outside, and round in a circle.
+  write('clean-flat/__pycache__/a.pyc');
+  write('clean-nested/deep/classes/A.class');
+  write('clean-links/a.pyc');
+  write('clean-names/a b.pyc');
+  write('clean-names/über.pyc');
+  mkdirSync(join(root, 'clean-link-alone'));
+  link(outside, 'clean-link-alone/out.pyc');
+  write('own-near/.gitkeep');
+  write('own-near/.gitignore.cache');
+  write('own-near/git');
+  // The rule stands in an ignore file further down, which the commit holds too.
+  write('docs/logs/a.log');
+  link(outside, 'clean-links/out.pyc');
+  link(join(root, 'clean-links'), 'clean-links/self.pyc');
+  const target = { repository: root, git: world.toy.git };
+  assert.equal(await workingTreeDifference(target, world.head), null);
+
+  mkdirSync(join(root, 'empty', 'inner'), { recursive: true });
+  assert.equal(await workingTreeDifference(target, world.head), 'dirty_tree');
+  mkdirSync(join(root, 'empty-flat'));
+  write('gap/a.pyc');
+  mkdirSync(join(root, 'gap', 'inner'));
+  write('deep-file/x/a.pyc');
+  write('deep-file/x/y/notes.txt');
+  write('link/a.pyc');
+  // An ignored link beside it does not cover it.
+  link(outside, 'link/out.pyc');
+  link(outsideIgnored, 'link/escape');
+  write('link-alone/a.pyc');
+  link(outsideIgnored, 'link-alone/escape');
+  write('dangling/a.pyc');
+  link(gone, 'dangling/escape');
+  rmSync(gone, { recursive: true });
+  // Rules of the user alone. The second one matches a clean folder, whose file the commit ignores.
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n__pycache__/\n');
+  write('exclude-file/only.excl');
+  write('user-file/only.user');
+  // Git itself hides this file, so the rule of the user is in force.
+  execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'user-file/only.user']);
+  write('negated/keep.pyc');
+  write('negated/a.pyc');
+  write('own-flat/a.pyc');
+  write('own-flat/.gitignore', '*\n');
+  write('own-rule/a.pyc');
+  write('own-rule/sub/.gitignore', '*\n');
+  write('own-rule/sub/payload.txt');
+  write('own-capital/a.pyc');
+  write('own-capital/.GITIGNORE', '*\n');
+  write('own-hidden/a.pyc');
+  write(`own-hidden/${hidden}`, '*\n');
+  write('own-hidden-git/a.pyc');
+  write('own-hidden-git/.g\u200dit/b.pyc');
+  // Rules that no commit holds, in a folder that is tracked.
+  write('toy/.gitignore', '.gitignore\n*.tmp\n');
+  write('toy/fresh/a.tmp');
+  write('own-git/a.pyc');
+  write('own-git/.git/b.pyc');
+  write('own-git-capital/a.pyc');
+  write('own-git-capital/.GIT/b.pyc');
+  write('own-git-file/a.pyc');
+  write('own-git-file/.git', 'gitdir: nowhere\n');
+  write('own-git-real/a.pyc');
+  execFileSync(world.toy.git, ['init', '--quiet', join(root, 'own-git-real')]);
+  const expected = [
+    ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
+    ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
+  ];
+  expected.push('toy/fresh/', 'empty-flat/', 'link-alone/', 'own-flat/', 'own-git-capital/');
+  expected.push('own-git-file/', 'own-git-real/');
+  if (process.platform === 'win32') {
+    // Windows opens `dotted` for this name, so Git finds nothing there and can answer for nothing.
+    write('dotted./payload.txt');
+    write('dotted-ignored./a.pyc');
+    write('dotted-below/inner./a.pyc');
+    write('own-dotted/a.pyc');
+    write('own-dotted/payload.');
+    write('own-volume/a.pyc');
+    volumeJunction(outsideIgnored, join(root, 'own-volume', 'inner'));
+    mkdirSync(join(root, 'volume-below'));
+    volumeJunction(outsideIgnored, join(root, 'volume'));
+    volumeJunction(outsideIgnored, join(root, 'volume-below', 'inner'));
+    write('volume-below/a.pyc');
+    // A rule matches the name of this one, but not what lies behind it.
+    write('volume-matched/a.pyc');
+    volumeJunction(outside, join(root, 'volume-matched', 'inner.pyc'));
+    expected.push(
+      'dotted./',
+      'dotted-ignored./',
+      'dotted-below/',
+      'own-dotted/',
+      'own-volume/',
+      'volume/',
+      'volume-below/',
+      'volume-matched/',
+    );
+  }
+  if (process.platform !== 'win32') {
+    write('pipe/a.pyc');
+    execFileSync('mkfifo', [join(root, 'pipe', 'b.pyc')]);
+    expected.push('pipe/');
+  }
+  // One folder more than Git can answer for, and the last that it can.
+  write(`deep/${'d/'.repeat(23)}a.pyc`);
+  write(`deeper/${'d/'.repeat(24)}a.pyc`);
+  write(`clean-deep/${'d/'.repeat(22)}a.pyc`);
+  expected.push('deep/', 'deeper/');
+  // Close to the longest path that Git reads, which is longer than any on macOS. Two bytes for each
+  // letter, so that a count of letters is far below.
+  if (process.platform !== 'darwin') {
+    const folder = `${'ü'.repeat(122)}/`;
+    const long = `long/${folder.repeat(16)}a.pyc`;
+    assert.ok(Buffer.byteLength(long, 'utf8') >= 3900 && join(root, long).length < 3900);
+    write(long);
+    write(`clean-long/${folder.repeat(14)}a.pyc`);
+    expected.push('long/');
+    // To the byte: a full path of 3,900 bytes, and one of 3,899.
+    const ofBytes = (name: string, bytes: number) => {
+      let left = bytes - Buffer.byteLength(join(root, name), 'utf8') - 1;
+      const parts = [name];
+      for (; left > 240; left -= 201) parts.push('d'.repeat(200));
+      parts.push(`${'d'.repeat(left - 4)}.pyc`);
+      const path = parts.join('/');
+      assert.equal(Buffer.byteLength(join(root, path), 'utf8'), bytes);
+      write(path);
+    };
+    ofBytes('exact', 3900);
+    ofBytes('clean-exact', 3899);
+    expected.push('exact/');
+  }
+  const listed = async () => {
+    const index = commitIndex(target, world.head);
+    try {
+      return [...(await index.untrackedFiles(true))].sort();
+    } finally {
+      await index.close();
+    }
+  };
+  assert.deepEqual(await listed(), expected.sort());
+  // Without what no rule covers, these two hold ignored files alone.
+  rmSync(join(root, 'negated', 'keep.pyc'));
+  rmSync(join(root, 'deep-file', 'x', 'y'), { recursive: true });
+  const undone = ['negated/', 'deep-file/'];
+  assert.deepEqual(
+    await listed(),
+    expected.filter((path) => !undone.includes(path)),
+  );
+});
+
+test('a folder that a rule of the commit ignores whole may hold anything, and committed rules cover what others do not', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\nwhole/\n*.excl\n*.user\n*.tmp\n' },
+  });
+  const root = world.toy.repository;
+  world.toy.write({
+    'exclude-file/only.excl': 'x',
+    'user-file/only.user': 'x',
+    'toy/fresh/a.tmp': 'x',
+    'whole/notes.txt': 'x',
+    'whole/.gitignore': '!*\n',
+    [`whole/${'d/'.repeat(24)}notes.txt`]: 'x',
+    'whole/nested/notes.txt': 'x',
+  });
+  mkdirSync(join(root, 'whole', 'empty'));
+  execFileSync(world.toy.git, ['init', '--quiet', join(root, 'whole', 'nested')]);
+  const target = { repository: root, git: world.toy.git };
+  const index = commitIndex(target, world.head);
+  try {
+    assert.deepEqual(await index.untrackedFiles(true), []);
+  } finally {
+    await index.close();
+  }
+  assert.equal(await workingTreeDifference(target, world.head), null);
+});
+
+test('what a file system opens as a letter of the ignore file is that letter for openedName', (t) => {
+  const folder = temporaryFolder(t, 'v183-letters');
+  for (const letter of new Set('gitignore')) writeFileSync(join(folder, letter), letter);
+  let opened = 0;
+  for (let code = 0x20; code < 0x10000; code += 1) {
+    const name = String.fromCharCode(code);
+    // Half of a pair alone is no name.
+    if (!name.isWellFormed()) continue;
+    const file = join(folder, name);
+    try {
+      if (!lstatSync(file).isFile()) continue;
+    } catch {
+      continue;
+    }
+    assert.equal(openedName(name), readFileSync(file, 'utf8'), code.toString(16));
+    opened += 1;
+  }
+  // Each of the seven letters itself, and its capital where names are told apart without case.
+  assert.equal(opened, process.platform === 'linux' ? 7 : 14);
+});
+
+test('a name with a dotless letter is a file of its own and hides nothing', async (t) => {
+  const { toy, head } = await toyWorld(t);
+  const alike = '.g\u0131tignore';
+  toy.write({ [`toy/${alike}`]: '*\n', 'toy/planted.test.ts': 'planted\n' });
+  const index = commitIndex(toy, head);
+  t.after(() => index.close());
+  assert.deepEqual(await index.untrackedFiles(), [`toy/${alike}`, 'toy/planted.test.ts']);
+  // Beside the real one there are two files, each with its own content.
+  toy.write({ 'toy/.gitignore': 'real\n' });
+  const names = readdirSync(join(toy.repository, 'toy')).filter((name) => name.endsWith('ignore'));
+  assert.deepEqual(names.sort(), ['.gitignore', alike]);
+  assert.equal(readFileSync(join(toy.repository, 'toy', alike), 'utf8'), '*\n');
+  assert.equal(readFileSync(join(toy.repository, 'toy', '.gitignore'), 'utf8'), 'real\n');
+});
+
+test('a name is read past exactly the characters that Git passes over for HFS+', () => {
+  const ranges = [
+    [0x200c, 0x200f],
+    [0x202a, 0x202e],
+    [0x206a, 0x206f],
+    [0xfeff, 0xfeff],
+  ] as const;
+  for (const [first, last] of ranges)
+    for (let code = first - 1; code <= last + 1; code += 1) {
+      const isPassed = code >= first && code <= last;
+      const name = `.Git${String.fromCharCode(code)}Ignore`;
+      assert.equal(openedName(name) === '.gitignore', isPassed, code.toString(16));
+    }
+});
+
+test('executePlan (verify run / deliver) passes when ignored-only folders exist before or are created during a run', async (t) => {
+  const world = await executionWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.py[cod]\n' },
+  });
+  const root = world.world.toy.repository;
+  // Pre-existing `__pycache__/pre.pyc` before verification starts (user ran tests earlier).
+  mkdirSync(join(root, 'toy', '__pycache__'), { recursive: true });
+  writeFileSync(join(root, 'toy', '__pycache__', 'pre.pyc'), 'pre-bytecode');
+
+  const run = await executePlan(
+    world.input({
+      ...allGreen,
+      // Step creates another ignored-only folder (`tests/__pycache__/run.pyc`) during execution.
+      build: ends(0, undefined, (checkout) => {
+        mkdirSync(join(checkout, 'tests', '__pycache__'), { recursive: true });
+        writeFileSync(join(checkout, 'tests', '__pycache__', 'run.pyc'), 'run-bytecode');
+      }),
+    }),
+  );
+  assert.equal(run.outcome, 'executed');
+  if (run.outcome === 'executed') assert.equal(run.verdict, 'passed');
+});
