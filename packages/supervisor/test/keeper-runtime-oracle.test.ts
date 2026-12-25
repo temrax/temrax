@@ -11,6 +11,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
+  statSync,
+  utimesSync,
   existsSync,
   readdirSync,
   readFileSync,
@@ -23,12 +25,14 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeExecution } from '../src/execution.ts';
+import { versionKey } from '../src/artifact.ts';
 import {
   helperFailureOf,
   hostSupervisor,
   jobArtifact,
   provisionCurrentHelper,
 } from '../src/host.ts';
+import { windowsBuilder, checkedWindowsHelper } from '../src/windows/provision.ts';
 import { KEEPER_RUNTIME, KEEPER_SCRIPT } from '../src/windows/runtime-pin.ts';
 
 const onWindows = { skip: process.platform !== 'win32' };
@@ -60,6 +64,89 @@ async function refusedBeforeReservation(slot: string, what: string): Promise<voi
   );
   assert.deepEqual(generations(slot), [], what + ': nothing reserved');
 }
+
+// Frozen from the 39 runtime files and keeper.py before the update.
+const previousFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
+const digest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
+
+test('new Windows jobs use only the new keeper manifest and version folder', () => {
+  assert.notEqual(versionKey(windowsBuilder), previousFolder);
+  assert.equal(windowsBuilder.authorised?.length, 1);
+  assert.notEqual(windowsBuilder.authorised?.[0], digest);
+});
+
+test('the previous Windows manifest and its folder cannot be interchanged with current ones', (t) => {
+  const check = t.mock.method(windowsBuilder, 'checkFolder', () =>
+    assert.fail('unexpected folder read'),
+  );
+  const store = privateTestFolder('temrax-pairs-');
+  t.after(() => rmSync(store, { recursive: true, force: true }));
+  for (const [folder, sha256] of [
+    [previousFolder, windowsBuilder.authorised![0]!],
+    [versionKey(windowsBuilder), digest],
+  ] as const) {
+    const path = join(store, 'win32-x64-python', folder, 'python.exe');
+    assert.throws(() => checkedWindowsHelper({ path, sha256 }), /artifact-unavailable/);
+  }
+  assert.equal(check.mock.callCount(), 0);
+});
+
+test(
+  'Windows: updating keeps a referenced old version and starts only the new one',
+  onWindows,
+  async (t) => {
+    // The stand-ins must never run.
+    const store = freshHelperStore(t);
+    windowsBuilder.ownFolder(store);
+    const variant = join(store, 'win32-x64-python');
+    const old = join(variant, previousFolder);
+    const refs = join(variant, 'refs');
+    const job = join(slotFolder(t, 'temrax-old-job-'), 'generation-1');
+    for (const dir of [variant, old, refs, job]) windowsBuilder.createFolder(dir);
+    const reference = join(refs, '89a08900-22ad-4664-8719-9461f899926a');
+    writeFileSync(reference, JSON.stringify({ key: previousFolder, job }));
+    const installed = dirname(
+      fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json')),
+    );
+    cpSync(join(installed, 'runtime'), old, { recursive: true });
+    cpSync(join(installed, KEEPER_SCRIPT.name), join(old, KEEPER_SCRIPT.name));
+    for (const name of KEEPER_RUNTIME.omitted!) writeFileSync(join(old, name), name);
+    writeFileSync(join(old, 'sha256'), digest);
+    utimesSync(old, 1, 1);
+    const snapshot = () =>
+      readdirSync(old)
+        .sort()
+        .map((name) => {
+          const path = join(old, name);
+          return [name, statSync(path).mtimeMs, sha256(readFileSync(path))];
+        });
+    const before = snapshot();
+    const slot = slotFolder(t, 'temrax-update-');
+    windowsBuilder.ownFolder(slot);
+    const result = await nativeExecution(slot)(quick(slot));
+    assert.equal(result.confirmedEnd, true);
+    assert.equal(result.stdout, 'ran');
+    assert.ok(result.ticket);
+    const current = jobArtifact(result.ticket);
+    assert.ok(current);
+    assert.equal(current.path, join(variant, versionKey(windowsBuilder), 'python.exe'));
+    assert.deepEqual(
+      readdirSync(dirname(current.path)).sort(),
+      [...pinned.map((file) => file.name), 'sha256'].sort(),
+    );
+    assert.notEqual(dirname(current.path), old);
+    assert.notEqual(current.sha256, digest);
+    assert.deepEqual(windowsBuilder.authorised, [current.sha256]);
+    assert.deepEqual(snapshot(), before);
+    assert.ok(existsSync(reference));
+    assert.ok(!readdirSync(variant).some((name) => name.startsWith('retired-' + previousFolder)));
+    assert.ok(!existsSync(join(variant, 'failed-' + previousFolder)));
+    assert.throws(
+      () => checkedWindowsHelper({ path: join(old, 'python.exe'), sha256: digest }),
+      /artifact-unavailable/,
+    );
+  },
+);
 
 test(
   'Windows: every pinned file changed by one byte, an added file and a missing file refuse the start before reservation',
@@ -203,6 +290,10 @@ test(
     ).href;
     const variants: [string, (folder: string) => void][] = [
       ['no runtime', () => {}],
+      [
+        'an excluded file',
+        (folder) => writeFileSync(join(folder, 'runtime', '_ssl.pyd'), 'unused'),
+      ],
       ['a missing runtime file', (folder) => rmSync(join(folder, 'runtime', 'python315.zip'))],
       [
         'a changed runtime file',
@@ -247,12 +338,14 @@ test(
       );
       assert.equal(child.status, 0, what + ': ' + child.stderr);
       const report = JSON.parse(child.stdout) as {
-        refused?: { cause: { call: string } } | null;
+        refused?: { cause: { call: string; detail: string | null } } | null;
         recovered: unknown;
         programs: string[];
         fetched: boolean;
       };
       assert.equal(report.refused?.cause.call, 'provision', what);
+      if (what === 'an excluded file')
+        assert.equal(report.refused?.cause.detail, 'helper-runtime-changed');
       assert.equal(report.recovered, null, what + ': nothing reserved');
       assert.deepEqual(generations(slot), [], what);
       assert.equal(report.fetched, false, what + ': nothing fetched');
