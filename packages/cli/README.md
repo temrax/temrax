@@ -24,11 +24,11 @@ Works with Codex, Claude Code and Antigravity.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
-- `ui` collects like `observe` and shows the cost per verified outcome in the browser.
+- `ui` collects like `observe` and shows the cost per verified change in the browser.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
 - `verify` plans, approves and runs the verification of a checkout against its base.
-- `review` plans and runs the round of a review role on a pull request, writes its record and
+- `review` plans and runs a review agent's round on a pull request, writes its record and
   reports it.
 - `gate` decides a pull request, reports the decision and merges it when the gate allows;
   `gate accept` records an approver's acceptance at a terminal; `gate records` writes the
@@ -111,6 +111,39 @@ configuration does not know is passed over, and a name of any other form refuses
 `result.json` or in the answer file; the CLI child under API billing receives its one key as its
 provider's variable. The key file is a denied path of every CLI reviewer.
 
+## What the computer needs
+
+- Node.js 24.12 or newer 24.x, or 26.x, with npm.
+- Git 2.38 or newer at its usual place. A project with other line ends in its checkout than in its
+  commits needs 2.41.
+- GitHub CLI in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`, signed in with `gh auth login`.
+  On Windows it is the installer's folder.
+
+Many Linux systems install an older Node.js by themselves:
+
+- **Ubuntu 22.04, 24.04 and Debian 12:**
+
+  ```sh
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs
+  ```
+
+- **Fedora 45:** install [nvm](https://github.com/nvm-sh/nvm#installing-and-updating) and run
+  `nvm install 24`. The package `nodejs24` leaves the command `node` at version 22.
+- **Alpine 3.25:** `apk add nodejs npm` is new enough.
+- **macOS and Windows:** use the installer from [nodejs.org](https://nodejs.org).
+
+Ubuntu 22.04 also brings Git 2.34, with which no delivery can land. A newer one comes from the
+"Ubuntu Git Maintainers":
+
+```sh
+sudo add-apt-repository ppa:git-core/ppa && sudo apt-get install -y git
+```
+
+For pnpm projects, install `pnpm` outside any `node_modules` folder (for example with
+`corepack enable` or the standalone installer). Temrax deliberately skips `PATH` entries inside
+`node_modules` (such as `pnpm/action-setup` on GitHub Actions) and reports `tool_missing` if `pnpm`
+only lives there.
+
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
@@ -153,8 +186,13 @@ Successful setup writes one JSON result to standard output. In an interactive te
 it also ends with a short next step on standard error. Review the setup files before
 asking the client to deliver a change.
 
-A project with only Node or only Python needs no option. In a repository with both, setup
-writes a test command for each. For any other project name the command and its reports:
+Built-in presets configure JavaScript and TypeScript (npm, pnpm, Yarn, Bun; `node --test`, Vitest,
+Jest, Mocha, Playwright), Python (`uv`, Poetry, pip/venv), Java, Kotlin and Android (Maven and
+Gradle), .NET (SDK-style C#, F#, Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (RSpec with
+Bundler), Scala (sbt) and Swift (Swift Package Manager) automatically with no flags. Dart/Flutter
+and Elixir have no automatic setup preset: `temrax init` recognizes them and names their tests under
+`notRun` (tests setup left out) with the `--test-command` and `--test-reports` flags to copy. For
+any other stack or build layout, name the command and its reports:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
@@ -162,9 +200,10 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
-`notCovered` names that technology. `notRun` names tests that the project's own build leaves out,
-with the reason. See [project test commands](../../docs/design/test-commands.md)
-for the other options and the rules.
+`notCovered` names the folders without runnable tests. `notRun` names tests that the project's own
+build leaves out, with the reason. See [project test commands](../../docs/design/test-commands.md)
+for the other options and the rules, and [When setup or delivery stops](../../docs/delivery/when-it-stops.md)
+if setup stops or warns.
 
 When a project that setup accepts cannot be verified as it stands, setup still writes its files and
 says so at once. `hint` then holds one sentence with the cure, for a test script Temrax cannot read,
@@ -220,29 +259,39 @@ and passes on its first attempt. For other plans only the first step may change 
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
+A passing delivery (`exit: 0`) ends with one of three outcomes:
+
+- **`merged`:** direct fast-forward on an unprotected default branch (or one whose rules still
+  allow direct fast-forward). A base advance without a queue can land without a local merge only
+  when it is disjoint, has no test impact, and GitHub's recorded pull request base already names
+  the new tip and confirms the exact merge tree and both parents.
+- **`enqueued`:** submitted to a GitHub merge queue, where your own CI tests the combined merge
+  group before GitHub merges it.
+- **`verified`:** on a protected default branch without a merge queue, Temrax runs the tests and
+  gate without writing to GitHub and may print a merge command in `next.merge` (`next.merge` can
+  also be `null`). See [A protected default branch](#a-protected-default-branch).
+
 When verification stops the delivery, the answer says where, why and what to do next:
 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
-- `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
-  the file with their messages. A type check, a build, a format check and a lint have neither.
-- `commands`: the same for a project with its own test commands. `failed` names the tests and `reports`
-  the files with their messages. `output` names the file with what a red or blocked command printed,
-  such as the errors of the compiler.
+- `failures`: each red step, for a step with tests also the first failed ones by name and in
+  `details` the file with their messages. A type check, a build, a format check and a lint have
+  neither.
+- `commands`: the same for a project with its own test commands. `failed` names the tests and
+  `reports` the files with their messages. `output` names the local file with what a red or blocked
+  command printed, such as compiler errors.
 - `hint` or `detail.hint`: one sentence with the cure
 
-A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
-and the tests that failed first in `retried`. One sentence on standard error says it too.
+A red test step runs once more. When it passes then, the delivery goes on, and the answer names the
+step and the tests that failed first in `retried`. One sentence on standard error says it too.
 
 These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
 sends it anywhere and does not delete it. Look at it before you pass it on. See
-[the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
+[When setup or delivery stops](https://github.com/temrax/temrax/blob/main/docs/delivery/when-it-stops.md)
+and [the output of a command](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md#the-output-of-a-command).
 
-On a GitHub branch without a queue whose rules allow it, a base advance can land without a
-local merge only when it is disjoint, has no test impact, and GitHub's recorded pull
-request base already names the new tip (which in practice happens after a push that
-includes it) and confirms the exact merge tree and both parents. If the base affects
-tests or GitHub still records an older base, include the default branch and deliver again.
-A failed check, changed head or missing proof stops publication. If GitHub returns
+If the base affects tests or GitHub still records an older base, include the default branch and
+deliver again. A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
 ### A protected default branch
@@ -754,9 +803,11 @@ a new job and the previous conversation. The subscription charge stays unknown.
 ## Turn on review
 
 With review on, `temrax deliver` merges a change only after a model of another family has
-reviewed it. In this example Claude Code writes and Codex reviews on your own subscription.
-The project needs the file `temrax init` writes.
-Without an installed copy, write `npx temrax` for `temrax`.
+reviewed it. Review requires a **second** signed-in model family beside the writing agent (for
+example Claude Code writing and Codex reviewing, Codex writing and Claude Code reviewing, or
+Antigravity writing and Codex reviewing). In this example Claude Code writes and Codex reviews on
+your own subscription. The project needs the file `temrax init` writes. Without an installed copy,
+write `npx temrax` for `temrax`.
 
 1. Sign in to the Codex CLI with your subscription. Then mark this machine as yours, once;
    without the mark a subscription review is refused (`subscription_not_personal`).
@@ -765,7 +816,10 @@ Without an installed copy, write `npx temrax` for `temrax`.
    temrax host mark-personal --subscription openai
    ```
 
-2. Turn review on in the project folder:
+2. Turn review on in the project folder, then **commit and push `temrax.config.json` to the
+   default branch alone** before opening a pull request to be reviewed (a review reads the base
+   commit's configuration, and changing `temrax.config.json` alongside product code stops delivery
+   with `mixed_change`):
 
    ```sh
    temrax agents apply --setup review --writers claude
@@ -776,9 +830,12 @@ Without an installed copy, write `npx temrax` for `temrax`.
    review reads the configuration of the base commit. For other models, paths or a QA plan see
    [`temrax agents apply`](#temrax-agents-apply).
 
-3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
-   review is recorded, and names the line to type. The agent runs it in the project folder, on the
-   pushed branch of the pull request:
+3. Ask your agent for a change as usual, **push the feature branch and open the pull request**
+   before running the review (the reviewer reads the pull request title and text as its brief).
+   `temrax deliver` stops with `assignment_missing` until a review is recorded, and names the line
+   to type. On the first strict Codex CLI review, Temrax runs a one-time sandbox read-profile check
+   (about 30 seconds) and remembers the qualification for 7 days. The agent runs it in the project
+   folder, on the pushed branch of the pull request:
 
    ```sh
    temrax review run
@@ -1214,7 +1271,7 @@ temrax host mark-personal --subscription <provider ids>
 temrax host unmark
 ```
 
-Subscription routes stay personal (REQ-SEC-006): the router allows a subscription only on a host the
+Subscription routes stay personal: the router allows a subscription only on a host the
 operator marked as personal, for the providers the mark names, and never in a CI run. Without the
 mark `subscription-only` jobs are refused (`subscription_not_personal`, exit 2, no call), `api-first`
 jobs never switch to the subscription, and `doctor` runs no subscription probe; a server therefore
@@ -1350,7 +1407,7 @@ installed package is the one the plan names; the answer names how each bound (`l
 obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
 the environment profile the plan binds.
 
-**Team confirmation (REQ-VERIFY-024).** Only teams use `confirm` and `confirmation`.
+**Team confirmation.** Only teams use `confirm` and `confirmation`.
 The architect runs `confirm` against the records repository that holds the base and `--head`.
 
 - It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
@@ -1436,7 +1493,7 @@ A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.
 
-**Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
+**Recheck:** whether the green
 record `--green` applies to the checkout's `HEAD`. An empty commit or replay with the recorded
 tree can count. For a merge onto `--base`, the other parent must have the recorded tree and
 the merge must preserve the verified changes. The original head stays on the record. Recheck opens no
@@ -1451,7 +1508,7 @@ SIGINT and SIGTERM abort a pending wait or ask the slot API to cancel the active
 A cancelled verification exits unsuccessfully and supplies no green digest.
 Capacity remains reserved until the end is confirmed.
 
-**Aggregate run** (REQ-VERIFY-014, REQ-VERIFY-015 single-user part): `aggregate` is `run` over the
+**Aggregate run:** `aggregate` is `run` over the
 window from `--base` to `HEAD` between `startAggregate` and `finishAggregate` of the marker store at
 the base's `git.markerRef`. It starts only on the owner's assignment of exactly that window:
 `--assign-candidate` must be `HEAD` and `--base` the marker's last green commit (or, before the
@@ -1465,7 +1522,7 @@ merges since it up to `HEAD`, whether `collection.recommendAfter` recommends a r
 starts one) and the running run. `aggregate-release` is the operator's release of the running
 marker of `--run` (exit 1 `not_running` or `marker_moved` otherwise); the last green commit stays.
 
-**CI shard** (REQ-VCS-008): `--ci-shard` is the shard job of a run dispatched through
+**CI shard:** `--ci-shard` is the shard job of a run dispatched through
 `@temrax/ci-github-actions`, as its workflow template runs it. It reads the `ci-dispatch` record from
 `TEMRAX_CI_REQUEST` with the record reader, the shard index from `TEMRAX_CI_SHARD` (it must name a
 shard of the record) and the job's `GITHUB_WORKSPACE`, `GITHUB_SHA`, `GITHUB_REPOSITORY` and
@@ -1536,13 +1593,13 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 
 The sentence goes to standard error. Standard output holds one JSON line for programs (below).
 
-`observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
+`observe` stands alone: it needs no router, no key, no network and no procedure
 package. It reads this host's telemetry of one repository and the repository's own Git records,
 appends them to the journal of one stream and writes that stream's report. `--codex-home`,
 `--project-folder`, `--router-results`, `--router-job-records`, `--verify-results` and `--expect`
 are list options and may be given more than once; every other option once.
 
-**The host names the store and the sources** (REQ-OBS-016), so a call on such a host names no
+**The host names the store and the sources**, so a call on such a host names no
 folder: `TEMRAX_OBS_REPOSITORY` the repository, and the variables of the declared namespace's
 prefix (`TEMRAX_OBS_<NAMESPACE>_`, for example `TEMRAX_OBS_OBSERVATION_`) the rest: `ROOT`,
 `CLAUDE_PROJECTS`, and the lists `CODEX_HOMES`, `PROJECT_FOLDERS`, `ROUTER_RESULTS`,
@@ -1599,7 +1656,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      Claude project folder is searched when its name is a worktree's or begins with a project
      folder's. A record of a removed worktree is stored without a place: no window binds it until a
      decision record or a later window does, and its usage counts as unattributed, never lost. The
-     store keeps every record it once read after the client deletes it (REQ-OBS-020);
+     store keeps every record it once read after the client deletes it;
    - a recorded folder is compared as text only, by the platform's own path rules: absolute,
      normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
      backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
@@ -1650,7 +1707,7 @@ collector's status), `emitted` (inbox outcomes, and in `known` the events that t
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
 stored, a result or job record waiting for its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
-`measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
+`measurementLine`: the delivery's line from the report (figures, states and
 identifiers only, `null` for a delivery the report does not hold). Without the option no line is
 produced. Exit 0 when the collector
 collected and the report was written; 1 when the collector did not collect (busy, broken journal),
@@ -1673,30 +1730,31 @@ temrax ui [--no-open]
 Type `temrax ui` in the project folder. It collects once as `temrax observe` does, writes one HTML
 file to `<home>/.temrax/state/ui/` and opens it in your browser. The page has two areas:
 
-- **Cost per verified outcome:** what a verified outcome cost, which model at which effort delivers it
+- **Cost per verified change:** what a verified change cost, which model at which effort delivers it
   for less, which changes landed verified and why one did not.
-- **Performance:** how long an outcome takes, which model at which effort is fast and passes review,
+- **Performance:** how long a verified change takes, which model at which effort is fast and passes review,
   and two setups, two periods or the time before and after a change side by side. The page shows a
   difference and does not prove its cause.
 
-Each outcome is a row that opens in place. It has a line for every role of the project: architect,
-implementer, advisor and helper, then the roles that `temrax.config.json` names, each with its key. A role
+Each verified change is a row that opens in place. It has a line for every agent of the project: architect,
+implementer, advisor and helper, then the agents that `temrax.config.json` names, each with its `role` key. An agent
 that you add there appears by itself. A line shows the model, the effort and the cost or the times. "Paid
 by" says whether the runs went over the API or a subscription. The amount is the API equivalent in both
 cases.
 
-What worked stands first. A role is "not used" when its records were read and hold none for this change.
+What worked stands first. An agent is "not used" when its records were read and hold none for this change.
 It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
-block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another branch than main, or a change that
-somebody merged by hand, can leave open which change a part of the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero, and a cost or a time that
-only some runs of a role have says for how many it is known.
+block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another
+branch than main, or a change that somebody merged by hand, can leave open which change a part of
+the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero,
+and a cost or a time that only some runs of an agent have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
-amount recorded and says for how many outcomes the cost is unknown or partly unknown. An outcome is
-fully measured when its implementer, QA engineer and reviewers each have a cost or are known as not used. An
-outcome with a review also needs a verdict that was stored before it landed, since an earlier review can
-have left no record. A figure of its own covers these outcomes alone. Whether an architect, an advisor or
-a helper worked is known only where the sessions of the outcome show it, so these roles do not count
+amount recorded and says for how many verified changes the cost is unknown or partly unknown. A change is
+fully measured when its implementer, QA engineer and reviewers each have a cost or are known as not used. A
+change with a review also needs a verdict that was stored before it landed, since an earlier review can
+have left no record. A figure of its own covers these changes alone. Whether an architect, an advisor or
+a helper worked is known only where the sessions of the change show it, so these agents do not count
 here.
 
 A median or an average needs three known values. Below that the page says "too few". The command is

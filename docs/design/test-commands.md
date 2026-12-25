@@ -1,8 +1,17 @@
 # Project test commands
 
-A project that is neither a plain Node nor a plain Python project names its own test commands.
-Temrax runs them, reads the test reports they write and decides from both. This is
-[support tier](../requirements/stack.md) one. Each selected command runs its whole suite.
+Built-in presets configure [JavaScript and TypeScript](../technologies/javascript.md),
+[Python](../technologies/python.md) (`uv`, Poetry, pip/venv),
+[Java, Kotlin and Android](../technologies/java.md),
+[.NET (C#, F#, Visual Basic)](../technologies/dotnet.md), [Go](../technologies/go.md),
+[Rust](../technologies/rust.md), [C and C++](../technologies/cpp.md), [PHP](../technologies/php.md),
+[Ruby](../technologies/ruby.md) (RSpec with Bundler), [Scala](../technologies/scala.md) (sbt) and
+[Swift](../technologies/swift.md) (Swift Package Manager) automatically with plain `temrax init`.
+[Dart and Flutter](../technologies/dart.md) and [Elixir](../technologies/elixir.md) are recognized
+and listed under `notRun` (tests setup left out) with their setup flags. Any other project names its
+own test commands with `--test-command` and `--test-reports`. Temrax runs the selected commands,
+reads the test reports they write, and decides from both. By default every configured command runs on
+every change unless narrowed by declared `paths`, with no evidence reuse across unrelated commits.
 
 ## Configuration
 
@@ -55,7 +64,7 @@ A Maven back end with a web front end:
 }
 ```
 
-For a restored C# test project, use one command per project and target framework.
+For a restored .NET test project, use one command per project and target framework.
 Choose `--test-format trx` at setup or use the following command in the configuration.
 The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform. Each execution
 needs a unique ID. Repeated display names are fine. A failed test makes the command red.

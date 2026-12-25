@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Merge queue and `ci-gate`
 
 The merge queue checks the squash that would land on main. A pull request run admits

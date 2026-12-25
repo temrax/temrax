@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Configuration contract
 
 Use the [1.0 compatibility list](compatibility.md#project-configuration) to find

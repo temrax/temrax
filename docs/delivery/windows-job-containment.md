@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Windows job containment
 
 The Windows adapter in `packages/supervisor` manages one native helper per job. It handles an

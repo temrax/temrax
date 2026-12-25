@@ -7,36 +7,65 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - **Other languages and tools.** Any project can name its own
   [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
-  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
-  including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
-  Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite runs by default unless the project narrows test commands with declared paths. `temrax init` recognizes Java,
-  Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
-  refuse and ask for the command.
+  Automatic presets in `temrax init` cover [JavaScript and TypeScript](../technologies/javascript.md)
+  (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Mocha, Playwright),
+  [Python](../technologies/python.md) (`uv`, Poetry, pip/venv),
+  [Java, Kotlin and Android](../technologies/java.md) (Maven and Gradle),
+  [SDK-style .NET projects (C#, F#, Visual Basic)](../technologies/dotnet.md) (TRX, including .NET
+  Framework 4.6.2 through 4.8.1 with VSTest on Windows; classic .NET Framework projects need a
+  rebuild and test wrapper), [Go](../technologies/go.md), [Rust](../technologies/rust.md),
+  [C and C++](../technologies/cpp.md), [PHP](../technologies/php.md),
+  [Ruby](../technologies/ruby.md) (RSpec with Bundler),
+  [Scala](../technologies/scala.md) (sbt; Mill refuses with `--test-command`) and
+  [Swift](../technologies/swift.md) (Swift Package Manager; Xcode test targets appear under
+  `notRun`, the list of tests setup left out). [Dart and Flutter](../technologies/dart.md) and
+  [Elixir](../technologies/elixir.md) have no automatic setup preset: `temrax init` recognizes them
+  and lists their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
+  Verification runs the selected required test commands on each change; setup can still leave
+  uncovered folders under `notRun`, a failing command stops later commands, a matching local run can
+  be reused, and scoped `paths` on a command can narrow verification to matching changes (check
+  `notRun`, `skippedCommands`, and reused results in the JSON output).
+- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
+  another server `init`, `qa`, `deliver` and `review` stop in the checkout and name it.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
   [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
   (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
-  iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
-  matching host OS.
-- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
-  another server `init`, `qa`, `deliver` and `review` stop in the checkout and say so.
+  iOS, native, or browser targets) are named under `notRun` (tests setup left out) and require a
+  device, emulator, or matching host OS.
+- **Protected default branch without a merge queue.** Delivery has three exit-0 outcomes:
+  `merged` (direct fast-forward on an unprotected default branch, or one with only creation,
+  deletion, and non-fast-forward rules), `enqueued` (submitted to a GitHub merge queue where your
+  own CI tests the combined merge group), and `verified` (on any other protected default branch
+  without a merge queue). With `verified`, `temrax deliver` runs the tests and gate without writing
+  to GitHub and may print a merge command in `next.merge` (`next.merge` can also be `null`). That
+  command pins the pull request head alone: check the current base and merge method before running
+  it, because a squash, merge commit, rebase, or later base can produce a different commit. Landing
+  the initial setup commit also needs a permitted path on a protected branch. On GitHub, merge
+  queues are available for public organization repositories and private repositories on GitHub
+  Enterprise Cloud; see [Temrax with your merge queue](your-merge-queue.md).
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
-  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check. The separate `teamCheck` workflow can run project commands
-  with `operation.mode` set to `single-user`.
-- **Output of a red test command.** Local delivery names the failed cases and the file with what
-  the command printed (it does not show the text itself, and Temrax never deletes that file). The
-  runner's step summary includes the end of the output.
-- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
-  automatic preset setup for Jest, Yarn and Bun is still pending. See the
-  [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
-  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
-  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
-  checks, but no Yarn or Bun project is qualified yet.
+  queue refuses the plan of such a project as `tool_missing` (required runner not supported by the
+  server check). Team mode (tested internally in [the two-developer merge-queue procedure](github-team.md))
+  requires that check, so it does not support project test commands yet. The separate
+  `teamCheck` workflow can run project commands with `operation.mode` set to `single-user`.
+- **Output of a red test command.** Local delivery names the failed cases and the local file with
+  what the command printed (it does not inline the full text, and Temrax never deletes that file).
+  The `teamCheck` workflow step summary includes the end of the output.
+- Team gates and merge queues do not yet verify that requested image checks ran and passed.
+- **JavaScript and TypeScript limits.** Automatic setup covers Jest, Vitest, Mocha, Playwright,
+  `bun test` and `node --test` across npm, pnpm, Yarn Classic, Yarn Berry (`nodeLinker: node-modules`),
+  and Bun, including workspaces expanded from `turbo`, `lage`, `pnpm -r`, `npm --workspaces`, and
+  `npm-run-all`. Yarn Berry Plug'n'Play (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators
+  (`nx`, `yarn workspaces`), other runners (such as AVA, Karma or Cypress) and setups exceeding the
+  64-command limit stop with a copyable `--test-command` example. Package managers such as `pnpm`
+  must be installed outside `node_modules` (for example via `corepack enable` rather than
+  `pnpm/action-setup` placing `pnpm` under `node_modules/.bin`), because Temrax skips
+  `node_modules` directories when resolving tools on `PATH`. See
+  [JavaScript and TypeScript](../technologies/javascript.md) and
+  [real-world project trials](real-projects.md).
 
 ## Qualification
 
@@ -62,12 +91,15 @@ Read these limits alongside the [guarantees](guarantees.md). The
   PowerShell may refuse `npx` until the script execution policy allows it.
   `npx.cmd` starts without a script. The installation runs used a PC whose policy
   already allowed scripts.
-- **Linux and WSL.** Native Linux lacks a live client review and an installation
-  run. Qualification of arm64 and containers remains open. WSL1 and WSL2 with
-  Windows interop enabled are unsupported. Disabling interop takes a root edit of
-  the distribution's settings and a restart from Windows. In one new
-  distribution, Ubuntu's first-start setup stopped responding with interop
-  disabled.
+- **Linux and WSL.** Native Linux lacks a live client review and a desktop installation
+  run; complete scripted deliveries were merged on GitHub-hosted Linux arm64 and in
+  Ubuntu, Debian, Fedora and Alpine containers. Several Linux distributions ship an older
+  Node.js than the required 24.12 (install Node 24 from NodeSource or `nvm install 24` on
+  Ubuntu/Debian, `nvm install 24` on Fedora, or `apk add nodejs npm` on Alpine) and Ubuntu
+  22.04 ships Git 2.34 (install Git 2.38 or newer, for example from `ppa:git-core/ppa`).
+  WSL1 and WSL2 with Windows interop enabled are unsupported. Disabling interop takes a
+  root edit of the distribution's settings and a restart from Windows. In one new
+  distribution, Ubuntu's first-start setup stopped responding with interop disabled.
 - **Mac desktop.** The run on a private Mac with a standard account and system
   integrity protection on is still open, with first launch, quarantine and the
   process checks there. Nobody has observed whether macOS shows a background
@@ -95,7 +127,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 ## Team and review
 
-- **Live app merge (claim 12).** Both observed GitHub merge groups failed the
+- **Live app merge.** Both observed GitHub merge groups failed the
   required gate. The exercise showed queue overlap and refusals. The app had no
   verified baseline. Fixing the test project changes the commit covered by the
   one-time approval. A listed person would have to confirm the new commit.
@@ -104,9 +136,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Administration.** The setup check can accept a required workflow fixed to
   a commit. Check its source and update policy. If someone rewinds the record
   store outside Temrax, a GitHub read failure can prevent detection of that rewind.
-- **Identity and configuration.** The author model declaration can use an
-  unrecognized alias in single-family mode. The core library accepts assignment
-  overrides that the CLI does not forward. Keep control of the host and its settings.
+- **Identity and configuration.** When a project opts into reviewing within one model family
+  (`single-family` mode), the author model declaration can still use an unrecognized alias. The core
+  library accepts assignment overrides that the CLI does not forward. Keep control of the host and
+  its settings.
 - **Team cost.** A team report does not yet show a QA run, or a stored review whose
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
@@ -119,13 +152,12 @@ Read these limits alongside the [guarantees](guarantees.md). The
   plan in a review. A file filter on the review checkout alone cannot protect text
   in the prompt.
 - **Owner display.** [Review labels](../design/review-command.md) support English
-  and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
-  covers verdicts and severity labels. Stored codes stay English. There is no
-  project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
+  and German through `--locale`. Stored codes and other CLI messages stay in English, and there is
+  no project-wide language setting yet.
 - **Turning review on.** Setup does not turn it on; [these
-  steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
-  user path used a Windows host that already had its personal-host mark and a
-  qualified reviewer client. A first-time setup is untested.
+  steps](../../packages/cli/README.md#turn-on-review) do. Turning review on was
+  exercised in fresh-project trials on Windows with subscription clients;
+  first-time macOS and native Linux review setups remain open.
 - **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
   Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
   also when the first one is unavailable.
@@ -140,8 +172,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation
   independently if it may have changed.
-- A tracked link records its target text. Changes beyond the checkout could
-  escape a reuse check. Shipped commands do not supply reuse grants.
+- A tracked symbolic link only records its target path in Git, so changes to a file outside the
+  checkout could escape a reuse check. Shipped commands do not supply reuse grants.
 - Copying excluded contents to an allowed path can expose those contents.
   Release matching folds ASCII case and does not normalize Unicode. Check each
   spelling before permitting transmission.
@@ -150,7 +182,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 - Use strict confinement for isolation. A gate that rejects a non-strict verdict
   cannot retroactively prevent reads during that job.
-- A zero spending limit can block the Claude Code adapter on subscription. Budget warnings
+- Budget warnings
   allow paid attempts beyond the threshold. A truncated probe error can retain a
   path fragment locally. The Responses adapter follows redirects, so use a trusted
   provider endpoint.
@@ -185,7 +217,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
   the initial full collection took 153 s while subsequent `observe` and `ui`
-  runs took 32–33 s.
+  runs took 32–33 s. A verified change can still have an unknown, partial, or upper-bound cost or
+  duration when local records, session marks, model prices, or GitHub timings are missing.
 
 ## Process and capacity limits
 
@@ -193,10 +226,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   write can race a helper hash check. A symlinked slot within the state folder
   can let a failed launch release a worktree lock before end confirmation.
   Linux and macOS process identities can look alike across hosts.
-- A writer outside a POSIX job can hold a pipe open past a deadline or abort.
-  The caller may wait with the slot occupied. A disappearing Linux process can
-  briefly make its record unreadable. On macOS, inspecting an interrupted
-  generation during recovery can retire a live service and leave its end unconfirmed.
+- An outside process writing to a Linux or macOS supervised job's pipe can hold it open past a
+  deadline or abort, leaving the caller waiting with the slot occupied. A disappearing Linux process
+  can briefly make its record unreadable. On macOS, inspecting an interrupted generation during
+  recovery can retire a live service and leave its end unconfirmed.
 - On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
   without a normal end receipt. A scanner holding a lock file can make slot
   state temporarily unreadable.
@@ -220,23 +253,24 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   planned separately.
 - **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
   (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
-  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys (`unsafe_git_configuration`). Clean Windows
-  checkouts with tracked symlinks (`core.symlinks=false` text stubs or plain relative Windows NTFS
-  symlinks) and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
-  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
-  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
-  windowed history collection lands.
+  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys
+  (`unsafe_git_configuration`). Clean Windows checkouts with tracked symlinks
+  (`core.symlinks=false` text stubs or plain relative Windows NTFS symlinks), long paths over 260
+  characters, and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
+- **More than 64 test commands:** Automatic setup stops above 64 test
+  commands and asks for explicit `--test-command` / `--test-reports`.
 
 ## Command line
 
 - An unknown command reports `unknown_command` and points to `temrax --help`.
   The message does not name the word it did not recognize.
+- Default branch names must use 1–255 ASCII letters, digits, `.`, `_`, `-`, and `/`. Any other
+  default branch name (for example `dévelop`) stops setup and delivery with `branch_unsupported`.
 - `init` and `deliver` look for GitHub CLI only in its default Windows folder
   and, elsewhere, in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
   Another installation, such as one from MacPorts, is refused as `missing_gh`.
-- `temrax review status` needs the checkout, pull request number, repository name
-  and role. In a GitHub checkout it also needs `--vcs github` and the absolute
-  path of `gh`. Without `--profile` it does not check the reviewer's family.
-  Delivery does not need the command, because `temrax deliver` reads the required
-  reviews itself.
+- Inside a pull request's checkout, `temrax review status` runs without options. When targeting
+  another repository outside the current checkout, it requires `--repository`, `--pull-request`,
+  `--repository-name`, `--role`, and (on GitHub) `--vcs github` and the absolute path of `gh`.
+  Without `--profile` it does not check the reviewer's family. Delivery does not need the command,
+  because `temrax deliver` reads the required reviews itself.

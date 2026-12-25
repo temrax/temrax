@@ -1,9 +1,11 @@
 # Temrax with your merge queue
 
-`temrax deliver` works with a GitHub merge queue in every language, also with your own
-[test command](../design/test-commands.md). It runs the tests on your computer, lets the gate judge
-the change and puts exactly the verified commit into the queue. A red test puts nothing into it. The
-answer is `enqueued`. GitHub merges the change once the queue is done with it.
+First set up your repository on its default branch with `npx temrax init` (and commit and push the
+setup files). `temrax deliver` then works with a GitHub merge queue in every language, also with
+your own [test command](../design/test-commands.md). It runs the configured tests on your computer,
+lets the gate judge the change and puts exactly the verified commit into the queue. A red test puts
+nothing into it. The answer is `enqueued`. GitHub merges the change once the queue and your CI
+checks pass.
 
 GitHub offers the queue for public repositories of an organization, and for private ones with
 Enterprise Cloud.
@@ -40,6 +42,8 @@ For another language replace the last two steps with its setup action and the te
 
 If a check fails, GitHub takes the change out of the queue. Fix it on the branch and deliver again.
 
-Temrax also has a [server check](../design/queue-gate.md) that judges inside the queue.
-The [team governance setup](github-team.md) requires that check. It cannot run project test
-commands. The separate `teamCheck` workflow runs them with `operation.mode` set to `single-user`.
+Temrax also has a [server check](../design/queue-gate.md) that judges inside the queue for plain
+Node.js and Python projects (exercised internally in the
+[maintainer two-developer queue procedure](github-team.md)). It does not run custom project test
+commands yet. The separate `teamCheck` workflow runs project commands with `operation.mode` set to
+`single-user`.
