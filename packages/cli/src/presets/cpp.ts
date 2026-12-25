@@ -406,7 +406,7 @@ const conanClassHeader = /(?:^|\n)[ \t]*class[ \t]+\w+[ \t]*\(\s*(?:conans?\.)?C
 const conanDepMethod = /(?:^|\n)[ \t]+def[ \t]+(?:requirements|build_requirements)[ \t]*\(/u;
 const conanDepCall = /\bself\.(?:requires|build_requires|tool_requires|test_requires)[ \t]*\(/u;
 const conanDepAttr =
-  /(?:^|\n)[ \t]+(?:requires|build_requires|tool_requires|test_requires|python_requires)[ \t]*=[ \t]*([^\n]*)/gu;
+  /(?:^|\n)[ \t]+(?:requires|build_requires|tool_requires|test_requires|python_requires)(?:[ \t]*:[^=\n]+)?[ \t]*=[ \t]*([^\n]*)/gu;
 const emptyPythonValue = /^(?:None|\(\s*,?\s*\)|\[\s*\]|""|''|""\s*""|''\s*'')$/u;
 
 /** Whether a `conanfile.py` declares dependencies or cannot be proven publishing-only. */

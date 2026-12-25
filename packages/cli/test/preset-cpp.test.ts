@@ -536,6 +536,22 @@ test('V1.143: publishing-only conanfile.py allows plain CMake while consumer rec
       },
     ],
     [
+      'type-annotated tuple requires attribute (READING-630)',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires: tuple = ("fmt/10.2.1",)\n',
+      },
+    ],
+    [
+      'type-annotated str tool_requires attribute (READING-630)',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    tool_requires: str = "cmake/3.27.0"\n',
+      },
+    ],
+    [
       'multiline list requires attribute',
       {
         ...shop,
@@ -699,6 +715,21 @@ test('V1.143: cmake_dependent_option turns on parent switch (Catch2 shape) and n
       label,
     );
   }
+
+  // READING-630 Should 1: an unreached `.cmake` file whose option IS referenced by a reachable
+  // CMakeLists.txt (for example loaded via an initial cache or wrapper) stays in scope.
+  const unreachedButNamed = commands(
+    project({
+      'CMakeLists.txt': `${TOP}if(SHOP_BUILD_TESTS)\n  enable_testing()\n  add_subdirectory(billing)\nendif()\n`,
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+      'cmake/Options.cmake': off('SHOP_BUILD_TESTS'),
+    }),
+  );
+  assert.ok(typeof unreachedButNamed !== 'string', String(unreachedButNamed));
+  assert.deepEqual(
+    unreachedButNamed.commands[0]!.args,
+    scriptWith('Unix Makefiles', [], ['-DSHOP_BUILD_TESTS=ON']),
+  );
 
   // Refusal twin: parent option with only an OFF dependent test sub-option still refuses
   // (turning on DEV_EXTRA_TESTS without DEV_BUILD would still evaluate to OFF in CMake).

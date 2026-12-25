@@ -411,6 +411,27 @@ function reachableCMakeFiles<T extends { readonly path: string; readonly calls: 
       }
     }
   }
+  // Keep an unreached `.cmake` file when a reachable file names one of its declared options
+  // (for example options loaded through an initial cache or wrapper macro).
+  if (reachable.size < parsed.length) {
+    const reachableIds = new Set<string>();
+    for (const index of reachable) {
+      for (const { words } of parsed[index]!.calls) {
+        for (const id of identifiersIn(words)) reachableIds.add(id);
+      }
+    }
+    for (let index = 0; index < parsed.length; index += 1) {
+      if (reachable.has(index)) continue;
+      const definesUsedOption = parsed[index]!.calls.some(
+        ({ name, words }) =>
+          (name === 'option' || name === 'cmake_dependent_option') &&
+          words[0] !== undefined &&
+          bareIdentifier.test(words[0]) &&
+          reachableIds.has(words[0]),
+      );
+      if (definesUsedOption) reachable.add(index);
+    }
+  }
   return parsed.filter((_, index) => reachable.has(index));
 }
 
