@@ -55,6 +55,28 @@ function world(t: TestContext) {
 }
 const busy = { name: 'CliRefusal', code: 'checkout_busy' };
 
+test(
+  'a Windows ARM Node process cannot acquire a verification identity',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { own, checkout } = world(t);
+    const path = checkout('arm');
+    const original = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    try {
+      Object.defineProperty(process, 'arch', { ...original, value: 'arm64' });
+      await assert.rejects(
+        own(path, () => assert.fail('unexpected verification')),
+        {
+          code: 'identity_unavailable',
+          message: /x64 Node\.js.*optional dependencies/u,
+        },
+      );
+    } finally {
+      Object.defineProperty(process, 'arch', original);
+    }
+  },
+);
+
 test('two checkouts are owned at the same time, each with job directories of its own', async (t) => {
   const { checkout, folders, own } = world(t);
   const [first, second] = [checkout('first'), checkout('second')];
@@ -309,7 +331,8 @@ test('the note of a step goes when its slot has let it go, whatever that leaves 
     const hold = await noted.acquire({ request: 'load' }, { label: 'test' });
     // Records that prove no end, as a removal leaves them that another program disturbed.
     mkdirSync(records, { recursive: true });
-    const notes = () => readdirSync(places.jobs);
+    // Beside the note of who started the verification.
+    const notes = () => readdirSync(places.jobs).filter((name) => name !== 'starter');
     await assert.rejects(hold.release());
     assert.deepEqual(notes(), [`step-${acquisition}-default`]);
     confirmed = true;

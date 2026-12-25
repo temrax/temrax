@@ -21,7 +21,7 @@ const SETTINGS = {
 
 /** A project whose only test writes a witness and then waits for the file `go` beside the project. */
 export function project(t: TestContext) {
-  const { host, root, home } = makeHost(t);
+  const { host, root, home, output } = makeHost(t);
   const main = join(root, 'main');
   mkdirSync(join(main, 'test'), { recursive: true });
   const files = {
@@ -104,7 +104,32 @@ export function project(t: TestContext) {
     return { temrax, ended };
   };
   return {
-    ...{ host, root, home, worktree, clone, witness, until, argv, verify, verifyOn, verifyApart },
+    ...{ host, root, home, output, worktree, clone, witness, until, argv, verify, verifyOn },
+    verifyApart,
+    /** A Temrax of its own process that verifies `folder`; the answer ends it hard. */
+    async stopped(folder: string, name: string) {
+      const source = (file: string) =>
+        JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', '..', 'src', file)).href);
+      const program = `
+        const { run } = await import(${source('cli.ts')});
+        const { processHost } = await import(${source('host.ts')});
+        await run(${JSON.stringify(argv(folder))}, { ...processHost(), home: ${JSON.stringify(home)} });`;
+      const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
+        stdio: ['ignore', 'ignore', 'inherit'],
+      });
+      t.after(() => temrax.kill('SIGKILL'));
+      await until(
+        () => witness().some((line) => line.startsWith(`begin ${name} `)),
+        'the test begins',
+      );
+      temrax.kill('SIGKILL');
+      await once(temrax, 'exit');
+    },
+    /** The folders of the verifications, without the record of the owners. */
+    folders: () =>
+      readdirSync(join(placesOf(home).state, 'verify', 'jobs'))
+        .filter((name) => name !== 'owners')
+        .map((name) => join(placesOf(home).state, 'verify', 'jobs', name)),
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
