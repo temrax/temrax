@@ -4,6 +4,7 @@
 // pytest with a setup note. Tests that pytest would not collect are named under `notRun`, and
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
+import { inspectPythonSuiteSplit } from './python-suites.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Python';
@@ -84,6 +85,7 @@ interface PytestConfig {
   readonly testpaths: readonly string[];
   readonly ignorePaths: readonly string[];
   readonly addoptsFilters: readonly string[];
+  readonly doctestGlobs: readonly string[];
   readonly hasDjangoSettings: boolean;
 }
 
@@ -392,9 +394,11 @@ function normalizeRelativeFolder(raw: string): string {
 function inspectAddopts(args: readonly string[]): {
   readonly ignorePaths: readonly string[];
   readonly filters: readonly string[];
+  readonly doctestGlobs: readonly string[];
 } {
   const ignorePaths: string[] = [];
   const filters: string[] = [];
+  const doctestGlobs: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i]!;
     if (token === '--ignore' && i + 1 < args.length) {
@@ -402,6 +406,11 @@ function inspectAddopts(args: readonly string[]): {
       i += 1;
     } else if (token.startsWith('--ignore=')) {
       ignorePaths.push(normalizeRelativeFolder(token.slice('--ignore='.length)));
+    } else if (token === '--doctest-glob' && i + 1 < args.length) {
+      doctestGlobs.push(args[i + 1]!);
+      i += 1;
+    } else if (token.startsWith('--doctest-glob=')) {
+      doctestGlobs.push(token.slice('--doctest-glob='.length));
     } else if ((token === '-m' || token === '-k') && i + 1 < args.length) {
       filters.push(`${token} ${JSON.stringify(args[i + 1]!)}`);
       i += 1;
@@ -416,7 +425,7 @@ function inspectAddopts(args: readonly string[]): {
       filters.push(token);
     }
   }
-  return { ignorePaths, filters };
+  return { ignorePaths, filters, doctestGlobs };
 }
 
 function parsePytestConfig(
@@ -444,7 +453,7 @@ function parsePytestConfig(
     const customFiles = parseListOption(map.get('python_files'), isToml);
     const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
     const addoptsArgs = parseAddoptsOption(map.get('addopts'), isToml);
-    const { ignorePaths, filters } = inspectAddopts(addoptsArgs);
+    const { ignorePaths, filters, doctestGlobs } = inspectAddopts(addoptsArgs);
     const hasDjangoSettings =
       map.has('django_settings_module') ||
       addoptsArgs.some((arg) => arg === '--ds' || arg.startsWith('--ds='));
@@ -454,6 +463,7 @@ function parsePytestConfig(
       testpaths,
       ignorePaths,
       addoptsFilters: filters,
+      doctestGlobs,
       hasDjangoSettings,
     };
   }
@@ -464,6 +474,7 @@ function parsePytestConfig(
     testpaths: [],
     ignorePaths: [],
     addoptsFilters: [],
+    doctestGlobs: [],
     hasDjangoSettings: false,
   };
 }
@@ -939,6 +950,9 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
   if (!hasTests && nestedLockWithTests.length > 0) {
     const nestedCommands: PresetCommand[] = [];
     const nestedEnv = new Set<string>();
+    const nestedRefusals: string[] = [];
+    let nestedTestFiles = 0;
+
     for (const { folder, files } of nestedLockWithTests) {
       const hasUv = files.some((file) => posix.basename(file) === 'uv.lock');
       const hasPoetry = files.some((file) => posix.basename(file) === 'poetry.lock');
@@ -951,6 +965,87 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         continue;
       }
       const nestedManager: 'uv' | 'poetry' = hasUv ? 'uv' : 'poetry';
+      const prefix = `${folder}/`;
+      const relAllPaths = paths
+        .filter((path) => path.startsWith(prefix))
+        .map((path) => path.slice(prefix.length));
+      const relOwnPaths = ownPaths
+        .filter((path) => path.startsWith(prefix))
+        .map((path) => path.slice(prefix.length));
+      const relTracked = new Set(relOwnPaths);
+      const subRead: PresetProject['read'] = (rel) => read(`${prefix}${rel}`);
+      const subConfig = parsePytestConfig(relTracked, subRead);
+      const subMatchesFile = compilePythonFileMatcher(subConfig.pythonFiles);
+      const subTestpaths = compileTestpathMatcher(subConfig.testpaths);
+      const explicitSubExamples =
+        subConfig.testpaths.length > 0
+          ? relAllPaths.filter(
+              (rel) =>
+                !nonExampleIgnoredPath.test(rel) &&
+                examplePyFile.test(rel) &&
+                subTestpaths.matches(rel),
+            )
+          : [];
+      const subCollected: string[] = [];
+      for (const rel of new Set([...relOwnPaths, ...explicitSubExamples])) {
+        if (!rel.endsWith('.py')) continue;
+        const base = posix.basename(rel);
+        if (base === 'conftest.py' || base === '__init__.py') continue;
+        if (!subMatchesFile(rel)) continue;
+        if (subConfig.ignorePaths.length > 0 && isWithinAnyPrefix(rel, subConfig.ignorePaths))
+          continue;
+        if (
+          subConfig.testpaths.length > 0 &&
+          !subTestpaths.indeterminate &&
+          !subTestpaths.matches(rel)
+        )
+          continue;
+        subCollected.push(rel);
+      }
+
+      const subSplit = inspectPythonSuiteSplit({
+        paths: relAllPaths,
+        ownPaths: relOwnPaths,
+        tracked: relTracked,
+        read: subRead,
+        manager: nestedManager,
+        collectedTests: subCollected,
+        testpaths: subConfig.testpaths,
+        addoptsFilters: subConfig.addoptsFilters,
+        doctestGlobs: subConfig.doctestGlobs,
+        configFile: subConfig.file,
+      });
+
+      if (subSplit.kind === 'refuse') {
+        nestedRefusals.push(`${folder}: ${subSplit.message}`);
+        addNotRun({
+          folder,
+          file: files[0]!,
+          reason: `could not be configured automatically: ${subSplit.message.replace(/\.$/u, '')}`,
+        });
+        continue;
+      }
+
+      let subExtraArgs: readonly string[] = [];
+      let subCount = subCollected.length;
+      if (subSplit.kind === 'narrow') {
+        subExtraArgs = subSplit.extraArgs;
+        for (const entry of subSplit.notRun) {
+          addNotRun({
+            folder: posix.join(folder, entry.folder),
+            file: posix.join(folder, entry.file),
+            reason: entry.reason,
+          });
+        }
+        subCount = subCollected.filter(
+          (rel) =>
+            (subSplit.narrowedPaths.length === 0 ||
+              isWithinAnyPrefix(rel, subSplit.narrowedPaths)) &&
+            !isWithinAnyPrefix(rel, subSplit.narrowedIgnores),
+        ).length;
+      }
+      nestedTestFiles += subCount;
+
       const baseName =
         nestedCommands.length === 0 ? 'pytest' : `pytest-${nestedCommands.length + 1}`;
       if (nestedManager === 'uv') {
@@ -966,6 +1061,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             '-B',
             '-m',
             'pytest',
+            ...subExtraArgs,
             '-o',
             'cache_dir={reports}/pytest-cache',
             '--junitxml={reports}/pytest.xml',
@@ -986,6 +1082,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             '-B',
             '-m',
             'pytest',
+            ...subExtraArgs,
             '-o',
             'cache_dir={reports}/pytest-cache',
             '--junitxml={reports}/pytest.xml',
@@ -1002,50 +1099,9 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
           nestedEnv.add(name);
       }
     }
-    const folderTestCount = (folder: string): number => {
-      const prefix = `${folder}/`;
-      const relPaths = ownPaths
-        .filter((path) => path.startsWith(prefix))
-        .map((path) => path.slice(prefix.length));
-      const relTracked = new Set(relPaths);
-      const subConfig = parsePytestConfig(relTracked, (rel) => read(`${prefix}${rel}`));
-      const subMatchesFile = compilePythonFileMatcher(subConfig.pythonFiles);
-      const subTestpaths = compileTestpathMatcher(subConfig.testpaths);
-      const explicitSubExamples =
-        subConfig.testpaths.length > 0
-          ? paths
-              .filter((path) => path.startsWith(prefix))
-              .map((path) => path.slice(prefix.length))
-              .filter(
-                (rel) =>
-                  !nonExampleIgnoredPath.test(rel) &&
-                  examplePyFile.test(rel) &&
-                  subTestpaths.matches(rel),
-              )
-          : [];
-      const candidates = new Set([...relPaths, ...explicitSubExamples]);
-      let count = 0;
-      for (const rel of candidates) {
-        if (!rel.endsWith('.py')) continue;
-        const base = posix.basename(rel);
-        if (base === 'conftest.py' || base === '__init__.py') continue;
-        if (!subMatchesFile(rel)) continue;
-        if (subConfig.ignorePaths.length > 0 && isWithinAnyPrefix(rel, subConfig.ignorePaths))
-          continue;
-        if (
-          subConfig.testpaths.length > 0 &&
-          !subTestpaths.indeterminate &&
-          !subTestpaths.matches(rel)
-        )
-          continue;
-        count += 1;
-      }
-      return count;
-    };
-    const nestedTestFiles = nestedCommands.reduce(
-      (sum, cmd) => sum + (cmd.cwd ? folderTestCount(cmd.cwd) : 0),
-      0,
-    );
+    if (nestedCommands.length === 0 && nestedRefusals.length > 0) {
+      return nestedRefusals.join(' ');
+    }
     const leftNested = notRun.length > 0 ? { notRun } : {};
     return {
       commands: nestedCommands,
@@ -1054,6 +1110,35 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       testFiles: nestedTestFiles,
       ...leftNested,
     };
+  }
+
+  // V1.148: bare pytest is only right when nothing shows that the project keeps suites apart.
+  let suiteExtraArgs: readonly string[] = [];
+  let effectiveTestFiles = collectedTests.length;
+  if (hasTests) {
+    const suiteSplit = inspectPythonSuiteSplit({
+      paths,
+      ownPaths,
+      tracked,
+      read,
+      manager,
+      collectedTests,
+      testpaths: config.testpaths,
+      addoptsFilters: config.addoptsFilters,
+      doctestGlobs: config.doctestGlobs,
+      configFile: config.file,
+    });
+    if (suiteSplit.kind === 'refuse') return suiteSplit.message;
+    if (suiteSplit.kind === 'narrow') {
+      suiteExtraArgs = suiteSplit.extraArgs;
+      for (const entry of suiteSplit.notRun) addNotRun(entry);
+      effectiveTestFiles = collectedTests.filter(
+        (rel) =>
+          (suiteSplit.narrowedPaths.length === 0 ||
+            isWithinAnyPrefix(rel, suiteSplit.narrowedPaths)) &&
+          !isWithinAnyPrefix(rel, suiteSplit.narrowedIgnores),
+      ).length;
+    }
   }
 
   // When the root has tests, name every nested lockfile project with tests under `notRun` and
@@ -1100,6 +1185,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             '-B',
             '-m',
             'pytest',
+            ...suiteExtraArgs,
             '-o',
             'cache_dir={reports}/pytest-cache',
             ...toxExtraArgs,
@@ -1112,7 +1198,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       ],
       environment: ['UV_PROJECT_ENVIRONMENT', 'UV_PYTHON_INSTALL_DIR', 'APPDATA'],
       keepAdapter: false,
-      testFiles: collectedTests.length,
+      testFiles: effectiveTestFiles,
       ...(notes ? { notes } : {}),
       ...left,
     };
@@ -1129,6 +1215,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
             '-B',
             '-m',
             'pytest',
+            ...suiteExtraArgs,
             '-o',
             'cache_dir={reports}/pytest-cache',
             ...toxExtraArgs,
@@ -1146,7 +1233,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         'APPDATA',
       ],
       keepAdapter: false,
-      testFiles: collectedTests.length,
+      testFiles: effectiveTestFiles,
       ...(notes ? { notes } : {}),
       ...left,
     };
@@ -1160,6 +1247,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
           '-B',
           '-m',
           'pytest',
+          ...suiteExtraArgs,
           '-o',
           'cache_dir={reports}/pytest-cache',
           ...toxExtraArgs,
@@ -1171,8 +1259,9 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       },
     ],
     environment: [],
-    keepAdapter: nestedIgnoreArgs.length === 0 && toxExtraArgs.length === 0,
-    testFiles: collectedTests.length,
+    keepAdapter:
+      nestedIgnoreArgs.length === 0 && toxExtraArgs.length === 0 && suiteExtraArgs.length === 0,
+    testFiles: effectiveTestFiles,
     ...(notes ? { notes } : {}),
     ...left,
   };

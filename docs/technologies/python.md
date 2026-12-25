@@ -41,6 +41,20 @@ package is required.
   never trigger false warnings or refusals.
 - `uv` workspaces (`[tool.uv.workspace]`) are recognized once at the workspace root and run all
   member test suites in one root `pytest` invocation.
+- Bare `pytest` is configured only when nothing shows that the project keeps test suites apart.
+  `temrax init` inspects folder layout (`integration*`, `e2e*`, `playwright`, and similar suites
+  beside `unit*` or inside collected tests) together with `Makefile` (`test`/`tests`/`unit_tests`),
+  `tox.ini`, `noxfile.py`, `justfile`, and `.github/workflows/*.yml` as text only:
+  - When the project's own build or workflow file declares a single plain narrow command (for
+    example a unit directory, `--ignore=...`, or `-m "..."`, or `./tests/` beside `--doctest-glob`),
+    `temrax init` emits that narrow command and lists every excluded suite, filter, or doctest set
+    under `notRun`.
+  - When suites are kept apart without a single plain narrow command — or CI runs a custom wrapper
+    script such as `scripts/run_tests.sh` instead of bare `pytest` — `temrax init` refuses (or
+    lists the Python part under `notRun` beside a larger covered technology) and prints the
+    project's own command line so you can configure `--test-command` and `--test-reports` explicitly.
+  - When a `Makefile` `test` target, `tox.ini` default environment, `noxfile.py`, or CI workflow
+    runs bare `pytest`, bare `pytest` stays unchanged.
 
 ## Discovery limits
 

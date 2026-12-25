@@ -938,3 +938,469 @@ test('real uv, Poetry and unittest-via-pytest JUnit reports yield the expected v
     if (outcome !== 'passed') assert.equal(line.green, null, name);
   }
 });
+
+test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names excluded suites in notRun', async (t) => {
+  // Class 1 (langchain-style): Makefile TEST_FILE ?= tests/unit_tests/ beside integration_tests and benchmarks.
+  const langchainStyle = project(t, {
+    'libs/core/pyproject.toml':
+      '[project]\nname = "core"\n[dependency-groups]\ntest = ["pytest==9.0.0"]\n',
+    'libs/core/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'libs/core/Makefile': [
+      'TEST_FILE ?= tests/unit_tests/',
+      'PYTEST_EXTRA ?=',
+      'test tests:',
+      '\tenv -u API_KEY uv run --group test pytest -n auto $(PYTEST_EXTRA) $(TEST_FILE)',
+      'integration_tests:',
+      '\tuv run --group test pytest tests/integration_tests',
+    ].join('\n'),
+    'libs/core/tests/unit_tests/test_core.py': 'def test_core():\n    assert True\n',
+    'libs/core/tests/integration_tests/test_live.py': 'def test_live():\n    assert True\n',
+    'libs/core/tests/benchmarks/test_bench.py': 'def test_bench():\n    assert True\n',
+  });
+  const lcRes = await langchainStyle.init();
+  assert.equal(lcRes.exit, EXIT.passed, JSON.stringify(lcRes.answer));
+  assert.deepEqual(langchainStyle.stack().commands, [
+    {
+      ...UV_COMMAND,
+      cwd: 'libs/core',
+      args: [
+        'run',
+        '--offline',
+        '--no-sync',
+        'python',
+        '-B',
+        '-m',
+        'pytest',
+        'tests/unit_tests',
+        '-o',
+        'cache_dir={reports}/pytest-cache',
+        '--junitxml={reports}/pytest.xml',
+      ],
+    },
+  ]);
+  const lcNotRunFolders = lcRes.answer.notRun.map((e: { folder: string }) => e.folder);
+  assert.ok(
+    lcNotRunFolders.includes('libs/core/tests/integration_tests'),
+    JSON.stringify(lcRes.answer.notRun),
+  );
+  assert.ok(
+    lcNotRunFolders.includes('libs/core/tests/benchmarks'),
+    JSON.stringify(lcRes.answer.notRun),
+  );
+
+  // Nested lockfile under a root pyproject.toml with no root tests uses the exact same suite split.
+  const rootWithNestedMake = project(t, {
+    'pyproject.toml': '[project]\nname = "mono"\n',
+    'packages/svc/pyproject.toml':
+      '[project]\nname = "svc"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'packages/svc/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'packages/svc/Makefile': 'test:\n\tuv run pytest tests/unit_tests\n',
+    'packages/svc/tests/unit_tests/test_svc.py': 'def test_svc():\n    assert True\n',
+    'packages/svc/tests/integration_tests/test_int.py': 'def test_int():\n    assert True\n',
+  });
+  const nestedRes = await rootWithNestedMake.init();
+  assert.equal(nestedRes.exit, EXIT.passed, JSON.stringify(nestedRes.answer));
+  assert.ok(
+    rootWithNestedMake.stack().commands![0]!.args!.includes('tests/unit_tests'),
+    JSON.stringify(rootWithNestedMake.stack().commands),
+  );
+  assert.ok(
+    nestedRes.answer.notRun.some(
+      (e: { folder: string }) => e.folder === 'packages/svc/tests/integration_tests',
+    ),
+    JSON.stringify(nestedRes.answer.notRun),
+  );
+
+  // Class 2 (langflow-style): Makefile unit_tests with path, --ignore, -m, continuations, and optional vars.
+  const langflowStyle = project(t, {
+    'pyproject.toml': [
+      '[project]',
+      'name = "flow"',
+      '[dependency-groups]',
+      'dev = ["pytest==9.0.0"]',
+      '[tool.pytest.ini_options]',
+      'testpaths = ["src/backend/tests", "src/lfx/tests"]',
+    ].join('\n'),
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    Makefile: [
+      'unit_tests: ## run unit tests',
+      '\t@EXTRA_ARGS=""',
+      '\t@if [ "$(async)" = "true" ]; then \\',
+      '\t\tEXTRA_ARGS="$$EXTRA_ARGS -n auto"; \\',
+      '\tfi; \\',
+      '\tuv run pytest src/backend/tests/unit \\',
+      '\t--ignore=src/backend/tests/integration \\',
+      '\t--ignore=src/backend/tests/unit/template \\',
+      '\t$$EXTRA_ARGS \\',
+      "\t--instafail -ra -m 'not api_key_required' $(args)",
+      'tests:',
+      '\tmake unit_tests',
+      '\tmake integration_tests',
+    ].join('\n'),
+    'src/backend/tests/unit/test_flow.py': 'def test_flow():\n    assert True\n',
+    'src/backend/tests/unit/template/test_tpl.py': 'def test_tpl():\n    assert True\n',
+    'src/backend/tests/integration/test_api.py': 'def test_api():\n    assert True\n',
+    'src/lfx/tests/unit/test_lfx.py': 'def test_lfx():\n    assert True\n',
+  });
+  const lfRes = await langflowStyle.init();
+  assert.equal(lfRes.exit, EXIT.passed, JSON.stringify(lfRes.answer));
+  assert.deepEqual(langflowStyle.stack().commands![0]!.args, [
+    'run',
+    '--offline',
+    '--no-sync',
+    'python',
+    '-B',
+    '-m',
+    'pytest',
+    'src/backend/tests/unit',
+    '--ignore=src/backend/tests/unit/template',
+    '-m',
+    'not api_key_required',
+    '-o',
+    'cache_dir={reports}/pytest-cache',
+    '--junitxml={reports}/pytest.xml',
+  ]);
+  const lfNotRun = lfRes.answer.notRun as { folder: string; reason: string }[];
+  assert.ok(
+    lfNotRun.some((e) => e.folder === 'src/backend/tests/integration'),
+    JSON.stringify(lfNotRun),
+  );
+  assert.ok(
+    lfNotRun.some((e) => e.folder === 'src/backend/tests/unit/template'),
+    JSON.stringify(lfNotRun),
+  );
+  assert.ok(
+    lfNotRun.some((e) => e.folder === 'src/lfx/tests/unit'),
+    JSON.stringify(lfNotRun),
+  );
+  assert.ok(
+    lfNotRun.some((e) => e.reason.includes('not api_key_required')),
+    JSON.stringify(lfNotRun),
+  );
+
+  // Class 3 (transformers-style): --doctest-glob='**/*.md' without testpaths + Makefile `./tests/`.
+  const transformersStyle = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "models"\n[tool.pytest.ini_options]\naddopts = "--doctest-glob=\'**/*.md\'"\n',
+    Makefile: 'test:\n\tpython -m pytest -p random_order -n auto ./tests/\n',
+    'docs/guide.md': '# Guide\n',
+    'tests/test_model.py': 'def test_model():\n    assert True\n',
+  });
+  const tfRes = await transformersStyle.init();
+  assert.equal(tfRes.exit, EXIT.passed, JSON.stringify(tfRes.answer));
+  assert.equal(tfRes.answer.stack, 'command');
+  assert.deepEqual(transformersStyle.stack().commands, [
+    {
+      name: 'python',
+      tool: 'python',
+      args: [
+        '-B',
+        '-m',
+        'pytest',
+        'tests',
+        '-o',
+        'cache_dir={reports}/pytest-cache',
+        '--junitxml={reports}/pytest.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/pytest.xml' }],
+    },
+  ]);
+  assert.ok(
+    tfRes.answer.notRun.some((e: { reason: string }) => e.reason.includes('**/*.md')),
+    JSON.stringify(tfRes.answer.notRun),
+  );
+
+  // tox.ini, noxfile.py, and workflow -m / path narrowing.
+  const toxFiltered = project(t, {
+    'pyproject.toml': '[project]\nname = "tox-m"\n',
+    'tox.ini': '[testenv]\ncommands = pytest -m "not slow"\n',
+    'tests/test_fast.py': 'def test_fast():\n    assert True\n',
+  });
+  const toxRes = await toxFiltered.init();
+  assert.equal(toxRes.exit, EXIT.passed, JSON.stringify(toxRes.answer));
+  assert.equal(toxRes.answer.stack, 'command');
+  assert.ok(toxFiltered.stack().commands![0]!.args!.includes('-m'));
+  assert.ok(toxFiltered.stack().commands![0]!.args!.includes('not slow'));
+  assert.ok(
+    toxRes.answer.notRun.some(
+      (e: { file: string; reason: string }) =>
+        e.file === 'tox.ini' && e.reason.includes('not slow'),
+    ),
+  );
+
+  const noxNarrowed = project(t, {
+    'pyproject.toml': '[project]\nname = "nox-unit"\n',
+    'noxfile.py': 'def tests(session):\n    session.run("pytest", "tests/unit")\n',
+    'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const noxRes = await noxNarrowed.init();
+  assert.equal(noxRes.exit, EXIT.passed, JSON.stringify(noxRes.answer));
+  assert.ok(noxNarrowed.stack().commands![0]!.args!.includes('tests/unit'));
+  assert.ok(
+    noxRes.answer.notRun.some(
+      (e: { folder: string; file: string }) =>
+        e.folder === 'tests/integration' && e.file === 'noxfile.py',
+    ),
+  );
+
+  const workflowFiltered = project(t, {
+    'pyproject.toml': '[project]\nname = "wf-m"\n',
+    '.github/workflows/test.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest -m "not live"\n',
+    'tests/test_core.py': 'def test_core():\n    assert True\n',
+  });
+  const wfRes = await workflowFiltered.init();
+  assert.equal(wfRes.exit, EXIT.passed, JSON.stringify(wfRes.answer));
+  assert.ok(workflowFiltered.stack().commands![0]!.args!.includes('not live'));
+});
+
+test('V1.148: refuses separated suites without a plain narrow command and prints the project line', async (t) => {
+  // Class 4 (dify/api-style): unit_tests beside integration_tests and e2e_tests with no build command.
+  const folderSplitOnly = project(t, {
+    'pyproject.toml': '[project]\nname = "api"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
+    'tests/e2e_tests/test_e.py': 'def test_e():\n    assert True\n',
+  });
+  const splitRes = await folderSplitOnly.init();
+  assert.equal(splitRes.exit, EXIT.refused, JSON.stringify(splitRes.answer));
+  assert.equal(splitRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(splitRes.answer.message), /tests\/e2e_tests/u);
+  assert.match(String(splitRes.answer.message), /tests\/integration_tests/u);
+  assert.match(
+    String(splitRes.answer.message),
+    /--test-command "uv run --offline --no-sync python -B -m pytest tests\/unit_tests/u,
+  );
+
+  // Rule 1 counterpart (dify layout): larger JS suite + clean agent keeps going and names api in notRun.
+  const difyMixed = project(t, {
+    'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'web/test/a.test.js': '',
+    'web/test/b.test.js': '',
+    'web/test/c.test.js': '',
+    'web/test/d.test.js': '',
+    'api/pyproject.toml': '[project]\nname = "api"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'api/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'api/tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'api/tests/e2e_tests/test_e.py': 'def test_e():\n    assert True\n',
+    'agent/pyproject.toml':
+      '[project]\nname = "agent"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'agent/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'agent/tests/local/test_l.py': 'def test_l():\n    assert True\n',
+    'agent/tests/integration/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const difyRes = await difyMixed.init();
+  assert.equal(difyRes.exit, EXIT.passed, JSON.stringify(difyRes.answer));
+  const difyCwds = difyMixed.stack().commands!.map((c) => c.cwd);
+  assert.ok(difyCwds.includes('web') && difyCwds.includes('agent') && !difyCwds.includes('api'));
+  assert.ok(
+    difyRes.answer.notRun.some((e: { folder: string }) => e.folder === 'api'),
+    JSON.stringify(difyRes.answer.notRun),
+  );
+
+  // Class 5 (ragflow-style): playwright/integration/benchmark/testcases with workflow non-unit pytest line.
+  const ragflowStyle = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "rag"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n[tool.pytest.ini_options]\ntestpaths = ["test"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    '.github/workflows/sep-tests.yml': [
+      'jobs:',
+      '  sdk:',
+      '    steps:',
+      '      - run: |',
+      '          uv run --no-sync python -m pytest -s --level=p2 test/testcases/test_sdk_api 2>&1 | tee sdk.log',
+    ].join('\n'),
+    'test/test_unit.py': 'def test_u():\n    assert True\n',
+    'test/playwright/test_ui.py': 'def test_ui():\n    assert True\n',
+    'test/integration/test_int.py': 'def test_int():\n    assert True\n',
+    'test/benchmark/test_bm.py': 'def test_bm():\n    assert True\n',
+    'test/testcases/test_sdk_api/test_sdk.py': 'def test_sdk():\n    assert True\n',
+  });
+  const rfRes = await ragflowStyle.init();
+  assert.equal(rfRes.exit, EXIT.refused, JSON.stringify(rfRes.answer));
+  assert.equal(rfRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(rfRes.answer.message), /test\/playwright/u);
+  assert.match(
+    String(rfRes.answer.message),
+    /uv run --no-sync python -m pytest -s --level=p2 test\/testcases\/test_sdk_api/u,
+  );
+  assert.doesNotMatch(String(rfRes.answer.message), /2>&1/u);
+
+  // Class 6 (hermes-agent-style): workflow -> justfile -> scripts/run_tests.sh + tests/e2e + dynamic live workflow.
+  const hermesStyle = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "agent"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'scripts/run_tests.sh': '#!/usr/bin/env bash\npython -m pytest "$@"\n',
+    justfile: 'test-all:\n    scripts/run_tests.sh\n',
+    '.github/workflows/tests.yml': 'jobs:\n  test:\n    steps:\n      - run: just test-all\n',
+    '.github/workflows/live-providers.yml':
+      'jobs:\n  live:\n    steps:\n      - run: python -m pytest "${args[@]}"\n',
+    'tests/agent/test_core.py': 'def test_core():\n    assert True\n',
+    'tests/e2e/test_full.py': 'def test_full():\n    assert True\n',
+  });
+  const heRes = await hermesStyle.init();
+  assert.equal(heRes.exit, EXIT.refused, JSON.stringify(heRes.answer));
+  assert.equal(heRes.answer.refusal, 'stack_unsupported');
+  assert.match(String(heRes.answer.message), /tests\/e2e/u);
+  assert.match(String(heRes.answer.message), /scripts\/run_tests\.sh/u);
+  assert.match(String(heRes.answer.message), /--ignore=tests\/e2e/u);
+
+  // Refusal twins: dynamic Makefile target variable & multi-command/glob Makefile target.
+  const dynamicMake = project(t, {
+    'pyproject.toml': '[project]\nname = "dyn"\n',
+    Makefile: 'TEST_FILE = $(shell find tests -name "test_*.py")\ntest:\n\tpytest $(TEST_FILE)\n',
+    'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const dynRes = await dynamicMake.init();
+  assert.equal(dynRes.exit, EXIT.refused, JSON.stringify(dynRes.answer));
+  assert.match(String(dynRes.answer.message), /Makefile/u);
+
+  const multiCmdMake = project(t, {
+    'pyproject.toml': '[project]\nname = "multi"\n',
+    Makefile: [
+      'test:',
+      '\tpytest tests/unit_tests providers/*/tests/unit_tests --ignore=tests/unit_tests/ctrl; \\',
+      '\tpytest tests/unit_tests/ctrl',
+    ].join('\n'),
+    'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/unit_tests/ctrl/test_c.py': 'def test_c():\n    assert True\n',
+    'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const multiRes = await multiCmdMake.init();
+  assert.equal(multiRes.exit, EXIT.refused, JSON.stringify(multiRes.answer));
+  assert.match(String(multiRes.answer.message), /Makefile/u);
+
+  // Isolated refusal cases so each split branch is proven on its own:
+  // (a) unit_tests beside integration_tests only (no e2e folder)
+  const unitAndIntegrationOnly = project(t, {
+    'pyproject.toml': '[project]\nname = "ui"\n',
+    'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const uiRes = await unitAndIntegrationOnly.init();
+  assert.equal(uiRes.exit, EXIT.refused, JSON.stringify(uiRes.answer));
+  assert.match(String(uiRes.answer.message), /tests\/integration_tests/u);
+
+  // (b) e2e folder alone beside normal tests (no unit/integration folder, no custom runner)
+  const e2eAlone = project(t, {
+    'pyproject.toml': '[project]\nname = "e2e"\n',
+    'tests/app/test_a.py': 'def test_a():\n    assert True\n',
+    'tests/e2e/test_e.py': 'def test_e():\n    assert True\n',
+  });
+  const e2eRes = await e2eAlone.init();
+  assert.equal(e2eRes.exit, EXIT.refused, JSON.stringify(e2eRes.answer));
+  assert.match(String(e2eRes.answer.message), /tests\/e2e/u);
+
+  // (c) single Makefile pytest command with a glob path (never narrowed or treated as bare)
+  const globMake = project(t, {
+    'pyproject.toml': '[project]\nname = "glob"\n',
+    Makefile: 'test:\n\tpytest test*\n',
+    'tests/test_a.py': 'def test_a():\n    assert True\n',
+  });
+  const globMakeRes = await globMake.init();
+  assert.equal(globMakeRes.exit, EXIT.refused, JSON.stringify(globMakeRes.answer));
+  assert.match(String(globMakeRes.answer.message), /Makefile/u);
+
+  // (d) single Makefile pytest command pointing at a non-unit integration folder (never auto-narrowed)
+  const nonUnitTarget = project(t, {
+    'pyproject.toml': '[project]\nname = "nonunit"\n',
+    Makefile: 'test:\n\tpytest tests/integration_tests\n',
+    'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const nonUnitRes = await nonUnitTarget.init();
+  assert.equal(nonUnitRes.exit, EXIT.refused, JSON.stringify(nonUnitRes.answer));
+  assert.match(String(nonUnitRes.answer.message), /tests\/integration_tests/u);
+});
+
+test('V1.148: preserves plain bare pytest for healthy projects without suite splits or with bare CI/Makefile', async (t) => {
+  // Positive control 1 (troposphere-style): Makefile `pytest tests` when all tests already live in tests/.
+  const troposphereStyle = project(t, {
+    'pyproject.toml': '[project]\nname = "tropo"\n',
+    Makefile: 'test:\n\t@pytest tests\n',
+    'tests/test_stack.py': 'def test_stack():\n    assert True\n',
+  });
+  const trRes = await troposphereStyle.init();
+  assert.equal(trRes.exit, EXIT.passed, JSON.stringify(trRes.answer));
+  assert.equal(trRes.answer.stack, 'python');
+  assert.equal(troposphereStyle.read(), PYTHON_BEFORE);
+
+  // Positive control 2 (spec-kit-style): tests/unit + tests/integration, but CI runs bare pytest.
+  const specKitStyle = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "spec"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    '.github/workflows/test.yml':
+      'jobs:\n  pytest:\n    steps:\n      - run: uv run pytest -n auto\n',
+    'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const skRes = await specKitStyle.init();
+  assert.equal(skRes.exit, EXIT.passed, JSON.stringify(skRes.answer));
+  assert.equal(skRes.answer.stack, 'python');
+
+  // Positive control 3 (yt-dlp-style): Makefile `PYTHON ?= /usr/bin/env python3` + bare pytest overrides helper script in CI.
+  const ytDlpStyle = project(t, {
+    'pyproject.toml': '[project]\nname = "yt"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    Makefile: 'PYTHON ?= /usr/bin/env python3\ntest:\n\t$(PYTHON) -m pytest -Werror\n',
+    'devscripts/run_tests.py': 'print("runner")\n',
+    '.github/workflows/quick-test.yml':
+      'jobs:\n  test:\n    steps:\n      - run: python3 ./devscripts/run_tests.py core\n',
+    'test/test_core.py': 'def test_core():\n    assert True\n',
+  });
+  const ytRes = await ytDlpStyle.init();
+  assert.equal(ytRes.exit, EXIT.passed, JSON.stringify(ytRes.answer));
+  assert.deepEqual(ytDlpStyle.stack().commands, [UV_COMMAND]);
+
+  // Positive control 4 (icalendar-style): tox.ini `coverage run --module pytest []`.
+  const icalStyle = project(t, {
+    'pyproject.toml': '[project]\nname = "ical"\n[dependency-groups]\ntest = ["pytest==9.0.0"]\n',
+    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'tox.ini': '[testenv]\ncommands =\n    coverage run --branch --module pytest []\n',
+    'tests/test_cal.py': 'def test_cal():\n    assert True\n',
+  });
+  const icRes = await icalStyle.init();
+  assert.equal(icRes.exit, EXIT.passed, JSON.stringify(icRes.answer));
+  assert.deepEqual(icalStyle.stack().commands, [UV_COMMAND]);
+
+  // Positive control 5 (pyparsing-style): tox.ini runs a superset (`pytest tests examples/tiny/tests`).
+  const pyparsingStyle = project(t, {
+    'pyproject.toml': '[project]\nname = "parse"\n',
+    'tox.ini': '[testenv]\ncommands =\n    unit: pytest tests examples/tiny/tests {posargs}\n',
+    'tests/test_parse.py': 'def test_parse():\n    assert True\n',
+    'examples/tiny/tests/test_tiny.py': 'def test_tiny():\n    assert True\n',
+  });
+  const ppRes = await pyparsingStyle.init();
+  assert.equal(ppRes.exit, EXIT.passed, JSON.stringify(ppRes.answer));
+  assert.equal(ppRes.answer.stack, 'python');
+
+  // Positive control 6 (ComfyUI-style): pytest.ini configures two testpaths split across two CI workflows.
+  const comfyStyle = project(t, {
+    'pyproject.toml': '[project]\nname = "comfy"\n',
+    'pytest.ini': '[pytest]\ntestpaths =\n  tests\n  tests-unit\n',
+    '.github/workflows/test-unit.yml':
+      'jobs:\n  unit:\n    steps:\n      - run: python -m pytest tests-unit\n',
+    '.github/workflows/test-execution.yml':
+      'jobs:\n  exec:\n    steps:\n      - run: python -m pytest tests/execution\n',
+    'tests-unit/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/execution/test_e.py': 'def test_e():\n    assert True\n',
+  });
+  const cfRes = await comfyStyle.init();
+  assert.equal(cfRes.exit, EXIT.passed, JSON.stringify(cfRes.answer));
+  assert.equal(cfRes.answer.stack, 'python');
+
+  // Positive control 7 (datacube-core-style): integration_tests explicitly named in testpaths.
+  const datacubeStyle = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "cube"\n[tool.pytest.ini_options]\ntestpaths = ["tests", "integration_tests"]\n',
+    'tests/test_a.py': 'def test_a():\n    assert True\n',
+    'integration_tests/test_b.py': 'def test_b():\n    assert True\n',
+  });
+  const dcRes = await datacubeStyle.init();
+  assert.equal(dcRes.exit, EXIT.passed, JSON.stringify(dcRes.answer));
+  assert.equal(dcRes.answer.stack, 'python');
+});
