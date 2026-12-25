@@ -526,7 +526,9 @@ test('parametrized lambda cases with changing memory addresses match by multipli
   });
   assert.deepEqual(missing, { outcome: 'refused', reason: 'missing_case' });
 
-  // A third lambda beyond the two listed is refused as foreign_case with address-free name.
+  // A third lambda beyond the two listed is refused as foreign_case with address-free name,
+  // even when another unmatched test appears later in the report; putting that other test first names it instead.
+  const laterUnknown = '<testcase classname="tests.test_lambdas" name="test_later" time="0.001" />';
   const extra = readPytestEvidence({
     members,
     listing: bytes(twoLambdasListing),
@@ -540,6 +542,62 @@ test('parametrized lambda cases with changing memory addresses match by multipli
     exit: 0,
   });
   assert.deepEqual(extra, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  const extraBeforeLater = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0'),
+        xmlLambda('0x7fea611f5580', '<failure message="boom">err</failure>'),
+        laterUnknown,
+        xmlLambda('0x7fea611f5580', '<error message="teardown">err</error>'),
+      ]),
+    ),
+    exit: 1,
+  });
+  assert.deepEqual(extraBeforeLater, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  const laterBeforeExtra = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        laterUnknown,
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0'),
+        xmlLambda('0x7fea611f5580'),
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(laterBeforeExtra, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_later',
+  });
+
+  // One listed lambda with two reported plus a later unknown test still names the second lambda first.
+  const oneListedExtraBeforeLater = readPytestEvidence({
+    members,
+    listing: bytes(
+      listingWith(['tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f0ac8a514e0>]']),
+    ),
+    report: bytes(
+      pytestReport([xmlLambda('0x7fea611f5440'), xmlLambda('0x7fea611f54e0'), laterUnknown]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(oneListedExtraBeforeLater, {
     outcome: 'refused',
     reason: 'foreign_case',
     firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',

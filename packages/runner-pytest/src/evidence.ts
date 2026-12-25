@@ -300,13 +300,22 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     Map<string, { readonly firstIndex: number; readonly cases: JUnitCase[] }>
   >([...listedGroups.keys()].map((mKey) => [mKey, new Map()]));
   const entered = new Set<string>();
+  const earliestForeign: { value: { readonly index: number; readonly name: string } | null } = {
+    value: null,
+  };
+  const recordForeign = (index: number, testcase: JUnitCase) => {
+    if (earliestForeign.value === null || index < earliestForeign.value.index)
+      earliestForeign.value = { index, name: foreignNameOf(testcase) };
+  };
   for (let reportIndex = 0; reportIndex < report.cases.length; reportIndex += 1) {
     const testcase = report.cases[reportIndex]!;
     const mKey = matchKeyOf(testcase.classname ?? '', testcase.name);
     const group = listedGroups.get(mKey);
     if (group !== undefined) {
-      if (!fileAgrees(testcase, group.member))
-        return refused('foreign_case', foreignNameOf(testcase));
+      if (!fileAgrees(testcase, group.member)) {
+        recordForeign(reportIndex, testcase);
+        continue;
+      }
       const byRaw = reported.get(mKey)!;
       const bucket = byRaw.get(testcase.name);
       if (bucket === undefined)
@@ -317,8 +326,10 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     // Not a listed case: only pytest's entry for a member's file, once, may stand here.
     const rawKey = keyOf(testcase.classname ?? '', testcase.name);
     const member = testcase.classname === '' ? entries.get(rawKey) : undefined;
-    if (member === undefined || !fileAgrees(testcase, member))
-      return refused('foreign_case', foreignNameOf(testcase));
+    if (member === undefined || !fileAgrees(testcase, member)) {
+      recordForeign(reportIndex, testcase);
+      continue;
+    }
     if (entered.has(member)) return refused('repeated_case');
     entered.add(member);
     if (testcase.outcome === 'errored') return refused('collection_error');
@@ -328,7 +339,6 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     if (listing.files.get(member)!.length > 0) return refused('inconsistent_report');
   }
   const resolvedCounts = new Map<string, Count[]>();
-  let earliestExtra: { readonly index: number; readonly name: string } | null = null;
   let hasMissing = false;
   for (const [mKey, group] of listedGroups) {
     const byRaw = reported.get(mKey)!;
@@ -340,11 +350,7 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     }
     if (counts.length > group.nodeIds.length) {
       const extraBucket = [...byRaw.values()][group.nodeIds.length]!;
-      if (earliestExtra === null || extraBucket.firstIndex < earliestExtra.index)
-        earliestExtra = {
-          index: extraBucket.firstIndex,
-          name: foreignNameOf(extraBucket.cases[0]!),
-        };
+      recordForeign(extraBucket.firstIndex, extraBucket.cases[0]!);
       continue;
     }
     if (counts.length < group.nodeIds.length) {
@@ -353,7 +359,7 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     }
     resolvedCounts.set(mKey, counts);
   }
-  if (earliestExtra !== null) return refused('foreign_case', earliestExtra.name);
+  if (earliestForeign.value !== null) return refused('foreign_case', earliestForeign.value.name);
   if (hasMissing) return refused('missing_case');
   const cursors = new Map<string, number>();
   const files: PytestFileEvidence[] = [];
