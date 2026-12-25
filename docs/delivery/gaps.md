@@ -200,7 +200,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
   checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
   `lfs.repositoryformatversion` into `.git/config`.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+- **More than 64 test commands and very long histories:** Automatic setup stops above 64 test
   commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
   in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
   windowed history collection lands.

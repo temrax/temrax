@@ -2,12 +2,14 @@
 // RSpec 3.13.7 fixtures (green, failures, syntax/load errors outside examples, pending, empty),
 // command adapter verdicts, and fail-closed refusals for malformed JSON or contradicting totals.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { reportReader } from '../src/commands/formats/index.ts';
 import { rspecJson } from '../src/commands/formats/rspec-json.ts';
 import { UnreadableReport } from '../src/commands/formats/types.ts';
+import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { command, runOnce, type ToolPlan } from './support/test-command.ts';
 
 const saved = join(import.meta.dirname, 'fixtures', 'reports', 'ruby');
@@ -16,8 +18,29 @@ const fixtureText = (name: string) => readFileSync(join(saved, name), 'utf8');
 const asBytes = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8');
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 
+function judgeRspec(bytes: Uint8Array) {
+  const path = '{reports}/rspec.json';
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return judgeReports(
+    {
+      schemaVersion: 1,
+      kind: 'command-reports',
+      command: 'rspec',
+      refusal: null,
+      problems: [],
+      exit: 0,
+      process: { runner: 1, parent: 1, command: 1, startedAt: 0, endedAt: 0 },
+      expected: [expectedReports({ files: path }, [])],
+      reports: [{ path, size: bytes.byteLength, sha256 }],
+    },
+    rspecJson,
+    () => bytes,
+  );
+}
+
 test('reportReader registers rspec-json beside existing readers', () => {
   assert.equal(reportReader('rspec-json'), rspecJson);
+  assert.ok(reportReader('go-json') !== null);
   assert.ok(reportReader('junit-xml') !== null);
   assert.ok(reportReader('jest-json') !== null);
   assert.ok(reportReader('trx') !== null);
@@ -75,6 +98,41 @@ test('real RSpec 3.13.7 JSON fixtures parse accurately across every outcome clas
   const mixed = readFixture('rspec-mixed-pending.json');
   assert.equal(mixed.filter((entry) => entry.outcome === 'passed').length, 4);
   assert.equal(mixed.filter((entry) => entry.outcome === 'skipped').length, 1);
+
+  // Direct judgeReports checks across passing, mixed, outside-error, empty, and all-pending fixtures.
+  assert.deepEqual(judgeRspec(readFileSync(join(saved, 'rspec-green.json'))), {
+    passed: 5,
+    skipped: 0,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
+  assert.deepEqual(judgeRspec(readFileSync(join(saved, 'rspec-mixed-pending.json'))), {
+    passed: 4,
+    skipped: 1,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
+  const judgedOutside = judgeRspec(readFileSync(join(saved, 'rspec-syntax-error-spec.json')));
+  assert.deepEqual(judgedOutside, {
+    passed: 2,
+    skipped: 0,
+    failed: ['(errors outside of examples)'],
+    flaky: [],
+    problems: [],
+  });
+  assert.doesNotMatch(judgedOutside.failed.join(' '), /[\\/]|C:|home|Users/u);
+  for (const [file, expectedSkipped] of [
+    ['rspec-empty-suite.json', 0],
+    ['rspec-all-pending.json', 3],
+  ] as const) {
+    const judged = judgeRspec(readFileSync(join(saved, file)));
+    assert.equal(judged.passed, 0, file);
+    assert.equal(judged.skipped, expectedSkipped, file);
+    assert.deepEqual(judged.failed, [], file);
+    assert.ok(judged.problems.length >= 1, file);
+  }
 });
 
 test('real RSpec reports yield green, red and blocked verdicts through the command adapter', async (t) => {
@@ -179,13 +237,77 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
     true,
     { summary: {} },
     { examples: [] },
+    {
+      examples: 'not-array',
+      summary: {
+        example_count: 0,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    { examples: [], summary: null },
+    { examples: [], summary: [] },
+    { examples: [], summary: 42 },
     { examples: null, summary: { example_count: 0, failure_count: 0, pending_count: 0 } },
     { examples: [null], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
     { examples: [{}], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
     {
       examples: [{ full_description: 'ok', status: 'weird' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
+    {
+      examples: [{ full_description: 'ok', status: 'passed ' }],
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    {
+      examples: [{ full_description: 'ok', status: '' }],
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    {
+      examples: [{ full_description: 'ok', status: 'error' }],
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    ...(
+      [
+        'example_count',
+        'failure_count',
+        'pending_count',
+        'errors_outside_of_examples_count',
+      ] as const
+    ).flatMap((field) =>
+      [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1', undefined].map((bad) => {
+        const summary: Record<string, unknown> = {
+          example_count: 0,
+          failure_count: 0,
+          pending_count: 0,
+          errors_outside_of_examples_count: 0,
+        };
+        if (bad === undefined) delete summary[field];
+        else summary[field] = bad;
+        return { examples: [], summary };
+      }),
+    ),
     {
       examples: [{ full_description: 'ok', status: 'skipped' }],
       summary: { example_count: 1, failure_count: 0, pending_count: 1 },
@@ -266,21 +388,37 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
     },
   ];
   for (const doc of invalidDocuments) {
-    assert.throws(() => rspecJson(asBytes(doc)), UnreadableReport, JSON.stringify(doc));
+    const bytes = asBytes(doc);
+    assert.throws(() => rspecJson(bytes), UnreadableReport, JSON.stringify(doc));
+    const judged = judgeRspec(bytes);
+    assert.equal(judged.passed, 0, JSON.stringify(doc));
+    assert.ok(
+      judged.problems.some((problem) => /unreadable/iu.test(problem)),
+      JSON.stringify(doc),
+    );
   }
-  // Explicitly verify that adding `errors_outside_of_examples_count: 0` makes the same document pass.
-  assert.deepEqual(
-    rspecJson(
-      asBytes({
-        examples: [{ full_description: 'ok', status: 'passed' }],
-        summary: {
-          example_count: 1,
-          failure_count: 0,
-          pending_count: 0,
-          errors_outside_of_examples_count: 0,
-        },
-      }),
-    ),
-    [{ id: 'ok', outcome: 'passed' }],
-  );
+  // Nearest permitted baseline: explicit null exception and null pending_message on passed + 1 pending.
+  const baseline = asBytes({
+    examples: [
+      { full_description: 'ok', status: 'passed', exception: null, pending_message: null },
+      { full_description: 'later', status: 'pending', pending_message: 'wip' },
+    ],
+    summary: {
+      example_count: 2,
+      failure_count: 0,
+      pending_count: 1,
+      errors_outside_of_examples_count: 0,
+    },
+  });
+  assert.deepEqual(rspecJson(baseline), [
+    { id: 'ok', outcome: 'passed' },
+    { id: 'later', outcome: 'skipped' },
+  ]);
+  assert.deepEqual(judgeRspec(baseline), {
+    passed: 1,
+    skipped: 1,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
 });

@@ -544,4 +544,76 @@ test('V1.115 F1: Jest 30 skipped suites omitting skipped-suite assertions from t
   };
   passedInSkipped.testResults[1]!.assertionResults[0]!.status = 'passed';
   assert.throws(() => jestJson(Buffer.from(JSON.stringify(passedInSkipped))), UnreadableReport);
+
+  // Refusal twin 3: asymmetric deltas (lowering only numTotalTests or only numPendingTests) refuse.
+  const onlyTotalLowered = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<
+    string,
+    unknown
+  >;
+  onlyTotalLowered['numPendingTests'] = 3;
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(onlyTotalLowered))), UnreadableReport);
+
+  const onlyPendingLowered = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<
+    string,
+    unknown
+  >;
+  onlyPendingLowered['numTotalTests'] = 5;
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(onlyPendingLowered))), UnreadableReport);
+
+  // Refusal twin 4: lowering both counts by MORE than skippedSuitePending refuses.
+  const overLowered = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<
+    string,
+    unknown
+  >;
+  overLowered['numTotalTests'] = 2;
+  overLowered['numPendingTests'] = 0;
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(overLowered))), UnreadableReport);
+
+  // Refusal twin 5: omitting a pending assertion from a passed/focused suite (skippedSuitePending === 0) refuses.
+  const passedSuiteOmitted = baselineJest({
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 1,
+    numPendingTestSuites: 0,
+    numTotalTests: 1,
+    numPassedTests: 1,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: 'src/sum.test.ts',
+        status: 'passed',
+        assertionResults: [
+          { ancestorTitles: ['sum'], title: 'adds', status: 'passed', invocations: 1 },
+          { ancestorTitles: ['sum'], title: 'normal skip', status: 'pending', invocations: 0 },
+        ],
+      },
+    ],
+  });
+  assert.throws(() => jestJson(passedSuiteOmitted), UnreadableReport);
+
+  // All-skipped Jest 30 report (0 passed, 2 pending in skipped suite, numTotalTests: 0, numPendingTests: 0) blocks no_results.
+  const allSkipped = baselineJest({
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numPendingTestSuites: 1,
+    numTotalTests: 0,
+    numPassedTests: 0,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: 'src/lint-only.ts',
+        status: 'skipped',
+        assertionResults: [
+          { ancestorTitles: [], title: 'case 1', status: 'pending', invocations: 0 },
+          { ancestorTitles: [], title: 'case 2', status: 'pending', invocations: 0 },
+        ],
+      },
+    ],
+  });
+  const allSkippedJudged = judgeBytes(allSkipped);
+  assert.equal(allSkippedJudged.passed, 0);
+  assert.equal(allSkippedJudged.skipped, 2);
+  assert.deepEqual(allSkippedJudged.failed, []);
+  assert.ok(allSkippedJudged.problems.length > 0);
 });

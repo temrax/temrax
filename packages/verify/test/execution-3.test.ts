@@ -15,12 +15,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SlotRefusal } from '@temrax/slots';
 import {
+  canonicalJson,
   environmentProfileDigest,
   executePlan,
   loadJournal,
   readExecutionRecord,
   readJournal,
+  sha256,
 } from '../src/index.ts';
+import { currentReceipts } from '../src/execution.ts';
+import { indexJournals } from '../src/reuse.ts';
 import { ends, executionWorld, toyEnvironment } from './support/execution.ts';
 import { buildStep, temporaryFolder, toyGroups } from './support/world.ts';
 import {
@@ -496,7 +500,42 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
     throw error;
   }
 
-  // Non-Python tools still refuse symlinks.
+  // Non-Python tools still refuse symlinks, and regular-file digests without tool.files keep base formula.
+  const regularTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['python', { executable: probeTarget, args: [] }],
+  ]);
+  const expectedBaseDigest = sha256(
+    canonicalJson({
+      environment: Object.entries(toyEnvironment)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, sha256(v)]),
+      tools: [
+        [
+          'node',
+          sha256(
+            canonicalJson({
+              executable: sha256(readFileSync(process.execPath)),
+              args: [],
+              files: [],
+            }),
+          ),
+        ],
+        [
+          'python',
+          sha256(
+            canonicalJson({
+              executable: sha256(readFileSync(probeTarget)),
+              args: [],
+              files: [],
+            }),
+          ),
+        ],
+      ],
+    }),
+  );
+  assert.equal(environmentProfileDigest(toyEnvironment, regularTools), expectedBaseDigest);
+
   assert.throws(
     () =>
       environmentProfileDigest(
@@ -509,14 +548,29 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
     TypeError,
   );
 
-  for (const mutation of ['retarget', 'edit-target', 'replace-regular'] as const) {
+  for (const mutation of [
+    'retarget',
+    'edit-target',
+    'replace-regular',
+    'retarget-dir-link',
+  ] as const) {
     const folder = temporaryFolder(t, 'tool-link-' + mutation);
-    const targetOne = join(folder, 'base-one');
-    const targetTwo = join(folder, 'base-two');
+    const dirOne = join(folder, 'dir-one');
+    const dirTwo = join(folder, 'dir-two');
+    mkdirSync(dirOne, { recursive: true });
+    mkdirSync(dirTwo, { recursive: true });
+    const targetOne = join(dirOne, 'base-one');
+    const targetTwo = join(dirTwo, 'base-one');
+    const dirAlias = join(folder, 'dir-alias');
+    symlinkSync(dirOne, dirAlias, process.platform === 'win32' ? 'junction' : 'dir');
     const linked = join(folder, 'linked-python');
     writeFileSync(targetOne, 'binary-one\n');
-    writeFileSync(targetTwo, 'binary-two\n');
-    symlinkSync(targetOne, linked, 'file');
+    writeFileSync(targetTwo, mutation === 'retarget-dir-link' ? 'binary-one\n' : 'binary-two\n');
+    symlinkSync(
+      mutation === 'retarget-dir-link' ? join(dirAlias, 'base-one') : targetOne,
+      linked,
+      'file',
+    );
     const tools = new Map([
       ['node', { executable: process.execPath, args: [] }],
       ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
@@ -536,6 +590,10 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
                 symlinkSync(targetTwo, linked, 'file');
               } else if (mutation === 'edit-target') {
                 writeFileSync(targetOne, 'binary-tampered\n');
+              } else if (mutation === 'retarget-dir-link') {
+                // Intermediate directory symlink changes resolved real path while raw link target and binary bytes stay identical.
+                rmSync(dirAlias, { recursive: true, force: true });
+                symlinkSync(dirTwo, dirAlias, process.platform === 'win32' ? 'junction' : 'dir');
               } else {
                 rmSync(linked);
                 writeFileSync(linked, 'binary-one\n');
@@ -552,4 +610,79 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
     assert.ok(blocked?.outcome === 'blocked' && blocked.reason === 'profile_changed', mutation);
     assert.equal(world.witnessed.length, 1, mutation);
   }
+
+  // currentReceipts returns true before mutation and false after pyvenv.cfg or linked executable mutates.
+  const reuseFolder = temporaryFolder(t, 'tool-reuse');
+  const reuseDirOne = join(reuseFolder, 'r1');
+  const reuseDirTwo = join(reuseFolder, 'r2');
+  mkdirSync(reuseDirOne, { recursive: true });
+  mkdirSync(reuseDirTwo, { recursive: true });
+  const reuseBinOne = join(reuseDirOne, 'python');
+  const reuseBinTwo = join(reuseDirTwo, 'python');
+  writeFileSync(reuseBinOne, 'reuse-bin\n');
+  writeFileSync(reuseBinTwo, 'reuse-bin\n');
+  const reuseAlias = join(reuseFolder, 'alias');
+  symlinkSync(reuseDirOne, reuseAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  const reuseLink = join(reuseFolder, 'venv-python');
+  symlinkSync(join(reuseAlias, 'python'), reuseLink, 'file');
+  const reuseCfg = join(reuseFolder, 'pyvenv.cfg');
+  writeFileSync(reuseCfg, 'home = /usr/bin\n');
+  const reuseTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ['python', { executable: reuseLink, args: [], files: [reuseCfg] }],
+  ]);
+  const pythonGroups = toyGroups().map((group) => ({
+    ...group,
+    steps: group.steps.map((step) =>
+      step.class === 'test' && step.members[0]?.includes('alpha')
+        ? { ...step, command: { ...step.command, tool: 'python' } }
+        : step,
+    ),
+  }));
+  const reuseWorld = await executionWorld(t, {
+    externalReports: true,
+    groups: pythonGroups,
+    profile: environmentProfileDigest(toyEnvironment, reuseTools),
+  });
+  const reuseInput = reuseWorld.input(allGreen, { tools: reuseTools });
+  const reuseRun = executed(await executePlan(reuseInput));
+  assert.equal(reuseRun.verdict, 'passed');
+  const originals = reuseRun.obligations.map((entry) => ({
+    step: entry.step,
+    record: entry.outcome === 'passed' ? entry.attempts.at(-1)!.record! : '',
+  }));
+  const index = (await indexJournals(
+    reuseInput.journal,
+    '',
+    reuseInput.store,
+    reuseWorld.world.store,
+  ))!;
+  assert.ok(index);
+  assert.equal(await currentReceipts(reuseInput, reuseInput.admission, originals, index), true);
+  // Retargeting intermediate directory symlink invalidates currentReceipts (even if binding.profile were recomputed).
+  rmSync(reuseAlias, { recursive: true, force: true });
+  symlinkSync(reuseDirTwo, reuseAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(await currentReceipts(reuseInput, reuseInput.admission, originals, index), false);
+  assert.equal(
+    await currentReceipts(
+      reuseInput,
+      {
+        ...reuseInput.admission,
+        binding: {
+          ...reuseInput.admission.binding,
+          profile: environmentProfileDigest(toyEnvironment, reuseTools),
+        },
+      },
+      originals,
+      index,
+    ),
+    false,
+  );
+  // Restoring directory symlink restores reuse; editing pyvenv.cfg invalidates it again.
+  rmSync(reuseAlias, { recursive: true, force: true });
+  symlinkSync(reuseDirOne, reuseAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(await currentReceipts(reuseInput, reuseInput.admission, originals, index), true);
+  writeFileSync(reuseCfg, 'home = /opt/other\n');
+  assert.equal(await currentReceipts(reuseInput, reuseInput.admission, originals, index), false);
 });

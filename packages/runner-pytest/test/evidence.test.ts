@@ -213,6 +213,27 @@ test('the suite counts must be pytest\u2019s own tally of the written entries', 
   assert.equal(redResult.outcome === 'read' && redResult.files[0]?.detail?.[0]?.outcome, 'failed');
   const fewerTests = evidence('errors="0" failures="0" skipped="0" tests="0"');
   assert.equal(fewerTests.outcome === 'refused' && fewerTests.reason, 'unreadable_report');
+  const missingTests = evidence('errors="0" failures="0" skipped="0"');
+  assert.equal(missingTests.outcome === 'refused' && missingTests.reason, 'inconsistent_report');
+  const missingListed = readPytestEvidence({
+    members,
+    report: bytes(one('errors="0" failures="0" skipped="0" tests="5"')),
+    listing: bytes(
+      listingWith(['tests/sub/test_deep.py::test_one', 'tests/sub/test_deep.py::test_two']),
+    ),
+    exit: 0,
+  });
+  assert.equal(missingListed.outcome === 'refused' && missingListed.reason, 'missing_case');
+  const extraFailureCount = evidence('errors="0" failures="1" skipped="0" tests="5"');
+  assert.equal(
+    extraFailureCount.outcome === 'refused' && extraFailureCount.reason,
+    'unreadable_report',
+  );
+  const extraErrorCount = evidence('errors="1" failures="0" skipped="0" tests="5"');
+  assert.equal(
+    extraErrorCount.outcome === 'refused' && extraErrorCount.reason,
+    'unreadable_report',
+  );
   const contradicting = evidence('errors="0" failures="0" skipped="1" tests="1"');
   assert.equal(contradicting.outcome === 'refused' && contradicting.reason, 'inconsistent_report');
 });

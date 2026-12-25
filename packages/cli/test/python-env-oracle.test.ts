@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { canonicalJson, environmentProfileDigest, type ToolCommand } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { checkedPythonEnvironment } from '../src/python-env.ts';
+import { stepEnvironment } from '../src/verify-plan.ts';
 import {
   oracleCheckPythonEnv,
   oracleToolDigest,
@@ -283,6 +284,31 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   assertMatchesOracle('A3 same-dir cfg and symlinked home', root, flatSymLink, 'accepted', [
     flatSymCfg,
   ]);
+
+  // R4b: symlink pointing to non-executable target file on POSIX is refused.
+  if (process.platform !== 'win32') {
+    const nonExecBase = join(ext, 'non-exec-base');
+    mkdirSync(nonExecBase, { recursive: true });
+    const nonExecBin = join(nonExecBase, 'python3');
+    writeFileSync(nonExecBin, '#!/bin/sh\n', { mode: 0o644 });
+    chmodSync(nonExecBin, 0o644);
+    const nonExecVenv = join(ext, 'non-exec-venv');
+    mkdirSync(join(nonExecVenv, 'bin'), { recursive: true });
+    const nonExecLink = join(nonExecVenv, 'bin', 'python');
+    symlinkSync(nonExecBin, nonExecLink, 'file');
+    writeFileSync(join(nonExecVenv, 'pyvenv.cfg'), `home = ${nonExecBase}\n`);
+    assertMatchesOracle('R4b symlink to non-executable target', root, nonExecLink, 'refused');
+  }
+
+  // P3b: symlinked home directory resolving inside checkout is refused.
+  const homeIntoCheckout = join(ext, 'home-into-checkout');
+  symlinkSync(root, homeIntoCheckout, process.platform === 'win32' ? 'junction' : 'dir');
+  const badHomeLinkVenv = join(ext, 'bad-home-link-venv');
+  mkdirSync(join(badHomeLinkVenv, 'bin'), { recursive: true });
+  const badHomeLink = join(badHomeLinkVenv, 'bin', 'python');
+  symlinkSync(baseBin, badHomeLink, 'file');
+  writeFileSync(join(badHomeLinkVenv, 'pyvenv.cfg'), `home = ${homeIntoCheckout}\n`);
+  assertMatchesOracle('P3b symlinked home resolving inside checkout', root, badHomeLink, 'refused');
 
   // R7: dangling symlink and symlink loop.
   const danglingVenv = join(ext, 'dangling-venv');
@@ -694,4 +720,145 @@ test('verify plan enforces checkedPythonEnvironment on --python and binds pyvenv
     world.lines.at(-1),
   );
   assert.notEqual(world.line().scaffold, firstScaffold);
+
+  // E2: verify run --python refusal stops before execution and never discloses sentinel host paths.
+  const sentinelDir = join(world.root, 'SECRET-SENTINEL-VENV-PATH');
+  mkdirSync(join(sentinelDir, 'bin'), { recursive: true });
+  const badSentinelLink = join(sentinelDir, 'bin', 'python');
+  symlinkSync(baseBin, badSentinelLink, 'file');
+  writeFileSync(join(sentinelDir, 'pyvenv.cfg'), `home = ${world.repository}\n`);
+  const noExecHost = {
+    ...world.host,
+    execution: () => assert.fail('verify run must not start execution on refused --python'),
+  };
+  assert.equal(
+    await run(['verify', 'run', ...world.shared(), '--python', badSentinelLink], noExecHost),
+    EXIT.refused,
+  );
+  const refusalLine = world.lines.at(-1)!;
+  assert.equal(world.line().refusal, 'invalid_option');
+  assert.match(refusalLine, /python3 -m venv/u);
+  assert.equal(refusalLine.includes('SECRET-SENTINEL-VENV-PATH'), false);
+  assert.equal(refusalLine.includes(world.repository), false);
+});
+
+test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in python listing and steps without touching node or stepEnvironment', async (t) => {
+  // stepEnvironment itself never injects PYTHONDONTWRITEBYTECODE.
+  const baseEnv = stepEnvironment(process.platform, {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: '0',
+  });
+  assert.ok(baseEnv !== null);
+  assert.equal(baseEnv['PYTHONDONTWRITEBYTECODE'], undefined);
+
+  const pythonFiles = {
+    'pyproject.toml': '[project]\nname = "demo"\nversion = "0.0.0"\n',
+    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    '.gitignore': '',
+  };
+
+  for (const hostOverride of [undefined, '0'] as const) {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      pythonFiles,
+    );
+    const extPyDir = join(w.root, 'ext-python');
+    mkdirSync(extPyDir, { recursive: true });
+    const fakePython = join(
+      extPyDir,
+      process.platform === 'win32' ? 'fake-python.exe' : 'fake-python',
+    );
+    writeFileSync(fakePython, '#!/bin/sh\n', { mode: 0o700 });
+    const seen: {
+      readonly slot: string;
+      readonly args: readonly string[];
+      readonly pyBytecode: string | undefined;
+    }[] = [];
+    const wrappedHost = {
+      ...w.host,
+      environment: { ...w.host.environment, PYTHONDONTWRITEBYTECODE: hostOverride },
+      execution: (slot: string) => {
+        const name = basename(slot);
+        if (name === 'adapter') return w.host.execution(slot);
+        return async (request: Parameters<ReturnType<typeof w.host.execution>>[0]) => {
+          seen.push({
+            slot: name,
+            args: [...request.args],
+            pyBytecode: request.env['PYTHONDONTWRITEBYTECODE'],
+          });
+          if (name === 'listing') {
+            return {
+              started: true,
+              code: 0,
+              signal: null,
+              stdout: 'tests/test_ok.py::test_ok\n\n1 test collected in 0.01s\n',
+              stderr: '',
+              aborted: false,
+              expired: false,
+              confirmedEnd: true,
+            };
+          }
+          const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
+          if (reportFlag) {
+            const reportPath = join(request.cwd, reportFlag.slice('--junitxml='.length));
+            mkdirSync(join(reportPath, '..'), { recursive: true });
+            writeFileSync(
+              reportPath,
+              '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_ok" name="test_ok" time="0.01" /></testsuite></testsuites>',
+            );
+          }
+          return {
+            started: true,
+            code: 0,
+            signal: null,
+            stdout: '',
+            stderr: '',
+            aborted: false,
+            expired: false,
+            confirmedEnd: true,
+          };
+        };
+      },
+    };
+    assert.equal(
+      await run(['verify', 'run', ...w.shared(), '--python', fakePython], wrappedHost),
+      EXIT.passed,
+      w.lines.at(-1),
+    );
+    const listingCall = seen.find((entry) => entry.slot === 'listing');
+    const stepCall = seen.find((entry) => entry.slot !== 'listing');
+    assert.ok(listingCall, `expected listing call (${String(hostOverride)})`);
+    assert.ok(stepCall, `expected test step call (${String(hostOverride)})`);
+    assert.equal(listingCall.args[0], '-B');
+    assert.equal(stepCall.args[0], '-B');
+    assert.equal(listingCall.pyBytecode, '1');
+    assert.equal(stepCall.pyBytecode, '1');
+  }
+
+  // Twin: built-in node adapter does NOT receive PYTHONDONTWRITEBYTECODE.
+  const nodeWorld = verifyWorld(t, {
+    schemaVersion: 7,
+    evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
+  });
+  let nodeSawBytecode: string | undefined;
+  const nodeHost = {
+    ...nodeWorld.host,
+    execution: (slot: string) => {
+      const inner = nodeWorld.host.execution(slot);
+      return async (request: Parameters<typeof inner>[0]) => {
+        if (basename(slot) !== 'adapter') nodeSawBytecode = request.env['PYTHONDONTWRITEBYTECODE'];
+        return inner(request);
+      };
+    },
+  };
+  assert.equal(
+    await run(['verify', 'run', ...nodeWorld.shared()], nodeHost),
+    EXIT.passed,
+    nodeWorld.lines.at(-1),
+  );
+  assert.equal(nodeSawBytecode, undefined);
 });

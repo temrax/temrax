@@ -73,9 +73,10 @@ function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
   const failed = cases.filter((entry) => entry.outcome === 'failed').length;
   const skipped = cases.length - passed - failed;
   const outcome = summary.attributes.get('outcome');
-  if (outcome === 'Failed' && cases.length === 0 && counters.attributes.get('total') === '0')
-    refuse('run failed without test results. Check the test host and target runtime');
-  if (outcome !== (failed ? 'Failed' : 'Completed')) refuse('summary disagrees with results');
+  const zeroFailedRun =
+    outcome === 'Failed' && cases.length === 0 && counters.attributes.get('total') === '0';
+  if (!zeroFailedRun && outcome !== (failed ? 'Failed' : 'Completed'))
+    refuse('summary disagrees with results');
   const expected = new Map([
     ['total', cases.length],
     ['executed', passed + failed],
@@ -97,8 +98,10 @@ function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
   if (counters.children.length) refuse('content in Counters');
   checkDetails(
     summary.children.filter((child) => child !== counters),
-    failed ? 'failed run' : 'normal',
+    failed || zeroFailedRun ? 'failed run' : 'normal',
   );
+  if (zeroFailedRun)
+    refuse('run failed without test results. Check the test host and target runtime');
 }
 
 export function trx(bytes: Uint8Array): readonly ReportCase[] {

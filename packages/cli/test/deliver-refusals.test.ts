@@ -221,7 +221,7 @@ test('an activated Python environment keeps its own interpreter path', async (t)
 });
 
 test('a linked external PEP 405 Python environment is accepted while checkout-linked ones are refused', async (t) => {
-  const { world } = await setup(t, 'python');
+  const { world, service, target, row, hostFor } = await setup(t, 'python');
   const baseDir = join(world.world.root, 'base-python');
   mkdirSync(baseDir, { recursive: true });
   const baseBin = join(baseDir, process.platform === 'win32' ? 'python.exe' : 'python3');
@@ -255,21 +255,37 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
     { code: 'missing_python' },
   );
 
-  // An external venv whose pyvenv.cfg home points into the checkout is refused.
-  const poisonedVenv = join(world.world.root, 'poisoned-venv');
+  // An external venv whose pyvenv.cfg home points into the checkout is refused before execution with zero path disclosure.
+  const poisonedVenv = join(world.world.root, 'SECRET-POISONED-VENV-SENTINEL');
   const poisonedBin = join(poisonedVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
   mkdirSync(poisonedBin, { recursive: true });
   const poisonedLink = join(poisonedBin, process.platform === 'win32' ? 'python.exe' : 'python');
   symlinkSync(baseBin, poisonedLink, 'file');
   writeFileSync(join(poisonedVenv, 'pyvenv.cfg'), `home = ${world.work}\n`);
-  assert.throws(
-    () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: poisonedVenv } }, world.work),
-    (error: unknown) =>
-      error instanceof Error &&
-      'code' in error &&
-      error.code === 'missing_python' &&
-      !/venv --copies|regular interpreter file/iu.test(error.message) &&
-      !error.message.includes(poisonedVenv) &&
-      !error.message.includes(world.work),
-  );
+  for (const envOverride of [
+    { VIRTUAL_ENV: poisonedVenv, TEMRAX_PYTHON: undefined },
+    { VIRTUAL_ENV: undefined, TEMRAX_PYTHON: poisonedLink },
+  ]) {
+    await assert.rejects(
+      deliverProject(
+        {
+          ...hostFor([row]),
+          environment: { ...world.host.environment, ...envOverride },
+          execution: () =>
+            assert.fail('deliverProject must not start execution on refused linked venv'),
+        },
+        target,
+      ),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'missing_python' &&
+        /python3 -m venv/u.test(error.message) &&
+        !/venv --copies|regular interpreter file/iu.test(error.message) &&
+        !error.message.includes('SECRET-POISONED-VENV-SENTINEL') &&
+        !error.message.includes(poisonedVenv) &&
+        !error.message.includes(world.work),
+    );
+  }
+  assert.deepEqual(service.advances(), []);
 });
