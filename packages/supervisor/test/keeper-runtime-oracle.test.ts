@@ -75,6 +75,22 @@ test('new Windows jobs use only the new keeper manifest and version folder', () 
   assert.notEqual(windowsBuilder.authorised?.[0], digest);
 });
 
+test('the previous Windows manifest and its folder cannot be interchanged with current ones', (t) => {
+  const check = t.mock.method(windowsBuilder, 'checkFolder', () =>
+    assert.fail('unexpected folder read'),
+  );
+  const store = privateTestFolder('temrax-pairs-');
+  t.after(() => rmSync(store, { recursive: true, force: true }));
+  for (const [folder, sha256] of [
+    [previousFolder, windowsBuilder.authorised![0]!],
+    [versionKey(windowsBuilder), digest],
+  ] as const) {
+    const path = join(store, 'win32-x64-python', folder, 'python.exe');
+    assert.throws(() => checkedWindowsHelper({ path, sha256 }), /artifact-unavailable/);
+  }
+  assert.equal(check.mock.callCount(), 0);
+});
+
 test(
   'Windows: updating keeps a referenced old version and starts only the new one',
   onWindows,

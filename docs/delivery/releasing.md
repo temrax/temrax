@@ -19,12 +19,14 @@ embeddable runtime, besides its licence files. Git never holds the runtime: the 
 from the pinned archive (`packages/supervisor/src/windows/runtime-pin.ts`), downloaded from
 python.org and checked against the archive's pinned SHA-256, and every runtime file and `keeper.py`
 are checked against their pins before packing and again in the packed tarball. A platform package
-without pins is refused. The package keeps 33 files unchanged from the official CPython 3.15.3
+without pins is refused. The package keeps 33 files (17,052,637 bytes) unchanged from the official CPython 3.15.3
 archive, including the publisher-signed binaries, `LICENSE.txt` and `python.cat`.
 Packing leaves out the OpenSSL and SQLite files `_hashlib.pyd`, `_ssl.pyd`,
 `libcrypto-3.dll`, `libssl-3.dll`, `_sqlite3.pyd` and `sqlite3.dll`.
 If a checkout still has the 39-file package runtime, move that generated folder aside before
-installing again. Leave the helper store of running jobs alone.
+installing again. Leave the helper store of running jobs alone. After a rollback to the
+39-file release, use a fresh job directory if the previous job used the 33-file release.
+The older release cannot verify the newer helper.
 
 The supervisor selects `@temrax/keeper-darwin-arm64` or `@temrax/keeper-darwin-x64` on
 macOS. For each platform package the macOS packer checks `os`, `cpu` and the target-specific SHA-256 of
