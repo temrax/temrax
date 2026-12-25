@@ -6,7 +6,8 @@ import { delimiter, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
-  changedPaths,
+  commandTool,
+  readCommandChange,
   enforcingCovers,
   resolveCommit,
   treePaths,
@@ -17,7 +18,6 @@ import {
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
-import { commandTool } from './adapter.ts';
 import { below, moduleOf, RUN_FOLDER } from './patterns.ts';
 import { isWindowsScript, UNSAFE_FOR_SCRIPTS, type RunnableCommand } from './run-command.ts';
 import { commandsOf } from './settings.ts';
@@ -128,11 +128,11 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
     );
   const head = await resolveCommit(candidate, 'HEAD');
   if (head === null) throw new PlanStopped('head_unresolved');
-  const commands = commandsOf(stack);
-  checkWrappers(commands, await changedPaths(candidate, input.base, head));
+  const { changed, commands } = await readCommandChange(candidate, input.base, head, stack);
+  checkWrappers(commandsOf(stack), changed);
   const tree = await treePaths(candidate, head);
   const tools = new Map(input.tools);
-  for (const command of commands) {
+  for (const command of commands.run) {
     const { name, cwd = '.', tool, args = [], reports } = command;
     const own = below(cwd, tree);
     if (own.length === 0) throw new PlanStopped('folder_missing', { command: name, folder: cwd });

@@ -13,7 +13,7 @@ export { decisionRecord, diffDigest } from './decision.ts';
 export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
 export { renderGateReport } from './report.ts';
 export { judgeGate, judgePreliminary } from './compose.ts';
-export { qaResults } from './qa.ts';
+export { qaBaseMoved, qaResults } from './qa.ts';
 export { reviewContent } from './review-content.ts';
 export { recordValidity } from './record-validity.ts';
 export type { PairView, RecordPair } from './record-validity.ts';

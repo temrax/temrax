@@ -1,12 +1,13 @@
 // The stack adapter `command`: the project's own test commands from the base configuration
-// (`docs/design/test-commands.md`). Tier 1: every change affects every command, and nothing is
-// selected or reused. It learns only the names and formats of the commands. The commands
-// themselves are tools of the environment profile, so a request never carries one.
+// (`docs/design/test-commands.md`). It learns only the names and formats of the commands
+// selected by the planner. The commands themselves are tools of the environment profile,
+// so a request never carries one.
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StackOperation, StackOutputs, StackRequest } from '@temrax/schema/stack-protocol';
 import type { StepBody } from '@temrax/schema/verify';
+import { commandStep, commandMember as memberOf } from '@temrax/verify';
 import type { PythonStack, PythonStackAnswer } from '@temrax/stack-python';
 import { reportReader } from './formats/index.ts';
 import { copyPath, indexPath, judgeReports, readIndex } from './judge.ts';
@@ -18,10 +19,6 @@ export interface AdapterCommand {
 
 const RUNNER = 'command';
 const KIND = 'project';
-
-export const commandTool = (name: string) => `command-${name}`;
-/** A command has no test files of its own; this name stands for its whole suite. */
-const memberOf = (name: string) => `.temrax/commands/${name}`;
 
 const answered = <K extends StackOperation>(output: StackOutputs[K]) =>
   ({ outcome: 'answered', output }) as const;
@@ -49,21 +46,7 @@ export function commandStack(
 
   const stepOf = (name: string): StackOutputs['steps']['steps'][number] => ({
     group: name,
-    step: {
-      label: name,
-      class: 'test',
-      testKind: KIND,
-      runner: RUNNER,
-      members: [memberOf(name)],
-      command: { tool: commandTool(name), cwd: '.', args: [`--report=${indexPath(name)}`] },
-      inputs: 'repository',
-      outputs: [indexPath(name)],
-      resources: [],
-      needs: { window: false, capture: false },
-      fixed: false,
-      risks: [],
-      criteria: [],
-    },
+    step: commandStep(name),
     qualification: { outcome: 'qualified', reason: null },
     listing: null,
     report: { path: indexPath(name), stdout: false },

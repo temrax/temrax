@@ -1,0 +1,130 @@
+import { posix } from 'node:path';
+import type { PathScope } from '@temrax/schema/verify';
+import { blobContents, changedPaths, trackedEntries, type GitRepository } from '@temrax/verify';
+import { foldPath, isJudgedAffected, type ReferenceSide } from './qa-references.ts';
+import { coveredPaths } from './required.ts';
+
+interface SideSources extends ReferenceSide {
+  /** Judged paths present on this side whose content is non-regular, contains NUL, or is invalid UTF-8. */
+  readonly unreadable: ReadonlySet<string>;
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+function decodeReadableText(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function collectJsPackages(manifests: readonly [string, string][]) {
+  const knownJsPackages = new Set<string>();
+  const workspaceRoots = new Map<string, string>();
+  for (const [path, raw] of manifests) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (typeof record['name'] === 'string' && record['name']) {
+      const name = record['name'].toLowerCase();
+      knownJsPackages.add(name);
+      const dir = posix.dirname(foldPath(path));
+      workspaceRoots.set(name, dir === '.' ? '' : dir);
+    }
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'peerDependencies',
+      'optionalDependencies',
+    ]) {
+      const section = record[field];
+      if (!section || typeof section !== 'object' || Array.isArray(section)) continue;
+      for (const dep of Object.keys(section)) knownJsPackages.add(dep.toLowerCase());
+    }
+  }
+  return { knownJsPackages, workspaceRoots };
+}
+
+async function sources(
+  git: GitRepository,
+  commit: string,
+  judged: ReadonlySet<string>,
+): Promise<SideSources> {
+  const tracked = await trackedEntries(git, commit);
+  const links = new Set<string>();
+  const unreadable = new Set<string>();
+  const toRead: { path: string; object: string; isManifest: boolean }[] = [];
+  for (const entry of tracked) {
+    if (entry.mode === '120000') {
+      links.add(foldPath(entry.path));
+      if (judged.has(entry.path)) unreadable.add(entry.path);
+      continue;
+    }
+    if (entry.mode !== '100644' && entry.mode !== '100755') {
+      if (judged.has(entry.path)) unreadable.add(entry.path);
+      continue;
+    }
+    const isManifest = /(?:^|\/)package\.json$/u.test(entry.path);
+    if (judged.has(entry.path) || isManifest) {
+      toRead.push({ path: entry.path, object: entry.object, isManifest });
+    }
+  }
+  const blobs = await blobContents(
+    git,
+    toRead.map((entry) => entry.object),
+  );
+  const files = new Map<string, string>();
+  const manifests: [string, string][] = [];
+  for (const entry of toRead) {
+    const text = decodeReadableText(blobs.get(entry.object)!);
+    if (judged.has(entry.path)) {
+      if (text === undefined) unreadable.add(entry.path);
+      else files.set(entry.path, text);
+    }
+    if (entry.isManifest && text !== undefined) manifests.push([entry.path, text]);
+  }
+  const { knownJsPackages, workspaceRoots } = collectJsPackages(manifests);
+  return { files, unreadable, links, knownJsPackages, workspaceRoots };
+}
+
+/** QA may predate the first edit. Take the subject from the pull request now. */
+export async function qaInputs(git: GitRepository, base: string, head: string, paths: PathScope) {
+  const judged = new Set(coveredPaths(paths, await changedPaths(git, base, head)));
+  let sides: Promise<SideSources[]> | undefined;
+  return async (moved: readonly string[]) => {
+    if (!judged.size || !moved.length) return false;
+    if (coveredPaths([...judged], moved).length) return true;
+    const inRole = (path: string) => coveredPaths(paths, [path]).length > 0;
+    const planMoved = coveredPaths(paths, moved).length > 0;
+    sides ??= Promise.allSettled([sources(git, base, judged), sources(git, head, judged)]).then(
+      (settled) => {
+        const list: SideSources[] = [];
+        for (const item of settled) {
+          if (item.status === 'rejected') throw item.reason;
+          list.push(item.value);
+        }
+        return list;
+      },
+    );
+    const resolvedSides = await sides;
+    for (const path of judged) {
+      for (const side of resolvedSides) {
+        if (side.unreadable.has(path)) {
+          if (planMoved) return true;
+          continue;
+        }
+        const text = side.files.get(path);
+        if (text === undefined) continue;
+        if (isJudgedAffected(path, text, side, moved, inRole, planMoved)) return true;
+      }
+    }
+    return false;
+  };
+}

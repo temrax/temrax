@@ -151,6 +151,8 @@ export interface ReportPlace {
 /** One test command of version 10, read from the base only. */
 export interface TestCommandConfig {
   readonly name: string;
+  /** From the repository root. An unscoped command always runs. */
+  readonly paths?: 'repository' | readonly string[];
   /** The repository root when absent. */
   readonly cwd?: string;
   /** A program name on `PATH`, or `./name` for a wrapper script in `cwd`. */

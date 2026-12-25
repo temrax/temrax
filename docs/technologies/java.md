@@ -1,7 +1,8 @@
 # Java and Kotlin
 
-Temrax runs the tests of Java and Kotlin projects that build with Maven or Gradle. It runs the whole
-suite on every change and reads the JUnit reports both tools write by themselves. JUnit 4, JUnit 5
+Temrax runs the tests of Java and Kotlin projects that build with Maven or Gradle. By default it
+runs the whole suite on every change (projects can narrow commands with declared paths) and reads
+the JUnit reports both tools write by themselves. JUnit 4, JUnit 5
 and TestNG work the same way. You install nothing extra.
 
 ## Setup

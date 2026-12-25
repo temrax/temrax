@@ -4,6 +4,7 @@
 // each one is readable, no case failed and at least one passed.
 import { createHash } from 'node:crypto';
 import type { ReportPlace } from '@temrax/schema/config';
+import { commandReportFolder as reportFolder } from '@temrax/verify';
 import type { ReportCase, ReportReader } from './formats/types.ts';
 import { UnreadableReport } from './formats/types.ts';
 import { moduleOf } from './patterns.ts';
@@ -55,8 +56,7 @@ export interface Judgement {
 
 export const STDOUT_REPORT = '(standard output)';
 
-export const reportFolder = (name: string) => `.temrax/reports/${name}`;
-export const indexPath = (name: string) => `${reportFolder(name)}.json`;
+export { commandIndex as indexPath } from '@temrax/verify';
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
 
 const isText = (value: unknown): value is string => typeof value === 'string';

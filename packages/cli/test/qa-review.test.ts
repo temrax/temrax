@@ -79,6 +79,82 @@ test(
   },
 );
 
+for (const [status, reason] of [
+  ['effective', null],
+  ['stale', 'record_stale'],
+  ['stale-direct', 'record_stale'],
+  ['unknown', 'validity_unknown'],
+] as const)
+  test(
+    'review status, review prompt, gate and delivery agree on ' + status + ' QA after merging main',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t);
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.commit('src/direct.ts', 'export const direct = 1;\n');
+      w.row.base = w.commit('src/multi.ts', 'one\ntwo\nthree\nfour\nfive\n');
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '--no-edit', 'upstream');
+      w.row.head = w.commit('src/multi.ts', 'one\ntwo\nthree\nfour\nFIVE\n');
+      await w.finish();
+      w.row.draft = false;
+      w.commit('src/new.ts', "import './direct.ts';");
+      w.local('switch', '-qC', 'upstream', w.row.base);
+      w.row.base =
+        status === 'stale'
+          ? w.commit('src/multi.ts', 'ONE\ntwo\nthree\nfour\nfive\n')
+          : w.commit(status === 'stale-direct' ? 'src/direct.ts' : 'src/other.ts', 'new');
+      w.local('switch', '-q', 'feature');
+      w.local('merge', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+      if (status === 'unknown') {
+        const [plan] = await w.records();
+        const missing = 'f'.repeat(40);
+        const binding = {
+          ...plan!.binding,
+          base: missing,
+          head: missing,
+          assignment: { role: 'qa', round: 2 },
+        };
+        await w.store.add({ ...plan!, binding });
+      }
+      const expectedStatus = status === 'stale-direct' ? 'stale' : status;
+      const review = await w.invoke('review', 'status', ...w.common, '--role', 'code-review');
+      assert.deepEqual(
+        review.line.qa,
+        [{ role: 'qa', status: expectedStatus }],
+        JSON.stringify(review.line),
+      );
+      await w.judge(...(reason ? [reason] : []));
+      const prompt = await w.review('Check the implementation.');
+      if (expectedStatus === 'effective') {
+        assert.ok(prompt.includes('PLAN-MARK'), prompt);
+        assert.ok(!prompt.includes('No current QA plan.'), prompt);
+      } else {
+        assert.ok(prompt.includes('No current QA plan.'), prompt);
+        assert.ok(!prompt.includes('PLAN-MARK'), prompt);
+      }
+      const delivery = await w.invoke('deliver');
+      if (reason) {
+        assert.notEqual(delivery.exit, 0);
+        assert.ok(JSON.stringify(delivery.line).includes(reason), JSON.stringify(delivery.line));
+        if (expectedStatus === 'stale') {
+          assert.match(JSON.stringify(delivery.line), /temrax qa/u, JSON.stringify(delivery.line));
+          assert.match(
+            JSON.stringify(delivery.line),
+            /merge main/iu,
+            JSON.stringify(delivery.line),
+          );
+        }
+        assert.deepEqual(w.service.advances(), []);
+      } else {
+        assert.equal(delivery.exit, 0, JSON.stringify(delivery.line));
+        assert.equal(w.service.advances().length, 1);
+      }
+      assert.equal(w.calls().length, 1);
+    },
+  );
+
 for (const stale of [false, true])
   test(
     'review includes the QA instructions and ' +
@@ -157,5 +233,39 @@ test(
     const text = await w.review('Assess the implementation.');
     assert.ok(text.includes('No current QA plan.'));
     assert.ok(!text.includes('PLAN-MARK'));
+  },
+);
+
+test(
+  'review status reports missing, unfinished, non_strict_review and unknown QA states',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const qaStatus = async () => {
+      const result = await w.invoke('review', 'status', ...w.common, '--role', 'code-review');
+      assert.equal(result.exit, 0, JSON.stringify(result.line));
+      return result.line.qa;
+    };
+    // Before any QA run: missing.
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'missing' }]);
+
+    // Unfinished QA record (owner_needed): reports record state.
+    w.respond('owner_needed\nNeed decision');
+    assert.notEqual((await w.invoke('qa')).exit, 0);
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'owner_needed' }]);
+
+    // Non-strict QA record when strict confinement is required: non_strict_review.
+    const [existing] = await w.records();
+    await w.store.add({
+      ...existing!,
+      state: 'finished',
+      readProfile: 'non-strict',
+      binding: { ...existing!.binding, assignment: { role: 'qa', round: 2 } },
+    });
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'non_strict_review' }]);
+
+    // Unreadable PR order: unknown.
+    w.order.title = '';
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'unknown' }]);
   },
 );

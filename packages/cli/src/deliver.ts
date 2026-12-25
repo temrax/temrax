@@ -267,8 +267,11 @@ async function decide(
   );
   // A project with its own test commands sees why one did not run and what each one found.
   const own = commandsOf(configuration.settings.stack).length > 0;
-  const { reason, detail, commands } = own ? JSON.parse(line) : {};
-  const found = commands === undefined ? {} : { commands };
+  const { reason, detail, commands, skippedCommands } = own ? JSON.parse(line) : {};
+  const found = {
+    ...(commands === undefined ? {} : { commands }),
+    ...(skippedCommands === undefined ? {} : { skippedCommands }),
+  };
   const green =
     original ??
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
@@ -293,7 +296,7 @@ async function decide(
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
   const answering: Host =
-    commands === undefined
+    commands === undefined && skippedCommands === undefined
       ? host
       : {
           ...host,
