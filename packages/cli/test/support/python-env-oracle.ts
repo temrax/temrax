@@ -260,12 +260,20 @@ export function oracleCheckPythonEnv(
     const parts = resolvedCurrent.slice(fsRoot.length).split(sep).filter(Boolean);
     let prefix = fsRoot;
     for (let index = 0; index < parts.length - 1; index += 1) {
-      prefix = join(prefix, parts[index]!);
+      const parent = prefix;
+      const part = parts[index]!;
+      prefix = join(parent, part);
       if (containsOrEqual(normalizedRoot, normalizeForProvenance(prefix, platform))) {
         return REFUSED;
       }
       try {
         lstatSync(prefix);
+        const realParentDir = tryRealpath(parent);
+        if (realParentDir === undefined) return REFUSED;
+        const physical = join(realParentDir, part);
+        if (containsOrEqual(normalizedRoot, normalizeForProvenance(physical, platform))) {
+          return REFUSED;
+        }
         const realPrefix = tryRealpath(prefix);
         if (
           realPrefix === undefined ||
@@ -274,6 +282,14 @@ export function oracleCheckPythonEnv(
           return REFUSED;
         }
       } catch {
+        return REFUSED;
+      }
+    }
+    if (parts.length > 0) {
+      const finalParent = tryRealpath(dirname(resolvedCurrent));
+      if (finalParent === undefined) return REFUSED;
+      const finalPhysical = join(finalParent, parts.at(-1)!);
+      if (containsOrEqual(normalizedRoot, normalizeForProvenance(finalPhysical, platform))) {
         return REFUSED;
       }
     }

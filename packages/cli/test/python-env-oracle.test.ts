@@ -368,6 +368,20 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
     macBounceLink,
     'refused',
   );
+  // Exact R11c twin under linked parent: directory link directly inside project pointing outside.
+  const macDirHop = join(linkedRoot, 'dir-hop');
+  symlinkSync(baseHome, macDirHop, process.platform === 'win32' ? 'junction' : 'dir');
+  const macDirBounceVenv = join(realParent, 'mac-dir-bounce-venv');
+  mkdirSync(join(macDirBounceVenv, 'bin'), { recursive: true });
+  const macDirBounceLink = join(macDirBounceVenv, 'bin', 'python');
+  symlinkSync(join(aliasedRoot, 'dir-hop', 'python3.12'), macDirBounceLink, 'file');
+  writeFileSync(join(macDirBounceVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle(
+    'Mac linked-parent R11c directory link hop inside checkout',
+    aliasedRoot,
+    macDirBounceLink,
+    'refused',
+  );
   const macCleanVenv = join(realParent, 'mac-clean-venv');
   mkdirSync(join(macCleanVenv, 'bin'), { recursive: true });
   const macCleanLink = join(linkedParent, 'mac-clean-venv', 'bin', 'python');
