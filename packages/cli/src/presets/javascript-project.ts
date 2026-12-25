@@ -3,6 +3,7 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { dotnetSetupNotes } from './dotnet.ts';
+import { environmentSetupNotes } from './environment-notes.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
@@ -1567,8 +1568,8 @@ function extractTopLevelProps(objectLiteral: string): Map<string, string> | null
 function extractBalancedDelim(
   text: string,
   openIndex: number,
-  openChar: '[' | '{',
-  closeChar: ']' | '}',
+  openChar: '[' | '{' | '(',
+  closeChar: ']' | '}' | ')',
 ): string | null {
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
@@ -1594,12 +1595,186 @@ function extractBalancedDelim(
   return null;
 }
 
+function extractModeGateFromCondition(expr: string): string | null {
+  const clean = expr.trim();
+  const left = /^(?:[A-Za-z_$][\w$]*\.)?mode\s*===?\s*(['"])([^'"]+)\1$/u.exec(clean);
+  if (left && left[2] !== 'test') return left[2]!;
+  const right = /^(['"])([^'"]+)\1\s*===?\s*(?:[A-Za-z_$][\w$]*\.)?mode$/u.exec(clean);
+  if (right && right[2] !== 'test') return right[2]!;
+  return null;
+}
+
+function browserObjectGateMode(rawBrowser: string): string | null {
+  const browserProps = extractTopLevelProps(rawBrowser);
+  if (!browserProps) return null;
+  const enabled = browserProps.get('enabled');
+  return enabled ? extractModeGateFromCondition(enabled) : null;
+}
+
 function browserObjectEnabled(rawBrowser: string): boolean {
   const browserProps = extractTopLevelProps(rawBrowser);
   if (!browserProps) return false;
   const enabled = browserProps.get('enabled');
   const provider = browserProps.get('provider') ?? '';
+  if (enabled && extractModeGateFromCondition(enabled) !== null) return false;
   return enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
+}
+
+function extractWholeConditionBefore(stripped: string, opEndPos: number): string | null {
+  // Walk backward from right before `?` or `&&` to the opening boundary (`(`, `{`, `,`, `;`, `=`, `?`, `:`).
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let start = 0;
+  for (let i = opEndPos - 1; i >= 0; i -= 1) {
+    const ch = stripped[i]!;
+    if (quote) {
+      if (ch === quote && stripped[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ')' || ch === '}' || ch === ']') {
+      depth += 1;
+      continue;
+    }
+    if (ch === '(' || ch === '{' || ch === '[') {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      start = i + 1;
+      break;
+    }
+    if (depth === 0 && (ch === ',' || ch === ';' || ch === '?' || ch === ':')) {
+      start = i + 1;
+      break;
+    }
+  }
+  let cond = stripped.slice(start, opEndPos).trim();
+  while (cond.startsWith('(') && cond.endsWith(')')) {
+    const inner = extractBalancedDelim(cond, 0, '(', ')');
+    if (inner === null || inner.length !== cond.length - 2) break;
+    cond = inner.trim();
+  }
+  return cond || null;
+}
+
+function enclosingBlockModeGate(stripped: string, index: number): string | null {
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  for (let pos = index - 1; pos >= 0; pos -= 1) {
+    const ch = stripped[pos]!;
+    if (quote) {
+      if (ch === quote && stripped[pos - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '}' || ch === ')' || ch === ']') {
+      depth += 1;
+      continue;
+    }
+    if (ch === '{' || ch === '(' || ch === '[') {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      if (ch !== '{') continue;
+      // Inspect immediately before this enclosing `{` (allowing optional `(` after `?`/`&&`).
+      let end = pos;
+      while (end > 0 && /\s/u.test(stripped[end - 1]!)) end -= 1;
+      if (end > 0 && stripped[end - 1] === '(') {
+        end -= 1;
+        while (end > 0 && /\s/u.test(stripped[end - 1]!)) end -= 1;
+      }
+      if (end > 0 && stripped[end - 1] === '?') {
+        const cond = extractWholeConditionBefore(stripped, end - 1);
+        const mode = cond ? extractModeGateFromCondition(cond) : null;
+        if (mode !== null) return mode;
+      } else if (end > 1 && stripped[end - 2] === '&' && stripped[end - 1] === '&') {
+        const cond = extractWholeConditionBefore(stripped, end - 2);
+        const mode = cond ? extractModeGateFromCondition(cond) : null;
+        if (mode !== null) return mode;
+      } else if (end > 0 && stripped[end - 1] === ')') {
+        // Check `if (<cond>) { ... }`
+        let pDepth = 1;
+        let openParen = -1;
+        for (let i = end - 2; i >= 0; i -= 1) {
+          const c = stripped[i]!;
+          if (c === ')') pDepth += 1;
+          else if (c === '(') {
+            pDepth -= 1;
+            if (pDepth === 0) {
+              openParen = i;
+              break;
+            }
+          }
+        }
+        if (
+          openParen >= 0 &&
+          /\bif\s*$/u.test(stripped.slice(Math.max(0, openParen - 16), openParen))
+        ) {
+          const cond = stripped.slice(openParen + 1, end - 1).trim();
+          const mode = extractModeGateFromCondition(cond);
+          if (mode !== null) return mode;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Extracts `--mode <m>` or `-m <m>` from Vitest CLI arguments. */
+export function vitestModeArg(args: readonly string[]): string | null {
+  for (let index = 0; index < args.length; index += 1) {
+    const [flag, inline] = splitFlag(args[index]!);
+    if ((flag === '--mode' || flag === '-m') && (inline ?? args[index + 1])) {
+      return inline ?? args[index + 1]!;
+    }
+  }
+  return null;
+}
+
+/**
+ * Classifies top-level Vitest `browser` configuration blocks (outside inline `projects`) as
+ * unconditionally enabled vs gated on a specific non-default `--mode <name>` (e.g. `--mode browser`).
+ */
+export function vitestBrowserConfigState(configText: string | null): {
+  readonly unconditional: boolean;
+  readonly gatedModes: readonly string[];
+} {
+  if (!configText) return { unconditional: false, gatedModes: [] };
+  const stripped = stripJsComments(configText);
+  if (/(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.test(stripped)) {
+    return { unconditional: false, gatedModes: [] };
+  }
+  let unconditional = false;
+  const gatedModes: string[] = [];
+  const browserPattern = /(?:^|[{,\s])['"]?browser['"]?\s*:\s*\{/gu;
+  for (const match of stripped.matchAll(browserPattern)) {
+    const openBrace = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, openBrace, '{', '}');
+    if (body === null) continue;
+    const rawBrowser = `{${body}}`;
+    const propGate = browserObjectGateMode(rawBrowser);
+    if (propGate !== null) {
+      if (!gatedModes.includes(propGate)) gatedModes.push(propGate);
+      continue;
+    }
+    if (!browserObjectEnabled(rawBrowser)) continue;
+    const keyStart = match.index + (/[{,\s]/u.test(match[0][0]!) ? 1 : 0);
+    const blockGate = enclosingBlockModeGate(stripped, keyStart);
+    if (blockGate !== null) {
+      if (!gatedModes.includes(blockGate)) gatedModes.push(blockGate);
+    } else {
+      unconditional = true;
+    }
+  }
+  return { unconditional, gatedModes };
 }
 
 /**
@@ -1670,32 +1845,38 @@ export function vitestProjectInfo(configText: string | null): VitestProjectInfo 
   return { hasBrowserProject, complete, unitProjects, omittedProjects };
 }
 
-/** Whether a Vitest config enables top-level `browser` mode (outside inline `projects`). */
-export function vitestHasTopLevelBrowser(configText: string | null): boolean {
-  if (!configText) return false;
-  const stripped = stripJsComments(configText);
-  if (/(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.test(stripped)) return false;
-  const browserPattern = /(?:^|[{,\s])['"]?browser['"]?\s*:\s*\{/gu;
-  for (const match of stripped.matchAll(browserPattern)) {
-    const openBrace = match.index + match[0].length - 1;
-    const body = extractBalancedDelim(stripped, openBrace, '{', '}');
-    if (body !== null && browserObjectEnabled(`{${body}}`)) return true;
-  }
-  return false;
+/** Whether a Vitest config enables top-level `browser` mode for the given CLI args (outside inline `projects`). */
+export function vitestHasTopLevelBrowser(
+  configText: string | null,
+  args: readonly string[] = [],
+): boolean {
+  const state = vitestBrowserConfigState(configText);
+  if (state.unconditional) return true;
+  if (state.gatedModes.length === 0) return false;
+  const mode = vitestModeArg(args) ?? 'test';
+  return state.gatedModes.includes(mode);
 }
 
 /** Whether a Vitest config enables browser mode in top-level `browser` or an inline `projects` entry. */
-export function vitestHasBrowserConfig(configText: string | null): boolean {
+export function vitestHasBrowserConfig(
+  configText: string | null,
+  args: readonly string[] = [],
+): boolean {
   if (!configText) return false;
-  return vitestProjectInfo(configText).hasBrowserProject || vitestHasTopLevelBrowser(configText);
+  return (
+    vitestProjectInfo(configText).hasBrowserProject || vitestHasTopLevelBrowser(configText, args)
+  );
 }
 
 /**
  * Classifies an enabled Vitest browser mode as Playwright (`'playwright'`) or another browser
  * provider (`'other'`), or `null` when browser mode is not enabled in the config.
  */
-export function vitestBrowserProvider(configText: string | null): 'playwright' | 'other' | null {
-  if (!configText || !vitestHasBrowserConfig(configText)) return null;
+export function vitestBrowserProvider(
+  configText: string | null,
+  args: readonly string[] = [],
+): 'playwright' | 'other' | null {
+  if (!configText || !vitestHasBrowserConfig(configText, args)) return null;
   const clean = stripJsComments(configText);
   return /@vitest\/browser-playwright|\bprovider\s*:\s*(?:playwright\s*\(|['"]playwright['"])/u.test(
     clean,
@@ -2108,6 +2289,7 @@ export function javascriptExternalNote(
       );
     }
   }
+  lines.push(...environmentSetupNotes(configured, paths, read));
   lines.push(...javaSetupNotes(configured, paths, read));
   lines.push(...dotnetSetupNotes(configured));
   return lines.length > 0 ? lines.join('\n') : null;
