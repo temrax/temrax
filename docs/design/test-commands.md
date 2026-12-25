@@ -124,7 +124,9 @@ names what the user has to know, at most 20 entries of each kind:
 - `problems`: a report that is missing or unreadable, with the folder and the way out
 - `stillRunning`: the processes that were alive ten seconds after the command had ended
 
-The output of a command is not kept. To see a compiler error, run the command in the checkout.
+Local delivery discards command output. To see a compiler error, run the command in the checkout.
+On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
+step summary, including when a command produces no report.
 
 When you repeat `deliver`, each test command may have written ignored files such as
 `target/` or `build/`. Temrax checks the whole passing run. Each command must have started
@@ -215,7 +217,9 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 `temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
 your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
-Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+Temrax inside the queue refuses project test commands as `tool_missing`. A separate required workflow
+can use [the runner commands](../../packages/cli/README.md#temrax-team-checkout-and-temrax-team-check)
+to test each merge group under its first parent's rules.
 
 ## Environment
 

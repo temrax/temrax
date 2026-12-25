@@ -1,3 +1,10 @@
+export {
+  teamEvent,
+  TeamBlocked,
+  workflowFile,
+  commitId as teamCommitId,
+  type TeamEvent,
+} from './team.ts';
 export { ENQUEUE_MUTATION, QUEUE_QUERY, READ_QUERY } from './answers.ts';
 export {
   addCheckout,

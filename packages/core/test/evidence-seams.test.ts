@@ -155,8 +155,22 @@ test('record 0004 decision 10: nothing of a request reaches the adapter but stdi
   assert.equal(transport.calls.length, 1);
   assert.equal(JSON.parse(transport.calls[0]!).input.changed[0], '--inspect.ts');
   // A request the core would send invalid is refused before any process starts.
-  await assert.rejects(() => adapter.layout([]));
+  await assert.rejects(() => adapter.layout(['../bad']));
   assert.equal(transport.calls.length, 1);
+});
+
+test('empty layout needs no process and one path still goes to the adapter', async (t) => {
+  const transport = stdioTransport(checkout(t));
+  const adapter = stackAdapter(transport, tree);
+  assert.deepEqual(await adapter.layout([]), { outcome: 'answered', output: { classes: [] } });
+  assert.equal(transport.calls.length, 0);
+  const answer = await adapter.layout(['src/alpha.ts']);
+  assert.deepEqual(answer, {
+    outcome: 'answered',
+    output: { classes: [{ path: 'src/alpha.ts', class: 'source' }] },
+  });
+  assert.equal(transport.calls.length, 1);
+  assert.deepEqual(JSON.parse(transport.calls[0]!).input.paths, ['src/alpha.ts']);
 });
 
 test('REQ-STACK-006: the stub runner qualifies per obligation and blocks an image it cannot prove', () => {

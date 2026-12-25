@@ -44,7 +44,7 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
-test('configuration 10 adds only the test commands, environment names and one switch', () => {
+test('configuration 10 adds only the test commands, environment names and two switches', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -63,11 +63,13 @@ test('configuration 10 adds only the test commands, environment names and one sw
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
+  const { teamCheck, ...properties } = v10.properties;
+  assert.deepEqual(teamCheck, { enum: ['workflow-pr', 'workflow-queue'] });
   assert.deepEqual(
     {
       ...v10,
       title: v9.title,
-      properties: { ...v10.properties, schemaVersion: { const: 9 } },
+      properties: { ...properties, schemaVersion: { const: 9 } },
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
@@ -80,6 +82,8 @@ test('configuration 10 adds only the test commands, environment names and one sw
 
 test('a version 10 document names commands, reports and variables; version 9 refuses them', () => {
   for (const text of [
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-pr' }),
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-queue' }),
     commands(command),
     commands(wrapped, command),
     commands({ ...command, args: undefined, reports: 'stdout' }),
