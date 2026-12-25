@@ -128,7 +128,11 @@ version's digest in `sha256`.
   runtime refuses `helper-runtime-missing` and one that differs from the pins
   `helper-runtime-changed`, before any reservation and without a record: in a checkout,
   `node scripts/keeper-runtime.ts install` puts the pinned runtime into the platform package, the
-  only step that downloads it.
+  only step that downloads it. The Windows package test job also caches the pinned 3.15.2
+  archive for the upgrade test. To prepare that fixture before a local Windows test, run
+  `node --input-type=module -e "import { prepareUpgradeTest } from './scripts/keeper-runtime.ts'; await prepareUpgradeTest()"`.
+  The test reads the archive offline and fails if it is absent. The archive stays outside
+  the platform package.
 - **macOS.** The optional platform package supplies a signed keeper for Apple Silicon or
   Intel. Diagnosis checks the file against the architecture pin, the logged-in desktop and
   both kernel coalition queries. A failed check blocks use. Each new launch runs this check before reservation.

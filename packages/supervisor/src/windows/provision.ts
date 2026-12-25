@@ -93,6 +93,7 @@ export const windowsBuilder: HelperBuilder = {
 
 // Existing jobs must keep using exactly the helper they recorded. Only the former complete
 // manifest is allowed in that version folder. Provisioning always uses the current pins.
+// A matching job record and on-disk digest alone do not authorise a third manifest.
 const previousVersionFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
 const previousDigest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
 

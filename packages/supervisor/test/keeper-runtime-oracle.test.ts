@@ -6,11 +6,13 @@
 // Expected values come from the pins and from Windows itself (the process table), never from the
 // supervisor's own answers.
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
+import { earlierPins } from './support/keeper-3152.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
+  copyFileSync,
   statSync,
   utimesSync,
   existsSync,
@@ -22,11 +24,13 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeExecution } from '../src/execution.ts';
-import { versionKey } from '../src/artifact.ts';
+import { versionKey, pruneHelpers } from '../src/artifact.ts';
 import {
+  type Ticket,
   helperFailureOf,
   hostSupervisor,
   jobArtifact,
@@ -91,45 +95,208 @@ test('the previous Windows manifest and its folder cannot be interchanged with c
   assert.equal(check.mock.callCount(), 0);
 });
 
+// Recreate the old release's builder from its authenticated bytes for one real start.
+// The supervisor, generation records and references are real. Restore the new builder
+// before the first inspection, cancellation or new start.
+async function earlierJob(slot: string) {
+  const { earlierArchive, upgradeCache, readZip } =
+    await import('../../../scripts/keeper-runtime.ts');
+  const archive = readFileSync(join(upgradeCache(), earlierArchive.name));
+  assert.equal(sha256(archive), 'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62');
+  const files = readZip(archive);
+  assert.equal(files.size, 39);
+  const names = [...files.keys()].sort();
+  const installed = dirname(
+    fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json')),
+  );
+  files.set('keeper.py', readFileSync(join(installed, 'keeper.py')));
+  names.push('keeper.py');
+  const pins = names.map((name) => [name, sha256(files.get(name)!)] as const);
+  assert.deepEqual(pins, earlierPins);
+  const identity = JSON.stringify(['temrax-python-keeper/1', pins]);
+  assert.equal(
+    sha256(Buffer.from(JSON.stringify(['temrax-helper/1', 'win32-x64-python', identity]))),
+    previousFolder,
+  );
+  assert.equal(manifest(pins), digest);
+  const current = { ...windowsBuilder };
+  try {
+    Object.assign(windowsBuilder, {
+      identity: () => identity,
+      files: names,
+      authorised: [digest],
+      build(folder: string) {
+        for (const [name, bytes] of files) writeFileSync(join(folder, name), bytes, { flag: 'wx' });
+        return join(folder, 'python.exe');
+      },
+    });
+    return await hostSupervisor.start(slot, {
+      ...quick(slot),
+      args: ['-e', 'setTimeout(()=>{},120000)'],
+    });
+  } finally {
+    Object.assign(windowsBuilder, current);
+  }
+}
+
+function manifest(pins: readonly (readonly [string, string])[]) {
+  return sha256(
+    Buffer.from(
+      pins
+        .map(([name, sum]) => name + ' ' + sum + '\n')
+        .sort()
+        .join(''),
+    ),
+  );
+}
+
+function contents(dir: string) {
+  return readdirSync(dir)
+    .sort()
+    .map((name) => [name, sha256(readFileSync(join(dir, name)))] as const);
+}
+
+async function waitFor(ticket: Ticket, state: 'running' | 'confirmed-end') {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    if (hostSupervisor.inspect(ticket).state === state) return;
+    await delay(150);
+  }
+  assert.equal(hostSupervisor.inspect(ticket).state, state);
+}
+
+async function checkEarlierCopies(t: TestContext, ticket: Ticket, old: string) {
+  const file = join(ticket.slot, 'generation-' + ticket.generation, 'artifact');
+  const original = readFileSync(file);
+  const priorGenerations = generations(ticket.slot);
+  const permissions = join(process.env.SystemRoot!, 'System32', 'icacls.exe');
+  for (const change of ['byte', 'added', 'third', 'writable']) {
+    const variant = join(slotFolder(t, 'temrax-copy-'), 'win32-x64-python');
+    const dir = join(variant, previousFolder);
+    windowsBuilder.createFolder(variant);
+    windowsBuilder.createFolder(dir);
+    for (const name of readdirSync(old)) copyFileSync(join(old, name), join(dir, name));
+    const record = { path: join(dir, 'python.exe'), sha256: digest };
+    writeFileSync(file, JSON.stringify(record));
+    try {
+      assert.deepEqual(contents(dir), contents(old));
+      // The store checks permissions at first use. Only the writable copy must be
+      // changed before that first check.
+      if (change === 'writable') {
+        execFileSync(permissions, [dir, '/grant', '*S-1-1-0:(OI)(CI)M'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+      } else {
+        assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+        if (change === 'added') writeFileSync(join(dir, 'extra.txt'), 'extra');
+        else {
+          const path = join(dir, 'LICENSE.txt');
+          const bytes = readFileSync(path);
+          bytes[0]! ^= 1;
+          writeFileSync(path, bytes);
+          if (change === 'third') {
+            record.sha256 = manifest(contents(dir).filter(([name]) => name !== 'sha256'));
+            assert.notEqual(record.sha256, digest);
+            writeFileSync(join(dir, 'sha256'), record.sha256);
+            writeFileSync(file, JSON.stringify(record));
+          }
+        }
+      }
+      const state = hostSupervisor.inspect(ticket);
+      assert.equal(state.state, 'unconfirmed', change);
+      assert.equal(
+        state.reason,
+        change === 'writable' ? 'helper-failed' : 'artifact-unavailable',
+        change,
+      );
+      await assert.rejects(
+        hostSupervisor.start(ticket.slot, quick(ticket.slot)),
+        /occupied/,
+        change,
+      );
+      assert.deepEqual(generations(ticket.slot), priorGenerations, change);
+      if (change === 'writable') {
+        execFileSync(permissions, [dir, '/remove:g', '*S-1-1-0'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+      } else if (change === 'added') rmSync(join(dir, 'extra.txt'));
+      else {
+        copyFileSync(join(old, 'LICENSE.txt'), join(dir, 'LICENSE.txt'));
+        if (change === 'third') {
+          record.sha256 = digest;
+          writeFileSync(join(dir, 'sha256'), digest);
+          writeFileSync(file, JSON.stringify(record));
+        }
+      }
+      assert.deepEqual(contents(dir), contents(old));
+      assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end', change);
+      t.diagnostic(change + ' refused without reservation, restored helper confirmed');
+    } finally {
+      writeFileSync(file, original);
+    }
+  }
+}
+
 test(
   'Windows: updating keeps a referenced old version and starts only the new one',
   onWindows,
   async (t) => {
-    // The stand-ins must never run.
     const store = freshHelperStore(t);
     windowsBuilder.ownFolder(store);
     const variant = join(store, 'win32-x64-python');
     const old = join(variant, previousFolder);
-    const refs = join(variant, 'refs');
-    const job = join(slotFolder(t, 'temrax-old-job-'), 'generation-1');
-    for (const dir of [variant, old, refs, job]) windowsBuilder.createFolder(dir);
-    const reference = join(refs, '89a08900-22ad-4664-8719-9461f899926a');
-    writeFileSync(reference, JSON.stringify({ key: previousFolder, job }));
-    const installed = dirname(
-      fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json')),
-    );
-    cpSync(join(installed, 'runtime'), old, { recursive: true });
-    cpSync(join(installed, KEEPER_SCRIPT.name), join(old, KEEPER_SCRIPT.name));
-    for (const name of KEEPER_RUNTIME.omitted!) writeFileSync(join(old, name), name);
-    writeFileSync(join(old, 'sha256'), digest);
-    utimesSync(old, 1, 1);
-    const snapshot = () =>
-      readdirSync(old)
-        .sort()
-        .map((name) => {
-          const path = join(old, name);
-          return [name, statSync(path).mtimeMs, sha256(readFileSync(path))];
-        });
-    const before = snapshot();
     const slot = slotFolder(t, 'temrax-update-');
     windowsBuilder.ownFolder(slot);
+    const ticket = await earlierJob(slot);
+    const snapshot = () =>
+      contents(old).map(([name, sum]) => [name, sum, statSync(join(old, name)).mtimeMs]);
+    const before = snapshot();
+    const reference = join(variant, 'refs', ticket.token);
+    const key = versionKey(windowsBuilder);
+    try {
+      assert.deepEqual(jobArtifact(ticket), { path: join(old, 'python.exe'), sha256: digest });
+      assert.deepEqual(JSON.parse(readFileSync(reference, 'utf8')), {
+        key: previousFolder,
+        job: join(slot, 'generation-' + ticket.generation),
+      });
+      assert.equal(readFileSync(join(old, 'sha256'), 'utf8'), digest);
+      await waitFor(ticket, 'running');
+      utimesSync(old, 1, 1);
+      assert.equal(provisionCurrentHelper().path, join(variant, key, 'python.exe'));
+      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(pruneHelpers(variant, key, windowsBuilder, 0), []);
+      assert.deepEqual(snapshot(), before);
+      assert.ok(existsSync(reference));
+      assert.ok(!readdirSync(variant).some((name) => name.startsWith('retired-' + previousFolder)));
+      assert.ok(!existsSync(join(variant, 'failed-' + previousFolder)));
+      assert.equal(hostSupervisor.inspect(ticket).state, 'running');
+    } finally {
+      hostSupervisor.cancel(ticket);
+      await waitFor(ticket, 'confirmed-end');
+    }
+    assert.deepEqual(snapshot(), before);
+    await checkEarlierCopies(t, ticket, old);
     const result = await nativeExecution(slot)(quick(slot));
     assert.equal(result.confirmedEnd, true);
     assert.equal(result.stdout, 'ran');
     assert.ok(result.ticket);
+    assert.equal(result.ticket.generation, ticket.generation + 1);
     const current = jobArtifact(result.ticket);
     assert.ok(current);
-    assert.equal(current.path, join(variant, versionKey(windowsBuilder), 'python.exe'));
+    assert.equal(current.path, join(variant, key, 'python.exe'));
+    t.diagnostic(
+      'Delivered runtime: ' +
+        readdirSync(
+          join(
+            dirname(fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json'))),
+            'runtime',
+          ),
+        )
+          .sort()
+          .join(', '),
+    );
     assert.deepEqual(
       readdirSync(dirname(current.path)).sort(),
       [...pinned.map((file) => file.name), 'sha256'].sort(),
@@ -138,13 +305,7 @@ test(
     assert.notEqual(current.sha256, digest);
     assert.deepEqual(windowsBuilder.authorised, [current.sha256]);
     assert.deepEqual(snapshot(), before);
-    assert.ok(existsSync(reference));
-    assert.ok(!readdirSync(variant).some((name) => name.startsWith('retired-' + previousFolder)));
-    assert.ok(!existsSync(join(variant, 'failed-' + previousFolder)));
-    assert.throws(
-      () => checkedWindowsHelper({ path: join(old, 'python.exe'), sha256: digest }),
-      /artifact-unavailable/,
-    );
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
   },
 );
 

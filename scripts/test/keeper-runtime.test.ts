@@ -316,6 +316,7 @@ test('the repository pins name the embeddable runtime and the committed keeper s
     'libssl-3.dll',
     'sqlite3.dll',
   ]);
+  assert.equal(new Set([...names, ...KEEPER_RUNTIME.omitted]).size, 39);
   // Computed independently from the published 3.15.3 archive, omitting only the six names above.
   assert.equal(
     sha256(Buffer.from(JSON.stringify(KEEPER_RUNTIME.files))),

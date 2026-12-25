@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { KEEPER_RUNTIME } from '../packages/supervisor/src/windows/runtime-pin.ts';
@@ -162,6 +163,21 @@ export interface Installed {
   readonly bytes: number;
 }
 
+// Test data only. The earlier archive stays in the Windows test cache, outside the runtime
+// folder. A release build, an ordinary install and the supervisor never need it.
+export const earlierArchive = {
+  name: 'python-3.15.2-embed-amd64.zip',
+  url: 'https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip',
+  sha256: 'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
+};
+export function upgradeCache(): string {
+  return join(process.env.RUNNER_TEMP ?? tmpdir(), 'keeper-runtime-cache');
+}
+
+export async function prepareUpgradeTest(): Promise<void> {
+  await pinnedArchive({ archive: earlierArchive }, upgradeCache());
+}
+
 const summary = (state: Installed['state'], pin: RuntimePin): Installed => ({
   state,
   version: pin.version,
@@ -255,6 +271,7 @@ async function main(args: readonly string[]): Promise<void> {
     const { cache } = parseArguments(args);
     mkdirSync(dirname(RUNTIME_FOLDER), { recursive: true });
     const result = await install({ target: RUNTIME_FOLDER, ...(cache ? { cache } : {}) });
+    if (process.env.GITHUB_JOB === 'windows-test-part') await prepareUpgradeTest();
     process.stdout.write(JSON.stringify(result) + '\n');
   } catch (error) {
     process.stderr.write('keeper-runtime: ' + (error as Error).message + '\n');
