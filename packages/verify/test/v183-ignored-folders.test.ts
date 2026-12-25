@@ -261,6 +261,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   // An ignored link beside it does not cover it.
   link(outside, 'link/out.pyc');
   link(outsideIgnored, 'link/escape');
+  write('link-alone/a.pyc');
+  link(outsideIgnored, 'link-alone/escape');
   write('dangling/a.pyc');
   link(gone, 'dangling/escape');
   rmSync(gone, { recursive: true });
@@ -271,6 +273,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   // Git itself hides this file, so the rule of the user is in force.
   execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'user-file/only.user']);
   write('negated/keep.pyc');
+  write('own-flat/a.pyc');
+  write('own-flat/.gitignore', '*\n');
   write('own-rule/a.pyc');
   write('own-rule/sub/.gitignore', '*\n');
   write('own-rule/sub/payload.txt');
@@ -291,15 +295,17 @@ test('one listing names every folder that holds more than ignored files, and no 
     ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
     ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
-  expected.push('toy/fresh/', 'empty-flat/', 'own-git-capital/');
+  expected.push('toy/fresh/', 'empty-flat/', 'link-alone/', 'own-flat/', 'own-git-capital/');
   if (process.platform === 'win32') {
-    // Windows opens `dotted` for this name, so Git finds nothing there.
+    // Windows opens `dotted` for this name, so Git finds nothing there and can answer for nothing.
     write('dotted./payload.txt');
+    write('dotted-ignored./a.pyc');
+    write('dotted-below/inner./a.pyc');
     mkdirSync(join(root, 'volume-below'));
     volumeJunction(outsideIgnored, join(root, 'volume'));
     volumeJunction(outsideIgnored, join(root, 'volume-below', 'inner'));
     write('volume-below/a.pyc');
-    expected.push('dotted./', 'volume/', 'volume-below/');
+    expected.push('dotted./', 'dotted-ignored./', 'dotted-below/', 'volume/', 'volume-below/');
   }
   if (process.platform !== 'win32') {
     write('pipe/a.pyc');

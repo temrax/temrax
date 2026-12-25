@@ -586,7 +586,11 @@ async function isInPlace(target: GitRepository, path: string): Promise<boolean> 
   const parts = path.split('/');
   const places = [target.repository, join(target.repository, ...parts)].map((at) => realpath(at));
   const [top, real] = await Promise.all(places).catch(() => []);
-  return top !== undefined && real?.normalize('NFC') === join(top, ...parts).normalize('NFC');
+  if (top === undefined || real === undefined) return false;
+  // macOS alone opens a folder by both Unicode forms of its name, and answers with the one it keeps.
+  // Elsewhere the two are two folders.
+  const form = (at: string) => (process.platform === 'darwin' ? at.normalize('NFC') : at);
+  return form(real) === form(join(top, ...parts));
 }
 
 async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
@@ -710,8 +714,8 @@ async function ignoredByCommit(
 /**
  * Every file and link in an untracked folder, without following a link, or `null` when it holds what no
  * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long or so
- * deep that Git cannot answer for it, or a folder that lies somewhere else. That Git lists nothing in a folder is no
- * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
+ * deep that Git cannot answer for it, on Windows a name that ends in a dot, or a folder that lies
+ * somewhere else. That Git lists nothing in a folder is no proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
  */
 async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
   const found: string[] = [];
@@ -719,6 +723,7 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
   const walk = async (path: string): Promise<boolean> => {
     const parts = path.split('/');
     if (parts.length > MAXIMUM_IGNORED_FOLDERS) return false;
+    if (process.platform === 'win32' && path.endsWith('.')) return false;
     const folder = join(target.repository, ...parts);
     if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });

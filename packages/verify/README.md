@@ -448,7 +448,9 @@ only untracked files that `.gitignore` does not ignore are the outputs and repor
 already dispatched (empty folders are not counted); no untracked entry added since the start is an
 ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included), or a
 folder holding one that rules from outside it do not already ignore whole (only the ignore files the
-run started with may hide a file; a cache folder the tree ignores may keep its own ignore file); and, before the start and each dispatch, the environment and the tools read
+run started with may hide a file; a cache folder the tree ignores may keep its own ignore file); an
+untracked ignore file that was there at the start still has the bytes it had then (one inside a cache
+folder that the tree ignores whole may change); and, before the start and each dispatch, the environment and the tools read
 again give the bound profile digest. Before a dispatch it runs once the slot hold is acquired, right
 before anything is removed and the command starts, so nothing waits between the check and the
 start. A failed check before a dispatch blocks it (`tree_changed` or `profile_changed`, run reason

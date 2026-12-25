@@ -12,6 +12,7 @@ import {
   readFileSync,
   readlinkSync,
   renameSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -520,8 +521,8 @@ test('a path of 298 characters is admitted when only the user has set long paths
     writeFileSync(clone.path(path), text);
     await clone.check('dirty_tree', path);
     writeFileSync(clone.path(path), before);
+    await clone.check('admitted', `${path} restored`);
   }
-  await clone.check('admitted', 'restored');
 });
 
 test('POSIX real symlinks work, and regular file stub without core.symlinks=false refuses', async (t) => {
@@ -598,9 +599,9 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
   const head = execFileSync(git, ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(join(repo, 'link.txt'), '../shared/café.txt');
   writeFileSync(join(repo, 'plain.txt'), 'target.txt');
-  assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), true);
+  assert.equal(await workingTreeDifference({ repository: repo, git }, head), null);
   writeFileSync(join(repo, 'plain.txt'), 'other.txt');
-  assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), false);
+  assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree');
   writeFileSync(join(repo, 'plain.txt'), 'target.txt');
   writeFileSync(join(repo, 'link.txt'), '../shared/other.txt');
   assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), false);
@@ -1039,6 +1040,36 @@ test('concurrent walk validates parent directories before reading any child link
   // Twin: restoring the real directory and stub admits cleanly.
   rmSync(trackedDir, { recursive: true, force: true });
   world.toy.write({ 'linked-dir/sub/stub.txt': 'target.txt' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+});
+
+test('a tracked folder is not the one beside it whose name has the other Unicode form', async (t) => {
+  if (process.platform === 'darwin') {
+    t.skip('macOS opens one folder by both forms');
+    return;
+  }
+  const composed = 'caf\u00e9';
+  const decomposed = 'cafe\u0301';
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': `toy-build-output/\n${decomposed}/\n` },
+  });
+  world.toy.write({ [`${composed}/a.txt`]: 'x\n' });
+  world.toy.run('add', composed);
+  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Folder');
+  const head = world.toy.run('rev-parse', 'HEAD');
+  // An equal copy beside it, which a rule of the commit ignores.
+  world.toy.write({ [`${decomposed}/a.txt`]: 'x\n' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  const tracked = join(world.toy.repository, composed);
+  const copy = join(world.toy.repository, decomposed);
+  rmSync(tracked, { recursive: true });
+  if (process.platform === 'win32') volumeJunction(copy, tracked);
+  else symlinkSync(copy, tracked, 'dir');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  // Node takes this junction for a folder.
+  if (process.platform === 'win32') rmdirSync(tracked);
+  else unlinkSync(tracked);
+  world.toy.write({ [`${composed}/a.txt`]: 'x\n' });
   assert.equal(await workingTreeDifference(world.toy, head), null);
 });
 
