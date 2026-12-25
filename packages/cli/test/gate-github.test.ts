@@ -5,7 +5,7 @@
 // and the merge step's enqueue is answered by a recorded answer. Repositories, records and accounts
 // are invented.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decisionRecord, renderGateReport } from '@temrax/gate';
@@ -100,6 +100,25 @@ test('with CI set to none an observing GitHub gate judges the merge commit and r
   assert.deepEqual(world.last().report, { status: 'repeated' });
 });
 
+test('the gate removes the checkout an ended gate left, with its worktree, and no younger one', async (t) => {
+  const { world, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
+  const parent = join(placesOf(world.world.host.home).state, 'gate', 'checkouts');
+  mkdirSync(parent, { recursive: true });
+  // Two real worktrees as an ended gate leaves them: one two days old, one of this minute.
+  for (const name of ['merge-left01', 'merge-left02'])
+    git(world.bare, ['worktree', 'add', '--detach', '--quiet', join(parent, name), world.base]);
+  const before = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(join(parent, 'merge-left01'), before, before);
+  assert.equal(git(world.bare, ['worktree', 'list', '--porcelain']).split('\n\n').length, 4);
+  assert.equal(await world.run(githubArgs(world, ['--ci', 'none']), host), EXIT.passed);
+  assert.deepEqual(checkoutsLeft(world), ['merge-left02']);
+  // Git knows the main folder and the young checkout, and has forgotten the removed one.
+  const known = git(world.bare, ['worktree', 'list', '--porcelain']);
+  assert.equal(known.split('\n\n').length, 3);
+  assert.doesNotMatch(known, /merge-left01/u);
+  assert.match(known, /merge-left02/u);
+});
+
 test('a draft cannot start verification, and observing verification cannot authorize a merge', async (t) => {
   const world = await gateWorld(t, {
     config: {
@@ -181,6 +200,46 @@ for (const pass of [false, true]) {
     assert.deepEqual(checkoutsLeft(world), []);
   });
 }
+
+test('while the gate runs, a note beside its checkout names a living process', async (t) => {
+  // The project's own test looks from inside the checkout: it is green only with the note there.
+  const { world, moved } = await onGitHub(t, {
+    config: {
+      required: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    files: {
+      ...VERIFIED_PROJECT,
+      'test/a.test.mjs': [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { readFileSync } from 'node:fs';",
+        "import { basename } from 'node:path';",
+        "test('the note of the checkout', () => {",
+        '  assert.match(basename(process.cwd()), /^merge-[A-Za-z0-9]{6}$/u);',
+        "  const note = JSON.parse(readFileSync(process.cwd() + '.maker', 'utf8'));",
+        '  assert.doesNotThrow(() => process.kill(note.pid, 0));',
+        "  assert.equal(typeof note.created, 'string');",
+        '});',
+      ].join('\n'),
+    },
+  });
+  const github = platform({
+    read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
+    enqueue: () => ok(enqueueAnswer()),
+  });
+  const args = githubArgs(world);
+  args.splice(args.indexOf('--contract'), 2);
+  args.splice(args.indexOf('--green'), 2);
+  const exit = await world.run(
+    args,
+    hostWith(world, () => github.runner),
+  );
+  assert.equal(exit, EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'enqueued');
+  assert.deepEqual(checkoutsLeft(world), []);
+});
 
 for (const state of ['red', 'merged', 'unconfirmed'] as const) {
   test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {

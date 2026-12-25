@@ -6,7 +6,7 @@ import { orderReader } from './qa-order.ts';
 // configuration in Git, every record from its store's reader. Merging happens only in
 // the merge step; no option of either command skips a check (REQ-GATE-007).
 // `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AdapterRefusal,
@@ -62,6 +62,7 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
+import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import {
@@ -511,7 +512,8 @@ async function withCheckout<T>(
   createPrivateFolder(places.state, host.platform, host.environment);
   const parent = join(places.state, 'gate', 'checkouts');
   mkdirSync(parent, { recursive: true });
-  const folder = mkdtempSync(join(parent, 'merge-'));
+  // What a command left that was ended from outside goes first; the prune below forgets it.
+  const folder = newCheckout(parent, 'merge');
   try {
     try {
       await addCheckout(delivery.repository, commit, folder);
@@ -524,6 +526,7 @@ async function withCheckout<T>(
     return await run(checkout);
   } finally {
     await removeCheckout(delivery.repository, folder);
+    forgetMaker(folder);
   }
 }
 

@@ -6,8 +6,10 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
@@ -30,6 +32,7 @@ import type { DoctorReport } from '../src/doctor.ts';
 import { gateVerified } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { checkedBase, installedAdapter, stepEnvironment } from '../src/verify-plan.ts';
 import { journalFolder } from '../src/verify-marker.ts';
 import { setup } from './support/delivery.ts';
@@ -195,6 +198,14 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
     },
   ];
 
+  // A recheck checkout that an ended delivery left two days ago, as Git's worktree leaves it.
+  const checkouts = join(placesOf(initHost.home).state, 'gate', 'checkouts');
+  const left = join(checkouts, 'recheck-left01');
+  mkdirSync(left, { recursive: true });
+  writeFileSync(join(left, '.git'), 'gitdir: /invented/repository/worktrees/recheck-left01\n');
+  const before = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(left, before, before);
+
   for (const entry of cases) {
     const mode = entry.adapterMode ?? 'normal';
     const base1 =
@@ -285,6 +296,8 @@ test('T20: single-rule counter-test — pre-check and gate recheck agree on ever
     assert.equal(git(work, ['status', '--porcelain']), '', entry.label);
     assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
   }
+  // The rechecks removed the checkout that was left, and each took its own away with its note.
+  assert.deepEqual(readdirSync(checkouts), []);
   remote.tip = undefined;
 });
 

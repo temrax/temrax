@@ -1,13 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import {
-  accessSync,
-  constants,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  statSync,
-} from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import {
   addCheckout,
@@ -44,6 +36,7 @@ import {
 import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
+import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { baseCure, cures } from './cures.ts';
@@ -446,7 +439,7 @@ export async function baseImpactBeforeVerify(
   createPrivateFolder(places.state, host.platform, host.environment);
   const parent = join(places.state, 'gate', 'checkouts');
   mkdirSync(parent, { recursive: true });
-  const folder = mkdtempSync(join(parent, 'recheck-'));
+  const folder = newCheckout(parent, 'recheck');
   try {
     try {
       await addCheckout(repo, merge.commit, folder);
@@ -469,6 +462,7 @@ export async function baseImpactBeforeVerify(
     });
   } finally {
     await removeCheckout(repo, folder);
+    forgetMaker(folder);
   }
 }
 
