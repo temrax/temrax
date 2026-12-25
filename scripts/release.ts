@@ -963,6 +963,61 @@ export function suitePartsProblem(
   return undefined;
 }
 
+/**
+ * The files one part of the suite runs: the test files of the given package folders below
+ * `workspaceRoot`, dealt into `of` parts by the measured times there, and the part asked for.
+ * Throws when the parts do not hold every file exactly once.
+ */
+export function suitePartFiles(
+  workspaceRoot: string,
+  folders: readonly string[],
+  part: number,
+  of: number,
+): { readonly own: string[]; readonly files: string[]; readonly parts: string[][] } {
+  const patterns = folders.map((folder) => `packages/${folder}/test/**/*.test.ts`);
+  const files = globSync(patterns, { cwd: workspaceRoot })
+    .map((file) => file.replaceAll('\\', '/'))
+    .sort();
+  let times: string | undefined;
+  try {
+    times = readFileSync(join(workspaceRoot, TIMES_FILE.linux), 'utf8');
+  } catch {
+    times = undefined;
+  }
+  const parts = suiteParts(files, of, readTimes(times) ?? {});
+  const problem = suitePartsProblem(parts, files);
+  if (problem !== undefined)
+    throw new Error(`The suite cannot be dealt into ${of} parts: ${problem}`);
+  return { own: parts[part - 1]!, files, parts };
+}
+
+/**
+ * The shipped packages a part must have loaded from their packed files and did not. A package is
+ * held where its own tests run; every part must pass, so every package with tests is held once. A
+ * package without tests of its own is held in the first part. `loaded` names the modules the test
+ * processes resolved to packed files, each as `<folder>/<path>`.
+ */
+export function unloadedPackages(
+  packages: readonly { readonly name: string; readonly folder: string }[],
+  files: readonly string[],
+  own: readonly string[],
+  part: number,
+  loaded: Iterable<string>,
+): { readonly held: number; readonly missing: string[] } {
+  const modules = [...loaded];
+  const below = (list: readonly string[], folder: string) =>
+    list.some((file) => file.startsWith(`packages/${folder}/test/`));
+  const held = packages.filter((entry) =>
+    below(files, entry.folder) ? below(own, entry.folder) : part === 1,
+  );
+  return {
+    held: held.length,
+    missing: held
+      .filter((entry) => !modules.some((module) => module.startsWith(entry.folder + '/')))
+      .map((entry) => entry.name),
+  };
+}
+
 export function suite(from: string, partText: string): void {
   const { part, of } = parsePart(partText);
   const manifest = readRelease(from);
@@ -982,17 +1037,12 @@ export function suite(from: string, partText: string): void {
     // A platform package ships no module and has no tests of its own: the pack step checked its
     // files against the pins, and the Windows install proof starts its keeper.
     const modular = manifest.packages.filter((entry) => !PLATFORM_PINS.has(entry.name));
-    const patterns = modular.map((entry) => `packages/${entry.folder}/test/**/*.test.ts`);
-    const files = globSync(patterns, { cwd: root }).map((file) => file.replaceAll('\\', '/'));
-    const parts = suiteParts(
-      files,
+    const { own, files, parts } = suitePartFiles(
+      root,
+      modular.map((entry) => entry.folder),
+      part,
       of,
-      readTimes(readFileSync(join(root, TIMES_FILE.linux), 'utf8')) ?? {},
     );
-    const problem = suitePartsProblem(parts, files);
-    if (problem !== undefined)
-      throw new Error(`The suite cannot be dealt into ${of} parts: ${problem}`);
-    const own = parts[part - 1]!;
     process.stdout.write(
       `suite part ${part} of ${of}: ${own.length} of ${files.length} test files; the parts hold ` +
         `${parts.map((each) => each.length).join(' + ')} files, each file once\n`,
@@ -1005,21 +1055,12 @@ export function suite(from: string, partText: string): void {
     const loads = readFileSync(built.log, 'utf8').split('\n').filter(Boolean);
     const processes = new Set(loads.map((line) => line.split(' ')[0]));
     const modules = new Set(loads.map((line) => line.slice(line.indexOf(' ') + 1)));
-    // Each package is held where its own tests run; every part must pass, so every package with
-    // tests is held once. A package without tests of its own is held in the first part.
-    const tested = (entry: { folder: string }) =>
-      files.some((file) => file.startsWith(`packages/${entry.folder}/test/`));
-    const held = modular.filter((entry) =>
-      tested(entry)
-        ? own.some((file) => file.startsWith(`packages/${entry.folder}/test/`))
-        : part === 1,
-    );
-    for (const entry of held)
-      if (![...modules].some((module) => module.startsWith(entry.folder + '/')))
-        throw new Error(`No module of the packed ${entry.name} was loaded by the suite`);
+    const { held, missing } = unloadedPackages(modular, files, own, part, modules);
+    if (missing.length > 0)
+      throw new Error(`No module of the packed ${missing.join(', ')} was loaded by the suite`);
     process.stdout.write(
       `suite part ${part} of ${of} on Node ${process.versions.node}: ${modules.size} source modules ` +
-        `of ${held.length} of ${modular.length} packages resolved to their packed files in ` +
+        `of ${held} of ${modular.length} packages resolved to their packed files in ` +
         `${processes.size} test processes\n`,
     );
   } finally {

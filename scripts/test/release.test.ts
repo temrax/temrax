@@ -9,7 +9,15 @@ import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { checkRegistryInstall } from '../release-check/registry.ts';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -51,8 +59,10 @@ import {
   npmQualifies,
   parseArguments,
   parsePart,
+  suitePartFiles,
   suiteParts,
   suitePartsProblem,
+  unloadedPackages,
   pendingPackages,
   platformContentProblems,
   PLATFORM_PINS,
@@ -1683,6 +1693,14 @@ test('the suite is dealt into parts that hold every test file exactly once, by m
   // The dealing does not depend on the order the files are found in, and a file without a time
   // weighs as an unmeasured one, never nothing.
   assert.deepEqual(suiteParts([...files].reverse(), 4, times), suiteParts(files, 4, times));
+  // Every job of a run deals alike: measured, unmeasured and equally heavy files give the same
+  // four parts when the listing is reversed and names every file twice.
+  const mixed = ['packages/x/test/new.test.ts', 'packages/x/test/other.test.ts', ...files];
+  const alike = { ...times, [files[0]!]: times[files[2]!]! };
+  assert.deepEqual(
+    suiteParts([...mixed, ...mixed].reverse(), 4, alike),
+    suiteParts(mixed, 4, alike),
+  );
   assert.deepEqual(
     suiteParts(['packages/x/test/new.test.ts', ...files], 2, times).map((part) => part.length),
     [1, 7],
@@ -1707,6 +1725,59 @@ test('the suite is dealt into parts that hold every test file exactly once, by m
   assert.deepEqual(parsePart('3/4'), { part: 3, of: 4 });
   for (const text of ['0/4', '5/4', '1/0', '1/17', '1', '1/4/2', ' 1/4', '-1/4', '1.5/4'])
     assert.throws(() => parsePart(text), /is not a part/, text);
+});
+
+test('the parts the suite command runs are the test files of the shipped packages with modules, each once', () => {
+  // The shipped packages with modules, and an own walk of their test folders.
+  const shipped = releaseSet(readWorkspace(root)).filter(
+    (entry) => !PLATFORM_PINS.has(entry.manifest.name),
+  );
+  const walked: string[] = [];
+  const walk = (folder: string, path: string) => {
+    for (const entry of readdirSync(join(root, path), { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(folder, path + '/' + entry.name);
+      else if (entry.name.endsWith('.test.ts')) walked.push(path + '/' + entry.name);
+    }
+  };
+  for (const entry of shipped)
+    if (existsSync(join(root, 'packages', entry.folder, 'test')))
+      walk(entry.folder, `packages/${entry.folder}/test`);
+  const folders = shipped.map((entry) => entry.folder);
+  const asked = [1, 2, 3, 4].map((part) => suitePartFiles(root, folders, part, 4).own);
+  assert.ok(asked.every((part) => part.length > 0));
+  assert.equal(new Set(asked.flat()).size, asked.flat().length);
+  assert.deepEqual(asked.flat().sort(), walked.sort());
+  // A package that is not shipped has tests too, and none of them is in a part.
+  assert.ok(walked.length > 0 && !walked.some((file) => file.startsWith('packages/bench/')));
+  // Fewer test files than parts stops before anything runs.
+  assert.throws(() => suitePartFiles(root, ['stack-python'], 1, 4), /cannot be dealt into 4 parts/);
+});
+
+test('a part is held to the packed files of every package whose tests it runs', () => {
+  const packages = ['a', 'b', 'c', 'bare'].map((folder) => ({ name: '@temrax/' + folder, folder }));
+  const files = ['a', 'b', 'c'].map((folder) => `packages/${folder}/test/one.test.ts`);
+  const own = files.slice(0, 2);
+  // The tests of a and b run here; c is held in another part, and the package without tests in
+  // the first.
+  assert.deepEqual(unloadedPackages(packages, files, own, 2, ['a/src/x.ts', 'b/src/y.ts']), {
+    held: 2,
+    missing: [],
+  });
+  assert.deepEqual(unloadedPackages(packages, files, own, 2, ['a/src/x.ts']), {
+    held: 2,
+    missing: ['@temrax/b'],
+  });
+  // A name that only begins alike is another package, and a load of c serves nobody here.
+  assert.deepEqual(
+    unloadedPackages(packages, files, own, 2, ['a/src/x.ts', 'bare/src/z.ts', 'c/src/c.ts'])
+      .missing,
+    ['@temrax/b'],
+  );
+  assert.deepEqual(unloadedPackages(packages, files, own, 1, ['a/src/x.ts', 'b/src/y.ts']), {
+    held: 3,
+    missing: ['@temrax/bare'],
+  });
+  assert.deepEqual(unloadedPackages(packages, files, [files[2]!], 3, []).missing, ['@temrax/c']);
 });
 
 test('the release command accepts only its own forms', () => {

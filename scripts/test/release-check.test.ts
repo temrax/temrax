@@ -2,6 +2,7 @@
 // installed package is needed to exercise a refusal and its passing twin.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { writeZip } from '../../packages/ci-github-actions/test/support/zip.ts';
 import { checkRefs, observe, parseCheck, sameBuild } from '../release-check.ts';
@@ -275,6 +276,42 @@ test('only the current first attempt with all five proofs and one waiting deploy
     assert.throws(() => checkJobs(jobs, rc.run, 'candidate'));
   }
   assert.throws(() => checkJobs(final.jobs.slice(0, -1), final.run, 'waiting'));
+});
+
+// The names the check expects must be the names GitHub gives the jobs: the `name` of job `suite`
+// in the committed release.yml, expanded over its matrix.
+test('the suite job names of the committed release workflow are the eight the check accepts', () => {
+  const text = readFileSync(
+    new URL('../../.github/workflows/release.yml', import.meta.url),
+    'utf8',
+  ).replaceAll('\r\n', '\n');
+  const start = text.indexOf('\n  suite:\n');
+  const block = text.slice(start, text.indexOf('\n    steps:\n', start));
+  const template = /\n {4}name: (.+)\n/.exec(block)![1]!;
+  const entries = [...block.matchAll(/- line: '([^']+)'\n +node: \S+\n +part: (\S+)/g)];
+  const expanded = entries.map((entry) =>
+    template
+      .replaceAll('${{ matrix.line }}', entry[1]!)
+      .replaceAll('${{ matrix.part }}', entry[2]!),
+  );
+  assert.equal(expanded.length, 8);
+  assert.equal(new Set(expanded).size, 8);
+  for (const line of ['24.12', '26'])
+    assert.equal(entries.filter((entry) => entry[1] === line).length, 4, line);
+  const { rc, final } = examples();
+  const suiteJobs = (jobs: readonly { name: string }[]) =>
+    jobs.map((job) => job.name).filter((name) => name.startsWith('suite'));
+  for (const item of [rc, final])
+    assert.deepEqual(suiteJobs(item.jobs).sort(), [...expanded].sort());
+  // A run with exactly the expanded names is accepted, and one name GitHub would not give is not.
+  const first = rc.jobs.find((job) => job.name.startsWith('suite'))!;
+  const run = (names: readonly string[]) => [
+    ...rc.jobs.filter((job) => !job.name.startsWith('suite')),
+    ...names.map((name, i) => ({ ...first, name, id: 900 + i })),
+  ];
+  assert.doesNotThrow(() => checkJobs(run(expanded), rc.run, 'candidate'));
+  const other = [expanded[0]!.replace('of 4', 'of 8'), ...expanded.slice(1)];
+  assert.throws(() => checkJobs(run(other), rc.run, 'candidate'));
 });
 
 test('an incomplete second page cannot hide a duplicate job', () => {
