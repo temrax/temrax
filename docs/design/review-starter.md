@@ -44,10 +44,11 @@ The starter builds the argument list itself:
   form and refuses, for example, a part that starts with a dot.
 - The review command reads its configuration at the platform's base tip, the starter at `--base`;
   they differ only across a change of the stage plan, where the command's own refusals hold. Nothing
-  falls back to route. The way of billing follows the reviewer, so the starter also selects the
-  reviewer at the tip of main that the records repository knows and refuses (`reviewer_moved`) when
-  that tip selects a reviewer of another provider or none. Fetch before a review, as the procedure
-  says: a tip the records repository has not fetched is not seen.
+  falls back to route. The way of billing follows the reviewer that this configuration selects, so on
+  the review path `--base` must be the tip of main that the records repository knows; any other
+  base refuses with `base_not_current`, for a review and for `--check`. Fetch before a review, as
+  the procedure says. Not covered: main moves on GitHub between that fetch and the command's own
+  read.
 - `--check` runs the pinned `temrax review status` with the same target, authors file and
   optional profile. It reads the pull request and the record store without starting a job.
   Both commands refuse a current verdict for a different requested profile or set of authors

@@ -741,29 +741,15 @@ export function checkPinnedTool(
 
 /**
  * The review command reads its configuration at the tip of main, the starter at `--base`. The way of
- * billing follows the reviewer's provider, so a tip that selects a reviewer of another provider, or
- * none, refuses: the caller fetches and names the current base. The tip is the one the records
- * repository knows.
+ * billing follows the reviewer that this configuration selects, so on the review path both must be
+ * the same commit: the starter decides nothing from a base that the command will not read. The tip
+ * is the one the records repository knows; the caller fetches and names it.
  */
-function checkReviewerAtTip(
-  git: string,
-  repository: string,
-  base: string,
-  provider: Provider,
-  select: (config: unknown) => { readonly provider: Provider },
-): void {
-  const tip = resolveCommit(git, repository, MAIN_REF);
-  if (tip === null || tip === base) return;
-  let atTip: Provider | null = null;
-  try {
-    atTip = select(jsonAtBase(git, repository, tip, CONFIG_PATH)).provider;
-  } catch (error) {
-    if (!(error instanceof StarterRefusal)) throw error;
-  }
-  if (atTip !== provider)
+function checkBaseIsTip(git: string, repository: string, base: string): void {
+  if (resolveCommit(git, repository, MAIN_REF) !== base)
     throw new StarterRefusal(
-      'reviewer_moved',
-      'the tip of main selects another reviewer than the base; fetch and give the current base',
+      'base_not_current',
+      'on the review path the base must be the tip of main; fetch and give the current base',
     );
 }
 
@@ -917,11 +903,7 @@ export function prepare(
     };
   }
   const { role, provider } = selectReviewer(config, input.author, decision.path, input.profile);
-  if (decision.path === 'review')
-    // The author's family was checked at the base. The tip only has to select among its profiles.
-    checkReviewerAtTip(git, repository, base, provider, (tip) =>
-      neutralReviewer(tip, AUTHORS[input.author].family, input.profile),
-    );
+  if (decision.path === 'review') checkBaseIsTip(git, repository, base);
   checkClient(input, provider, { platform, repository, tool });
 
   checkPinHistory(git, repository, base, pin);

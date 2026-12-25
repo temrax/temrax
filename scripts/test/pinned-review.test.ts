@@ -1827,75 +1827,77 @@ test('a folder that cannot be removed is named and stops nothing', (t) => {
   assert.deepEqual(removedFolder(held), { left: held });
 });
 
-test('review path: a tip of main that selects a reviewer of another provider refuses, any other tip does not', (t) => {
-  // At the base a Claude author gets `first`, of OpenAI. Main then moves, and the candidate takes it in.
-  const advanced = (profiles: string[] | null, configuration?: string) => {
+test('review path: the base must be the tip of main, whatever the tip changed', (t) => {
+  // Main moves after the base, and the candidate takes it in. `configuration` is the file of the
+  // new commit, or `null` for a commit that changes another file.
+  const advanced = (configuration: unknown) => {
     const f = reviewFixture(t, JSON.stringify(threeProviders()));
-    if (configuration !== undefined) write(f.source, CONFIG_PATH, configuration);
-    else if (profiles === null) write(f.source, 'later.txt', 'another change on main\n');
-    else write(f.source, CONFIG_PATH, JSON.stringify(threeProviders(profiles)));
+    if (configuration === null) write(f.source, 'later.txt', 'another change on main\n');
+    else write(f.source, CONFIG_PATH, JSON.stringify(configuration));
     git(f.source, 'add', '.');
     git(f.source, 'commit', '-q', '-m', 'main moves');
     git(f.source, 'push', '-q', 'origin', 'main');
     // The name `origin` of this fixture is an address nothing may fetch from: take main from the folder.
     git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
     git(f.candidate, 'merge', '-q', '--no-edit', '-X', 'ours', 'origin/main');
-    const head = git(f.candidate, 'rev-parse', 'HEAD');
-    return { f, head, tip: git(f.source, 'rev-parse', 'HEAD') };
+    return {
+      f,
+      head: git(f.candidate, 'rev-parse', 'HEAD'),
+      tip: git(f.source, 'rev-parse', 'HEAD'),
+    };
   };
   const routeOf = (argv: readonly string[]) => argv[argv.indexOf('--route') + 1];
 
-  // The tip lists a reviewer of Google first: the tool would select it, the starter decided for OpenAI.
-  const moved = advanced(['blue', 'first', 'green', 'second']);
+  // The tip lists a reviewer of Google first. The review command would select it, and from the
+  // older base the starter would have decided for the API.
+  const moved = advanced(threeProviders(['blue', 'first', 'green', 'second']));
   const old = moved.f.input({ ...reviewInput, candidate: moved.head });
-  assert.equal(
-    refusal(() => prepare(old, STARTER)),
-    'reviewer_moved',
-  );
+  for (const check of [true, false])
+    assert.equal(
+      refusal(() => prepare({ ...old, check }, STARTER)),
+      'base_not_current',
+    );
   // The same candidate with the current base: Google, over the subscription, in a folder of its own.
   const current = prepare({ ...old, base: moved.tip }, STARTER);
   assert.equal(routeOf(current.argv), 'subscription-only');
   assert.equal(current.ownTemporaryFolder, true);
-  // A profile named by the caller is of the same provider at both commits and stays allowed.
-  const named = prepare(
-    { ...old, author: 'codex', profile: 'second', claude: join(moved.f.root, 'gh-stand-in') },
+
+  // The starter does not judge what the tip changed. Another file, a further profile and another
+  // family mode are refused alike with the older base.
+  const profile = { id: 'unused', provider: 'openai', family: 'another-family', effort: 'high' };
+  const grown = threeProviders();
+  grown.models.push({ ...profile, model: 'example-unused' });
+  const mode = threeProviders();
+  mode.review.familyMode = 'single-family';
+  for (const configuration of [null, grown, mode]) {
+    const same = advanced(configuration);
+    assert.equal(
+      refusal(() => prepare(same.f.input({ ...reviewInput, candidate: same.head }), STARTER)),
+      'base_not_current',
+    );
+  }
+  // And a tip that changed another file is taken as the base, with the answer of before.
+  const plain = advanced(null);
+  const taken = prepare(
+    plain.f.input({ ...reviewInput, candidate: plain.head, base: plain.tip }),
     STARTER,
   );
-  assert.equal(routeOf(named.argv), 'api-first');
+  assert.equal(routeOf(taken.argv), 'api-first');
+  assert.equal(taken.ownTemporaryFolder, false);
+});
 
-  // A tip that lists the same reviewer first, in another order behind it, and one that changes
-  // another file: the older base is taken as before.
-  for (const profiles of [['first', 'second', 'blue', 'green'], null]) {
-    const same = advanced(profiles);
-    const prepared = prepare(same.f.input({ ...reviewInput, candidate: same.head }), STARTER);
-    assert.equal(routeOf(prepared.argv), 'api-first', String(profiles));
-    assert.equal(prepared.ownTemporaryFolder, false);
-  }
-
-  // A tip that only adds a profile nobody selects, of the author's provider and another family:
-  // the reviewer of a Codex author stays one of Google, by default and by name.
-  const added = threeProviders();
-  added.models.push({
-    id: 'unused',
-    provider: 'openai',
-    family: 'another-family',
-    model: 'example-unused',
-    effort: 'high',
-  });
-  const grown = advanced(null, JSON.stringify(added));
-  for (const profile of [null, 'green']) {
-    const prepared = prepare(
-      grown.f.input({ ...reviewInput, candidate: grown.head, author: 'codex', profile }),
-      STARTER,
-    );
-    assert.equal(routeOf(prepared.argv), 'subscription-only', String(profile));
-    assert.equal(prepared.ownTemporaryFolder, true);
-  }
-
-  // A tip whose configuration selects no reviewer at all for this author refuses as well.
-  const none = advanced(['second']);
-  assert.equal(
-    refusal(() => prepare(none.f.input({ ...reviewInput, candidate: none.head }), STARTER)),
-    'reviewer_moved',
+test('route path: an older base is taken as before, because the tool reads the base it is given', (t) => {
+  const base = threeProviders();
+  base.delivery.stages = base.delivery.stages.filter(
+    (stage: { component: string }) => stage.component !== 'review',
   );
+  const f = reviewFixture(t, JSON.stringify(base));
+  write(f.source, 'later.txt', 'another change on main\n');
+  git(f.source, 'add', '.');
+  git(f.source, 'commit', '-q', '-m', 'main moves');
+  git(f.source, 'push', '-q', 'origin', 'main');
+  git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+  const prepared = prepare(f.input(), STARTER);
+  assert.equal(prepared.decision.path, 'route');
+  assert.equal(prepared.argv[prepared.argv.indexOf('--base') + 1], f.base);
 });
