@@ -372,6 +372,23 @@ test('an ignore file with a character that HFS+ passes over in its name is forei
   assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
 });
 
+test('a step cannot hide a file behind a name that only looks like the ignore file', async (t) => {
+  const world = await executionWorld(t);
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          writeFileSync(join(root, 'toy/.g\u0131tignore'), '*\n');
+          writeFileSync(join(root, 'toy/planted.test.ts'), '// planted\n');
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+});
+
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
   // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
   const ignoreFile = (root: string, folder: string, text: string) =>

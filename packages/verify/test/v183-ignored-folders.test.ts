@@ -8,6 +8,8 @@ import {
   appendFileSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -418,6 +420,42 @@ test('a folder that a rule of the commit ignores whole may hold anything, and co
     await index.close();
   }
   assert.equal(await workingTreeDifference(target, world.head), null);
+});
+
+test('what a file system opens as a letter of the ignore file is that letter for openedName', (t) => {
+  const folder = temporaryFolder(t, 'v183-letters');
+  for (const letter of new Set('gitignore')) writeFileSync(join(folder, letter), letter);
+  let opened = 0;
+  for (let code = 0x20; code < 0x10000; code += 1) {
+    const name = String.fromCharCode(code);
+    // Half of a pair alone is no name.
+    if (!name.isWellFormed()) continue;
+    const file = join(folder, name);
+    try {
+      if (!lstatSync(file).isFile()) continue;
+    } catch {
+      continue;
+    }
+    assert.equal(openedName(name), readFileSync(file, 'utf8'), code.toString(16));
+    opened += 1;
+  }
+  // Each of the seven letters itself, and its capital where names are told apart without case.
+  assert.equal(opened, process.platform === 'linux' ? 7 : 14);
+});
+
+test('a name with a dotless letter is a file of its own and hides nothing', async (t) => {
+  const { toy, head } = await toyWorld(t);
+  const alike = '.g\u0131tignore';
+  toy.write({ [`toy/${alike}`]: '*\n', 'toy/planted.test.ts': 'planted\n' });
+  const index = commitIndex(toy, head);
+  t.after(() => index.close());
+  assert.deepEqual(await index.untrackedFiles(), [`toy/${alike}`, 'toy/planted.test.ts']);
+  // Beside the real one there are two files, each with its own content.
+  toy.write({ 'toy/.gitignore': 'real\n' });
+  const names = readdirSync(join(toy.repository, 'toy')).filter((name) => name.endsWith('ignore'));
+  assert.deepEqual(names.sort(), ['.gitignore', alike]);
+  assert.equal(readFileSync(join(toy.repository, 'toy', alike), 'utf8'), '*\n');
+  assert.equal(readFileSync(join(toy.repository, 'toy', '.gitignore'), 'utf8'), 'real\n');
 });
 
 test('a name is read past exactly the characters that Git passes over for HFS+', () => {
