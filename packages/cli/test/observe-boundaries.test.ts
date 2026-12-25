@@ -359,7 +359,8 @@ test('V1.38: observe --main and observer ref validation accept 234- and 255-char
   const w = makeWorld(t);
   const { repository, store } = observed(w, config({}));
   for (const length of [234, 240, 255]) {
-    const ref = `refs/remotes/origin/${'b'.repeat(length)}`;
+    // Use two components (`topic/` + `b`...) so Git's loose `.lock` stays within ext4 NAME_MAX (255).
+    const ref = `refs/remotes/origin/topic/${'b'.repeat(length - 6)}`;
     assert.equal(refName.test(ref), true, `refName length=${length}`);
     if (process.platform !== 'win32') {
       git(repository, null, 'update-ref', ref, 'HEAD');
@@ -384,7 +385,7 @@ test('V1.38: observe --main and observer ref validation accept 234- and 255-char
       );
     }
   }
-  const tooLong = `refs/remotes/origin/${'b'.repeat(256)}`;
+  const tooLong = `refs/remotes/origin/topic/${'b'.repeat(250)}`;
   assert.equal(refName.test(tooLong), false);
   assert.equal(
     await run(['observe', '--repository', repository, '--main', tooLong, '--root', store], w.host),
