@@ -295,10 +295,32 @@ test('a committed nextest configuration is used as it is or gets the two lines i
 test('a manifest for a nightly Cargo needs a tracked toolchain file', () => {
   const nightly = { ...files, 'Cargo.toml': `cargo-features = ["panic-abort"]\n${pkg('shop')}` };
   assert.match(String(setup(nightly)), /only a nightly Cargo reads.*rust-toolchain\.toml/u);
+  const advice = String(setup(nightly));
+  assert.match(advice, /cargo-nextest.*cargo fetch --locked/u);
+  const [header, channel] = [...advice.matchAll(/`([^`]+)`/gu)].map((part) => part[1]);
+  assert.deepEqual([header, channel], ['[toolchain]', "channel = 'nightly'"]);
+  assert.equal(
+    typeof setup({ ...nightly, 'rust-toolchain.toml': `${header}\n${channel}\n` }),
+    'object',
+  );
   for (const name of ['rust-toolchain.toml', 'rust-toolchain'])
     assert.equal(typeof setup({ ...nightly, [name]: 'nightly' }), 'object');
   // Without a test there is nothing to start.
   assert.equal(typeof setup({ ...nightly, 'src/lib.rs': '' }), 'object');
+});
+
+test('the JUnit refusal prepares the dependency cache for the selected Cargo mode', () => {
+  const project = { 'Cargo.toml': pkg('shop'), 'src/lib.rs': files['src/lib.rs'] };
+  for (const locked of [true, false]) {
+    const answer = setup({
+      ...project,
+      ...(locked ? { 'Cargo.lock': '' } : {}),
+      '.config/nextest.toml': '[profile.ci]\n',
+    });
+    assert.equal(typeof answer, 'string');
+    assert.match(String(answer), /cargo-nextest/u);
+    assert.ok(String(answer).includes(locked ? '`cargo fetch --locked`' : '`cargo fetch`'));
+  }
 });
 
 test('no printed Rust line holds a placeholder', () => {

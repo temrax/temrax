@@ -494,6 +494,8 @@ endif()
 
 test('Conan without a preset is refused with a line for its toolchain file', () => {
   const refusal = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(refusal, /conan install \./u);
+  assert.match(refusal, /clean checkout/u);
   const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
   assert.deepEqual(linesOf(refusal), [
     ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
@@ -876,6 +878,11 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
       refusal.startsWith(`Found tests in ${place}. The project builds them with ${tool},`),
       refusal,
     );
+    if (tool === 'Meson') {
+      assert.match(refusal, /executable/u);
+      assert.match(refusal, /development libraries/u);
+      assert.ok(refusal.includes('`meson setup "$1" && meson test -C "$1"`'));
+    } else assert.doesNotMatch(refusal, /meson setup/u);
     if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
     else
       assert.deepEqual(

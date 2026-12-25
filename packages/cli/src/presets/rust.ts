@@ -120,6 +120,11 @@ function reportProfile(text: string | null): ReportProfile | null {
   return { name, report: `${store}/${name}/${file}` };
 }
 
+function prepareNextest(locked: boolean): string {
+  const fetch = locked ? 'cargo fetch --locked' : 'cargo fetch';
+  return `Before verification, install cargo-nextest if missing and run \`${fetch}\` in the Rust workspace to cache dependencies for the offline run.`;
+}
+
 function missingReport(text: string | null): string {
   const isThere = table(text === null ? null : declarations(text), junitTable) !== null;
   const change = isThere
@@ -360,7 +365,8 @@ const needsNightly = (manifest: readonly string[] | null) =>
 const toolchainFiles = ['rust-toolchain.toml', 'rust-toolchain'];
 const NAME_TOOLCHAIN =
   'Cargo.toml asks for cargo-features, which only a nightly Cargo reads, and no rust-toolchain.toml beside it names one. ' +
-  'Commit that file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
+  "For a nightly build, put `[toolchain]` and then `channel = 'nightly'` on separate lines in that file, using your pinned nightly if required. " +
+  'Commit the file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
 
 /** The features that other packages of the project ask for, by the name of the package. */
 function featuresAskedFor(project: PresetProject): ReadonlyMap<string, readonly string[]> {
@@ -598,11 +604,13 @@ export function commands(project: PresetProject): PresetAnswer {
     ),
   );
   const hasToolchain = toolchainFiles.some((name) => tracked.has(name));
-  if (selected.size > 0 && needsNightly(manifest) && !hasToolchain) return NAME_TOOLCHAIN;
+  const locked = tracked.has('Cargo.lock');
+  if (selected.size > 0 && needsNightly(manifest) && !hasToolchain)
+    return `${NAME_TOOLCHAIN} ${prepareNextest(locked)}`;
   const configuration = tracked.has(profile) ? project.read(profile) : null;
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
-  if (reporting === null && selected.size > 0) return missingReport(configuration);
-  const locked = tracked.has('Cargo.lock');
+  if (reporting === null && selected.size > 0)
+    return `${missingReport(configuration)} ${prepareNextest(locked)}`;
   const workspaceArgs =
     workspace !== null ? workspaceSelectionArgs([...selected.values()], excludedNames) : null;
   const commands =
