@@ -313,14 +313,12 @@ const excludedSuiteRootOf = (
   const parts = posix.dirname(relPath).split('/');
   for (let i = 0; i < parts.length; i += 1) {
     const lower = parts[i]!.toLowerCase();
-    if (/^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
+    const underTestDir =
+      i === 1 && (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests');
+    if ((underTestDir && lower.startsWith('e2e')) || /^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
       return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
     }
-    if (
-      i === 1 &&
-      (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests') &&
-      (lower === 'bench' || lower === 'integration')
-    ) {
+    if (underTestDir && (lower === 'bench' || lower === 'integration')) {
       return { root: parts.slice(0, i + 1).join('/'), kind: lower };
     }
   }

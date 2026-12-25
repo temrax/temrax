@@ -1337,6 +1337,39 @@ test('V1.148: .NET follows explicit CI workflow project selection and names omit
     },
   ]);
 
+  // Codex 2 finding 1: chained `dotnet test A && dotnet test B` keeps BOTH projects, and a YAML
+  // `name: dotnet test ...` with `run: echo hello` is ignored rather than dropping other suites.
+  const chained = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests && dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    chained.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(chained.notRun?.length, 2);
+
+  const stepNameOnly = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - name: dotnet test ./src/Tests/Runtime.Tests',
+      '        run: echo hello',
+    ].join('\n'),
+  });
+  assert.equal(stepNameOnly.commands.length, 4);
+  assert.equal(stepNameOnly.notRun, undefined);
+
   // Counterparts: solution-wide, bare, dynamic, or custom working-directory workflows keep all 4 projects.
   for (const [label, wf] of [
     ['solution', '      - run: dotnet test App.slnx\n'],

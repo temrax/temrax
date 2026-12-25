@@ -807,7 +807,9 @@ function sourceCountsByProjectDir(
 }
 
 const workflowFilePattern = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
-const dotnetTestInvocation = /(?:^|[\s;&|]|run:\s*)dotnet\s+test(?=\s|$)(.*)$/iu;
+const dotnetTestCommand = /^(?:&\s+)?dotnet\s+test(?=\s|$)(.*)$/iu;
+const runKeyPattern = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/u;
+const blockScalarPattern = /^[|>][+-]?\d*(?:\s+#.*)?$/u;
 const dotnetValueFlags = new Set([
   '-a',
   '--arch',
@@ -840,6 +842,82 @@ const dotnetValueFlags = new Set([
   '--verbosity',
 ]);
 const nonRootWorkingDir = /^\s*(?:-\s+)?working-directory\s*:\s*(.+)$/u;
+
+/** Extracts shell lines from YAML `run:` steps only (ignoring `name:`, comments, etc.). */
+function extractWorkflowRunLines(rawLines: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i]!;
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const match = runKeyPattern.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length + (line.slice(match[1]!.length).startsWith('-') ? 2 : 0);
+    const value = match[2]!.trim();
+    if (value === '' || blockScalarPattern.test(value)) {
+      while (i + 1 < rawLines.length) {
+        const next = rawLines[i + 1]!;
+        const nextTrimmed = next.trim();
+        if (nextTrimmed === '') {
+          i += 1;
+          continue;
+        }
+        const nextIndent = next.length - next.trimStart().length;
+        if (nextIndent <= indent) break;
+        i += 1;
+        if (!nextTrimmed.startsWith('#')) out.push(nextTrimmed);
+      }
+      continue;
+    }
+    const unquoted =
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+        ? value.slice(1, -1)
+        : value;
+    out.push(unquoted);
+  }
+  return out;
+}
+
+/** Splits a shell line into command segments separated by `&&`, `||`, `;`, or `|` outside quotes. */
+function splitShellCommands(line: string): readonly string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/u.test(line[i - 1]!))) break;
+    if (ch === ';') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && line[i + 1] === '&') || (ch === '|' && line[i + 1] === '|')) {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== '') segments.push(current.trim());
+  return segments;
+}
 
 function tokenizeShellArgs(rest: string): readonly string[] {
   const tokens: string[] = [];
@@ -929,40 +1007,45 @@ function workflowSelectedProjects(
     if (text === null) continue;
     const rawLines = text.split(/\r\n|\n|\r/u);
     let hasCustomWorkingDir = false;
-    let foundInWorkflow = false;
-    for (let i = 0; i < rawLines.length; i += 1) {
-      const trimmed = rawLines[i]!.trim();
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
       if (trimmed === '' || trimmed.startsWith('#')) continue;
       const wd = nonRootWorkingDir.exec(trimmed);
       if (wd) {
         const val = wd[1]!.replace(/^['"]|['"]$/gu, '').trim();
         if (val !== '.' && val !== './') hasCustomWorkingDir = true;
       }
-      const match = dotnetTestInvocation.exec(trimmed);
-      if (!match) continue;
-      foundInWorkflow = true;
-      let rest = match[1]!;
-      while (/[`\\]$/u.test(rest.trimEnd()) && i + 1 < rawLines.length) {
-        rest = `${rest.trimEnd().slice(0, -1)} ${rawLines[i + 1]!.trim()}`;
+    }
+    const runLines = extractWorkflowRunLines(rawLines);
+    let foundInWorkflow = false;
+    for (let i = 0; i < runLines.length; i += 1) {
+      let combined = runLines[i]!;
+      while (/[`\\]$/u.test(combined.trimEnd()) && i + 1 < runLines.length) {
+        combined = `${combined.trimEnd().slice(0, -1)} ${runLines[i + 1]!}`;
         i += 1;
       }
-      const target = dotnetTestTarget(tokenizeShellArgs(rest));
-      if (target === 'whole' || target === 'dynamic') return null;
-      const norm = target
-        .replaceAll('\\', '/')
-        .replace(/^\.\/+/u, '')
-        .replace(/\/+$/u, '')
-        .toLowerCase();
-      if (norm === '' || norm === '.') return null;
-      let matchedAny = false;
-      for (const { lower, dirLower } of candidateLowers) {
-        if (lower === norm || dirLower === norm || lower.startsWith(`${norm}/`)) {
-          selected.add(lower);
-          matchedAny = true;
+      for (const segment of splitShellCommands(combined)) {
+        const match = dotnetTestCommand.exec(segment);
+        if (!match) continue;
+        foundInWorkflow = true;
+        const target = dotnetTestTarget(tokenizeShellArgs(match[1]!));
+        if (target === 'whole' || target === 'dynamic') return null;
+        const norm = target
+          .replaceAll('\\', '/')
+          .replace(/^\.\/+/u, '')
+          .replace(/\/+$/u, '')
+          .toLowerCase();
+        if (norm === '' || norm === '.') return null;
+        let matchedAny = false;
+        for (const { lower, dirLower } of candidateLowers) {
+          if (lower === norm || dirLower === norm || lower.startsWith(`${norm}/`)) {
+            selected.add(lower);
+            matchedAny = true;
+          }
         }
+        if (!matchedAny) return null;
+        if (sourceFile === null) sourceFile = workflow;
       }
-      if (!matchedAny) return null;
-      if (sourceFile === null) sourceFile = workflow;
     }
     if (foundInWorkflow && hasCustomWorkingDir) return null;
   }

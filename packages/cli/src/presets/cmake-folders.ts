@@ -83,7 +83,15 @@ const leadingVarRef = /^"?\$\{([A-Za-z_][A-Za-z0-9_]*)\}/u;
 const anyVarRef = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
 const subdirKeyword = /^(?:EXCLUDE_FROM_ALL|SYSTEM)$/iu;
 const definingCommand =
-  /^(?:set|option|cmake_dependent_option|find_path|find_file|find_library|find_program|foreach|unset)$/u;
+  /^(?:option|cmake_dependent_option|find_path|find_file|find_library|find_program|foreach)$/u;
+const setStopKeyword = /^(?:CACHE|PARENT_SCOPE|FORCE)$/iu;
+const setAssignsValue = (words: readonly string[]): boolean => {
+  for (const word of words.slice(1)) {
+    if (setStopKeyword.test(word)) break;
+    if (stripQuotes(word) !== '') return true;
+  }
+  return false;
+};
 const stripQuotes = (word: string) =>
   word.length >= 2 && word.startsWith('"') && word.endsWith('"') ? word.slice(1, -1) : word;
 
@@ -116,23 +124,39 @@ function parseCalls(text: string): readonly ParsedCall[] {
 }
 
 /**
- * External path variables that a CMake project expects from a caller (for example `-DFOO_DIR=...`
- * prepared by Gradle or another outer build) and never defines itself. Detected from:
- * 1. `add_subdirectory(${VAR}... <binary_dir>)` (explicit binary_dir proves an out-of-tree path),
- * 2. in-place `file(TO_CMAKE_PATH|TO_NATIVE_PATH "${VAR}" VAR)` normalization of an undefined var,
- * 3. `if(NOT [DEFINED] VAR) message(FATAL_ERROR ...)` guards on an undefined var.
+ * External path variables that a CMake project unconditionally expects from a caller (for example
+ * `-DFOO_DIR=...` prepared by Gradle or another outer build) and never defines itself. Only scans
+ * `CMakeLists.txt` and files unconditionally reached via `include(...)` or `add_subdirectory(...)`
+ * (and helper functions called unconditionally at top level) so optional backends such as
+ * `if(GGML_SYCL) add_subdirectory(...)` never trigger false refusals.
  */
 export function requiredExternalVariables(files: readonly CMakeFile[]): readonly string[] {
-  const parsed = files.map((file) => parseCalls(file.text));
+  const parsed = files.map((file) => ({ path: file.path, calls: parseCalls(file.text) }));
   const defined = new Set<string>();
-  const normalizedInPlace = new Set<string>();
-  const pathUsed = new Set<string>();
-  const subdirExternal = new Set<string>();
-  const fatalMissing = new Set<string>();
+  const functions = new Map<
+    string,
+    { readonly params: ReadonlySet<string>; readonly calls: readonly ParsedCall[] }
+  >();
 
-  for (const calls of parsed) {
-    for (const { name, words } of calls) {
-      if (definingCommand.test(name) && words[0] && bareCmakeId.test(words[0])) {
+  for (const { calls } of parsed) {
+    let fnName: string | null = null;
+    let fnParams = new Set<string>();
+    let fnCalls: ParsedCall[] = [];
+    for (const call of calls) {
+      const { name, words } = call;
+      if (name === 'function' || name === 'macro') {
+        fnName = words[0]?.toLowerCase() ?? null;
+        fnParams = new Set(words.slice(1).filter((w) => bareCmakeId.test(w)));
+        fnCalls = [];
+      } else if (name === 'endfunction' || name === 'endmacro') {
+        if (fnName) functions.set(fnName, { params: fnParams, calls: fnCalls });
+        fnName = null;
+      } else if (fnName !== null) {
+        fnCalls.push(call);
+      }
+      if (name === 'set' && words[0] && bareCmakeId.test(words[0])) {
+        if (setAssignsValue(words)) defined.add(words[0]);
+      } else if (definingCommand.test(name) && words[0] && bareCmakeId.test(words[0])) {
         defined.add(words[0]);
       } else if (name === 'project' && words[0] && bareCmakeId.test(words[0])) {
         defined.add(`${words[0]}_SOURCE_DIR`);
@@ -142,7 +166,9 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
         (name === 'get_filename_component' ||
           name === 'get_target_property' ||
           name === 'get_property' ||
-          name === 'find_package') &&
+          name === 'find_package' ||
+          name === 'fetchcontent_declare' ||
+          name === 'fetchcontent_getproperties') &&
         words[0] &&
         bareCmakeId.test(words[0])
       ) {
@@ -157,10 +183,7 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
         const op = words[0]!.toUpperCase();
         if (op === 'TO_CMAKE_PATH' || op === 'TO_NATIVE_PATH') {
           const dest = stripQuotes(words[2]!);
-          if (bareCmakeId.test(dest)) {
-            if (words[1]!.includes(`\${${dest}}`)) normalizedInPlace.add(dest);
-            else defined.add(dest);
-          }
+          if (bareCmakeId.test(dest) && !words[1]!.includes(`\${${dest}}`)) defined.add(dest);
         } else if (
           (op === 'GLOB' || op === 'GLOB_RECURSE' || op === 'READ' || op === 'RELATIVE_PATH') &&
           bareCmakeId.test(words[1]!)
@@ -175,44 +198,67 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
     }
   }
 
-  for (const calls of parsed) {
-    let params = new Set<string>();
-    const guarded = new Map<string, number>();
-    const ifStack: (readonly string[])[] = [];
+  const byPath = new Map<string, number>();
+  const cmakeByBase = new Map<string, number[]>();
+  for (const [index, { path }] of parsed.entries()) {
+    byPath.set(path, index);
+    if (path.toLowerCase().endsWith('.cmake')) {
+      const key = posix.basename(path).toLowerCase();
+      const list = cmakeByBase.get(key);
+      if (list) list.push(index);
+      else cmakeByBase.set(key, [index]);
+    }
+  }
+  const rootIndex = byPath.get('CMakeLists.txt');
+  const queue: number[] = rootIndex !== undefined ? [rootIndex] : parsed.map((_, i) => i);
+  const visited = new Set<number>(queue);
+  const calledFns = new Set<string>();
+  const normalizedInPlace = new Set<string>();
+  const pathUsed = new Set<string>();
+  const subdirExternal = new Set<string>();
+  const fatalMissing = new Set<string>();
+
+  const scanCalls = (
+    calls: readonly ParsedCall[],
+    filePath: string | null,
+    params: ReadonlySet<string>,
+    inFunction: boolean,
+  ) => {
+    let skipFn = false;
+    let ifDepth = 0;
     let pendingMissingFatal: string | null = null;
 
     for (const { name, words } of calls) {
-      if (name === 'function' || name === 'macro') {
-        params = new Set(words.slice(1).filter((w) => bareCmakeId.test(w)));
-        continue;
-      }
-      if (name === 'endfunction' || name === 'endmacro') {
-        params = new Set();
-        continue;
+      if (!inFunction) {
+        if (name === 'function' || name === 'macro') {
+          skipFn = true;
+          continue;
+        }
+        if (name === 'endfunction' || name === 'endmacro') {
+          skipFn = false;
+          continue;
+        }
+        if (skipFn) continue;
       }
       if (name === 'if') {
-        const added: string[] = [];
-        const upper = words.map((w) => w.toUpperCase());
-        if (upper.length === 2 && upper[0] === 'NOT' && bareCmakeId.test(words[1]!)) {
-          pendingMissingFatal = words[1]!;
-        } else if (
-          upper.length === 3 &&
-          upper[0] === 'NOT' &&
-          upper[1] === 'DEFINED' &&
-          bareCmakeId.test(words[2]!)
-        ) {
-          pendingMissingFatal = words[2]!;
+        ifDepth += 1;
+        if (!inFunction && ifDepth === 1) {
+          const upper = words.map((w) => w.toUpperCase());
+          if (upper.length === 2 && upper[0] === 'NOT' && bareCmakeId.test(words[1]!)) {
+            pendingMissingFatal = words[1]!;
+          } else if (
+            upper.length === 3 &&
+            upper[0] === 'NOT' &&
+            upper[1] === 'DEFINED' &&
+            bareCmakeId.test(words[2]!)
+          ) {
+            pendingMissingFatal = words[2]!;
+          } else {
+            pendingMissingFatal = null;
+          }
         } else {
           pendingMissingFatal = null;
-          for (const word of words) {
-            const clean = stripQuotes(word);
-            if (bareCmakeId.test(clean)) {
-              added.push(clean);
-              guarded.set(clean, (guarded.get(clean) ?? 0) + 1);
-            }
-          }
         }
-        ifStack.push(added);
         continue;
       }
       if (name === 'elseif' || name === 'else') {
@@ -221,14 +267,12 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
       }
       if (name === 'endif') {
         pendingMissingFatal = null;
-        for (const v of ifStack.pop() ?? []) {
-          const next = (guarded.get(v) ?? 0) - 1;
-          if (next <= 0) guarded.delete(v);
-          else guarded.set(v, next);
-        }
+        if (ifDepth > 0) ifDepth -= 1;
         continue;
       }
       if (
+        !inFunction &&
+        ifDepth === 1 &&
         pendingMissingFatal !== null &&
         name === 'message' &&
         words[0]?.toUpperCase() === 'FATAL_ERROR'
@@ -237,13 +281,60 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
         pendingMissingFatal = null;
         continue;
       }
-      if (name === 'add_subdirectory' && words.length >= 2) {
-        const src = words[0]!;
-        const second = stripQuotes(words[1]!);
-        const ref = leadingVarRef.exec(src);
-        if (ref && !subdirKeyword.test(second) && !params.has(ref[1]!) && !guarded.has(ref[1]!)) {
-          subdirExternal.add(ref[1]!);
+      if (ifDepth !== 0) continue;
+
+      if (name === 'unset' && words[0] && bareCmakeId.test(words[0]) && !params.has(words[0])) {
+        defined.delete(words[0]);
+        continue;
+      }
+      if (name === 'set' && words[0] && bareCmakeId.test(words[0]) && !params.has(words[0])) {
+        if (setAssignsValue(words)) defined.add(words[0]);
+        else if (words.length === 1) defined.delete(words[0]);
+      }
+
+      if (name === 'file' && words.length >= 3) {
+        const op = words[0]!.toUpperCase();
+        if (op === 'TO_CMAKE_PATH' || op === 'TO_NATIVE_PATH') {
+          const dest = stripQuotes(words[2]!);
+          if (bareCmakeId.test(dest) && words[1]!.includes(`\${${dest}}`) && !params.has(dest)) {
+            normalizedInPlace.add(dest);
+          }
         }
+      }
+      if (name === 'add_subdirectory' && words.length >= 1) {
+        const src = stripQuotes(words[0]!);
+        const ref = leadingVarRef.exec(words[0]!);
+        if (words.length >= 2) {
+          const second = stripQuotes(words[1]!);
+          if (ref && !subdirKeyword.test(second) && !params.has(ref[1]!)) {
+            subdirExternal.add(ref[1]!);
+          }
+        }
+        if (filePath !== null && !src.includes('$')) {
+          const child = posix.join(posix.dirname(filePath), src, 'CMakeLists.txt');
+          const idx = byPath.get(child);
+          if (idx !== undefined && !visited.has(idx)) {
+            visited.add(idx);
+            queue.push(idx);
+          }
+        }
+      } else if (name === 'include' && words.length >= 1) {
+        const raw = stripQuotes(words[0]!).trim();
+        const tail = raw.split(/[\\/]/u).at(-1) ?? '';
+        if (tail !== '' && !tail.includes('$')) {
+          const lower = tail.toLowerCase();
+          const key = lower.endsWith('.cmake') ? lower : `${lower}.cmake`;
+          for (const idx of cmakeByBase.get(key) ?? []) {
+            if (!visited.has(idx)) {
+              visited.add(idx);
+              queue.push(idx);
+            }
+          }
+        }
+      } else if (!inFunction && functions.has(name) && !calledFns.has(name)) {
+        calledFns.add(name);
+        const fn = functions.get(name)!;
+        scanCalls(fn.calls, null, fn.params, true);
       }
       if (
         name === 'add_subdirectory' ||
@@ -260,6 +351,11 @@ export function requiredExternalVariables(files: readonly CMakeFile[]): readonly
         }
       }
     }
+  };
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const { path, calls } = parsed[queue[head]!]!;
+    scanCalls(calls, path, new Set(), false);
   }
 
   const missing = new Set<string>();

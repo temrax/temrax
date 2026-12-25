@@ -842,12 +842,24 @@ test('V1.148: CMake projects expecting undefined external path variables refuse 
     ],
   ]);
 
-  // Explicit FATAL_ERROR guard on an undefined external variable also refuses.
-  const fatalGuard = refusalOf({
+  // Explicit FATAL_ERROR guard on an undefined external variable also refuses, including when
+  // declared as an empty CACHE PATH or explicitly unset before the guard (Codex 2 finding 2).
+  for (const [label, decl] of [
+    ['undefined', ''],
+    ['empty CACHE PATH', 'set(EXTERNAL_SDK_DIR "" CACHE PATH "outer build path")\n'],
+    ['unset before guard', 'set(EXTERNAL_SDK_DIR "temp")\nunset(EXTERNAL_SDK_DIR)\n'],
+  ] as const) {
+    const fatalGuard = refusalOf({
+      ...shop,
+      'CMakeLists.txt': `${shop['CMakeLists.txt']}${decl}if(NOT EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\n`,
+    });
+    assert.match(fatalGuard, /EXTERNAL_SDK_DIR/u, label);
+  }
+  const populatedCache = commandOf({
     ...shop,
-    'CMakeLists.txt': `${shop['CMakeLists.txt']}if(NOT DEFINED EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\n`,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}set(EXTERNAL_SDK_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/sdk" CACHE PATH "local default")\nif(NOT EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\nadd_subdirectory(\${EXTERNAL_SDK_DIR} ext_bin)\n`,
   });
-  assert.match(fatalGuard, /EXTERNAL_SDK_DIR/u);
+  assert.deepEqual(populatedCache.args, common);
 
   // Pure add_subdirectory with explicit binary_dir (without file(TO_CMAKE_PATH)) refuses.
   const subdirOnly = refusalOf({
@@ -875,4 +887,16 @@ test('V1.148: CMake projects expecting undefined external path variables refuse 
     'CMakeLists.txt': `${shop['CMakeLists.txt']}if(DEFINED OPT_EXT_DIR)\n  add_subdirectory(\${OPT_EXT_DIR} opt_bin)\nendif()\n`,
   });
   assert.deepEqual(guardedOptional.args, common);
+
+  // Optional backend subdirectories behind if(...) (llama.cpp GGML_SYCL / KLEIDIAI shape) never
+  // falsely refuse the default build.
+  const optionalBackend = commandOf({
+    ...shop,
+    'CMakeLists.txt':
+      `${shop['CMakeLists.txt']}option(GGML_SYCL "SYCL backend" OFF)\nif(GGML_SYCL)\n  add_subdirectory(ggml-sycl)\nendif()\n` +
+      'if(GGML_CPU_KLEIDIAI)\n  add_subdirectory(${KLEIDIAI_SRC} kleidiai)\nendif()\n',
+    'ggml-sycl/CMakeLists.txt':
+      'if(NOT DEFINED DNNL_GPU_VENDOR)\n  message(FATAL_ERROR "missing DNNL_GPU_VENDOR")\nendif()\n',
+  });
+  assert.deepEqual(optionalBackend.args, common);
 });
