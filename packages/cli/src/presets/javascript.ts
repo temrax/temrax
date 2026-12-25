@@ -1484,18 +1484,24 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     });
   const memberHasTests = (folder: string) => memberJsTestFiles(paths, folder).length > 0;
   const memberHasPlaywrightTests = (folder: string) =>
-    memberJsTestFiles(paths, folder).some((file) => PLAYWRIGHT_IMPORT.test(read(file) ?? ''));
+    memberJsTestFiles(paths, folder).some((file) => hasPlaywrightRuntimeImport(read(file) ?? ''));
+  const memberHasNoOtherRunner = (m: WorkspaceMember, runner: TestRunner) =>
+    !memberOwnScripts.has(m.folder) &&
+    (runner === 'jest' || (!m.jestConfig && m.manifest['jest'] === undefined)) &&
+    (runner === 'vitest' || !m.vitestConfig) &&
+    (runner === 'mocha' || (!m.mochaConfig && m.manifest['mocha'] === undefined)) &&
+    (runner === 'playwright' || !m.playwrightConfig);
   const jestMembers = members.filter(
     (m) =>
       m.jestConfig ||
       m.manifest['jest'] !== undefined ||
-      (m.deps.has('jest') && memberHasTests(m.folder)) ||
+      (m.deps.has('jest') && memberHasNoOtherRunner(m, 'jest') && memberHasTests(m.folder)) ||
       memberHasRunner(m, 'jest'),
   );
   const vitestMembers = members.filter(
     (m) =>
       m.vitestConfig ||
-      (m.deps.has('vitest') && memberHasTests(m.folder)) ||
+      (m.deps.has('vitest') && memberHasNoOtherRunner(m, 'vitest') && memberHasTests(m.folder)) ||
       memberHasRunner(m, 'vitest'),
   );
   const playwrightMembers = members.filter(
@@ -1508,7 +1514,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     (m) =>
       m.mochaConfig ||
       m.manifest['mocha'] !== undefined ||
-      (m.deps.has('mocha') && memberHasTests(m.folder)) ||
+      (m.deps.has('mocha') && memberHasNoOtherRunner(m, 'mocha') && memberHasTests(m.folder)) ||
       memberHasRunner(m, 'mocha') ||
       Object.entries(scriptsOf(m.manifest)).some(
         ([k, v]) => /^test(?:[:_-]|$)/u.test(k) && /\bmocha\b/u.test(v),
@@ -1609,7 +1615,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       !hasPlanned('vitest', '.') &&
       (rootVitestConfig ||
         (rootDeps.has('vitest') &&
-          (rootHasJsTests || rootHasTestScriptFor(/\b(?:vitest|vp\s+test)\b/u)) &&
+          ((!planned.length && rootHasJsTests) ||
+            rootHasTestScriptFor(/\b(?:vitest|vp\s+test)\b/u)) &&
           !vitestMembers.length &&
           !memberOwnScripts.size))
     ) {
@@ -1651,7 +1658,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     }
     if (
       rootHasJest ||
-      (rootDeps.has('jest') && (rootHasJsTests || rootHasTestScriptFor(/\bjest\b/u))) ||
+      (rootDeps.has('jest') &&
+        ((!planned.length && rootHasJsTests) || rootHasTestScriptFor(/\bjest\b/u))) ||
       jestMembers.length > 0 ||
       singleRoot?.runner === 'jest'
     ) {
@@ -2241,8 +2249,28 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   };
 }
 
-const PLAYWRIGHT_IMPORT =
-  /\bfrom\s+['"]@playwright\/test['"]|\brequire\s*\(\s*['"]@playwright\/test['"]\s*\)/u;
+const PLAYWRIGHT_RUNTIME_REQUIRE =
+  /\brequire\s*\(\s*['"]@playwright\/test['"]\s*\)|\bimport\s*\(\s*['"]@playwright\/test['"]\s*\)/u;
+
+function hasPlaywrightRuntimeImport(source: string): boolean {
+  const clean = stripJsComments(source);
+  if (PLAYWRIGHT_RUNTIME_REQUIRE.test(clean)) return true;
+  for (const match of clean.matchAll(/\bimport\s+([^;]*?)\s+from\s+['"]@playwright\/test['"]/gu)) {
+    const clause = match[1]!.trim();
+    if (!clause || /^type\b/u.test(clause)) continue;
+    if (clause.startsWith('{') && clause.endsWith('}')) {
+      const specs = clause
+        .slice(1, -1)
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (specs.some((spec) => !/^type\s+/u.test(spec))) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 function hasRootPlaywrightTestFile(
   paths: readonly string[],
@@ -2256,7 +2284,7 @@ function hasRootPlaywrightTestFile(
       ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
       !IGNORED_DIR.test(posix.dirname(entry)) &&
       JS_TEST_FILE.test(entry) &&
-      PLAYWRIGHT_IMPORT.test(read(entry) ?? ''),
+      hasPlaywrightRuntimeImport(read(entry) ?? ''),
   );
 }
 
