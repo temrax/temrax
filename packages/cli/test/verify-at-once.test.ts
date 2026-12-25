@@ -134,9 +134,9 @@ const RED = {
 };
 /** What an answer says of its own run. */
 const told = ({ exit, answer }: { readonly exit: number; readonly answer: any }) => {
-  const { outcome, reason, stopped, counts, failures = [] } = answer;
+  const { outcome, reason, stopped, counts, obligations, failures = [] } = answer;
   const failed = failures.map((step: { failed: unknown }) => step.failed);
-  return { exit, outcome, reason, stopped, counts, failed };
+  return { exit, outcome, reason, stopped, counts, obligations, failed };
 };
 
 for (const kind of ['worktree', 'clone'] as const)
@@ -224,9 +224,17 @@ test('a second verification of one checkout stops at once and leaves the first o
   assert.equal(await run([...queue, ...folders], host), EXIT.refused);
   assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_busy');
   p.letGo();
-  assert.equal((await first).answer.outcome, 'passed');
+  const own = told(await first);
+  assert.equal(own.outcome, 'passed');
   assert.equal(p.witness().length, 2);
-  assert.equal((await p.verify(folder)).answer.outcome, 'passed');
+  // Alone it says the same.
+  assert.deepEqual(told(await p.verify(folder)), own);
+
+  // Nobody knows who owns a checkout when the record of the owners cannot be read.
+  const owners = join(placesOf(p.home).state, 'verify', 'jobs', 'owners', 'state.json');
+  writeFileSync(owners, '{}');
+  const { exit, answer } = await p.verifyOn({ execution }, folder);
+  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'state_unreadable']);
 });
 
 test('a test that outlives its Temrax keeps its checkout until it has ended', async (t) => {

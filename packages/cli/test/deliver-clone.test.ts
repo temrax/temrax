@@ -95,8 +95,12 @@ test('a clone that brings the old approvals along goes on with the old runs, and
   const { world, hostFor, row } = await setup(t);
   const { work, base } = world;
   const fail = join(world.world.root, 'fail');
-  const source = `import { existsSync } from 'node:fs';
+  // It counts outside the checkout, so that nothing but the runs decides about a new one.
+  const count = join(world.world.root, 'starts');
+  const starts = () => readFileSync(count, 'utf8').length;
+  const source = `import { appendFileSync, existsSync } from 'node:fs';
 import test from 'node:test';
+appendFileSync(${JSON.stringify(count)}, 'S');
 test('does as it is told', () => {
   if (existsSync(${JSON.stringify(fail)})) throw new Error('told to fail');
 });
@@ -121,16 +125,20 @@ test('does as it is told', () => {
     git(work, ['remote', 'set-url', 'origin', `https://github.com/${NAME}.git`]);
   };
   const first = await deliver();
+  assert.deepEqual([world.last().outcome, starts()], ['merged', 1]);
   cloneAnew();
   assert.equal(await deliver(), first);
+  assert.deepEqual([world.last().outcome, starts()], ['merged', 1]);
   // The old clone finds the same files red after that.
   writeFileSync(fail, '');
   const verify = ['verify', 'run', '--repository', work, '--base', base, '--git', gitPath()];
   assert.equal(await run(verify, world.host), EXIT.domainBlocked);
   assert.equal(world.last().reason, 'red_evidence');
   rmSync(fail);
+  const before = starts();
   cloneAnew();
   assert.notEqual(await deliver(), first);
+  assert.deepEqual([world.last().outcome, starts()], ['merged', before + 1]);
 });
 
 test('a green run of one worktree is taken over in another one of the same clone', async (t) => {

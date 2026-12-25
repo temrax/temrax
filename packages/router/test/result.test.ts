@@ -241,6 +241,7 @@ test('the report state is read from the opening of an answer and from nothing be
     ['the choices below a heading', '# Plan\n\nState: finished, owner_needed or blocked', null],
     ['two states', 'State: finished. State: Blocked.', null],
     ['two states below a heading', '# Plan\n\nState: finished. State: blocked.', null],
+    ['the second in capitals alone', 'State: finished. BLOCKED for A3.', null],
     ['two words of the second', 'State: finished - owner needed for A3', null],
     ['a sign in the second', 'State: finished or owner\\_needed', null],
     ['many blanks in the second', 'State: finished; owner      needed', null],
@@ -251,7 +252,7 @@ test('the report state is read from the opening of an answer and from nothing be
     ['a language behind blanks', '   ```State: finished\nexample\n   ```', null],
     ['four blanks before it', '    State: finished', null],
     ['a tab before it', '\tState: finished', null],
-    ['three blanks before it', '   State: finished', 'finished'],
+    ['three blanks and emphasis before it', '   **State: finished**', 'finished'],
     ['no answer', '', null],
     // What stands further down is not read.
     ['another state further down', 'State: finished\n\n# Plan\n\nState: blocked', 'finished'],
@@ -262,8 +263,9 @@ test('the report state is read from the opening of an answer and from nothing be
   for (const sign of ['.', ',', ';', ':', '!', ' -', ' \u2013', ' \u2014'])
     assert.equal(parseReportState(`# Plan\n\n**State: finished**${sign} see A3`), 'finished', sign);
   // The instruction names every state and says what is read, and its example can be read.
-  for (const state of ['finished', 'owner_needed', 'blocked'])
-    assert.ok(STATE_FORMAT.includes(`\nState: ${state}\n`), state);
+  assert.ok(
+    STATE_FORMAT.includes('\nState: finished\nState: owner_needed\nState: blocked\nOnly this line'),
+  );
   assert.match(STATE_FORMAT, /^Only this line is read\..* change this line\.$/mu);
   assert.equal(parseReportState(STATE_FORMAT.split('An example:\n\n')[1]!), 'finished');
   assert.equal(parseReportState(STATE_FORMAT), null);

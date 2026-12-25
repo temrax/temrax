@@ -53,6 +53,16 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.equal(untested.detail.hint, cures.noNodeTest);
 });
 
+test('a delivery from a checkout with a file of its own names the file', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t);
+  writeFileSync(join(world.work, 'foreign-file'), 'untracked');
+  assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+  const { stage, reason, hint } = world.last();
+  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
+  assert.equal(hint, cures.untracked(['foreign-file']));
+  assert.deepEqual(service.advances(), []);
+});
+
 test('a test that passed only on its second attempt is named, and its delivery lands', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'flaky');
   // The settings of an ordinary project stand in its way as little as in the way of Git.

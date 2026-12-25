@@ -77,9 +77,10 @@ test('a second verification of the same checkout is refused, however the checkou
   const link = join(root, 'link');
   symlinkSync(path, link, 'junction');
   const refused = () => assert.fail('started beside the first one');
+  const told = { ...busy, message: /is running in this checkout\. Start again when it has ended/u };
   await own(path, async () => {
-    for (const name of [path, `${path}/.`, link]) await assert.rejects(own(name, refused), busy);
-    if (process.platform === 'win32') await assert.rejects(own(path.toUpperCase(), refused), busy);
+    for (const name of [path, `${path}/.`, link]) await assert.rejects(own(name, refused), told);
+    if (process.platform === 'win32') await assert.rejects(own(path.toUpperCase(), refused), told);
   });
   // A refusal takes nothing from the first one, and its end lets the next one start.
   assert.equal(await own(link, () => 'started'), 'started');
@@ -194,13 +195,19 @@ test(
       await until('unconfirmed');
       return { listing: slot, orphan: pid };
     });
-    await assert.rejects(
-      own(path, () => assert.fail('started beside the orphan')),
-      {
-        code: 'end_unconfirmed',
-      },
-    );
+    const refused = () => assert.fail('started beside the orphan');
+    const named = {
+      code: 'end_unconfirmed',
+      message: new RegExp(basename(dirname(listing)), 'u'),
+    };
+    await assert.rejects(own(path, refused), named);
     assert.equal(process.kill(orphan, 0), true);
+    // It is found again after a move, and by a new checkout at the old place.
+    const moved = join(root, 'moved');
+    renameSync(path, moved);
+    await assert.rejects(own(moved, refused), named);
+    mkdirSync(path);
+    await assert.rejects(own(path, refused), named);
     assert.equal(await own(checkout('other'), () => 'started'), 'started');
     assert.deepEqual(folders(), [basename(dirname(listing))]);
     renameSync(dirname(listing), join(root, 'aside'));

@@ -312,6 +312,7 @@ test('a file that disappears while Temrax looks blocks nothing, and one it canno
   };
   assert.deepEqual(await ended('ENOENT'), ['passed', null, undefined]);
   const hint = cures.unread(['target/cache/entry.txt']);
+  assert.ok(hint.includes('"target/cache/entry.txt"'), hint);
   assert.deepEqual(await ended('EACCES'), ['blocked', 'no_results', hint]);
   assert.deepEqual(await ended('EACCES', 1), ['failed', 'red_evidence', cures.silentCommand]);
 });

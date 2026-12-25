@@ -402,9 +402,7 @@ test('a second clone cannot use the first journal even with the same approvals a
   const foreign = join(work, 'foreign-file');
   writeFileSync(foreign, 'untracked');
   assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
-  const { stage, reason, hint } = world.last();
-  assert.deepEqual([stage, reason], ['admission', 'dirty_tree']);
-  assert.equal(hint, cures.untracked(['foreign-file']));
+  assert.equal(world.last().reason, 'dirty_tree');
   assert.equal(service.advances().length, 1);
   assert.equal(starts(), count);
   rmSync(foreign);
