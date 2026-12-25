@@ -38,7 +38,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /push the branch.*mark the pull request ready.*`temrax deliver` from a trusted external installation/u,
+    /Open a draft PR from an empty commit, package ID first in title\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
   assert.match(
     ship,

@@ -122,20 +122,12 @@ List minors in the pull request. Obtain any required acceptance for this head.
 
 const firstStable = withQa(singleUserProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-];
-
 const planning = `## SPEC
 
-For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
-milestones. Cut milestones along the domain, each with a named user, a usable result and its
-prerequisite. Account for every promise through a milestone, existing behavior or a visible
-remainder. Have the owner confirm the milestones.
+For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
 Method: \`.agents/skills/temrax-spec/SKILL.md\`.
 
 ## DEFINE
@@ -148,19 +140,56 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-// The sentence on agents is paid for with words elsewhere: the whole text keeps to 500.
-const ship = firstStable
-  .slice(0, firstStable.indexOf('## SPEC'))
-  .replace(
+const planningProcedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+  planningProcedure,
+];
+
+// Each package adds its own pairs. The whole text keeps to 500 words, so new sentences are paid for with
+// shorter ones.
+export const procedure = [
+  [
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
-  )
-  .replace('from a different family than the authors', 'from another family than the authors')
-  .replace(
+  ],
+  [
+    'Open a draft pull request with the package ID first in the title.',
+    'Open a draft PR from an empty commit, package ID first in title.',
+  ],
+  ['separate Git worktree', 'separate worktree'],
+  [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
+  ['the matching valid case', 'its valid counterpart'],
+  ['Run the affected\ntests.', 'Run affected\ntests.'],
+  ['from a different family than the authors', 'from another family than the authors'],
+  ['Limit any follow-up', 'Limit follow-up'],
+  ['Obtain any required acceptance', 'Obtain required acceptance'],
+  [
+    'If the base or head changes, refresh both and verify again.',
+    'Verify again if base or head changes.',
+  ],
+  [
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
-    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
-  );
-
-export const procedure = ship + planning;
+    "Watch the merge and main's checks. Fix or revert broken deliveries first.",
+  ],
+  [
+    `For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
+`,
+    `For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
+milestones. Cut milestones along the domain, each with a named user, a usable result and its
+prerequisite. Account for every promise through a milestone, existing behavior or a visible
+remainder. Have the owner confirm the milestones.
+`,
+  ],
+  ['A delivery ticks its own package', 'A delivery ticks its package'],
+].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);
