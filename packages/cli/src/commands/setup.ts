@@ -283,7 +283,7 @@ function isTestFileForTechnology(
       return (
         /(?:^|\/)Tests\/.*\.swift$/u.test(relPath) || /(?:^|\/)[^/]*Tests?\.swift$/u.test(relPath)
       );
-    case 'Dart':
+    case 'Dart or Flutter':
       return /_test\.dart$/u.test(relPath);
     case 'Bazel':
       return (

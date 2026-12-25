@@ -196,17 +196,58 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
   const poisonedLink = join(poisonedBin, process.platform === 'win32' ? 'python.exe' : 'python');
   symlinkSync(baseBin, poisonedLink, 'file');
   writeFileSync(join(poisonedVenv, 'pyvenv.cfg'), `home = ${world.work}\n`);
-  for (const envOverride of [
-    { VIRTUAL_ENV: poisonedVenv, TEMRAX_PYTHON: undefined },
-    { VIRTUAL_ENV: undefined, TEMRAX_PYTHON: poisonedLink },
-  ]) {
+  // P4 command boundaries at deliver: "home inside", "target inside", and "no home" all refuse with
+  // missing_python, zero path disclosure, and never start execution.
+  const targetInsideVenv = join(world.world.root, 'SECRET-TARGET-INSIDE-VENV');
+  const targetInsideBin = join(targetInsideVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(targetInsideBin, { recursive: true });
+  const inCheckoutTarget = join(world.work, 'planted-python');
+  writeFileSync(inCheckoutTarget, 'planted', { mode: 0o700 });
+  const targetInsideLink = join(
+    targetInsideBin,
+    process.platform === 'win32' ? 'python.exe' : 'python',
+  );
+  symlinkSync(inCheckoutTarget, targetInsideLink, 'file');
+  writeFileSync(join(targetInsideVenv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+
+  const noHomeVenv = join(world.world.root, 'SECRET-NO-HOME-VENV');
+  const noHomeBin = join(noHomeVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(noHomeBin, { recursive: true });
+  const noHomeLink = join(noHomeBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, noHomeLink, 'file');
+  writeFileSync(join(noHomeVenv, 'pyvenv.cfg'), 'include-system-site-packages = false\n');
+
+  for (const [label, envOverride, sentinel] of [
+    [
+      'home inside (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: poisonedVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-POISONED-VENV-SENTINEL',
+    ],
+    [
+      'home inside (TEMRAX_PYTHON)',
+      { VIRTUAL_ENV: undefined, TEMRAX_PYTHON: poisonedLink },
+      'SECRET-POISONED-VENV-SENTINEL',
+    ],
+    [
+      'target inside (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: targetInsideVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-TARGET-INSIDE-VENV',
+    ],
+    [
+      'no home (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: noHomeVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-NO-HOME-VENV',
+    ],
+  ] as const) {
     await assert.rejects(
       deliverProject(
         {
           ...hostFor([row]),
           environment: { ...world.host.environment, ...envOverride },
           execution: () =>
-            assert.fail('deliverProject must not start execution on refused linked venv'),
+            assert.fail(
+              `deliverProject must not start execution on refused linked venv (${label})`,
+            ),
         },
         target,
       ),
@@ -216,9 +257,9 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
         error.code === 'missing_python' &&
         /python3 -m venv/u.test(error.message) &&
         !/venv --copies|regular interpreter file/iu.test(error.message) &&
-        !error.message.includes('SECRET-POISONED-VENV-SENTINEL') &&
-        !error.message.includes(poisonedVenv) &&
+        !error.message.includes(sentinel) &&
         !error.message.includes(world.work),
+      label,
     );
   }
   assert.deepEqual(service.advances(), []);

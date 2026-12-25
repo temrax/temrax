@@ -560,7 +560,15 @@ test('V1.115 F1: Jest 30 skipped suites omitting skipped-suite assertions from t
   onlyPendingLowered['numTotalTests'] = 5;
   assert.throws(() => jestJson(Buffer.from(JSON.stringify(onlyPendingLowered))), UnreadableReport);
 
-  // Refusal twin 4: lowering both counts by MORE than skippedSuitePending refuses.
+  // Refusal twin 4: lowering both counts by MORE than skippedSuitePending or by only a PARTIAL delta (1 of 2) refuses.
+  const partialLowered = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<
+    string,
+    unknown
+  >;
+  partialLowered['numTotalTests'] = 4;
+  partialLowered['numPendingTests'] = 2;
+  assert.throws(() => jestJson(Buffer.from(JSON.stringify(partialLowered))), UnreadableReport);
+
   const overLowered = JSON.parse(new TextDecoder().decode(skippedSuites)) as Record<
     string,
     unknown

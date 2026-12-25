@@ -54,6 +54,20 @@ test('VSTest and Microsoft.Testing.Platform reports count each execution and nam
     const result = judge(fixture(name));
     assert.deepEqual(result, { passed, skipped, failed, flaky: [], problems: [] }, name);
   }
+  // T1: <TestEntries> is not cross-checked; a missing entry and an extra entry leave valid UnitTestResult cases readable.
+  const withAlteredEntries = fixture('xunit')
+    .toString()
+    .replace(
+      /<TestEntries>[\s\S]*?<\/TestEntries>/u,
+      '<TestEntries><TestEntry testId="99999999-9999-9999-9999-999999999999" executionId="99999999-9999-9999-9999-999999999999" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d"/></TestEntries>',
+    );
+  assert.deepEqual(judge(Buffer.from(withAlteredEntries)), {
+    passed: 1,
+    skipped: 1,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
 });
 
 const mixed = fixture('xunit').toString();

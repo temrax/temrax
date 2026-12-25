@@ -482,6 +482,10 @@ test('V1.115 F4b: allowExtraSuiteTests permits testsuite tests above testcase co
       'disabled non-zero',
       '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" disabled="1" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
     ],
+    [
+      'root tests mismatch even with allowExtraSuiteTests',
+      '<testsuites tests="5"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
   ] as const) {
     assert.throws(
       () => readJUnit(bytes(invalid), { allowExtraSuiteTests: true }),

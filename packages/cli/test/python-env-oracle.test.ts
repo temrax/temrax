@@ -188,10 +188,16 @@ test('checkedPythonEnvironment matches the independent oracle for regular files 
   assertMatchesOracle('R6 invalid UTF-8 pyvenv.cfg', root, badUtf8Python, 'refused');
 
   const dirCfgVenv = join(ext, 'dir-cfg');
-  mkdirSync(join(dirCfgVenv, 'pyvenv.cfg'), { recursive: true });
-  const dirCfgPython = join(dirCfgVenv, 'python');
+  mkdirSync(join(dirCfgVenv, 'bin', 'pyvenv.cfg'), { recursive: true });
+  writeFileSync(join(dirCfgVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  const dirCfgPython = join(dirCfgVenv, 'bin', 'python');
   writeFileSync(dirCfgPython, 'bin', { mode: 0o700 });
-  assertMatchesOracle('R6 directory pyvenv.cfg', root, dirCfgPython, 'refused');
+  assertMatchesOracle(
+    'R6 directory pyvenv.cfg in dirname(program) refuses even when valid file exists above',
+    root,
+    dirCfgPython,
+    'refused',
+  );
 
   // P2: venv whose parent folder also holds the checkout (`workspace/Scripts/python` + `workspace/pyvenv.cfg`
   // beside `workspace/repo`) works as on main; pyvenv.cfg inside checkout is refused.
@@ -728,19 +734,42 @@ test('verify plan enforces checkedPythonEnvironment on --python and binds pyvenv
   const badSentinelLink = join(sentinelDir, 'bin', 'python');
   symlinkSync(baseBin, badSentinelLink, 'file');
   writeFileSync(join(sentinelDir, 'pyvenv.cfg'), `home = ${world.repository}\n`);
+  // P4 command boundaries at verify --python: "home inside", "target inside", and "no home" all refuse
+  // as invalid_option before execution and never disclose sentinel host paths.
+  const targetInsideDir = join(world.root, 'SECRET-VERIFY-TARGET-INSIDE');
+  mkdirSync(join(targetInsideDir, 'bin'), { recursive: true });
+  const inCheckoutBin = join(world.repository, 'planted-verify-python');
+  writeFileSync(inCheckoutBin, 'planted', { mode: 0o700 });
+  const targetInsideLink = join(targetInsideDir, 'bin', 'python');
+  symlinkSync(inCheckoutBin, targetInsideLink, 'file');
+  writeFileSync(join(targetInsideDir, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+
+  const noHomeDir = join(world.root, 'SECRET-VERIFY-NO-HOME');
+  mkdirSync(join(noHomeDir, 'bin'), { recursive: true });
+  const noHomeLink = join(noHomeDir, 'bin', 'python');
+  symlinkSync(baseBin, noHomeLink, 'file');
+  writeFileSync(join(noHomeDir, 'pyvenv.cfg'), 'include-system-site-packages = false\n');
+
   const noExecHost = {
     ...world.host,
     execution: () => assert.fail('verify run must not start execution on refused --python'),
   };
-  assert.equal(
-    await run(['verify', 'run', ...world.shared(), '--python', badSentinelLink], noExecHost),
-    EXIT.refused,
-  );
-  const refusalLine = world.lines.at(-1)!;
-  assert.equal(world.line().refusal, 'invalid_option');
-  assert.match(refusalLine, /python3 -m venv/u);
-  assert.equal(refusalLine.includes('SECRET-SENTINEL-VENV-PATH'), false);
-  assert.equal(refusalLine.includes(world.repository), false);
+  for (const [label, candidate, sentinel] of [
+    ['home inside', badSentinelLink, 'SECRET-SENTINEL-VENV-PATH'],
+    ['target inside', targetInsideLink, 'SECRET-VERIFY-TARGET-INSIDE'],
+    ['no home', noHomeLink, 'SECRET-VERIFY-NO-HOME'],
+  ] as const) {
+    assert.equal(
+      await run(['verify', 'run', ...world.shared(), '--python', candidate], noExecHost),
+      EXIT.refused,
+      label,
+    );
+    const refusalLine = world.lines.at(-1)!;
+    assert.equal(world.line().refusal, 'invalid_option', label);
+    assert.match(refusalLine, /python3 -m venv/u, label);
+    assert.equal(refusalLine.includes(sentinel), false, label);
+    assert.equal(refusalLine.includes(world.repository), false, label);
+  }
 });
 
 function writePythonStandIn(scriptPath: string, logPath: string): void {
@@ -890,6 +919,33 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
     .map((line) => line.split('\t'));
   assert.ok(entries.length >= 2);
   assert.ok(entries.every(([argv0]) => argv0 === venvPython));
+
+  // P10: TEMRAX_PYTHON resolves when VIRTUAL_ENV is absent, and explicit --python wins over both.
+  const temraxLog = join(w.root, 'temrax-py.log');
+  const temraxPy = join(w.root, 'temrax-python');
+  writePythonStandIn(temraxPy, temraxLog);
+  assert.equal(
+    await run(['verify', 'run', ...w.shared()], {
+      ...w.host,
+      environment: { ...w.host.environment, VIRTUAL_ENV: undefined, TEMRAX_PYTHON: temraxPy },
+    }),
+    EXIT.passed,
+    w.lines.at(-1),
+  );
+  assert.ok(readFileSync(temraxLog, 'utf8').includes(temraxPy));
+
+  const explicitLog = join(w.root, 'explicit-py.log');
+  const explicitPy = join(w.root, 'explicit-python');
+  writePythonStandIn(explicitPy, explicitLog);
+  assert.equal(
+    await run(['verify', 'run', ...w.shared(), '--python', explicitPy], {
+      ...w.host,
+      environment: { ...w.host.environment, VIRTUAL_ENV: extVenv, TEMRAX_PYTHON: temraxPy },
+    }),
+    EXIT.passed,
+    w.lines.at(-1),
+  );
+  assert.ok(readFileSync(explicitLog, 'utf8').includes(explicitPy));
 
   // Red cases: missing VIRTUAL_ENV/TEMRAX_PYTHON and in-checkout .venv refuse BEFORE listing/execution
   // with missing_python naming python3 -m venv and --python, disclosing zero host paths.

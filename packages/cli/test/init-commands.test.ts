@@ -1258,6 +1258,79 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.match(bazelRes.answer.message, /^Found Bazel in the repository root\./u);
   assert.doesNotMatch(bazelRes.answer.message, /C or C\+\+/u);
   assert.match(bazelRes.answer.message, /bazel-testlogs/u);
+  assert.match(bazelRes.answer.message, /\.\/test\.sh \{reports\}/u);
+
+  const bazelBuildBazel = project(t, {
+    'WORKSPACE.bazel': '',
+    'shop/BUILD.bazel': 'shop_cc_test(name = "calc")\n',
+  });
+  const bazelBuildRes = await bazelBuildBazel.init();
+  assert.equal(bazelBuildRes.exit, EXIT.refused);
+  assert.equal(bazelBuildRes.answer.refusal, 'stack_unsupported');
+  assert.match(bazelBuildRes.answer.message, /^Found Bazel in the repository root\./u);
+  assert.match(bazelBuildRes.answer.message, /bazel-testlogs/u);
+  assert.match(bazelBuildRes.answer.message, /\.\/test\.sh \{reports\}/u);
+
+  // Dart or Flutter title matches Rule 1 test counting (`*_test.dart` only, ignoring `test/helper.dart`).
+  const dartRefusingPreset: Preset = {
+    title: 'Dart or Flutter',
+    markers: ['pubspec.yaml'],
+    commands: () => 'Use a junitreport wrapper.',
+  };
+  const goSinglePreset: Preset = {
+    title: 'Go',
+    markers: ['go.mod'],
+    commands: () => ({
+      commands: [
+        {
+          name: 'go-test',
+          tool: 'go',
+          args: ['test', './...'],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/go.xml' }],
+        },
+      ],
+      environment: [],
+    }),
+  };
+  const dartHelperRepo = project(t, {
+    'go.mod': 'module example.com/small\n',
+    'a_test.go': 'package small\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'mobile/pubspec.yaml': 'name: mobile\n',
+    'mobile/test/a_test.dart': 'void main() {}\n',
+    'mobile/test/helper.dart': 'String helper() => "x";\n',
+  });
+  const dartTiePaths = [
+    'go.mod',
+    'a_test.go',
+    'mobile/pubspec.yaml',
+    'mobile/test/a_test.dart',
+    'mobile/test/helper.dart',
+  ];
+  const dartTie = recognizedCommands(dartHelperRepo.folder, dartTiePaths, null, [
+    { folder: '.', preset: goSinglePreset },
+    { folder: 'mobile', preset: dartRefusingPreset },
+  ]);
+  assert.equal(dartTie.setup?.commands.length, 1);
+  assert.equal(dartTie.notRun?.length, 1);
+  assert.equal(dartTie.notRun?.[0]?.technology, 'Dart or Flutter');
+  assert.throws(
+    () =>
+      recognizedCommands(
+        dartHelperRepo.folder,
+        [...dartTiePaths, 'mobile/test/b_test.dart'],
+        null,
+        [
+          { folder: '.', preset: goSinglePreset },
+          { folder: 'mobile', preset: dartRefusingPreset },
+        ],
+      ),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Found Dart or Flutter in "mobile"\./u.test(error.message),
+  );
 
   // Bazel markers belong ONLY to the Bazel preset entry, never to C or C++.
   const bazelPreset = registeredPresets.find((entry) => entry.title === 'Bazel');
@@ -1396,6 +1469,28 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
       ),
     /Found Ruby in "side"\./u,
   );
+
+  // R6: refused project file fallback picks first sorted direct marker, or folder when no direct marker exists.
+  const multiMarkerRefused = {
+    title: 'Ruby',
+    markers: ['z.cfg', 'a.cfg'],
+    commands: () => 'Found unsupported suite.',
+  };
+  const twoMarkers = recognizedCommands(
+    '.',
+    ['pytest.ini', 'side/z.cfg', 'side/a.cfg', 'side/test/a_test.rb'],
+    null,
+    [
+      { preset: customPreset(2), folder: '.' },
+      { preset: multiMarkerRefused, folder: 'side' },
+    ],
+  );
+  assert.equal(twoMarkers.notRun?.[0]?.file, 'side/a.cfg');
+  const noDirectMarker = recognizedCommands('.', ['pytest.ini', 'side/test/a_test.rb'], null, [
+    { preset: customPreset(2), folder: '.' },
+    { preset: multiMarkerRefused, folder: 'side' },
+  ]);
+  assert.equal(noDirectMarker.notRun?.[0]?.file, 'side');
 });
 
 test('init tailors the 64-command hint to the technology', async (t) => {
@@ -1595,6 +1690,18 @@ test('init prints preset notes to the terminal for both kept-adapter and command
       );
     }
   }
+
+  // N4 end-to-end without stubbing recognized(): real .NET Framework preset emits a setup note via init.
+  const netFx = project(t, {
+    'Legacy.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net48</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n',
+    'UnitTest1.cs': 'public class UnitTest1 {}\n',
+  });
+  const netFxRes = await netFx.init();
+  assert.equal(netFxRes.exit, EXIT.passed, JSON.stringify(netFxRes.answer));
+  assert.equal('notes' in netFxRes.answer, false);
+  assert.equal('notes' in (JSON.parse(netFx.read()) as Record<string, unknown>), false);
+  assert.match(netFx.shown.join('\n'), /net48.*Windows/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {

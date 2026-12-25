@@ -500,53 +500,80 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
     throw error;
   }
 
-  // Non-Python tools still refuse symlinks, and regular-file digests without tool.files keep base formula.
-  const regularTools = new Map([
-    ['node', { executable: process.execPath, args: [] }],
-    ['python', { executable: probeTarget, args: [] }],
-  ]);
-  const expectedBaseDigest = sha256(
-    canonicalJson({
-      environment: Object.entries(toyEnvironment)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, sha256(v)]),
-      tools: [
-        [
-          'node',
-          sha256(
-            canonicalJson({
-              executable: sha256(readFileSync(process.execPath)),
-              args: [],
-              files: [],
-            }),
-          ),
-        ],
-        [
-          'python',
-          sha256(
-            canonicalJson({
-              executable: sha256(readFileSync(probeTarget)),
-              args: [],
-              files: [],
-            }),
-          ),
-        ],
-      ],
-    }),
+  // P6 golden digest measured directly on base commit 81ca03bb/55169c8a for a regular-file tool without files.
+  const fixedNode = join(probe, 'fixed-node');
+  writeFileSync(fixedNode, 'fixed-node-bytes\n');
+  assert.equal(
+    environmentProfileDigest(
+      { LANG: 'C.UTF-8', PATH: '/usr/bin' },
+      new Map([['node', { executable: fixedNode, args: ['--test', 'suite.js'] }]]),
+    ),
+    '2c999c106120fe070961a91f3cadd356b307da7a1740b68f793a49693e252f23',
   );
-  assert.equal(environmentProfileDigest(toyEnvironment, regularTools), expectedBaseDigest);
 
+  // Linked non-Python tools (`node`, `playwright`, `toy-compiler`) throw while regular files pass;
+  // auxiliary `files` entries that are folders or symlinks also throw.
+  for (const nonPython of ['node', 'playwright', 'toy-compiler'] as const) {
+    assert.throws(
+      () =>
+        environmentProfileDigest(
+          toyEnvironment,
+          new Map([[nonPython, { executable: join(probe, 'link'), args: [] }]]),
+        ),
+      TypeError,
+      `linked ${nonPython} must throw`,
+    );
+    assert.doesNotThrow(
+      () =>
+        environmentProfileDigest(
+          toyEnvironment,
+          new Map([[nonPython, { executable: probeTarget, args: [] }]]),
+        ),
+      `regular-file ${nonPython} must pass`,
+    );
+  }
+  const filesDir = join(probe, 'aux-dir');
+  mkdirSync(filesDir, { recursive: true });
   assert.throws(
     () =>
       environmentProfileDigest(
         toyEnvironment,
-        new Map([
-          ['node', { executable: process.execPath, args: [] }],
-          ['toy-compiler', { executable: join(probe, 'link'), args: ['--toy-compile'] }],
-        ]),
+        new Map([['python', { executable: probeTarget, args: [], files: [filesDir] }]]),
       ),
     TypeError,
   );
+  assert.throws(
+    () =>
+      environmentProfileDigest(
+        toyEnvironment,
+        new Map([['python', { executable: probeTarget, args: [], files: [join(probe, 'link')] }]]),
+      ),
+    TypeError,
+  );
+
+  // P7 pre-start check: linked python retargeted BEFORE executePlan starts refuses with profile_mismatch and zero dispatches.
+  const preLinkDir = temporaryFolder(t, 'tool-link-pre');
+  const preBinA = join(preLinkDir, 'bin-a');
+  const preBinB = join(preLinkDir, 'bin-b');
+  writeFileSync(preBinA, 'same-bytes\n');
+  writeFileSync(preBinB, 'same-bytes\n');
+  const preLinkedPython = join(preLinkDir, 'venv-python');
+  symlinkSync(preBinA, preLinkedPython, 'file');
+  const preLinkTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ['python', { executable: preLinkedPython, args: [] }],
+  ]);
+  const preLinkWorld = await executionWorld(t, {
+    profile: environmentProfileDigest(toyEnvironment, preLinkTools),
+  });
+  rmSync(preLinkedPython);
+  symlinkSync(preBinB, preLinkedPython, 'file');
+  assert.deepEqual(await executePlan(preLinkWorld.input(allGreen, { tools: preLinkTools })), {
+    outcome: 'refused',
+    reason: 'profile_mismatch',
+  });
+  assert.equal(preLinkWorld.witnessed.length, 0);
 
   for (const mutation of [
     'retarget',
