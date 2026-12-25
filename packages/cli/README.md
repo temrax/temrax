@@ -408,9 +408,10 @@ and every writing job run native. Paths are fully qualified; `--codex` is a Linu
 of a system install of the client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its
 helper from a user install under the home, and the read-profile probe then fails. Git is never
 looked up on the search path and no place comes from the environment: `--git` as given, else the
-platform's usual place. On Windows that is `C:\Program Files\Git\mingw64\bin\git.exe` when it
-exists, else the launcher `C:\Program Files\Git\cmd\git.exe`, which starts the former as a child
-and so costs a second process per call; elsewhere it is `/usr/bin/git`. With none of them present
+platform's usual place. On Windows that is the real program below `C:\Program Files\Git`,
+`ucrt64\bin\git.exe` (Git for Windows 2.56 and later) or `mingw64\bin\git.exe` (earlier), else the
+launcher `cmd\git.exe`, which starts the real one as a child and so costs a second process per
+call; elsewhere it is `/usr/bin/git`. With none of them present
 the command refuses and asks for `--git`.
 
 ### Subscription work
