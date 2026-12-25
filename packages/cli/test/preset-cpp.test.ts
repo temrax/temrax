@@ -1222,21 +1222,57 @@ test('V1.159: cmake_dependent_option with compound top-level condition enables t
   };
   assert.match(refusalOf(blockedByOffOpt), /APP_BUILD_TESTS/u);
 
-  // Refusal twin 2: compound condition referencing a variable that is only ever set OFF still refuses.
-  const alwaysFalseVar: Files = {
-    'CMakeLists.txt': [
-      TOP,
-      'set(CAN_RUN_TESTS OFF)',
-      'include(CMakeDependentOption)',
-      'include(CTest)',
-      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "BUILD_TESTING;CAN_RUN_TESTS" OFF)',
-      'if(APP_BUILD_TESTS)',
-      '  add_subdirectory(billing)',
-      'endif()',
-    ].join('\n'),
-    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
-  };
-  assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u);
+  // Refusal twin 2: compound condition referencing a variable that is only ever set OFF,
+  // or combining it / literal OFF with AND / OR / NOT ON, still refuses.
+  for (const [label, cond] of [
+    ['bare always-false var', 'BUILD_TESTING;CAN_RUN_TESTS'],
+    ['always-false var AND', 'BUILD_TESTING;CAN_RUN_TESTS AND BUILD_TESTING'],
+    ['literal OFF AND', 'BUILD_TESTING;OFF AND BUILD_TESTING'],
+    ['OR of two false terms', 'BUILD_TESTING;(CAN_RUN_TESTS OR OFF)'],
+    ['NOT literal ON', 'BUILD_TESTING;NOT ON'],
+    ['double-negated always-false var', 'BUILD_TESTING;NOT (NOT CAN_RUN_TESTS)'],
+  ] as const) {
+    const alwaysFalseVar: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u, label);
+  }
+
+  // Positive counterparts: NOT of an always-false var, OR with a live var, and comparison predicates stay enabled.
+  for (const [label, cond] of [
+    ['NOT always-false var', 'BUILD_TESTING;NOT CAN_RUN_TESTS'],
+    ['OR with live var', 'BUILD_TESTING;(CAN_RUN_TESTS OR BUILD_TESTING)'],
+    ['comparison predicate', 'BUILD_TESTING;CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR'],
+  ] as const) {
+    const positiveCompound: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.deepEqual(
+      commandOf(positiveCompound).args,
+      scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+      label,
+    );
+  }
 
   // Refusal twin 3: two independent compound cmake_dependent_option test switches refuse instead of guessing.
   const twoCompound: Files = {

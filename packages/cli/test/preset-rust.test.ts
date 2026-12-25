@@ -706,31 +706,56 @@ test('V1.159: Rust isolates workspace members with -p, skips nightly-only #![fea
   });
   assert.match(String(onlyNightly), /src\/lib\.rs.*nightly.*rust-toolchain\.toml/u);
 
-  // Refusal twin: stable-pinned rust-toolchain.toml does NOT satisfy nightly #![feature].
-  const stablePinned = setup({
+  // Refusal twin: stable-pinned rust-toolchain.toml does NOT satisfy nightly #![feature],
+  // even when a TOML comment mentions "nightly".
+  for (const [label, toolchain] of [
+    ['stable version', '[toolchain]\nchannel = "1.85.0"\n'],
+    ['stable with nightly comment', '[toolchain]\nchannel = "stable" # nightly is disabled\n'],
+    ['commented-out nightly channel', '[toolchain]\n# channel = "nightly"\nchannel = "stable"\n'],
+  ] as const) {
+    const stablePinned = setup({
+      'Cargo.toml': pkg('simd-only'),
+      'rust-toolchain.toml': toolchain,
+      'src/lib.rs': '#![feature(portable_simd)]\n#[test] fn lanes() {}\n',
+    });
+    assert.match(String(stablePinned), /src\/lib\.rs.*nightly/u, label);
+  }
+  const legacyStableComment = setup({
     'Cargo.toml': pkg('simd-only'),
-    'rust-toolchain.toml': '[toolchain]\nchannel = "1.85.0"\n',
-    'src/lib.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn lanes() {}\n',
+    'rust-toolchain': 'stable # nightly is disabled\n',
+    'src/lib.rs': '#![feature(portable_simd)]\n#[test] fn lanes() {}\n',
   });
-  assert.match(String(stablePinned), /src\/lib\.rs.*nightly/u);
+  assert.match(String(legacyStableComment), /src\/lib\.rs.*nightly/u);
 
-  // Valid twin: nightly rust-toolchain.toml allows running rayon-demo too.
-  const nightlyAllowed = setup({
-    'Cargo.toml': `${pkg('rayon')}[workspace]\nmembers = ["rayon-demo", "rayon-core"]\n`,
-    'rust-toolchain.toml': '[toolchain]\nchannel = "nightly"\n',
-    'src/lib.rs': '#[test] fn join_works() {}',
-    'rayon-core/Cargo.toml': pkg('rayon-core'),
-    'rayon-core/src/lib.rs': '#[test] fn pool_works() {}',
-    'rayon-demo/Cargo.toml': pkg('rayon-demo'),
-    'rayon-demo/src/main.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn bench_smoke() {}\n',
-  });
-  if (typeof nightlyAllowed === 'string') assert.fail(nightlyAllowed);
-  assert.equal(nightlyAllowed.commands.length, 3);
-  assert.equal(nightlyAllowed.notRun, undefined);
+  // Valid twin: dated nightly rust-toolchain.toml or legacy rust-toolchain allows running rayon-demo too.
+  for (const [label, toolchainFiles] of [
+    [
+      'dated toml channel',
+      { 'rust-toolchain.toml': '[toolchain]\nchannel = "nightly-2025-02-01"\n' },
+    ],
+    ['legacy plain nightly', { 'rust-toolchain': 'nightly-2025-02-01\n' }],
+  ] as const) {
+    const nightlyAllowed = setup({
+      'Cargo.toml': `${pkg('rayon')}[workspace]\nmembers = ["rayon-demo", "rayon-core"]\n`,
+      ...toolchainFiles,
+      'src/lib.rs': '#[test] fn join_works() {}',
+      'rayon-core/Cargo.toml': pkg('rayon-core'),
+      'rayon-core/src/lib.rs': '#[test] fn pool_works() {}',
+      'rayon-demo/Cargo.toml': pkg('rayon-demo'),
+      'rayon-demo/src/main.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn bench_smoke() {}\n',
+    });
+    if (typeof nightlyAllowed === 'string') assert.fail(`${label}: ${nightlyAllowed}`);
+    assert.equal(nightlyAllowed.commands.length, 3, label);
+    assert.equal(nightlyAllowed.notRun, undefined, label);
+  }
 
-  // Non-active cfg_attr (docsrs, nightly, off feature), benches/, and comments/strings never trigger nightly skip.
+  // Unreferenced .rs files (docs/example.rs, src/unreferenced.rs, tests/common/mod.rs),
+  // benches/, examples/, feature-gated [[test]]/[[bin]], and non-active cfg_attr never drop a stable crate.
   const stableWithGuards = setup({
-    'Cargo.toml': `${pkg('guarded')}[features]\nnightly = []\n`,
+    'Cargo.toml':
+      `${pkg('guarded')}[features]\nnightly = []\n` +
+      '[[test]]\nname = "nightly_it"\nrequired-features = ["nightly"]\n' +
+      '[[bin]]\nname = "nightly_bin"\nrequired-features = ["nightly"]\n',
     'src/lib.rs': [
       '//! Example: `#![feature(test)]`',
       '#![cfg_attr(docsrs, feature(doc_cfg))]',
@@ -739,11 +764,38 @@ test('V1.159: Rust isolates workspace members with -p, skips nightly-only #![fea
       'pub const SAMPLE: &str = "#![feature(test)]";',
       '#[test] fn ok() {}',
     ].join('\n'),
+    'docs/example.rs': '#![feature(portable_simd)]\nfn main() {}\n',
+    'src/unreferenced.rs': '#![feature(portable_simd)]\npub fn unused() {}\n',
+    'tests/common/mod.rs': '#![feature(portable_simd)]\npub fn helper() {}\n',
+    'tests/nightly_it.rs': '#![feature(portable_simd)]\n#[test] fn simd() {}\n',
+    'src/bin/nightly_bin.rs': '#![feature(portable_simd)]\nfn main() {}\n',
     'benches/perf.rs': '#![feature(test)]\nextern crate test;\n',
+    'examples/demo.rs': '#![feature(test)]\nfn main() {}\n',
   });
   if (typeof stableWithGuards === 'string') assert.fail(stableWithGuards);
   assert.equal(stableWithGuards.commands.length, 1);
-  assert.equal(stableWithGuards.notRun, undefined);
+  assert.deepEqual(stableWithGuards.notRun, [
+    {
+      folder: '.',
+      file: 'Cargo.toml',
+      reason:
+        'has tests that wait for features which are off by default: nightly (--features nightly turns them on)',
+    },
+  ]);
+
+  // Explicit [lib] path and compiled integration test crate roots still detect nightly features.
+  const customLibNightly = setup({
+    'Cargo.toml': `${pkg('custom-lib')}[lib]\npath = "src/custom.rs"\n`,
+    'src/custom.rs': '#![feature(portable_simd)]\n#[test] fn ok() {}\n',
+  });
+  assert.match(String(customLibNightly), /src\/custom\.rs.*nightly/u);
+
+  const integrationNightly = setup({
+    'Cargo.toml': pkg('it-nightly'),
+    'src/lib.rs': '#[test] fn ok() {}\n',
+    'tests/simd.rs': '#![feature(portable_simd)]\n#[test] fn simd() {}\n',
+  });
+  assert.match(String(integrationNightly), /tests\/simd\.rs.*nightly/u);
 });
 
 test('init keeps the report path relative to a workspace nested in the checkout', async (t) => {

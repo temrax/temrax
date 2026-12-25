@@ -251,20 +251,16 @@ export function hasActiveNightlyFeature(
   return false;
 }
 
-const nonTestTargetFolder = /^(?:benches|examples)\//u;
-
-/** First compiled source file of a package that requires nightly `#![feature(...)]`, or `null`. */
+/** First compiled crate root of a package that requires nightly `#![feature(...)]`, or `null`. */
 export function nightlyFeatureFile(
   sources: ReadonlyMap<string, string | null>,
   isOn: (feature: string) => boolean,
-  folder: string,
+  crateRoots: readonly string[],
 ): string | null {
-  const prefix = folder === '.' ? '' : `${folder}/`;
-  for (const [path, source] of sources) {
-    if (source === null) continue;
-    const rel = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
-    if (nonTestTargetFolder.test(rel)) continue;
-    if (hasActiveNightlyFeature(source, isOn)) return path;
+  for (const path of crateRoots) {
+    const source = sources.get(path);
+    if (source !== undefined && source !== null && hasActiveNightlyFeature(source, isOn))
+      return path;
   }
   return null;
 }

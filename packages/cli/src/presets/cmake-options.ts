@@ -10,9 +10,119 @@ import type { NotRun } from './types.ts';
 const testOptionName = /^\w*TEST(?:S|ING)?$/iu;
 const falsyValue = /^(?:OFF|FALSE|NO|0)$/iu;
 const truthyValue = /^(?:ON|TRUE|YES|1)$/iu;
+const cmakeFalsyLiteral = /^(?:OFF|FALSE|NO|N|0|IGNORE|NOTFOUND|.*-NOTFOUND)$/iu;
+const cmakeTruthyLiteral = /^(?:ON|TRUE|YES|Y|[1-9]\d*(?:\.\d+)?)$/iu;
+const cmakeUnaryPredicate =
+  /^(?:COMMAND|POLICY|TARGET|TEST|DEFINED|EXISTS|IS_READABLE|IS_WRITABLE|IS_EXECUTABLE|IS_DIRECTORY|IS_SYMLINK|IS_ABSOLUTE)$/u;
+const cmakeBinaryOperator =
+  /^(?:EQUAL|LESS|LESS_EQUAL|GREATER|GREATER_EQUAL|STREQUAL|STRLESS|STRLESS_EQUAL|STRGREATER|STRGREATER_EQUAL|VERSION_EQUAL|VERSION_LESS|VERSION_LESS_EQUAL|VERSION_GREATER|VERSION_GREATER_EQUAL|PATH_EQUAL|MATCHES|IS_NEWER_THAN|IN_LIST)$/u;
 const bareIdentifier = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const unquote = (word: string) =>
   word.length >= 2 && word.startsWith('"') && word.endsWith('"') ? word.slice(1, -1) : word;
+
+interface ConditionEval {
+  readonly truth: boolean | null;
+  readonly blocker: string | null;
+}
+
+const isHardBlocker = (blocker: string | null) =>
+  blocker === '__false__' || (blocker !== null && !testOptionName.test(blocker));
+
+/** Three-valued evaluation of one CMake `if(...)` condition term inside `cmake_dependent_option`. */
+function evaluateCMakeTerm(
+  term: string,
+  offOptions: ReadonlySet<string>,
+  alwaysFalseSetVars: ReadonlySet<string>,
+  alwaysTrueOptions: ReadonlySet<string>,
+): ConditionEval {
+  const tokens = [...term.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[()]|[^\s()"]+/gu)].map(([t]) => t);
+  if (tokens.length === 0) return { truth: null, blocker: null };
+  let pos = 0;
+
+  const parsePrimary = (): ConditionEval => {
+    const token = tokens[pos];
+    if (token === undefined) return { truth: null, blocker: null };
+    if (token === '(') {
+      pos += 1;
+      const inner = parseOr();
+      if (tokens[pos] === ')') pos += 1;
+      return inner;
+    }
+    pos += 1;
+    if (cmakeUnaryPredicate.test(token)) {
+      if (pos < tokens.length && tokens[pos] !== ')') pos += 1;
+      return { truth: null, blocker: null };
+    }
+    const next = tokens[pos];
+    if (next !== undefined && cmakeBinaryOperator.test(next)) {
+      pos += 1;
+      if (pos < tokens.length && tokens[pos] !== ')') pos += 1;
+      return { truth: null, blocker: null };
+    }
+    const raw = unquote(token);
+    if (raw === '' || cmakeFalsyLiteral.test(raw)) return { truth: false, blocker: '__false__' };
+    if (cmakeTruthyLiteral.test(raw)) return { truth: true, blocker: null };
+    const varName = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u.exec(raw)?.[1] ?? raw;
+    if (bareIdentifier.test(varName)) {
+      if (offOptions.has(varName)) return { truth: false, blocker: varName };
+      if (alwaysFalseSetVars.has(varName)) return { truth: false, blocker: '__false__' };
+      if (alwaysTrueOptions.has(varName)) return { truth: true, blocker: null };
+    }
+    return { truth: null, blocker: null };
+  };
+
+  const parseNot = (): ConditionEval => {
+    if (tokens[pos] !== undefined && /^NOT$/iu.test(tokens[pos]!)) {
+      pos += 1;
+      const inner = parseNot();
+      if (inner.truth === true) return { truth: false, blocker: '__false__' };
+      if (inner.truth === false) return { truth: true, blocker: null };
+      return { truth: null, blocker: null };
+    }
+    return parsePrimary();
+  };
+
+  const parseAnd = (): ConditionEval => {
+    let left = parseNot();
+    while (tokens[pos] !== undefined && /^AND$/iu.test(tokens[pos]!)) {
+      pos += 1;
+      const right = parseNot();
+      if (left.truth === false && right.truth === false) {
+        const blocker = isHardBlocker(left.blocker) ? left.blocker : right.blocker;
+        left = { truth: false, blocker };
+      } else if (left.truth === false) {
+        // Keep the false left branch and its blocker.
+      } else if (right.truth === false) {
+        left = right;
+      } else if (left.truth === true && right.truth === true) {
+        left = { truth: true, blocker: null };
+      } else {
+        left = { truth: null, blocker: null };
+      }
+    }
+    return left;
+  };
+
+  const parseOr = (): ConditionEval => {
+    let left = parseAnd();
+    while (tokens[pos] !== undefined && /^OR$/iu.test(tokens[pos]!)) {
+      pos += 1;
+      const right = parseAnd();
+      if (left.truth === true || right.truth === true) {
+        left = { truth: true, blocker: null };
+      } else if (left.truth === false && right.truth === false) {
+        const blocker = !isHardBlocker(left.blocker) ? left.blocker : right.blocker;
+        left = { truth: false, blocker };
+      } else {
+        left = { truth: null, blocker: null };
+      }
+    }
+    return left;
+  };
+
+  const result = parseOr();
+  return pos === tokens.length ? result : { truth: null, blocker: null };
+}
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
 const aboutFramework = /(?:G|GOOGLE|DOC|C)TEST$/iu;
 /** Whole words identifying an optional addition (GPU, fuzzing, benchmarks), never the main test switch. */
@@ -485,12 +595,23 @@ export function testOptions(
   );
 
   const offOptions = new Map<string, string>();
+  const topLevelOnOptions = new Set<string>();
+  const allOnOptions = new Set<string>();
   const optionFiles = new Map<string, string>();
   const falsySetVars = new Set<string>();
   const nonFalsySetVars = new Set<string>();
   for (const { path, calls } of parsed) {
     if (frameworkCopy.test(path)) continue;
+    let ifDepth = 0;
     for (const { name, words } of calls) {
+      if (name === 'if') {
+        ifDepth += 1;
+        continue;
+      }
+      if (name === 'endif') {
+        if (ifDepth > 0) ifDepth -= 1;
+        continue;
+      }
       if (name === 'set' && words.length >= 2) {
         const varName = words[0]!;
         if (bareIdentifier.test(varName)) {
@@ -503,14 +624,24 @@ export function testOptions(
       if (name !== 'option' || words.length < 2) continue;
       const optName = words[0]!;
       if (!bareIdentifier.test(optName)) continue;
-      if (words.length >= 3 && !falsyValue.test(unquote(words[2]!))) continue;
+      if (words.length >= 3 && !falsyValue.test(unquote(words[2]!))) {
+        if (truthyValue.test(unquote(words[2]!))) {
+          allOnOptions.add(optName);
+          if (ifDepth === 0) topLevelOnOptions.add(optName);
+        }
+        continue;
+      }
       if (!offOptions.has(optName)) offOptions.set(optName, path);
       if (testOptionName.test(optName) && !optionFiles.has(optName)) optionFiles.set(optName, path);
     }
   }
   const alwaysFalseSetVars = new Set(
-    [...falsySetVars].filter((name) => !nonFalsySetVars.has(name)),
+    [...falsySetVars].filter((name) => !nonFalsySetVars.has(name) && !allOnOptions.has(name)),
   );
+  const alwaysTrueOptions = new Set(
+    [...topLevelOnOptions].filter((name) => !falsySetVars.has(name) && !offOptions.has(name)),
+  );
+  const offOptionNames = new Set(offOptions.keys());
 
   const dependentAliases = new Map<string, Set<string>>();
   const aliasParent = new Map<string, string>();
@@ -545,20 +676,22 @@ export function testOptions(
         .filter(Boolean);
       if (terms.length === 0) continue;
       if (!optionFiles.has(dep)) optionFiles.set(dep, path);
-      const offRef = terms
-        .filter((term) => !/^NOT\s+/iu.test(term))
-        .flatMap((term) => identifiersIn([term]))
-        .find((id) => offOptions.has(id));
-      if (offRef !== undefined) {
-        dependentSubOption.set(dep, offRef);
-        addEdge(handledByParent, offRef, dep);
-      } else if (
-        terms.some(
-          (term) =>
-            falsyValue.test(term) || (bareIdentifier.test(term) && alwaysFalseSetVars.has(term)),
-        )
-      ) {
-        dependentSubOption.set(dep, '__false__');
+      let blocker: string | null = null;
+      for (const term of terms) {
+        const result = evaluateCMakeTerm(
+          term,
+          offOptionNames,
+          alwaysFalseSetVars,
+          alwaysTrueOptions,
+        );
+        if (result.truth === false) {
+          const next = result.blocker ?? '__false__';
+          if (blocker === null || (!isHardBlocker(blocker) && isHardBlocker(next))) blocker = next;
+        }
+      }
+      if (blocker !== null) {
+        dependentSubOption.set(dep, blocker);
+        if (blocker !== '__false__') addEdge(handledByParent, blocker, dep);
       }
     }
   }
