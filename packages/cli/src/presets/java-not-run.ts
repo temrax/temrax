@@ -583,23 +583,31 @@ const code = (text: string) =>
     .filter((line) => !/^\s*\/\//u.test(line))
     .join('\n');
 
-/** The tests that `gradle check` does not start. */
-export function gradleNotRun(
+/** The tests that `gradle check` does not start, plus the folders of unasked `includeBuild`s. */
+export function gradleNotRunAnalysis(
   project: PresetProject,
   handledSets: ReadonlySet<string> = new Set(['test']),
-): readonly NotRun[] {
+): {
+  readonly notRun: readonly NotRun[];
+  readonly unaskedIncludedBuilds: ReadonlySet<string>;
+} {
   const { paths, read } = project;
   const scripts = paths
     .filter((path) => gradleFile.test(path))
     .map((file) => ({ file, text: code(read(file) ?? '') }));
   const notRun: NotRun[] = [];
+  const unaskedIncludedBuilds = new Set<string>();
 
   const included = scripts
     .filter(({ file }) => settingsFile.test(file))
     .flatMap(({ file, text }) =>
-      [...text.matchAll(/\bincludeBuild\s*\(?\s*(["'])([^"'$]+)\1/gu)].map((match) => ({
+      [
+        ...text.matchAll(
+          /\bincludeBuild\s*\(?\s*(?:file\s*\(\s*(["'])([^"'$]+)\1\s*\)|(["'])([^"'$]+)\3)/gu,
+        ),
+      ].map((match) => ({
         file,
-        folder: posix.join(match[2]!, '.').replace(/\/$/u, ''),
+        folder: posix.join(match[2] ?? match[4]!, '.').replace(/\/$/u, ''),
       })),
     )
     .filter(({ folder }) => folder !== '.' && !folder.startsWith('..'));
@@ -618,12 +626,17 @@ export function gradleNotRun(
   });
   const inside = (path: string, folder: string) => path.startsWith(folder + '/');
   for (const { file, folder } of included)
-    if (!asked(folder) && sources.some(({ path }) => inside(path, folder) && isTest(project, path)))
+    if (
+      !asked(folder) &&
+      sources.some(({ path }) => inside(path, folder) && isTest(project, path))
+    ) {
+      unaskedIncludedBuilds.add(folder);
       notRun.push({
         ...{ folder, file },
         reason:
           'adds it with includeBuild, and check does not start the tests of an included build',
       });
+    }
 
   // What a module says itself, what the root says for all, and every script a module may apply.
   const saysFor = (module: string) =>
@@ -672,5 +685,13 @@ export function gradleNotRun(
       reason: `does not add the tests in "src/${set}" to check`,
     });
   }
-  return distinct(notRun);
+  return { notRun: distinct(notRun), unaskedIncludedBuilds };
+}
+
+/** The tests that `gradle check` does not start. */
+export function gradleNotRun(
+  project: PresetProject,
+  handledSets: ReadonlySet<string> = new Set(['test']),
+): readonly NotRun[] {
+  return gradleNotRunAnalysis(project, handledSets).notRun;
 }

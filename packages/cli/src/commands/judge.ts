@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import type { ReportPlace } from '@temrax/schema/config';
 import type { ReportCase, ReportReader } from './formats/types.ts';
 import { UnreadableReport } from './formats/types.ts';
-import { moduleOf } from './patterns.ts';
+import { MODULE, moduleOf } from './patterns.ts';
 
 export interface ExpectedReports {
   readonly files: string;
@@ -58,6 +58,8 @@ export const STDOUT_REPORT = '(standard output)';
 export const reportFolder = (name: string) => `.temrax/reports/${name}`;
 export const indexPath = (name: string) => `${reportFolder(name)}.json`;
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
+/** What the command printed, without the standard output when that is the report itself. */
+export const outputPath = (name: string) => `${reportFolder(name)}/output`;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isCount = (value: unknown): value is number =>
@@ -137,12 +139,17 @@ export function judgeReports(
   } else
     for (const { files, optional, modules } of index.expected) {
       const places = index.reports.map(({ path }) => moduleOf(files, path));
+      const inModules = files.startsWith(MODULE);
+      const where = inModules ? files.slice(MODULE.length) : files;
       if (!optional && places.every((place) => place === null))
-        problems.push(`No report at "${files}".`);
+        problems.push(`No report at "${where}"${inModules ? ' in any module' : ''}.`);
       for (const module of modules)
         if (!places.some((place, number) => place === module && counts[number]! > 0))
           problems.push(
-            `The module "${module}" has no report with a test at "${files}". If its tests are switched off on purpose, add "!${module}" to "modules".`,
+            // A build that failed says nothing about a module it did not reach.
+            index.exit === 0
+              ? `The module "${module}" has no report with a test at "${where}". If its tests are switched off on purpose, add "!${module}" to "modules" in temrax.config.json.`
+              : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${where}".`,
           );
     }
   const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);

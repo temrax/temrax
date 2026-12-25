@@ -4,7 +4,7 @@
 import { lstatSync } from 'node:fs';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { programOnPath } from '@temrax/core/project-files';
+import { programOnPath as findProgram } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
   changedPaths,
@@ -15,6 +15,7 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
+import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
@@ -29,6 +30,16 @@ const WINDOWS_ENDINGS = ['.exe', '.cmd', '.bat'];
 function toolNames(platform: NodeJS.Platform, name: string): readonly string[] {
   if (platform !== 'win32' || WINDOWS_ENDINGS.includes(extname(name).toLowerCase())) return [name];
   return WINDOWS_ENDINGS.map((ending) => name + ending);
+}
+
+/** Use the same platform endings and checkout exclusions for setup and verification. */
+export function programOnPath(
+  platform: NodeJS.Platform,
+  path: string | undefined,
+  name: string,
+  checkout: string,
+): { readonly found: string; readonly file: string } | null {
+  return findProgram([checkout], toolNames(platform, name), path);
 }
 
 function wrapperScript(
@@ -111,12 +122,12 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
     }
     const program = tool.startsWith('./')
       ? null
-      : programOnPath([candidate.repository], toolNames(host.platform, tool), environment['PATH']);
+      : programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
     if (!tool.startsWith('./') && program === null)
       throw new PlanStopped('tool_missing', {
         command: name,
         tool,
-        hint: `Install "${tool}" and make sure that PATH names its folder.`,
+        hint: cures.notOnPath(tool),
       });
     const start =
       program?.found ?? wrapperScript(host.platform, candidate.repository, command, own);

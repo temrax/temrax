@@ -3,10 +3,11 @@
 // compare-and-set.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  approvalStoreOrigin,
   canonicalText,
   readApproval,
   readStoredRecord,
@@ -70,6 +71,29 @@ test('an approval survives git gc --prune=now; a blob outside the ref does not',
   world.toy.run('gc', '--quiet', '--prune=now');
   assert.throws(() => world.toy.run('cat-file', '-e', loose));
   assert.deepEqual(await readApproval(world.store, digest), approvalOf(world.scaffold));
+});
+
+test('a store keeps its first commit as its name, also behind the boundary of a shallow clone', async (t) => {
+  const { toy, store, approve } = await toyWorld(t);
+  assert.equal(await approvalStoreOrigin({ ...store, ref: 'refs/temrax/none' }), null);
+  const first = toy.run('rev-parse', store.ref);
+  assert.equal(await approvalStoreOrigin(store), first);
+  for (const day of ['05', '06']) await approve({ approvedAt: `2026-12-${day}T09:30:00Z` });
+  const [tip, middle, ...older] = toy.run('rev-list', store.ref).split('\n');
+  assert.deepEqual(older, [first]);
+  assert.equal(await approvalStoreOrigin(store), first);
+  // The boundary comes and goes. A walk of Git ends at it, the name of the store does not change.
+  const folder = join(toy.repository, toy.run('rev-parse', '--git-common-dir'));
+  for (const boundary of [tip!, middle!]) {
+    writeFileSync(join(folder, 'shallow'), `${boundary}\n`);
+    assert.equal(toy.run('rev-list', '--max-parents=0', store.ref), boundary);
+    assert.equal(await approvalStoreOrigin(store), first);
+  }
+  // A store whose first commits are missing here has no name, with the boundary and without it.
+  rmSync(join(folder, 'objects', first.slice(0, 2), first.slice(2)), { force: true });
+  await assert.rejects(approvalStoreOrigin(store), refusedWith('approval_store_broken'));
+  rmSync(join(folder, 'shallow'));
+  await assert.rejects(approvalStoreOrigin(store), refusedWith('approval_store_broken'));
 });
 
 test('a blob whose bytes do not hash to its name is forged and refused', async (t) => {

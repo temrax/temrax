@@ -94,7 +94,12 @@ Setup follows literal tracked `<Import Project="..." />` files (relative or
 prefixed with `$(MSBuildThisFileDirectory)`) and literal
 [parent props imports](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
 with `GetPathOfFileAbove` for unconditional properties and package references.
-It does not evaluate conditional properties or MSBuild functions. If a build
+For `TargetFramework` and `TargetFrameworks`, setup evaluates plain OS conditions
+of the form `Condition="'$(OS)' == 'Windows_NT'"` and its negation
+(`'$(OS)' != 'Windows_NT'`) for the operating system `temrax init` runs on; it does
+not evaluate any other conditional properties or MSBuild functions. A setup produced
+from OS-conditional target frameworks holds for the operating system it was made on,
+and lists any frameworks skipped for other systems under `notRun`. If a build
 helper sets a non-literal own `IsTestProject` without test packages, setup skips
 it and names it under `notRun`. When clear test projects hold at least as many
 source files as unclear side projects, setup configures the clear projects and

@@ -224,7 +224,7 @@ function followScriptHopWords(
     !key ||
     key.startsWith('-') ||
     key === selfKey ||
-    (!isRun && key !== 'test' && BUILTIN_COMMANDS.has(key)) ||
+    (!isRun && (key !== 'test' || first === 'bun') && BUILTIN_COMMANDS.has(key)) ||
     !Object.hasOwn(scripts, key)
   ) {
     return null;
@@ -232,14 +232,21 @@ function followScriptHopWords(
   const rest = words.slice(isRun ? 3 : 2);
   if (
     rest.some((token) =>
-      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir)(?:=|$)/u.test(
+      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir|cwd)(?:=|$)/u.test(
         token,
       ),
     )
   ) {
     return null;
   }
-  return { key, value: scripts[key]!, extra: rest[0] === '--' ? rest.slice(1) : rest };
+  const hasDashDash = rest.includes('--');
+  return {
+    key,
+    value: scripts[key]!,
+    extra: rest[0] === '--' ? rest.slice(1) : rest,
+    pm: first!,
+    hasDashDash,
+  };
 }
 
 export function followScriptHop(
@@ -251,7 +258,7 @@ export function followScriptHop(
   return words ? followScriptHopWords(words, selfKey, scripts) : null;
 }
 
-function followWrappedScriptHop(
+export function followWrappedScriptHop(
   link: string,
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -599,7 +606,7 @@ export function isBuildOrCheckScript(
   });
 }
 
-function expandRunAll(
+export function expandRunAll(
   rest: readonly string[],
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -759,7 +766,7 @@ export function inspectScriptLink(link: string) {
   if (!rest.length) return { kind: 'unknown' as const };
   const inner = stripExecutor(rest);
   if (/^(?:npm-run-all2?|run-[sp])$/u.test(inner[0] ?? '')) {
-    return { kind: 'run-all' as const, rest };
+    return { kind: 'run-all' as const, rest, wrapped };
   }
   if (
     rest[0] === 'pnpm' &&
@@ -1032,14 +1039,34 @@ export function isOwnLauncherCommand(
       if (isOwnLauncherCommand(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
       continue;
     }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            isOwnLauncherCommand(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
+      continue;
+    }
     const words = commandWords(raw);
     if (!words) continue;
     const { rest } = unwrapCommand(words);
     const inner = stripExecutor(rest);
     const head = inner[0] ?? '';
     const arg = inner[1] ?? '';
-    if (head === 'node' && !inner.includes('--test') && !inner.includes('--run') && Boolean(arg)) {
-      if (/\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/')) return true;
+    if (
+      head === 'node' &&
+      !inner.includes('--test') &&
+      !inner.includes('--run') &&
+      Boolean(arg) &&
+      (arg === '-e' || arg === '--eval' || /\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/'))
+    ) {
+      return true;
     }
     if (
       (head === 'tsx' || head === 'ts-node') &&
@@ -1059,6 +1086,44 @@ export function isOwnLauncherCommand(
         Boolean(arg))
     ) {
       return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a script (through `&&`, hops, or `npm-run-all`) reaches any recognized unit runner. */
+export function hasUnitRunnerInScript(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+): boolean {
+  if (depth > 3 || visited.has(selfKey)) return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(selfKey);
+  const links = splitAndChain(value);
+  if (!links) return false;
+  for (const raw of links) {
+    const hop =
+      followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
+    if (hop) {
+      if (hasUnitRunnerInScript(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
+      continue;
+    }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'runner' && parsed.runner !== 'playwright') return true;
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            hasUnitRunnerInScript(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1103,6 +1168,47 @@ export function hasRunnerPositionals(args: readonly string[]): boolean {
     return true;
   }
   return false;
+}
+
+const DANGLING_VALUE_FLAG =
+  /^(?:-t|--testNamePattern|-g|--grep|--filter|--testPathPattern|--testPathIgnorePatterns|--testRegex|-f|--file|-c|--config|--project|--projects|--selectProjects|--reporter|--test-name-pattern)$/u;
+
+const HELPER_SCRIPT_NAME =
+  /^test[:_-](?:file|block|single|one|only|pattern|grep|filter|match|case|focused|selected|changed|affected|related|debug|inspect)$/iu;
+
+/**
+ * Whether any value-taking runner flag in `args` is missing its argument (either at the end of
+ * `args` or immediately followed by another flag, e.g. `jest -t` or `jest -t --verbose`).
+ */
+export function hasDanglingValueFlag(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!DANGLING_VALUE_FLAG.test(arg)) continue;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith('-')) return true;
+    index += 1;
+  }
+  return false;
+}
+
+/**
+ * Whether a secondary script is a targeted developer helper (e.g. `test-file`: `npx jest -i`)
+ * that expects a filename or pattern on the command line rather than defining a standalone suite.
+ */
+export function isArglessHelperScript(
+  key: string,
+  runner: TestRunner,
+  args: readonly string[],
+): boolean {
+  if (!HELPER_SCRIPT_NAME.test(key)) return false;
+  const hasPos =
+    runner === 'node' ? nodePositionalArgs(args).length > 0 : hasRunnerPositionals(args);
+  if (hasPos) return false;
+  return !args.some((arg) =>
+    /^-(?:c|-config|-projects?|-selectProjects|t|-testNamePattern|-testPathPattern|-testRegex|g|-grep|-test-name-pattern)$/u.test(
+      splitFlag(arg)[0],
+    ),
+  );
 }
 
 function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
@@ -1599,7 +1705,12 @@ function resolveSingleLink(
       : fail(`references pattern "${expanded.pattern}" matching no recognized test script.`);
   }
   if (parsed.kind === 'runner') {
-    if (parsed.conflict) return fail(`uses "${parsed.conflict}", which contradicts a single run.`);
+    const passthroughConflict =
+      parsed.runner === 'mocha'
+        ? inspectMochaConflict(passthrough)
+        : (passthrough.find((arg) => CONFLICTS[parsed.runner].test(arg)) ?? null);
+    const conflict = parsed.conflict ?? passthroughConflict;
+    if (conflict) return fail(`uses "${conflict}", which contradicts a single run.`);
     const addRun = Boolean(
       parsed.addRun && !passthrough.includes('--run') && !passthrough.includes('--watch=false'),
     );
@@ -1665,27 +1776,46 @@ export function resolveScript(
     );
     if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
       ctx.skippedRootScripts?.add(rootHop.key);
-      return finish([{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }]);
+      return finish([
+        { ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true, fromWorkspaceRoot: true },
+      ]);
     }
     return Array.isArray(resolvedRoot) ? finish(resolvedRoot) : resolvedRoot;
   }
   const hop = followScriptHop(value, key, scripts);
-  if (hop) {
-    if (nextVisited.has(`${scope}\0${hop.key}`)) return fail(`cycles back to "${hop.key}".`);
-    if (hopDepth >= 1 || depth >= 2) return fail('nests script runners too deeply.');
+  const rawWrappedHop = hop ? null : followWrappedScriptHop(value, key, scripts);
+  const wrappedHop =
+    rawWrappedHop &&
+    (rawWrappedHop.pm === 'pnpm' || rawWrappedHop.pm === 'yarn' || rawWrappedHop.hasDashDash)
+      ? rawWrappedHop
+      : null;
+  const chosenHop = hop ?? wrappedHop;
+  if (chosenHop) {
+    if (nextVisited.has(`${scope}\0${chosenHop.key}`))
+      return fail(`cycles back to "${chosenHop.key}".`);
+    if (hopDepth >= 2 || depth >= 3) return fail('nests script runners too deeply.');
     const resolvedHop = resolveScript(
       ctx,
       scope,
-      hop.key,
-      hop.value,
+      chosenHop.key,
+      chosenHop.value,
       scripts,
       depth + 1,
-      [...hop.extra, ...passthrough],
+      [...chosenHop.extra, ...passthrough],
       allowPrepLinks,
       hopDepth + 1,
       nextVisited,
     );
-    return Array.isArray(resolvedHop) ? finish(resolvedHop) : resolvedHop;
+    if (Array.isArray(resolvedHop)) {
+      if (wrappedHop) {
+        if (resolvedHop.length !== 1) {
+          return fail(`wraps script "${wrappedHop.key}" which expands to multiple commands.`);
+        }
+        return finish([{ ...resolvedHop[0]!, scope, scriptKey: key, wrapped: true }]);
+      }
+      return finish(resolvedHop);
+    }
+    return resolvedHop;
   }
   const links = splitAndChain(value);
   if (!links) return fail('uses shell syntax.');
@@ -1869,7 +1999,8 @@ export function resolveScript(
     runnerLinks.length === 0 &&
     key === 'test' &&
     scope === '.' &&
-    isOwnLauncherCommand(value, key, scripts, 0)
+    isOwnLauncherCommand(value, key, scripts, 0) &&
+    !hasUnitRunnerInScript(value, key, scripts, 0)
   ) {
     return OWN_LAUNCHER_REFUSAL;
   }
