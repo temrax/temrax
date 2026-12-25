@@ -100,7 +100,8 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
       cost: view === null ? null : costModel(view, history, plans),
     }),
   );
-  const opened = !options.flag('--no-open') && ((await host.showPage?.(page)) ?? false);
+  const opened =
+    !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
   host.write(
     JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),

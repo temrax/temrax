@@ -6,6 +6,7 @@
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
+  blobContents,
   commitContents,
   decodeText,
   gitText,
@@ -228,6 +229,25 @@ export async function readStoreBlob(
   const bytes = await blobBytes(store, blob);
   if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
   return bytes;
+}
+
+/** The bytes of several blobs that `entries` names, by digest, read together as `readStoreBlob` reads one. */
+export async function readStoreBlobs(
+  store: DigestStore,
+  digests: readonly string[],
+  entries: ReadonlyMap<string, string>,
+): Promise<ReadonlyMap<string, Buffer>> {
+  const contents = await blobContents(
+    store,
+    digests.map((digest) => entries.get(digest)!),
+  );
+  return new Map(
+    digests.map((digest) => {
+      const bytes = contents.get(entries.get(digest)!)!;
+      if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+      return [digest, bytes];
+    }),
+  );
 }
 
 async function zeroId(store: DigestStore): Promise<string> {

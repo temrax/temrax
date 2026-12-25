@@ -1,17 +1,17 @@
 // Starts the user's browser on one local file. Whatever goes wrong only means that no browser came
 // up: the command then names the file instead.
-import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, win32 } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { programOnPath } from '@temrax/core/project-files';
 import { claimPageFolder, replacePage } from './page-file.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 type Program = readonly [file: string, argument: readonly string[]];
 
-/** Opens a file on a desktop of Linux with the program that the user chose for it. */
-const DESKTOP_OPENER = 'xdg-open';
+const desktopProgram = (repository: string, environment: Environment, name: string) =>
+  programOnPath([repository], [name], environment.PATH)?.found;
 
 /** What a program of the system answers. It throws where the program is missing or fails. */
 type Ask = (program: string, argument: readonly string[]) => string;
@@ -38,19 +38,15 @@ export function browserFor(
   platform: NodeJS.Platform,
   environment: Environment,
   ask: Ask = askSystem,
+  repository = process.cwd(),
 ): Program | null {
   if (isRemote(environment)) return null;
-  // An address holds no space and no quote, so Windows cannot split it.
-  const onWindows = (path: string) => [
-    'url.dll,FileProtocolHandler',
-    pathToFileURL(path, { windows: true }).href,
-  ];
   if (platform === 'win32') {
     const system = environment.SystemRoot ?? environment.SYSTEMROOT;
-    if (!system) return null;
+    if (!system || !win32.isAbsolute(system) || win32.parse(system).root.length < 2) return null;
     const programs = win32.join(system, 'System32');
     return hasDesktop(win32.join(programs, 'tasklist.exe'), `PID eq ${process.pid}`, ask)
-      ? [win32.join(programs, 'rundll32.exe'), onWindows(file)]
+      ? [win32.join(system, 'explorer.exe'), [file]]
       : null;
   }
   // Only the session of somebody who is logged in at the screen has this name.
@@ -58,11 +54,18 @@ export function browserFor(
     return ask('/bin/launchctl', ['managername']) === 'Aqua' ? ['/usr/bin/open', [file]] : null;
   // Windows opens the page of a WSL distribution, unless its interop is switched off. WSL puts the
   // Windows programs on the search path.
-  if (environment.WSL_DISTRO_NAME)
-    return environment.WSL_INTEROP && hasDesktop('tasklist.exe', 'IMAGENAME eq tasklist.exe', ask)
-      ? ['rundll32.exe', onWindows(windowsPath(file, ask))]
-      : null;
-  return environment.DISPLAY || environment.WAYLAND_DISPLAY ? [DESKTOP_OPENER, [file]] : null;
+  if (environment.WSL_DISTRO_NAME) {
+    if (!environment.WSL_INTEROP) return null;
+    const tasklist = desktopProgram(repository, environment, 'tasklist.exe');
+    const explorer = desktopProgram(repository, environment, 'explorer.exe');
+    if (!tasklist || !explorer || !hasDesktop(tasklist, 'IMAGENAME eq tasklist.exe', ask))
+      return null;
+    const path = windowsPath(file, ask);
+    return win32.isAbsolute(path) ? [explorer, [path]] : null;
+  }
+  if (!environment.DISPLAY && !environment.WAYLAND_DISPLAY) return null;
+  const opener = desktopProgram(repository, environment, 'xdg-open');
+  return opener ? [opener, [file]] : null;
 }
 
 /** The path of a file of this WSL distribution as Windows names it. */
@@ -89,10 +92,13 @@ async function readableCopy(
   file: string,
   platform: NodeJS.Platform,
   environment: Environment,
+  repository: string,
 ): Promise<string> {
   let program;
   try {
-    program = askSystem('xdg-mime', ['query', 'default', 'text/html']);
+    const mime = desktopProgram(repository, environment, 'xdg-mime');
+    if (!mime) return file;
+    program = askSystem(mime, ['query', 'default', 'text/html']);
   } catch {
     return file;
   }
@@ -112,23 +118,31 @@ export async function showPage(
   file: string,
   platform: NodeJS.Platform,
   environment: Environment,
+  repository: string,
+  ask: Ask = askSystem,
+  start: (name: string, words: readonly string[], options: SpawnOptions) => ChildProcess = spawn,
 ): Promise<boolean> {
   try {
-    let program = browserFor(file, platform, environment);
+    // Explorer returns 1 even for a missing file. Check the page before asking the desktop.
+    if (!statSync(file).isFile()) return false;
+    const program = browserFor(file, platform, environment, ask, repository);
     if (program === null) return false;
-    if (program[0] === DESKTOP_OPENER)
-      program = [DESKTOP_OPENER, [await readableCopy(file, platform, environment)]];
-    const [name, words] = program;
+    const [name, args] = program;
+    const explorer = win32.basename(name) === 'explorer.exe';
+    const words =
+      basename(name) === 'xdg-open'
+        ? [await readableCopy(file, platform, environment, repository)]
+        : args;
     return await new Promise((resolve) => {
       // Not hidden: a browser that is not running yet would start hidden as well.
-      const child = spawn(name, words, { detached: true, stdio: 'ignore' });
+      const child = start(name, words, { detached: true, stdio: 'ignore' });
       const timer = setTimeout(() => resolve(true), OPENER_MS);
       const end = (shown: boolean) => {
         clearTimeout(timer);
         resolve(shown);
       };
       child.once('error', () => end(false));
-      child.once('exit', (code) => end(code === 0));
+      child.once('exit', (code) => end(code === 0 || (explorer && code === 1)));
       child.unref();
     });
   } catch {
