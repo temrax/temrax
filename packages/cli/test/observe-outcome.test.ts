@@ -2043,6 +2043,67 @@ test('the sign of an older head stays when main gets its commits through a landi
   assert.deepEqual(await signs(), expected);
 });
 
+for (const pushed of [true, false])
+  test(`a commit that was written anew does not count for the next change of its branch, ${pushed ? 'pushed by hand' : 'landed without its number'}`, async (t) => {
+    const {
+      repository,
+      at,
+      main,
+      session,
+      says,
+      change,
+      writes,
+      mark,
+      squash,
+      landed,
+      fetched,
+      report,
+    } = byHand(t);
+    const branch = change('branch', at('10:00'), main());
+    await mark(branch, '10:01', session(1));
+    git(
+      branch,
+      at('10:02'),
+      'commit',
+      '--amend',
+      '--quiet',
+      '--no-gpg-sign',
+      '-m',
+      'In better words',
+    );
+    const head = git(branch, null, 'rev-parse', 'HEAD');
+    if (pushed) git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+    else {
+      squash(writes('others', '10:03', 'others.txt', 'Others'), at('10:03'), 40);
+      landed('Bring it', '10:04', 'branch');
+    }
+    // The branch goes on under a new number.
+    commit(branch, at('10:06'), 'more.txt', 'More');
+    await mark(branch, '10:07', session(2));
+    landed('Bring more (#16)', '10:08', 'branch');
+    fetched(16, branch);
+    says(session(1), { '10:00': 1 });
+    says(session(2), { '10:06': 2 });
+    const shown = await report();
+    assert.deepEqual(costsOf(shown), { 16: [priceOf(2), 0], none: priceOf(1) });
+  });
+
+test('a change that got its work by equal files says so when its head turns out to be another one', async (t) => {
+  const { at, main, session, says, writes, mark, squash, fetched, report } = byHand(t);
+  const mine = writes('mine', '10:00', 'same.txt', 'Same');
+  await mark(mine, '10:01', session(1));
+  const theirs = writes('theirs', '10:02', 'same.txt', 'Same');
+  squash(theirs, at('10:03'), 11);
+  says(session(1), { '10:00': 1 });
+  const early = await report();
+  assert.deepEqual([costsOf(early), doubted(early)], [{ 11: [priceOf(1), 0], none: 0 }, []]);
+  fetched(11, theirs);
+  const shown = await report();
+  // The journal keeps the first answer.
+  assert.deepEqual([costsOf(shown), doubted(shown)], [{ 11: [priceOf(1), 0], none: 0 }, ['11']]);
+  assert.ok(main());
+});
+
 test('the sign of an older head stays when a push by hand hides the landing', async (t) => {
   const { repository, at, main, session, says, change, writes, mark, squash, fetched, report } =
     byHand(t);

@@ -322,6 +322,14 @@ async function readAims(repository: string, input: MarkInput) {
   const asked = new Set(
     input.marks.flatMap((mark) => [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])]),
   );
+  // What replaced a commit can be on main without a mark of its own.
+  const taken = await heldByMain(
+    repository,
+    [...asked].filter((commit) => !landings.has(commit) && !offGraph.has(commit)),
+    input.main,
+  );
+  const mainHas = (commit: string) =>
+    onMain.has(commit) || taken.has(commit) || graph?.has(commit) === true;
   const doubtful = await perhapsEarlier(repository, asked, {
     unknown: [
       ...merges.filter((merge) => !explained.has(merge) && !merge.decision?.headOnMain),
@@ -408,10 +416,10 @@ async function readAims(repository: string, input: MarkInput) {
     if (aim && aim !== 'past' && rewritten(mark.head, aim)) return null;
     if (aim !== null || !replaced(mark.head)) return aim;
     // An amended commit is in no history. Its folder still shows which commit replaced it.
-    const next = heldAfter(mark)
-      .map((commit) => pick(commit, mark.at))
-      .find((found) => found !== null && found !== 'past');
-    return next ?? null;
+    // The branch can go on for another change after that, so the search ends with the first commit main has.
+    const next = heldAfter(mark).find((commit) => landings.has(commit) || mainHas(commit));
+    const found = next === undefined ? null : pick(next, mark.at);
+    return found === 'past' ? null : found;
   };
   const both = (commit: string) => {
     const [aim] = landings.get(commit)?.merges ?? [];
@@ -517,7 +525,7 @@ async function readAims(repository: string, input: MarkInput) {
     const there = input.marks.filter((other) => worktree !== null && other.worktree === worktree);
     const later = there.filter((other) => before(at, other.at)).map((other) => other.head);
     const pushed = [head, ...heldAfter(mark), ...later].some(
-      (commit) => (onMain.has(commit) || graph?.has(commit)) && !provenAt(commit),
+      (commit) => mainHas(commit) && !provenAt(commit),
     );
     if (!pushed) return [];
     const stretch = (stretches.get(worktree ?? '') ?? []).find(({ held }) =>
@@ -530,7 +538,22 @@ async function readAims(repository: string, input: MarkInput) {
       .filter(({ decision }) => decision?.headOnMain)
       .map(({ delivery }) => delivery);
   };
-  return { aimOf, branchOf, folderOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn };
+  /** The changes with the files of a commit whose head turned out to be another one. */
+  const onlyAlike = ({ head }: PlacedMark) =>
+    landings.has(head) ? [] : (alike.get(head) ?? []).map(({ delivery }) => delivery);
+  return { aimOf, branchOf, folderOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn, onlyAlike };
+}
+
+/** Those of the commits that main holds. One that Git does not know any more is none of them. */
+async function heldByMain(repository: string, commits: readonly string[], main: string) {
+  try {
+    const known = await knownCommits(repository, commits);
+    const off = await offMainGraph(repository, [...known], main);
+    return new Set([...known].filter((commit) => !off.has(commit)));
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return new Set<string>();
+  }
 }
 
 /** The first commit of a branch, and the state of main it was built on. */
@@ -728,6 +751,8 @@ interface TimedMark {
   readonly at: string;
   /** When the session marked itself next, at work or where it began something else. */
   readonly following?: string | undefined;
+  /** Those of them that an earlier collection can have given the work to, by nothing but equal files. */
+  readonly against?: readonly string[];
   /** When it marked where it only began, since its last work. */
   readonly began?: readonly string[];
   readonly aim: Merge | null;
@@ -742,7 +767,15 @@ interface TimedMark {
 // in that role, unless a command of its own shows that it was writing a change by then.
 function withRoles(
   marks: readonly PlacedMark[],
-  { aimOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn }: Awaited<ReturnType<typeof readAims>>,
+  {
+    aimOf,
+    doubtsOf,
+    beganOn,
+    dividedAt,
+    perhapsOwn,
+    wentOn,
+    onlyAlike,
+  }: Awaited<ReturnType<typeof readAims>>,
 ) {
   let current: string | undefined;
   /** Where the session began since its last work, and the change of that commit. */
@@ -768,7 +801,8 @@ function withRoles(
       if (aim === null && doubts.size === 0) wentOn(mark).forEach((name) => doubts.add(name));
       began = [];
     }
-    return { mark, at: mark.at, aim, doubts: [...doubts], role, next: current, runsOn };
+    const against = aim === null ? onlyAlike(mark).filter((name) => doubts.has(name)) : [];
+    return { mark, at: mark.at, aim, doubts: [...doubts], against, role, next: current, runsOn };
   });
 }
 // Not `implementer`: that one is always the session's own word.
@@ -969,7 +1003,7 @@ export function markWindows(
     };
     for (const [
       index,
-      { mark, at, aim, doubts: own, role, next, runsOn, following, began },
+      { mark, at, aim, doubts: own, role, next, runsOn, following, began, against },
     ] of marks.entries()) {
       // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
       // neither, so both say that it may be missing.
@@ -983,13 +1017,18 @@ export function markWindows(
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
       const worked = usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
+      const last = began?.at(-1);
+      const read = kept.length > 0 && last && usages.get(name)?.some((when) => !before(last, when));
       // What another change has got by then is missing nowhere. A change that has it can still turn out uncertain.
-      const raised = !worked
-        ? []
-        : open.filter(
-            (delivery) =>
-              earlier.size === 0 || both.includes(delivery) || delivery === aim?.delivery,
-          );
+      const raised = open.filter(
+        (delivery) =>
+          (read && both.includes(delivery)) ||
+          (worked &&
+            (earlier.size === 0 ||
+              both.includes(delivery) ||
+              against?.includes(delivery) ||
+              delivery === aim?.delivery)),
+      );
       for (const delivery of raised)
         doubts.push({
           ...{ schemaVersion: 1, kind: 'gap', eventId: idOf(delivery), occurredAt: null },

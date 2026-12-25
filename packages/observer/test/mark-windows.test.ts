@@ -433,9 +433,16 @@ test('a change says that work is left out only where the session did some', () =
       JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
     ),
   );
-  const read = (events: readonly ObserverEvent[], marked = sessions) =>
+  const landing = {
+    delivery: 'TOY.2',
+    commit: 'e'.repeat(40),
+    tree: 'f'.repeat(40),
+    pullRequest: 2,
+  };
+  const landed = [{ ...landing, base: null, mergedAt: at('12:30') }];
+  const read = (events: readonly ObserverEvent[], marked = sessions, merges = landed) =>
     markWindows(marked, {
-      ...{ merges: [], visits: [], stream: 'operational', observedAt: at('13:00') },
+      ...{ merges, visits: [], stream: 'operational', observedAt: at('13:00') },
       events: [...work, ...events],
     });
   const { doubts, settled } = read([]);
@@ -461,6 +468,8 @@ test('a change says that work is left out only where the session did some', () =
     ]);
   const ids = new Set(doubts.map(({ eventId }) => eventId));
   assert.deepEqual(read(doubts, seen([])).settled, ids);
+  // While nothing shows the landing, nothing is known about it.
+  assert.equal(read(doubts, seen([]), []).settled.size, 0);
   const moved = read(doubts, seen(['TOY.3']));
   assert.deepEqual([moved.settled, moved.doubts.length], [ids, 2]);
 });
