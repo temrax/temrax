@@ -1608,6 +1608,87 @@ test('a session that begins its next change before the last one landed divides i
   assert.deepEqual(doubted(shown), []);
 });
 
+test('what a session reads on a branch of its own below the next one is for the next one', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  const upper = join(dirname(repository), 'upper');
+  git(repository, at('10:02'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+  await mark(upper, '10:04', session(1));
+  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
+  await mark(upper, '10:06', session(1));
+  fetched(20, lower);
+  squash(lower, at('10:07'), 20);
+  fetched(21, upper);
+  squash(upper, at('10:08'), 21);
+  says(session(1), { '10:00': 1, '10:03': 2, '10:05': 4 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), {
+    ...{ 20: [priceOf(1), 0], 21: [priceOf(2 + 4), 0], none: 0 },
+  });
+  assert.deepEqual(doubted(shown), []);
+});
+
+test('a second mark on a commit of its own that main took does not divide a session again', async (t) => {
+  const { repository, at, main, session, says, change, mark, fetched, squash, report } = byHand(t);
+  const first = change('first', at('10:01'), main());
+  await mark(first, '10:02', session(1));
+  // Somebody pushes the branch to main as it is, and nothing names a pull request.
+  const head = git(first, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  git(repository, at('10:03'), 'reset', '--quiet', '--hard', head);
+  await mark(repository, '10:05', session(1));
+  const next = change('next', at('10:06'), main());
+  await mark(next, '10:07', session(1));
+  fetched(21, next);
+  squash(next, at('10:08'), 21);
+  says(session(1), { '10:00': 1, '10:04': 2, '10:06': 4 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 21: [priceOf(2 + 4), 0], none: priceOf(1) });
+  assert.deepEqual(doubted(shown), []);
+});
+
+test('a change says so when the next one was built on it only after main had it', async (t) => {
+  const { repository, at, main, session, says, change, mark, merge, squash, fetched, report } =
+    byHand(t);
+  const lower = change('lower', at('09:50'), main());
+  await mark(lower, '09:51', session(2));
+  const upper = join(dirname(repository), 'upper');
+  git(repository, at('10:01'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
+  await mark(upper, '10:02', session(1));
+  merge(lower, at('10:03'), 20);
+  git(upper, at('10:04'), 'reset', '--quiet', '--hard', main());
+  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
+  await mark(upper, '10:06', session(1));
+  fetched(21, upper);
+  squash(upper, at('10:07'), 21);
+  says(session(1), { '10:00': 1, '10:05': 2 });
+  says(session(2), { '09:50': 4 });
+  const shown = await report();
+  // It can have looked at the lower change, or have begun the upper one there.
+  assert.deepEqual(costsOf(shown), {
+    ...{ 20: [priceOf(1 + 4), 0], 21: [priceOf(2), 0], none: 0 },
+  });
+  assert.deepEqual(doubted(shown), ['20']);
+});
+
+for (const gone of [false, true])
+  test(`a change says that work may be missing when its branch went on after the gate and was pushed by hand${gone ? ', its folder gone' : ''}`, async (t) => {
+    const { repository, at, main, session, says, change, mark, decided, remove, report } =
+      byHand(t);
+    const branch = change('branch', at('10:00'), main());
+    await mark(branch, '10:01', session(1));
+    decided(12, branch, '10:02');
+    const more = commit(branch, at('10:03'), 'more.txt', 'More');
+    await mark(branch, '10:04', session(1));
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', more);
+    if (gone) remove(branch);
+    says(session(1), { '10:00': 1, '10:03': 2 });
+    const shown = await report();
+    assert.deepEqual(costsOf(shown), { 12: [priceOf(1), 0], none: priceOf(2) });
+    assert.deepEqual(doubted(shown), ['12']);
+  });
+
 test('a session is not taken for another one that made a commit in the same folder', async (t) => {
   const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
   git(repository, null, 'reset', '--quiet', '--hard', main());

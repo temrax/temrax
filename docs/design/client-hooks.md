@@ -72,7 +72,9 @@ The collector reads the marks of each session in time:
   A commit of main is such work when the folder of the mark made it while the session was at work. The work before that mark
   belongs to no change. The number in the words of the commit is no proof, since it can be that of an issue. On any other commit of
   main the session only began, and what it read before goes on to its next change. So does what it read on the
-  branch below its own, when it then commits on top of that one in the same folder.
+  branch below its own, when it then commits on top of that one in the same folder. When main had taken the lower
+  branch by then, the lower change keeps that part and says that it is not certain. A second mark on the same commit of
+  its own divides nothing again.
 - When main moved while the session was reading, the rule for the first mark holds, and the change says that a part of its work may be
   missing. The change says so, too, when the commit that the session began on carries the name of the same person and was
   made since the session began: it can be its own work from another folder.

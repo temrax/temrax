@@ -438,39 +438,67 @@ async function readAims(repository: string, input: MarkInput) {
   }
   const madeOf = (mark: PlacedMark) =>
     mark.made ?? madeIn((mark.worktree && lines.get(mark.worktree)) || '', mark.head);
+  /** Whether the session had divided its work at this commit of its own before. */
+  const dividedAt = ({ session, head, at }: PlacedMark) => {
+    const first = firstOn.get(head);
+    return first?.session === session && before(first.at, at) && madeOf(first) === true;
+  };
   /**
-   * Where a session only began: on what main held by then, or on the branch below its own. The work before
-   * such a mark goes on to the change that came next. `marks` are those of one session, in time.
+   * Whether a session only began at a mark: on what main held by then, or on the branch below its own. The
+   * work before such a mark goes on to the change that came next. `marks` are those of one session, in time.
+   * 'perhaps': it made its next commit in the folder of the mark, but only after main had taken this one.
    */
-  const beganOn = (mark: PlacedMark, marks: readonly PlacedMark[]): boolean => {
+  const beganOn = (mark: PlacedMark, marks: readonly PlacedMark[]): boolean | 'perhaps' => {
     if (mark.elsewhere || mark.pullRequest != null) return false;
     const { head, at } = mark;
-    const own =
-      firstOn.get(head)?.session === mark.session &&
-      marks.filter((other) => other.head === head).some((other) => madeOf(other));
     const held = line.get(head);
-    // The user or another session can have made it in this folder before this one was at work.
-    if (held && !before(at, held.mergedAt)) return !own || !madeSince(mark.session, head);
+    if (held && !before(at, held.mergedAt)) {
+      const own = firstOn.get(head) === mark && marks.some((o) => o.head === head && madeOf(o));
+      // The user or another session can have made it in this folder before this one was at work.
+      return !own || !madeSince(mark.session, head);
+    }
     // The folder has to say so: without its history the commit can be the session's own.
-    if (own || madeOf(mark) !== false) return false;
+    if (madeOf(mark) !== false) return false;
     const next = marks.find(
       (other) => before(at, other.at) && other.worktree === mark.worktree && other.head !== head,
     );
-    return !!next && madeOf(next) === true && holds(next.head, head);
+    if (!next || madeOf(next) !== true) return false;
+    if (holds(next.head, head, (commit) => offGraph.get(commit)?.parents)) return true;
+    return holds(next.head, head, parentsOf) && 'perhaps';
   };
-  /** Whether the branch that ends at `head` holds the commit. */
-  const holds = (head: string, commit: string) => {
+  const holds = (
+    head: string,
+    commit: string,
+    parents: (commit: string) => readonly string[] | undefined,
+  ) => {
     const passed = new Set<string>();
     const open = [head];
     for (let one = open.pop(); one !== undefined; one = open.pop()) {
       if (one === commit) return true;
       if (passed.has(one)) continue;
       passed.add(one);
-      open.push(...(offGraph.get(one)?.parents ?? []));
+      open.push(...(parents(one) ?? []));
     }
     return false;
   };
-  return { aimOf, branchOf, folderOf, doubtsOf, beganOn, perhapsOwn };
+  /**
+   * The change of a branch whose last commits came to main without its number: the gate let an earlier head through,
+   * and somebody pushed what the session committed there afterwards.
+   */
+  const wentOn = (mark: PlacedMark, marks: readonly PlacedMark[]): readonly string[] => {
+    if (mark.elsewhere || mark.pullRequest != null || !onMain.has(mark.head)) return [];
+    if (landings.has(mark.head) || madeOf(mark) !== true) return [];
+    const stretch = (stretches.get(mark.worktree ?? '') ?? []).find(({ held }) =>
+      held.some(({ commit }) => commit === mark.head),
+    );
+    return marks
+      .filter((other) => before(other.at, mark.at) && other.worktree === mark.worktree)
+      .filter(({ head }) => !stretch || stretch.held.some(({ commit }) => commit === head))
+      .flatMap((other) => landings.get(other.head)?.merges.slice(0, 1) ?? [])
+      .filter(({ decision }) => decision?.headOnMain)
+      .map(({ delivery }) => delivery);
+  };
+  return { aimOf, branchOf, folderOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn };
 }
 
 /** The first commit of a branch, and the state of main it was built on. */
@@ -680,7 +708,7 @@ interface TimedMark {
 // in that role, unless a command of its own shows that it was writing a change by then.
 function withRoles(
   marks: readonly PlacedMark[],
-  { aimOf, doubtsOf, beganOn, perhapsOwn }: Awaited<ReturnType<typeof readAims>>,
+  { aimOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn }: Awaited<ReturnType<typeof readAims>>,
 ) {
   let current: string | undefined;
   /** Where the session began since its last work, and the change of that commit. */
@@ -691,16 +719,19 @@ function withRoles(
     current = mark.role ?? role;
     const runsOn = mark.pullRequest == null;
     const own = aimOf(mark);
-    const aim = own !== 'past' && beganOn(mark, sorted) ? 'past' : own;
-    let doubts = doubtsOf(mark, aim);
+    const only = own !== 'past' && beganOn(mark, sorted);
+    const aim = only === true ? 'past' : own;
+    const doubts = new Set(doubtsOf(mark, aim));
     if (aim === 'past') {
-      if (own !== 'past') began.push({ mark, aim: own });
+      if (own !== 'past' && !dividedAt(mark)) began.push({ mark, aim: own });
     } else {
-      if (aim && began.some((from) => from.aim !== aim && perhapsOwn(from.mark, mark.head)))
-        doubts = [...new Set([...doubts, aim.delivery])];
+      const other = began.some((from) => from.aim !== aim && perhapsOwn(from.mark, mark.head));
+      if (aim && (other || only === 'perhaps')) doubts.add(aim.delivery);
+      if (aim === null && doubts.size === 0)
+        wentOn(mark, sorted).forEach((name) => doubts.add(name));
       began = [];
     }
-    return { mark, at: mark.at, aim, doubts, role, next: current, runsOn };
+    return { mark, at: mark.at, aim, doubts: [...doubts], role, next: current, runsOn };
   });
 }
 // Not `implementer`: that one is always the session's own word.
