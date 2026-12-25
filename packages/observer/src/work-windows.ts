@@ -104,6 +104,9 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 // ever reaches across a move to another line.
 const KEEPS_LINE =
   /^(?:commit(?: \((?:initial|amend|merge)\))?: |merge [^:]+: |Branch: renamed refs\/heads\/\S+ to refs\/heads\/\S+$|cherry-pick: )/u;
+// The entries that made the commit they name. The others moved to one that was there.
+const MADE =
+  /^(?:commit|revert|am)\b|^cherry-pick\b(?!: fast-forward$)|^[^:]*\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /iu;
 const SELECTOR = /^HEAD@\{([1-9][0-9]{0,11})\}$/u;
 const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -145,6 +148,13 @@ export function stretchesOf(reflogText: string): readonly Stretch[] {
     ...stretch,
     held: stretch.held.map(({ commit, tree }) => ({ commit, tree })),
   }));
+}
+
+/** Whether a folder made the commit, by its reflog. `null`: that never held it, or not any more. */
+export function madeIn(reflogText: string, commit: string): boolean | null {
+  const entries = reflogText.split('\n').map((line) => line.split('\0'));
+  const own = entries.filter(([, , id]) => id === commit);
+  return own.length === 0 ? null : own.some(([, subject]) => MADE.test(subject ?? ''));
 }
 
 /** The stretches with the time `HEAD` moved to each commit. */
