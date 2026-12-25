@@ -1,12 +1,18 @@
 // go test -json multiplexes packages on stdout. Only a named test that ran
 // proves a pass. A package can pass with no tests, or fail before any ran.
 import { hasFixedSecret } from '@temrax/schema/json-text';
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { UnreadableReport, type FailureMessageSink, type ReportCase } from './types.ts';
 
 const MAXIMUM_EVENT_LENGTH = 1024 * 1024;
+const MAXIMUM_BUFFERED_CHARS = 8192;
+const GO_TEST_BOILERPLATE = /^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:FAIL|PASS|SKIP):)/u;
 
 interface PackageRun {
   readonly active: Map<string, 'running' | 'paused'>;
+  readonly outputs: Map<string, string[]>;
+  readonly outputSizes: Map<string, number>;
+  readonly pkgOutputs: string[];
+  pkgOutputSize: number;
   tested: boolean;
   failed: boolean;
 }
@@ -50,7 +56,12 @@ function event(line: string) {
   if (Action === 'build-output' || Action === 'build-fail') {
     if (Package !== undefined || Test !== undefined || FailedBuild !== undefined)
       refuse('invalid build event');
-    return { build: true, action: Action, path: name(ImportPath) } as const;
+    return {
+      build: true,
+      action: Action,
+      path: name(ImportPath),
+      output: typeof Output === 'string' ? Output : undefined,
+    } as const;
   }
   if (FailedBuild !== undefined && (Action !== 'fail' || Test !== undefined))
     refuse('inconsistent build failure');
@@ -92,14 +103,35 @@ function lines(bytes: Uint8Array): string[] {
   return text.slice(0, -1).split('\n');
 }
 
-export function goJson(bytes: Uint8Array): readonly ReportCase[] {
+function collectMessage(lines: readonly string[] | undefined): string | null {
+  if (!lines || lines.length === 0) return null;
+  const meaningful = lines
+    .join('')
+    .replaceAll('\r\n', '\n')
+    .split('\n')
+    .filter((entry) => entry.trim().length > 0 && !GO_TEST_BOILERPLATE.test(entry));
+  return meaningful.length > 0 ? meaningful.join('\n') : null;
+}
+
+export function goJson(bytes: Uint8Array, onFailure?: FailureMessageSink): readonly ReportCase[] {
   const packages = new Map<string, PackageRun | null>();
   const cases: ReportCase[] = [];
   const buildFailures = new Set<string>();
+  const buildOutputs = new Map<string, string[]>();
+  const buildOutputSizes = new Map<string, number>();
   for (const line of lines(bytes)) {
     const entry = event(line);
     const { action, path } = entry;
     if (entry.build) {
+      if (action === 'build-output' && onFailure && entry.output !== undefined) {
+        const size = buildOutputSizes.get(path) ?? 0;
+        if (size < MAXIMUM_BUFFERED_CHARS) {
+          const list = buildOutputs.get(path) ?? [];
+          list.push(entry.output.slice(0, MAXIMUM_BUFFERED_CHARS - size));
+          buildOutputs.set(path, list);
+          buildOutputSizes.set(path, size + entry.output.length);
+        }
+      }
       if (action === 'build-fail') buildFailures.add(path);
       continue;
     }
@@ -107,7 +139,15 @@ export function goJson(bytes: Uint8Array): readonly ReportCase[] {
     const { test, output, failedBuild } = entry;
     const run = packages.get(path);
     if (action === 'start' && test === undefined && run === undefined) {
-      packages.set(path, { active: new Map(), tested: false, failed: false });
+      packages.set(path, {
+        active: new Map(),
+        outputs: new Map(),
+        outputSizes: new Map(),
+        pkgOutputs: [],
+        pkgOutputSize: 0,
+        tested: false,
+        failed: false,
+      });
       continue;
     }
     if (!run) refuse('event outside a running package');
@@ -119,17 +159,48 @@ export function goJson(bytes: Uint8Array): readonly ReportCase[] {
         /^ok\s+\S+\s+\(cached\)/u.test(output)
       )
         refuse('cached test result, run go test with -count=1');
+      if (onFailure && typeof output === 'string') {
+        if (test !== undefined) {
+          const size = run.outputSizes.get(test) ?? 0;
+          if (size < MAXIMUM_BUFFERED_CHARS) {
+            const list = run.outputs.get(test) ?? [];
+            list.push(output.slice(0, MAXIMUM_BUFFERED_CHARS - size));
+            run.outputs.set(test, list);
+            run.outputSizes.set(test, size + output.length);
+          }
+        } else if (run.pkgOutputSize < MAXIMUM_BUFFERED_CHARS) {
+          run.pkgOutputs.push(output.slice(0, MAXIMUM_BUFFERED_CHARS - run.pkgOutputSize));
+          run.pkgOutputSize += output.length;
+        }
+      }
       continue;
     }
     if (test !== undefined) {
       const outcome = recordTest(run, test, action);
-      if (outcome) cases.push({ id: `${path}/${test}`, outcome });
+      if (outcome) {
+        const id = `${path}/${test}`;
+        if (outcome === 'failed' && onFailure) {
+          const message = collectMessage(run.outputs.get(test));
+          if (message !== null) onFailure(id, message);
+        }
+        run.outputs.delete(test);
+        run.outputSizes.delete(test);
+        cases.push({ id, outcome });
+      }
       continue;
     }
 
     if (action === 'fail') {
-      // A timeout or os.Exit may leave a test without its own terminal event.
-      if (!run.failed) cases.push({ id: path, outcome: 'failed' });
+      // A timeout, compile failure or os.Exit may leave a test without its own terminal event.
+      if (!run.failed) {
+        cases.push({ id: path, outcome: 'failed' });
+        if (onFailure) {
+          const buildMsg =
+            failedBuild !== undefined ? collectMessage(buildOutputs.get(failedBuild)) : null;
+          const message = buildMsg ?? collectMessage(run.pkgOutputs);
+          if (message !== null) onFailure(path, message);
+        }
+      }
       if (failedBuild !== undefined) buildFailures.delete(failedBuild);
     } else if (
       (action !== 'pass' && action !== 'skip') ||
@@ -140,6 +211,12 @@ export function goJson(bytes: Uint8Array): readonly ReportCase[] {
     packages.set(path, null);
   }
   if ([...packages.values()].some((run) => run !== null)) refuse('unfinished package');
-  for (const path of buildFailures) cases.push({ id: path, outcome: 'failed' });
+  for (const path of buildFailures) {
+    cases.push({ id: path, outcome: 'failed' });
+    if (onFailure) {
+      const message = collectMessage(buildOutputs.get(path));
+      if (message !== null) onFailure(path, message);
+    }
+  }
   return cases;
 }

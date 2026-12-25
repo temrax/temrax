@@ -120,12 +120,18 @@ The answer of `temrax verify run` and `temrax deliver` has a `commands` list. Fo
 names what the user has to know, at most 20 entries of each kind:
 
 - `failed`: the failed cases
+- `reasons`: when a failed case's report carries its own failure message, the first lines of each
+  message beside the test's name (cut at a line under fixed per-test and total limits, with control
+  sequences removed and secret-shaped lines replaced by `[withheld]`). Absent when no report carries
+  a message.
 - `flaky`: the cases that passed only when the project's own tool ran them again. When Temrax ran the
   whole command again and it passed then, the answer has it in `retried` beside `commands`, with the
   cases that failed first. See [the verify command](verify-command.md).
-- `problems`: a report that is missing or unreadable, with the folder and the way out. After a
-  command that failed, a module without a report has the exit code there instead: the build may
-  never have reached its tests.
+- `problems`: a report that is missing or unreadable, with the folder and the way out. When a
+  command ended with a non-zero exit code and left no report (such as a compile error), the first
+  entry names the exit code instead of missing-report or `modules` advice, followed by the sanitized
+  end of its output. When a failing command wrote some module reports and skipped another module,
+  that module has the exit code instead of `modules` advice.
 - `stillRunning`: the processes the step still waited for ten seconds after its command had ended. Only
   what belongs to the step is named: on Windows by its job object, on Linux below the supervisor's
   helper, on macOS by the process group, which a daemon can leave.

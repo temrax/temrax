@@ -4,7 +4,7 @@
 // each one is readable, no case failed and at least one passed.
 import { createHash } from 'node:crypto';
 import type { ReportPlace } from '@temrax/schema/config';
-import type { ReportCase, ReportReader } from './formats/types.ts';
+import type { FailureMessageSink, ReportCase, ReportReader } from './formats/types.ts';
 import { UnreadableReport } from './formats/types.ts';
 import { MODULE, moduleOf } from './patterns.ts';
 
@@ -104,15 +104,32 @@ export function expectedReports(place: ReportPlace, modules: readonly string[]):
   return { files: place.files, optional: place.optional ?? false, modules };
 }
 
+/** Whether the command exited non-zero without writing any report bytes (e.g. compile failure). */
+export function endedWithoutReport(index: ReportIndex): boolean {
+  return (
+    index.exit !== null &&
+    index.exit !== 0 &&
+    (index.reports.length === 0 ||
+      (index.expected === 'stdout' && index.reports.every((entry) => entry.size === 0)))
+  );
+}
+
 /** Judges the reports of one command; `read` gives the bytes of the copy with that number. */
 export function judgeReports(
   index: ReportIndex,
   reader: ReportReader,
   read: (index: number) => Uint8Array | null,
+  onFailure?: FailureMessageSink,
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
   const problems = [...index.problems];
+  if (endedWithoutReport(index)) {
+    problems.unshift(
+      `The command ended with exit code ${index.exit} before writing any test report.`,
+    );
+    return { passed: 0, failed: [], skipped: 0, flaky: [], problems };
+  }
   const cases: ReportCase[] = [];
   const counts = index.reports.map(({ path, size, sha256 }, number) => {
     const bytes = read(number);
@@ -125,7 +142,7 @@ export function judgeReports(
       return 0;
     }
     try {
-      const own = reader(bytes);
+      const own = reader(bytes, onFailure);
       cases.push(...own);
       return own.length;
     } catch (error) {

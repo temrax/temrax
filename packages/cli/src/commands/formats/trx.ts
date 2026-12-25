@@ -1,7 +1,7 @@
 // The flat TRX reports written by VSTest and Microsoft.Testing.Platform. Only
 // UnitTestResult records count as cases. TestDefinitions and TestEntries describe
 // the same executions, and display names can repeat.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { UnreadableReport, type FailureMessageSink, type ReportCase } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
 function refuse(reason: string): never {
@@ -38,7 +38,22 @@ function checkDetails(
   }
 }
 
-function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
+function trxFailureMessage(result: XmlElement): string | null {
+  const output = result.children.find((child) => child.name === 'Output');
+  const errorInfo = output?.children.find((child) => child.name === 'ErrorInfo');
+  if (!errorInfo) return null;
+  const message = errorInfo.children.find((child) => child.name === 'Message')?.text.trim() ?? '';
+  const stack = errorInfo.children.find((child) => child.name === 'StackTrace')?.text.trim() ?? '';
+  if (message && stack) return `${message}\n${stack}`;
+  if (message) return message;
+  return stack || null;
+}
+
+function resultCase(
+  result: XmlElement,
+  executions: Set<string>,
+  onFailure?: FailureMessageSink,
+): ReportCase {
   if (result.name !== 'UnitTestResult') refuse(`unsupported result ${result.name}`);
   const execution = result.attributes.get('executionId')?.toLowerCase();
   const id = result.attributes.get('testName');
@@ -58,8 +73,13 @@ function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
   switch (mark) {
     case 'Passed':
       return { id, outcome: 'passed' };
-    case 'Failed':
+    case 'Failed': {
+      if (onFailure) {
+        const message = trxFailureMessage(result);
+        if (message !== null) onFailure(id, message);
+      }
       return { id, outcome: 'failed' };
+    }
     case 'NotExecuted':
       return { id, outcome: 'skipped' };
     default:
@@ -99,7 +119,7 @@ function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
   );
 }
 
-export function trx(bytes: Uint8Array): readonly ReportCase[] {
+export function trx(bytes: Uint8Array, onFailure?: FailureMessageSink): readonly ReportCase[] {
   const root = readXml(bytes);
   if (
     root.name !== 'TestRun' ||
@@ -113,7 +133,9 @@ export function trx(bytes: Uint8Array): readonly ReportCase[] {
     refuse('unexpected run outcome');
   checkDetails(root.children.filter((child) => child !== summary && child !== results[0]));
   const executions = new Set<string>();
-  const cases = (results[0]?.children ?? []).map((result) => resultCase(result, executions));
+  const cases = (results[0]?.children ?? []).map((result) =>
+    resultCase(result, executions, onFailure),
+  );
   checkSummary(summary, cases);
   return cases;
 }

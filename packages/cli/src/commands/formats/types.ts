@@ -8,8 +8,14 @@ export interface ReportCase {
   readonly flaky?: boolean;
 }
 
+/** Optional display-only sink receiving a failed case's raw failure message from the report. */
+export type FailureMessageSink = (id: string, message: string) => void;
+
 /** Reads one report from its exact bytes and throws `UnreadableReport` when it cannot. */
-export type ReportReader = (bytes: Uint8Array) => readonly ReportCase[];
+export type ReportReader = (
+  bytes: Uint8Array,
+  onFailure?: FailureMessageSink,
+) => readonly ReportCase[];
 
 export class UnreadableReport extends Error {
   constructor(why: string) {

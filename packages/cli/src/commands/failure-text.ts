@@ -1,0 +1,186 @@
+// Shared formatting and sanitization for command failure messages and compile-error output tails
+// (`docs/design/test-commands.md`). Used by both `answer.ts` (`verify`/`deliver`) and team
+// summaries so control-character stripping, per-line secret redaction, line-boundary cutting, and
+// fixed size limits live in one place.
+import { hasFixedSecret } from '@temrax/schema/json-text';
+
+export interface FailedReason {
+  readonly name: string;
+  readonly reason: string;
+}
+
+export const MAX_TEST_NAME_CHARS = 500;
+export const MAX_TEST_MESSAGE_LINES = 6;
+export const MAX_TEST_MESSAGE_CHARS = 400;
+export const MAX_TOTAL_MESSAGE_CHARS = 2400;
+export const MAX_COMPILE_TAIL_LINES = 20;
+export const MAX_COMPILE_TAIL_CHARS = 1600;
+const RAW_TAIL_BYTES = 32 * 1024;
+
+// ANSI OSC, CSI, and two-byte escape sequences.
+const ANSI_SEQUENCE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
+// Remaining C0/C1 control characters other than LF (`\n`).
+const CONTROL_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
+const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
+const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
+
+/** Removes ANSI escape sequences and control characters, preserving newlines. */
+export function stripControlSequences(text: string): string {
+  return text
+    .replaceAll(ANSI_SEQUENCE, '')
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n')
+    .replaceAll('\t', '  ')
+    .replaceAll(CONTROL_CHAR, '');
+}
+
+/**
+ * Splits text into display-safe lines: control sequences removed, trailing spaces trimmed, leading
+ * and trailing blank lines dropped, and every secret-shaped line (or private-key block) redacted
+ * individually to `[withheld]`.
+ */
+export function sanitizeLines(text: string): readonly string[] {
+  const rawLines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+  const out: string[] = [];
+  let inPrivateKey = false;
+  for (const raw of rawLines) {
+    const clean = stripControlSequences(raw).trimEnd();
+    if (inPrivateKey) {
+      out.push('[withheld]');
+      if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
+      continue;
+    }
+    if (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) {
+      out.push('[withheld]');
+      if (!END_PRIVATE_KEY.test(clean) && !END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
+      continue;
+    }
+    if (hasFixedSecret([clean]) || hasFixedSecret([raw])) {
+      out.push('[withheld]');
+      continue;
+    }
+    out.push(clean);
+  }
+  let start = 0;
+  while (start < out.length && out[start] === '') start += 1;
+  let end = out.length;
+  while (end > start && out[end - 1] === '') end -= 1;
+  return out.slice(start, end);
+}
+
+/** Keeps the first sanitized lines cut cleanly at a line boundary under `maxLines` and `maxChars`. */
+export function firstLinesBounded(
+  text: string,
+  maxLines: number = MAX_TEST_MESSAGE_LINES,
+  maxChars: number = MAX_TEST_MESSAGE_CHARS,
+): string {
+  if (maxLines <= 0 || maxChars <= 0) return '';
+  const lines = sanitizeLines(text);
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    if (kept.length >= maxLines) break;
+    if (kept.length === 0) {
+      if (line.length > maxChars) {
+        kept.push(maxChars === 1 ? '…' : `${line.slice(0, maxChars - 1)}…`);
+        break;
+      }
+      kept.push(line);
+      used = line.length;
+      continue;
+    }
+    if (used + 1 + line.length > maxChars) break;
+    kept.push(line);
+    used += 1 + line.length;
+  }
+  return kept.join('\n');
+}
+
+/** Keeps the last sanitized lines of raw bytes cut cleanly at a line boundary under fixed limits. */
+export function lastLinesBounded(
+  bytes: Uint8Array,
+  maxLines: number = MAX_COMPILE_TAIL_LINES,
+  maxChars: number = MAX_COMPILE_TAIL_CHARS,
+): string {
+  if (bytes.length === 0 || maxLines <= 0 || maxChars <= 0) return '';
+  const sliced = bytes.length > RAW_TAIL_BYTES;
+  const chunk = sliced ? bytes.subarray(bytes.length - RAW_TAIL_BYTES) : bytes;
+  let text = new TextDecoder('utf-8', { fatal: false }).decode(chunk);
+  if (sliced) {
+    const firstNewline = text.indexOf('\n');
+    if (firstNewline >= 0) text = text.slice(firstNewline + 1);
+  }
+  const lines = sanitizeLines(text);
+  const reversed: string[] = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (reversed.length >= maxLines) break;
+    const line = lines[i]!;
+    if (reversed.length === 0) {
+      if (line.length > maxChars) {
+        reversed.push(maxChars === 1 ? '…' : `${line.slice(0, maxChars - 1)}…`);
+        break;
+      }
+      reversed.push(line);
+      used = line.length;
+      continue;
+    }
+    if (used + 1 + line.length > maxChars) break;
+    reversed.push(line);
+    used += 1 + line.length;
+  }
+  return reversed.reverse().join('\n');
+}
+
+function cleanName(name: string): string {
+  const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
+  const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
+  return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
+}
+
+/**
+ * Formats failure reasons beside failed test names under fixed per-test and total budgets.
+ * Entries without a message are omitted so formats without messages stay unchanged.
+ */
+export function formatFailureReasons(
+  entries: readonly { readonly name: string; readonly message: string }[],
+  options: {
+    readonly maxEntries?: number;
+    readonly maxLinesPerTest?: number;
+    readonly maxCharsPerTest?: number;
+    readonly maxTotalChars?: number;
+  } = {},
+): readonly FailedReason[] {
+  const maxEntries = options.maxEntries ?? 20;
+  const maxLines = options.maxLinesPerTest ?? MAX_TEST_MESSAGE_LINES;
+  const maxPerTest = options.maxCharsPerTest ?? MAX_TEST_MESSAGE_CHARS;
+  let remaining = options.maxTotalChars ?? MAX_TOTAL_MESSAGE_CHARS;
+  const out: FailedReason[] = [];
+  for (const { name, message } of entries) {
+    if (out.length >= maxEntries || remaining <= 0) break;
+    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, remaining));
+    if (reason.length === 0) continue;
+    remaining -= reason.length;
+    out.push({ name: cleanName(name), reason });
+  }
+  return out;
+}
+
+/** Renders failed test names with any matching sanitized reason right beside each name. */
+export function formatFailedLines(
+  failed: readonly string[],
+  reasons?: readonly FailedReason[],
+): readonly string[] {
+  if (!reasons || reasons.length === 0) return failed;
+  const queue = new Map<string, string[]>();
+  for (const { name, reason } of reasons) {
+    const list = queue.get(name) ?? [];
+    list.push(reason);
+    queue.set(name, list);
+  }
+  return failed.map((name) => {
+    const reason = queue.get(name)?.shift();
+    if (!reason) return name;
+    return reason.includes('\n') ? `${name}:\n${reason}` : `${name}: ${reason}`;
+  });
+}

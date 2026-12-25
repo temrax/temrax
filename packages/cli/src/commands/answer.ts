@@ -12,11 +12,13 @@ import {
 } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { StackAdapter } from '@temrax/core/evidence';
+import { formatFailureReasons, lastLinesBounded, type FailedReason } from './failure-text.ts';
 import { reportReader } from './formats/index.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
 import {
   copyPath,
+  endedWithoutReport,
   indexPath,
   judgeReports,
   outputPath,
@@ -24,6 +26,8 @@ import {
   type ReportIndex,
 } from './judge.ts';
 import { leftoversOf, listProcesses, type ListedProcess, type RunningStep } from './leftovers.ts';
+
+export type { FailedReason } from './failure-text.ts';
 
 const SHOWN = 20;
 const WAIT_MS = 10_000;
@@ -34,6 +38,8 @@ export interface CommandAnswer {
   readonly name: string;
   readonly exit: number | null;
   readonly failed: readonly string[];
+  /** Sanitized first lines of each failed test's own message from its report; absent without one. */
+  readonly reasons?: readonly FailedReason[];
   readonly flaky: readonly string[];
   readonly problems: readonly string[];
   readonly stillRunning: readonly { readonly name: string; readonly pid: number }[];
@@ -84,6 +90,18 @@ function keep(folder: string, name: string, bytes: Uint8Array): string {
   return file;
 }
 
+function readOutputStreams(root: string, name: string, index: ReportIndex | null) {
+  // Standard output that is the report itself lies beside the rest. An interrupted run has no
+  // index that says so.
+  const streams = [
+    ...(index === null || index.expected === 'stdout' ? [endOf(root, copyPath(name, 0))] : []),
+    endOf(root, outputPath(name)),
+  ];
+  const printed = Buffer.concat(streams.map(({ end }) => end)).subarray(-KEPT_BYTES);
+  const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
+  return { printed, left };
+}
+
 /** Keeps what the command printed and names the file. The verdict never depends on it. */
 function keepOutput(
   root: string,
@@ -92,15 +110,8 @@ function keepOutput(
   folder: string,
 ): string | undefined {
   try {
-    // Standard output that is the report itself lies beside the rest. An interrupted run has no
-    // index that says so.
-    const streams = [
-      ...(index === null || index.expected === 'stdout' ? [endOf(root, copyPath(name, 0))] : []),
-      endOf(root, outputPath(name)),
-    ];
-    const printed = Buffer.concat(streams.map(({ end }) => end)).subarray(-KEPT_BYTES);
+    const { printed, left } = readOutputStreams(root, name, index);
     if (printed.length === 0) return undefined;
-    const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
     const notice = left > 0 ? `[${left} earlier bytes are left out]\n` : '';
     return keep(folder, `output-${name}.log`, Buffer.concat([Buffer.from(notice), printed]));
   } catch {
@@ -222,10 +233,19 @@ export function watchCommands(
         // A command that did not run has nothing to say.
         if (reader === null || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
+        const rawFailures: { readonly name: string; readonly message: string }[] = [];
         const { failed, flaky, problems } =
           index === null
             ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
-            : judgeReports(index, reader, read);
+            : judgeReports(index, reader, read, (id, message) =>
+                rawFailures.push({ name: id, message }),
+              );
+        const reasons = formatFailureReasons(rawFailures, { maxEntries: SHOWN });
+        const shownProblems = [...shown(problems)];
+        if (index !== null && endedWithoutReport(index)) {
+          const tail = lastLinesBounded(readOutputStreams(root, name, index).printed);
+          if (tail.length > 0) shownProblems.push(tail);
+        }
         const reports =
           index === null || failed.length === 0
             ? []
@@ -235,8 +255,9 @@ export function watchCommands(
             name,
             exit: index?.exit ?? null,
             failed: shown(failed),
+            ...(reasons.length === 0 ? {} : { reasons }),
             flaky: shown(flaky),
-            problems: shown(problems),
+            problems: shownProblems,
             stillRunning: (waitedFor.get(name) ?? []).map((entry) => ({
               name: entry.name,
               pid: entry.pid,

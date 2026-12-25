@@ -2,7 +2,7 @@
 // (compile errors, top-level throws, worker exits) where Jest writes `status: "failed"` with an
 // empty `assertionResults` list. Whatever could hide a failure refuses as `UnreadableReport`.
 // The base decides green and red, never this reader.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { UnreadableReport, type FailureMessageSink, type ReportCase } from './types.ts';
 
 const suiteStatuses = new Set(['passed', 'failed', 'skipped', 'focused']);
 const skippedStatuses = new Set(['pending', 'todo', 'skipped', 'disabled']);
@@ -20,7 +20,10 @@ function count(record: Record<string, unknown>, field: string, optional = false)
   return value;
 }
 
-function assertionCase(entry: unknown): {
+function assertionCase(
+  entry: unknown,
+  onFailure?: FailureMessageSink,
+): {
   readonly testCase: ReportCase;
   readonly kind: 'passed' | 'failed' | 'pending' | 'todo';
 } {
@@ -44,7 +47,16 @@ function assertionCase(entry: unknown): {
     throw new UnreadableReport('invalid assertion "failureMessages"');
 
   const id = [...(ancestorTitles as string[]), title].filter(Boolean).join(' > ') || '(no name)';
-  if (status === 'failed') return { testCase: { id, outcome: 'failed' }, kind: 'failed' };
+  if (status === 'failed') {
+    if (onFailure && Array.isArray(failureMessages)) {
+      const text = failureMessages
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .join('\n')
+        .trim();
+      if (text.length > 0) onFailure(id, text);
+    }
+    return { testCase: { id, outcome: 'failed' }, kind: 'failed' };
+  }
   if (skippedStatuses.has(status))
     return {
       testCase: { id, outcome: 'skipped' },
@@ -81,7 +93,7 @@ function snapshotFailed(value: unknown): boolean {
   return value['failure'] === true || unmatched > 0 || unchecked > 0;
 }
 
-export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
+export function jestJson(bytes: Uint8Array, onFailure?: FailureMessageSink): readonly ReportCase[] {
   let text: string;
   try {
     text = utf8.decode(bytes);
@@ -137,7 +149,7 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
 
     let suiteHasFailure = false;
     for (const assertion of suite['assertionResults']) {
-      const { testCase, kind } = assertionCase(assertion);
+      const { testCase, kind } = assertionCase(assertion, onFailure);
       cases.push(testCase);
       assertions += 1;
       if (kind === 'passed') {
@@ -152,8 +164,13 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
       }
     }
     // Compile errors, top-level throws and worker exits fail the suite with zero assertion entries.
-    if (suite['status'] === 'failed' && !suiteHasFailure)
-      cases.push({ id: suiteLabel(suite['name']), outcome: 'failed' });
+    if (suite['status'] === 'failed' && !suiteHasFailure) {
+      const id = suiteLabel(suite['name']);
+      cases.push({ id, outcome: 'failed' });
+      if (onFailure && typeof suite['message'] === 'string' && suite['message'].trim().length > 0) {
+        onFailure(id, suite['message'].trim());
+      }
+    }
   }
 
   const runFailed =
