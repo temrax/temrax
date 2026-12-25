@@ -2,19 +2,20 @@
 // presets and the options write, what is refused before a file is written, and that a project with
 // only Node or only Python keeps its configuration byte for byte.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
+import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
-import { makeHost } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 function project(t: TestContext, files: Files) {
   const shown: string[] = [];
@@ -35,8 +36,18 @@ function project(t: TestContext, files: Files) {
     shown,
     stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
     async init(...options: string[]) {
-      const exit = await run(['init', '--repository', folder, ...options], host);
+      // Setup looks at the files and starts nothing.
+      const execution = () => assert.fail('setup started a job');
+      const exit = await run(['init', '--repository', folder, ...options], { ...host, execution });
       return { exit, answer: JSON.parse(lines.at(-1)!) };
+    },
+    /** Commits what setup wrote and verifies a change on top of it. */
+    async verify(operation: 'run' | 'plan') {
+      const base = commitAll(folder, {});
+      commitAll(folder, { 'src/change.txt': operation });
+      const argv = ['--repository', folder, '--base', base, '--git', gitPath()];
+      const exit = await run(['verify', operation, ...argv], host);
+      return { exit, line: JSON.parse(lines.at(-1)!) };
     },
     untouched: () =>
       ['AGENTS.md', 'CLAUDE.md', '.claude'].every((name) => !existsSync(join(folder, name))),
@@ -92,6 +103,120 @@ test('a repository with Node and Python tests gets a command for each', async (t
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
   }
+});
+
+test('setup names what keeps the project from being verified and still sets it up', async (t) => {
+  const locked = {
+    version: '4.1.10',
+    resolved: 'https://registry.npmjs.org/vitest/-/tool-4.1.10.tgz',
+    integrity: `sha512-${Buffer.alloc(64, 17).toString('base64')}`,
+    bin: { vitest: 'vitest.mjs' },
+  };
+  const manifest = { scripts: { test: 'vitest run' }, devDependencies: { vitest: '4.1.10' } };
+  const packages = { '': manifest, 'node_modules/vitest': locked };
+  const typed = { scripts: { test: 'node --test' }, devDependencies: { typescript: '6.0.2' } };
+  const compiler = {
+    ...{ ...locked, version: '6.0.2', bin: { tsc: 'bin/tsc' } },
+    resolved: 'https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz',
+  };
+  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
+  const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
+  // Version 1.0.0 set up a project with Vitest like one with Node's own runner. It stays as it is.
+  const before = project(t, NODE);
+  await before.init();
+  const rows: [string, Files, string[], string | undefined][] = [
+    ['a readable script with a test', NODE, [], undefined],
+    [
+      'the script that npm init writes',
+      script('echo "Error: no test specified" && exit 1'),
+      [],
+      cures.scriptUnread,
+    ],
+    ['no test file', script('node --test'), [], cures.noNodeTest],
+    [
+      'a test tool that is not installed',
+      {
+        'temrax.config.json': before.read(),
+        'package.json': JSON.stringify(manifest),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
+        'src/sum.test.js': '',
+      },
+      [],
+      cures.notInstalled(['vitest']),
+    ],
+    [
+      'a test tool without a lockfile that nobody installed',
+      {
+        'temrax.config.json': before.read(),
+        'package.json': JSON.stringify(manifest),
+        'src/sum.test.js': '',
+      },
+      [],
+      cures.notFound(['vitest']),
+    ],
+    [
+      'a type check whose compiler no lockfile names',
+      { ...NODE, 'tsconfig.json': '{}' },
+      [],
+      cures.checksUnread('launcher_unknown', 'pnpm-lock.yaml'),
+    ],
+    [
+      'a type check whose compiler is not installed',
+      {
+        ...NODE,
+        'package.json': JSON.stringify(typed),
+        'package-lock.json': JSON.stringify({
+          lockfileVersion: 3,
+          packages: { '': typed, 'node_modules/typescript': compiler },
+        }),
+        'tsconfig.json': '{}',
+      },
+      [],
+      cures.notInstalled(['typescript']),
+    ],
+    ['a Python test', PYTHON, [], undefined],
+    ['no Python test', { 'pyproject.toml': '' }, [], cures.noPythonTest],
+    ['a command on PATH', {}, make('git version'), undefined],
+    ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
+  ];
+  const said: Record<string, readonly [string, string]> = {};
+  for (const [label, files, options, hint] of rows) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init(...options);
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.hint, hint, label);
+    const kept = files['temrax.config.json'] !== undefined;
+    assert.equal(answer.changed.includes('temrax.config.json'), !kept, label);
+    assert.ok(!world.untouched(), label);
+    // Run again it finds its own files and says the same.
+    assert.equal((await world.init()).answer.hint, hint, label);
+    if (hint === undefined || options.length > 0) continue;
+    // So does a first verification.
+    const first = await world.verify('run');
+    assert.equal(first.exit, EXIT.domainBlocked, label);
+    assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
+    said[label] = [first.line.reason, first.line.hint === undefined ? 'detail.hint' : 'hint'];
+    if (label !== 'a test tool that is not installed') continue;
+    // Planning alone cannot list the tests of such a tool, either.
+    const { line } = await world.verify('plan');
+    assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
+  }
+  // A plan that cannot be made stops before the run. A tool that is missing stops the run itself.
+  assert.deepEqual(said, {
+    ...Object.fromEntries(
+      Object.keys(said).map((label) => [label, ['adapter_refused', 'detail.hint']]),
+    ),
+    'a test tool that is not installed': ['inventory_missing', 'hint'],
+    'a type check whose compiler is not installed': ['runner_unqualified', 'hint'],
+  });
+  // A runner without a preset is refused before anything is written, so the project can be set up
+  // at once with the command that the message asks for.
+  const other = project(t, { ...NODE, ...script('ava') });
+  const { exit, answer } = await other.init();
+  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
+  assert.match(String(answer.message), /Name its test command.*--test-command .*--test-reports/u);
+  assert.ok(other.untouched() && !existsSync(join(other.folder, 'temrax.config.json')));
+  assert.equal((await other.init(...make('git version'))).exit, EXIT.passed);
 });
 
 test('the configuration for Node and Python can be planned', async (t) => {
@@ -446,6 +571,22 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('too many Java test commands need one aggregate task, not an instruction to enable tests', async (t) => {
+  const files = Object.assign(
+    {},
+    ...Array.from({ length: 65 }, (_, i) =>
+      moved('app' + i, { 'pom.xml': '<project/>', 'src/test/java/InvoiceTest.java': '' }),
+    ),
+  );
+  const { exit, answer } = await project(t, files).init();
+  assert.equal(exit, EXIT.refused);
+  assert.match(
+    answer.message,
+    /65 Java or Kotlin test commands.*one command.*--test-command.*JUnit XML.*--test-reports/u,
+  );
+  assert.doesNotMatch(answer.message, /skips tests/u);
+});
+
 test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
   const off = '<project><properties><skipTests>true</skipTests></properties></project>';
   const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
@@ -468,6 +609,8 @@ test('setup names the tests a build leaves out, and stops only when no other tes
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unknown');
   assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.match(refused.answer.message, /build skips tests, enable them.*temrax init/u);
+  assert.doesNotMatch(refused.answer.message, /mvn --batch-mode verify/u);
   assert.ok(alone.untouched());
   const running = project(t, java('<project/>'));
   assert.equal((await running.init()).answer.notRun, undefined);
@@ -517,6 +660,15 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal(exit, EXIT.passed);
   assert.equal(world.read(), NODE_BEFORE);
   assert.deepEqual(answer.notCovered, [{ technology: 'Python', folder: 'service' }]);
+  // Setup refuses while the file is there, so the way out begins with it.
+  assert.match(
+    world.shown.join('\n'),
+    /does not test Python .* delete temrax\.config\.json and run/u,
+  );
+  const name = ['--test-command', 'git version', '--test-reports', 'out/*.xml'];
+  assert.equal((await world.init(...name)).answer.refusal, 'init_conflict');
+  rmSync(join(world.folder, 'temrax.config.json'));
+  assert.equal((await world.init(...name)).answer.stack, 'command');
   // A refused second technology is never swallowed by a root Node or Python adapter.
   for (const [label, rootFiles] of [
     ['Node plus refused second technology', NODE],
@@ -645,6 +797,36 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       `${adapter} root (keepAdapter=${String(keepAdapter)}) does not swallow refusals`,
     );
   }
+});
+
+test('the CMake project of a library of headers is found in its test folder', async (t) => {
+  const TESTS = 'project(shop_tests CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
+  const library = { 'include/shop.hpp': '', 'test/CMakeLists.txt': TESTS };
+  const commandsOf = async (files: Files) => {
+    const { exit, answer } = await project(t, files).init();
+    assert.equal(exit, EXIT.passed);
+    return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
+  };
+  assert.deepEqual(await commandsOf(library), [['ctest', 'test']]);
+  const plural = { 'include/shop.hpp': '', 'tests/CMakeLists.txt': TESTS };
+  assert.deepEqual(await commandsOf(plural), [['ctest', 'tests']]);
+  const both = [
+    ['ctest', 'test'],
+    ['javascript', undefined],
+  ];
+  assert.deepEqual(await commandsOf({ ...NODE, ...library }), both);
+  assert.deepEqual(await commandsOf({ ...NODE, ...plural }), [['ctest', 'tests'], both[1]]);
+  // With a project above it the folder belongs to that one.
+  const above = 'project(shop CXX)\nenable_testing()\nadd_subdirectory(test)\n';
+  assert.deepEqual(await commandsOf({ ...library, 'CMakeLists.txt': above }), [
+    ['ctest', undefined],
+  ]);
+  // One in an example is a project elsewhere as well.
+  const example = { ...NODE, ...library, 'examples/CMakeLists.txt': TESTS };
+  assert.equal(await commandsOf(example), undefined);
+  // A file without a test there changes nothing.
+  const sample = { 'test/CMakeLists.txt': 'project(sample CXX)\n' };
+  assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
 });
 
 test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
@@ -776,11 +958,8 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.equal(zigRes.exit, EXIT.refused);
   assert.equal(zigRes.answer.refusal, 'stack_unknown');
   assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
-  assert.match(
-    zigRes.answer.message,
-    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
-  );
-  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+  assert.match(zigRes.answer.message, /--test-command.*JUnit XML.*--test-reports/u);
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b|<command>|<path/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
@@ -914,5 +1093,5 @@ test('init prints the finished pytest line for a project with Python tests only'
   }
   // A name that pytest does not look for is no Python test.
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
-  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+  assert.match((await plain.init()).answer.message, /--test-command.*--test-reports/u);
 });

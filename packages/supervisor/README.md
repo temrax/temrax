@@ -148,7 +148,10 @@ user) and checked like job directories (owned by the user, writable by no one el
   unconfirmed end.
 - **Provisioning** builds a missing version in a temporary folder, runs it once without effect and
   publishes it by renaming the folder to its key; of concurrent provisions one rename wins and all
-  get that version. A version is never rewritten in place: a folder that is not a complete version
+  get that version. Windows refuses that rename while another program, such as a virus scanner,
+  has one of the new files open: while no version exists the rename is tried again for up to five
+  seconds, then refused as `helper-publish-failed` with the folder and the advice to start
+  again. A version is never rewritten in place: a folder that is not a complete version
   (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build is
   recorded as `failed-<key>` and answers every later provisioning of that version; remove that
   folder to allow one new build. Every refusal while provisioning or registering a version comes

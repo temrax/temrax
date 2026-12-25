@@ -4,7 +4,12 @@ import { delimiter, isAbsolute, join, parse, relative, sep } from 'node:path';
 const windows = process.platform === 'win32';
 const usual = {
   git: windows
-    ? ['C:\\Program Files\\Git\\mingw64\\bin', 'C:\\Program Files\\Git\\cmd']
+    ? [
+        // The real program first: `ucrt64` since Git for Windows 2.56, `mingw64` before.
+        'C:\\Program Files\\Git\\ucrt64\\bin',
+        'C:\\Program Files\\Git\\mingw64\\bin',
+        'C:\\Program Files\\Git\\cmd',
+      ]
     : ['/usr/bin'],
   gh: windows
     ? ['C:\\Program Files\\GitHub CLI']
