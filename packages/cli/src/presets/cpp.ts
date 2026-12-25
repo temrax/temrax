@@ -561,7 +561,8 @@ const scriptLine = (folder: string, reports: string) =>
   `Then run \`temrax init --test-command './test.sh ${folder}' --test-reports '${reports}'\`.`;
 
 const MESON_ADVICE =
-  'Commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +
+  'On Linux or macOS, commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +
+  'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"` and replace ./test.sh with ./test.cmd in the command below. ' +
   'Install the development libraries requested by Meson and include any setup options needed to enable the tests. ' +
   scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml');
 const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;

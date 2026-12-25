@@ -879,7 +879,13 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
       refusal,
     );
     if (tool === 'Meson') {
-      assert.match(refusal, /executable/u);
+      assert.match(refusal, /On Linux or macOS, commit an executable test\.sh/u);
+      assert.ok(
+        refusal.includes(
+          'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"`',
+        ),
+      );
+      assert.match(refusal, /replace \.\/test\.sh with \.\/test\.cmd/u);
       assert.match(refusal, /development libraries/u);
       assert.ok(refusal.includes('`meson setup "$1" && meson test -C "$1"`'));
     } else assert.doesNotMatch(refusal, /meson setup/u);

@@ -122,7 +122,7 @@ function reportProfile(text: string | null): ReportProfile | null {
 
 function prepareNextest(locked: boolean): string {
   const fetch = locked ? 'cargo fetch --locked' : 'cargo fetch';
-  return `Before verification, install cargo-nextest if missing and run \`${fetch}\` in the Rust workspace to cache dependencies for the offline run.`;
+  return `For the Rust preset, install cargo-nextest if missing and run \`${fetch}\` in the Rust workspace to cache dependencies for the offline run.`;
 }
 
 function missingReport(text: string | null): string {

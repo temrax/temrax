@@ -296,7 +296,7 @@ test('a manifest for a nightly Cargo needs a tracked toolchain file', () => {
   const nightly = { ...files, 'Cargo.toml': `cargo-features = ["panic-abort"]\n${pkg('shop')}` };
   assert.match(String(setup(nightly)), /only a nightly Cargo reads.*rust-toolchain\.toml/u);
   const advice = String(setup(nightly));
-  assert.match(advice, /cargo-nextest.*cargo fetch --locked/u);
+  assert.match(advice, /For the Rust preset, install cargo-nextest.*cargo fetch --locked/u);
   const [header, channel] = [...advice.matchAll(/`([^`]+)`/gu)].map((part) => part[1]);
   assert.deepEqual([header, channel], ['[toolchain]', "channel = 'nightly'"]);
   assert.equal(
