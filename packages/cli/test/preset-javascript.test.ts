@@ -6304,8 +6304,38 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   );
   assert.doesNotMatch(String(openApiRes.answer.message), /npx --no-install mocha/u);
 
-  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script and no
-  //    root `test/` folder or `.mocharc*` (style-dictionary shape): must not print bare Mocha.
+  // 1b. Workspace member refusal without quotes around `<member>/package.json` with root Vitest
+  //     (and root Jest) still eligible without `namesMemberManifest`: must return generic advice,
+  //     never unrelated root Vitest or Jest.
+  for (const [depName, forbidden] of [
+    ['vitest', /npx --no-install vitest/u],
+    ['jest', /npx --no-install jest/u],
+  ] as const) {
+    const memberWithRootRunner = project(t, {
+      'package.json': JSON.stringify({
+        name: `member-refusal-${depName}`,
+        workspaces: ['packages/*'],
+        scripts: { test: 'npm test --workspaces --if-present' },
+        devDependencies: { [depName]: '3.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'packages/api/package.json': JSON.stringify({
+        name: 'api',
+        scripts: { test: '../../bin/mocha' },
+      }),
+    });
+    const res = await memberWithRootRunner.init();
+    assert.equal(res.exit, EXIT.refused, depName);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      depName,
+    );
+    assert.doesNotMatch(String(res.answer.message), forbidden, depName);
+  }
+
+  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script, or
+  //    with a config filename containing `mocha`, and no `test/` or Mocha config: must stay generic.
   const styleDict = project(t, {
     'package.json': JSON.stringify({
       name: 'style-dictionary-shape',
@@ -6325,6 +6355,79 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
     /Name its test command with --test-command and --test-reports\./u,
   );
   assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
+
+  const mochaInFilename = project(t, {
+    'package.json': JSON.stringify({
+      name: 'mocha-config-filename',
+      scripts: { test: 'web-test-runner --config web-test-runner.mocha.config.mjs' },
+      devDependencies: { mocha: '11.0.0', '@web/test-runner': '0.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+  });
+  const mochaInFilenameRes = await mochaInFilename.init();
+  assert.equal(mochaInFilenameRes.exit, EXIT.refused);
+  assert.match(
+    String(mochaInFilenameRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(mochaInFilenameRes.answer.message), /npx --no-install mocha/u);
+
+  // 2b. Piped Mocha command with explicit target (`spec/*.js`) or loader-only `.mocharc.json`
+  //     without `spec`: bare `npx --no-install mocha` would drop the target, so stay generic.
+  const pipedExplicitTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'piped-mocha-explicit-target',
+      scripts: { test: 'mocha "spec/*.js" | tee results.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+    'test/helper.js': 'export const helper = true;\n',
+  });
+  const pipedTargetRes = await pipedExplicitTarget.init();
+  assert.equal(pipedTargetRes.exit, EXIT.refused);
+  assert.match(
+    String(pipedTargetRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(pipedTargetRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyMochaRc = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc',
+      scripts: { test: 'mocha test/*.test.ts | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyRes = await loaderOnlyMochaRc.init();
+  assert.equal(loaderOnlyRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyNoCliTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc-bare',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyBareRes = await loaderOnlyNoCliTarget.init();
+  assert.equal(loaderOnlyBareRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyBareRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyBareRes.answer.message), /npx --no-install mocha/u);
 
   // 3. Build-gated refusal (`tsc --build`) without a clean standalone unit script (8bitworkshop
   //    shape): must not fall back to bare Mocha or bare Vitest skipping the build.
@@ -6349,8 +6452,8 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   );
   assert.doesNotMatch(String(eightBitRes.answer.message), /npx --no-install mocha/u);
 
-  // 4. Valid counterpart A: root Mocha project with top-level `test/*.js` (or `.mocharc.json`)
-  //    still prints bare Mocha, and re-entering that printed line into `temrax init` succeeds.
+  // 4. Valid counterpart A: root Mocha project with top-level `test/*.js` (or `.mocharc.json`
+  //    declaring `spec` without explicit CLI target args) still prints bare Mocha.
   const validMocha = project(t, {
     'package.json': JSON.stringify({
       name: 'valid-mocha-root',
@@ -6376,12 +6479,13 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
 
   const validMochaRc = project(t, {
     'package.json': JSON.stringify({
-      name: 'valid-mocharc-root',
-      scripts: { test: 'mocha test/*.test.ts | tee mocha.log' },
+      name: 'valid-mocharc-spec',
+      scripts: { test: 'mocha | tee mocha.log' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
-    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm', spec: 'test/*.test.ts' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
   });
   const validMochaRcRes = await validMochaRc.init();
   assert.equal(validMochaRcRes.exit, EXIT.refused);

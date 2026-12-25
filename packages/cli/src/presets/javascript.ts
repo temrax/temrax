@@ -1332,6 +1332,210 @@ function extractUnitScriptAdvice(
   return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
 }
 
+function splitShellSegments(script: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < script.length) {
+        i += 1;
+        current += script[i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (
+      ch === '|' ||
+      ch === ';' ||
+      ch === '>' ||
+      ch === '<' ||
+      (ch === '&' && script[i + 1] === '&')
+    ) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+const MOCHA_DEFAULT_TARGET = /^(?:\.\/)?test(?:\/(?:|\*\.(?:js|cjs|mjs)))?$/u;
+const MOCHA_DROPPABLE_FLAG =
+  /^-(?:w|b|p|j)$|^--(?:watch|dry-run|pass-on-failing-test-suite|bail|parallel|jobs)$/u;
+
+function inspectRawMochaScript(rawTest: string | undefined): {
+  readonly runsMocha: boolean;
+  readonly dropsSelection: boolean;
+} {
+  if (!isRealTestScript(rawTest)) return { runsMocha: false, dropsSelection: false };
+  let runsMocha = false;
+  for (const segment of splitShellSegments(rawTest)) {
+    const words = commandWords(segment);
+    if (!words) {
+      if (/\bmocha\b/u.test(segment)) return { runsMocha: true, dropsSelection: true };
+      continue;
+    }
+    let index = 0;
+    let envWrapped = false;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) {
+      envWrapped = true;
+      index += 1;
+    }
+    const stripExec = () => {
+      if (words[index] === 'cross-env') {
+        envWrapped = true;
+        index += 1;
+        while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+        if (words[index] === '--') index += 1;
+      }
+      if (words[index] === 'npx' || words[index] === 'bunx') {
+        index += 1;
+        while (index < words.length && ['--no-install', '-s', '--silent'].includes(words[index]!))
+          index += 1;
+      } else if (words[index] === 'pnpm' || words[index] === 'yarn') {
+        index += 1;
+        if (words[index] === 'exec' || words[index] === 'run') index += 1;
+      }
+    };
+    stripExec();
+    stripExec();
+    let rest: readonly string[] = words.slice(index);
+    if (rest[0] === 'nyc' || rest[0] === 'c8') {
+      const stripped = stripCoverageWrapper(rest.join(' '));
+      const unwrapped = stripped ? commandWords(stripped) : null;
+      if (unwrapped) rest = unwrapped;
+    }
+    const head = rest[0] ?? '';
+    if (head !== 'mocha' && !/(?:^|\/)mocha(?:\.js)?$/u.test(head.replaceAll('\\', '/'))) continue;
+    runsMocha = true;
+    if (envWrapped) return { runsMocha: true, dropsSelection: true };
+    const args = rest.slice(1);
+    for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+      const arg = args[argIndex]!;
+      if (arg === '--') continue;
+      if (arg === '--reporter' || arg === '-R' || arg === '--reporter-options' || arg === '-O') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:reporter|reporter-options)=/u.test(arg)) continue;
+      if (arg === '--jobs' || arg === '-j') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:jobs)=/u.test(arg) || MOCHA_DROPPABLE_FLAG.test(arg)) continue;
+      if (!arg.startsWith('-') && MOCHA_DEFAULT_TARGET.test(arg)) continue;
+      return { runsMocha: true, dropsSelection: true };
+    }
+  }
+  return { runsMocha, dropsSelection: false };
+}
+
+function mochaRecordSelectsTests(
+  record: Manifest,
+  paths: readonly string[],
+): {
+  readonly hasSpec: boolean;
+  readonly recursive: boolean;
+  readonly extensions: readonly string[];
+} {
+  const spec = record['spec'];
+  const hasSpec =
+    (typeof spec === 'string' && spec.trim().length > 0) ||
+    (Array.isArray(spec) &&
+      spec.some((item) => typeof item === 'string' && item.trim().length > 0));
+  const recursive = record['recursive'] === true;
+  const rawExt = record['extension'];
+  const extensions =
+    typeof rawExt === 'string' && rawExt.trim()
+      ? rawExt
+          .split(',')
+          .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+          .filter(Boolean)
+      : Array.isArray(rawExt)
+        ? rawExt
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+        : ['js', 'cjs', 'mjs'];
+  void paths;
+  return {
+    hasSpec,
+    recursive,
+    extensions: extensions.length > 0 ? extensions : ['js', 'cjs', 'mjs'],
+  };
+}
+
+function bareMochaSelectsTests(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+): boolean {
+  let hasSpec = false;
+  let recursive = false;
+  let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
+
+  const applyRecord = (record: Manifest) => {
+    const info = mochaRecordSelectsTests(record, paths);
+    if (info.hasSpec) hasSpec = true;
+    if (info.recursive) recursive = true;
+    if (record['extension'] !== undefined) extensions = info.extensions;
+  };
+
+  if (isRecord(root?.['mocha'])) applyRecord(root['mocha']);
+
+  const configFile = findConfigFile(paths, '.', MOCHA_CONFIG);
+  if (configFile) {
+    const text = read(configFile);
+    if (text !== null) {
+      if (/\.jsonc?$/iu.test(configFile)) {
+        try {
+          const parsed: unknown = JSON.parse(stripJsComments(text));
+          if (isRecord(parsed)) applyRecord(parsed);
+        } catch {
+          // Unreadable config cannot prove default test selection.
+        }
+      } else if (/\.ya?ml$/iu.test(configFile)) {
+        const lines = text.split(/\r?\n/u);
+        for (let i = 0; i < lines.length; i += 1) {
+          const clean = lines[i]!.replace(/\s+#.*$/u, '').trim();
+          if (!clean || clean.startsWith('#')) continue;
+          const specMatch = /^['"]?spec['"]?\s*:(.*)$/iu.exec(clean);
+          if (specMatch) {
+            const inline = specMatch[1]!.trim();
+            const nextLine = lines[i + 1]?.replace(/\s+#.*$/u, '').trim() ?? '';
+            if (inline.length > 0 || /^-\s+\S/u.test(nextLine)) hasSpec = true;
+          }
+          if (/^['"]?recursive['"]?\s*:\s*true$/iu.test(clean)) recursive = true;
+        }
+      } else {
+        const stripped = stripJsComments(text);
+        if (/\bspec\s*:\s*(?:['"`][^'"`\s]|\[[^\]]*['"`])/u.test(stripped)) hasSpec = true;
+        if (/\brecursive\s*:\s*true\b/u.test(stripped)) recursive = true;
+      }
+    }
+  }
+
+  if (hasSpec) return true;
+  const extSet = new Set(extensions);
+  return paths.some((entry) => {
+    const match = recursive
+      ? /^test\/(?:.+\/)?[^/]+\.([^./]+)$/u.exec(entry)
+      : /^test\/[^/]+\.([^./]+)$/u.exec(entry);
+    return match !== null && extSet.has(match[1]!.toLowerCase());
+  });
+}
+
 function detectAdviceRunner(
   refusal: string,
   paths: readonly string[],
@@ -1357,6 +1561,8 @@ function detectAdviceRunner(
   ) {
     return 'generic';
   }
+  const rawMocha = inspectRawMochaScript(rawTest);
+  if (rawMocha.dropsSelection) return 'generic';
   const scripts = Object.values(rootScriptsMap);
   const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
   const rootOnly = members.length === 0;
@@ -1380,17 +1586,18 @@ function detectAdviceRunner(
     (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
-  const rawTestMentionsMocha = isRealTestScript(rawTest) && /\bmocha\b/u.test(rawTest);
   const hasMochaConfig =
     rootOnly &&
     (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
-  const hasRootDefaultMochaTests =
-    rootOnly && paths.some((path) => /^test\/[^/]+\.(?:js|cjs|mjs)$/u.test(path));
+  const hasTrackedJsTests = paths.some(
+    (entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry),
+  );
+  const bareMochaWorks = bareMochaSelectsTests(paths, read, root);
   const hasMocha =
-    (rootDeps.has('mocha') || hasMochaConfig || mentions(/\bmocha\b/u)) &&
-    (rawTestMentionsMocha ||
-      hasMochaConfig ||
-      (hasRootDefaultMochaTests && !/does not match the detected test runner/u.test(refusal)));
+    rootOnly &&
+    (rootDeps.has('mocha') || hasMochaConfig) &&
+    !/does not match the detected test runner/u.test(refusal) &&
+    (bareMochaWorks || (rawMocha.runsMocha && !hasTrackedJsTests));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
@@ -1406,7 +1613,6 @@ function detectAdviceRunner(
   if (hasPlaywright) return 'playwright';
   if (hasBun) return 'bun';
   if (hasNode) return 'node';
-  void read;
   return 'generic';
 }
 
