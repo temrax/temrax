@@ -2124,6 +2124,39 @@ test('the next change says so when a push by hand hides the tip on which the ses
   assert.deepEqual(doubted(shown), ['41']);
 });
 
+test('a merge keeps its number when the gate looked at the same commit for the branch above', async (t) => {
+  const {
+    at,
+    main,
+    session,
+    says,
+    change,
+    writes,
+    mark,
+    merge,
+    squash,
+    landed,
+    decided,
+    fetched,
+    report,
+  } = byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  // The branch above has no commit of its own yet.
+  decided(21, lower, '10:02', 'red');
+  const upper = change('upper', at('10:03'), 'lower');
+  await mark(upper, '10:04', session(2));
+  merge(lower, at('10:05'), 20);
+  squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 40);
+  landed('Bring it (#21)', '10:07', 'upper');
+  fetched(21, upper);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2 });
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 20: [priceOf(1), 0], 21: [priceOf(2), 0], none: 0 },
+  });
+});
+
 test('the sign of an older head stays when a push by hand hides the landing', async (t) => {
   const { repository, at, main, session, says, change, writes, mark, squash, fetched, report } =
     byHand(t);
