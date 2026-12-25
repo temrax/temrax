@@ -2104,6 +2104,26 @@ test('a change that got its work by equal files says so when its head turns out 
   assert.ok(main());
 });
 
+test('the next change says so when a push by hand hides the tip on which the session began', async (t) => {
+  const { repository, at, main, session, says, change, writes, mark, squash, fetched, report } =
+    byHand(t);
+  const other = change('other', at('09:50'), main());
+  squash(writes('theirs', '09:51', 'theirs.txt', 'Theirs'), at('09:51'), 40);
+  git(repository, at('09:52'), 'reset', '--quiet', '--hard', main());
+  await mark(repository, '10:01', session(1));
+  git(other, at('10:02'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main());
+  const next = change('next', at('10:03'), main());
+  await mark(next, '10:04', session(1));
+  const pushed = git(other, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', pushed);
+  fetched(41, next);
+  squash(next, at('10:05'), 41);
+  says(session(1), { '10:00': 1, '10:03': 2 });
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), { 41: [priceOf(1 + 2), 0], none: 0 });
+  assert.deepEqual(doubted(shown), ['41']);
+});
+
 test('the sign of an older head stays when a push by hand hides the landing', async (t) => {
   const { repository, at, main, session, says, change, writes, mark, squash, fetched, report } =
     byHand(t);

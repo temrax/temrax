@@ -477,7 +477,8 @@ async function readAims(repository: string, input: MarkInput) {
   /**
    * Whether a session only began at a mark: on what main held by then, or on the branch below its own. The
    * work before such a mark goes on to the change that came next. `marks` are those of one session, in time.
-   * 'perhaps': it made its next commit in the folder of the mark, but only after main had taken this one.
+   * 'perhaps': it made its next commit in the folder of the mark, but only after main had taken this one, or
+   * main has the commit and nothing shows since when.
    */
   const beganOn = (mark: PlacedMark, marks: readonly PlacedMark[]): boolean | 'perhaps' => {
     if (mark.elsewhere || mark.pullRequest != null) return false;
@@ -493,9 +494,12 @@ async function readAims(repository: string, input: MarkInput) {
     const next = marks.find(
       (other) => before(at, other.at) && other.worktree === mark.worktree && other.head !== head,
     );
-    if (!next || madeOf(next) !== true) return false;
-    if (holds(next.head, head, (commit) => offGraph.get(commit)?.parents)) return true;
-    return holds(next.head, head, parentsOf) && 'perhaps';
+    if (next && madeOf(next) === true) {
+      if (holds(next.head, head, (commit) => offGraph.get(commit)?.parents)) return true;
+      if (holds(next.head, head, parentsOf)) return 'perhaps';
+    }
+    // It can have been the tip of main, until a push by hand led the first parents along another branch.
+    return mainHas(head) && !landings.has(head) && 'perhaps';
   };
   const holds = (
     head: string,
