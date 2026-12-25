@@ -2,11 +2,12 @@
 // (`docs/technologies/javascript.md`). Reads tracked files only and never starts processes.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { dotnetSetupNotes } from './dotnet.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
-import type { PresetProject } from './types.ts';
+import type { NotRun, PresetProject } from './types.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
-export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node';
+export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node' | 'mocha';
 export type Manifest = Readonly<Record<string, unknown>>;
 
 export interface WorkspaceMember {
@@ -17,6 +18,7 @@ export interface WorkspaceMember {
   readonly jestConfig?: string;
   readonly vitestConfig?: string;
   readonly playwrightConfig?: string;
+  readonly mochaConfig?: string;
 }
 
 export interface ScriptFilter {
@@ -25,7 +27,7 @@ export interface ScriptFilter {
 }
 
 export interface TaskRunnerSpec {
-  readonly tool: 'turbo' | 'lage' | 'pnpm';
+  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun';
   readonly tasks: readonly string[];
   readonly filters: readonly ScriptFilter[];
   readonly passthrough: readonly string[];
@@ -50,17 +52,29 @@ export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
   readonly turboRootTasks: ReadonlySet<string>;
+  readonly turboTaskDependsOn?: ReadonlyMap<string, readonly string[]>;
+  readonly pm?: PackageManager;
+  readonly paths?: readonly string[];
+  readonly read?: PresetProject['read'];
+  readonly notRun?: NotRun[];
+  readonly coveredNested?: Set<string>;
+  readonly skippedRootScripts?: Set<string>;
 }
+
+export const OWN_LAUNCHER_REFUSAL =
+  '`test` is a launcher of your own. Name the command that runs the tests and writes a report.';
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
-  jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
+  jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   vitest:
     'Name its test command, for example --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml".',
   playwright:
     'Name its test command, for example --test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout.',
   bun: 'Name its test command, for example --test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml".',
   node: 'Name its test command, for example --test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml".',
+  mocha:
+    'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
 const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
 const EXAMPLE = EXAMPLES.jest;
@@ -90,13 +104,26 @@ export const IGNORED_DIR =
 export const JEST_CONFIG = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
 export const VITEST_CONFIG = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u;
 export const PLAYWRIGHT_CONFIG = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
+export const MOCHA_CONFIG = /^\.mocharc\.(?:[cm]?js|ya?ml|jsonc?)$/u;
+export const MOCHA_BUILTIN_REPORTERS: ReadonlySet<string> = new Set([
+  'spec',
+  'dot',
+  'nyan',
+  'tap',
+  'landing',
+  'list',
+  'progress',
+  'json',
+  'json-stream',
+  'min',
+  'doc',
+  'markdown',
+  'xunit',
+]);
 export const JS_TEST_FILE = /(?:^|\/)(?:.+[._](?:test|spec)|__tests__\/[^/]+)\.[cm]?[jt]sx?$/u;
 export const RUNNER_MENTION =
-  /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test)\b/u;
-export const NON_TEST_SCRIPT =
-  /^(?:build|compile|bundle|typecheck|type-check|check-types|types|lint|format|fmt|prettier|eslint|biome|oxlint|clean|codegen|generate|prisma:generate|db:generate)(?:[:_-].*)?$|^test:(?:typecheck|types|lint|code|other|format|check|style)$/u;
+  /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test|vp\s+test)\b/u;
 export const UNSUPPORTED_RUNNERS = [
-  'mocha',
   'ava',
   'karma',
   'jasmine',
@@ -161,6 +188,34 @@ export function findConfigFile(
 
 export const hasConfigKey = (text: string | null, keys: string) =>
   text !== null && new RegExp(`(?:^|[{,\\s])['"]?(?:${keys})['"]?\\s*:`, 'mu').test(text);
+
+/**
+ * Whether a Playwright configuration file fits the static literal subset read by `runner-playwright`
+ * without returning `configuration_code`. Dynamic configs (`process.env`, helper imports, expressions,
+ * `testMatch`/`testIgnore`) fall back to the explicit `command` preset instead of legacy `stack: "node"`.
+ */
+export function isStaticPlaywrightConfig(text: string | null): boolean {
+  if (text === null) return false;
+  if (/\r(?!\n)|[\u2028\u2029]/u.test(text)) return false;
+  const noComments = text.replace(/\/\*[\s\S]*?\*\//gu, ' ').replace(/\/\/[^\r\n]*/gu, ' ');
+  if (/`/u.test(noComments)) return false;
+  const stripped = noComments.replace(/'[^'\\\r\n]*'|"[^"\\\r\n]*"/gu, '""');
+  if (
+    /[\\+*\/|&^<>~@#%-]|=>|\b(?:process|require|function|new|const|let|var|if|for|while|switch|return|testMatch|testIgnore)\b|\bimport\s*\(|\bexport\s+(?!default\b)/u.test(
+      stripped,
+    )
+  ) {
+    return false;
+  }
+  for (const [, specifier] of noComments.matchAll(/\bfrom\s+(['"])([^'"\r\n]*)\1/gu)) {
+    if (specifier !== '@playwright/test') return false;
+  }
+  for (const match of noComments.matchAll(/\.\.\./gu)) {
+    const after = noComments.slice(match.index + 3);
+    if (!/^\s*devices\s*\[\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")\s*\]/u.test(after)) return false;
+  }
+  return true;
+}
 
 export const findJsTestFile = (paths: readonly string[], prefix = '') =>
   paths.find(
@@ -248,24 +303,24 @@ export function classifyPackageManager(
   read: PresetProject['read'],
   root: Manifest | null,
   members: readonly string[],
-): { pm: PackageManager } | string {
+):
+  | {
+      readonly pm: PackageManager;
+      readonly ignoredLockfiles: readonly NotRun[];
+      readonly disablePnpmVersionManage?: boolean;
+    }
+  | string {
   const has = (path: string) => paths.includes(path);
   const lockfiles = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
   const rootLocks = lockfiles.filter(has);
-  if (rootLocks.length > 1) return refuse(`Competing lockfiles found (${rootLocks.join(', ')}).`);
-  if (has('package-lock.json') && (has('npm-shrinkwrap.json') || has('pnpm-workspace.yaml'))) {
-    return refuse('Competing lockfiles or package manager files found.');
-  }
-  for (const member of members) {
-    const extra = lockfiles.find((name) => name !== rootLocks[0] && has(`${member}/${name}`));
-    if (extra) return refuse(`Competing lockfile "${member}/${extra}" found in workspace.`);
-  }
   const pnpRefusal = (why: string) =>
     refuse(`${why} Set "nodeLinker: node-modules" in .yarnrc.yml.`);
-  if (has('.pnp.cjs') || has('.pnp.mjs')) return pnpRefusal("Yarn Plug'n'Play is not supported.");
-
   const declared = typeof root?.['packageManager'] === 'string' ? root['packageManager'] : '';
-  if (rootLocks[0] === 'yarn.lock' || /^yarn@/u.test(declared)) {
+
+  const resolveYarn = (): { readonly pm: 'yarn1' | 'yarn4' } | { readonly refusal: string } => {
+    if (has('.pnp.cjs') || has('.pnp.mjs')) {
+      return { refusal: pnpRefusal("Yarn Plug'n'Play is not supported.") };
+    }
     if (has('.yarnrc.yml')) {
       const match = /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(
         read('.yarnrc.yml') ?? '',
@@ -273,7 +328,7 @@ export function classifyPackageManager(
       const linker = match?.[1] ?? 'pnp';
       return linker === 'node-modules'
         ? { pm: 'yarn4' }
-        : pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`);
+        : { refusal: pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`) };
     }
     const isBerry =
       (has('yarn.lock') && /^__metadata:\s*$/mu.test(read('yarn.lock') ?? '')) ||
@@ -282,22 +337,482 @@ export function classifyPackageManager(
         (entry) => entry.startsWith('.yarn/releases/') || entry.startsWith('.yarn/cache/'),
       );
     return isBerry
-      ? pnpRefusal("Yarn Berry defaults to Plug'n'Play, which is not supported.")
+      ? { refusal: pnpRefusal("Yarn Berry defaults to Plug'n'Play, which is not supported.") }
       : { pm: 'yarn1' };
+  };
+
+  let pm: PackageManager;
+  if (/^yarn@/u.test(declared)) {
+    const yarn = resolveYarn();
+    if ('refusal' in yarn) return yarn.refusal;
+    pm = yarn.pm;
+  } else if (/^pnpm@/u.test(declared)) {
+    pm = 'pnpm';
+  } else if (/^bun@/u.test(declared)) {
+    pm = 'bun';
+  } else if (/^npm@/u.test(declared)) {
+    pm = 'npm';
+  } else if (has('pnpm-workspace.yaml') && has('pnpm-lock.yaml')) {
+    pm = 'pnpm';
+  } else if (has('package-lock.json')) {
+    pm = 'npm';
+  } else if (rootLocks[0] === 'yarn.lock') {
+    const yarn = resolveYarn();
+    if ('refusal' in yarn) return yarn.refusal;
+    pm = yarn.pm;
+  } else if (rootLocks[0]?.startsWith('bun.') || has('bunfig.toml')) {
+    pm = 'bun';
+  } else if (rootLocks[0] === 'pnpm-lock.yaml' || has('pnpm-workspace.yaml')) {
+    pm = 'pnpm';
+  } else {
+    if (has('.pnp.cjs') || has('.pnp.mjs')) return pnpRefusal("Yarn Plug'n'Play is not supported.");
+    pm = 'npm';
   }
-  if (rootLocks[0]?.startsWith('bun.') || has('bunfig.toml') || /^bun@/u.test(declared)) {
-    return { pm: 'bun' };
+
+  const chosenLock =
+    pm === 'npm'
+      ? 'package-lock.json'
+      : pm === 'pnpm'
+        ? 'pnpm-lock.yaml'
+        : pm === 'bun'
+          ? has('bun.lock')
+            ? 'bun.lock'
+            : 'bun.lockb'
+          : 'yarn.lock';
+  const pmLabel = pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm;
+  const ignoredLockfiles: NotRun[] = [];
+  for (const extra of rootLocks) {
+    if (extra === chosenLock) continue;
+    ignoredLockfiles.push({
+      folder: '.',
+      file: extra,
+      reason: `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
+    });
   }
-  if (rootLocks[0] === 'pnpm-lock.yaml' || has('pnpm-workspace.yaml') || /^pnpm@/u.test(declared)) {
-    return { pm: 'pnpm' };
+  if (pm === 'npm' && has('package-lock.json') && has('npm-shrinkwrap.json')) {
+    ignoredLockfiles.push({
+      folder: '.',
+      file: 'npm-shrinkwrap.json',
+      reason: 'is a competing lockfile ignored because Temrax uses npm with package-lock.json',
+    });
   }
-  return { pm: 'npm' };
+  for (const member of members) {
+    for (const extra of lockfiles) {
+      if (extra !== chosenLock && has(`${member}/${extra}`)) {
+        ignoredLockfiles.push({
+          folder: member,
+          file: `${member}/${extra}`,
+          reason: `is a competing member lockfile ignored in favor of the root ${pmLabel} workspace`,
+        });
+      }
+    }
+  }
+  const pnpmMajor = pm === 'pnpm' ? /^pnpm@(\d+)\./u.exec(declared)?.[1] : undefined;
+  const disablePnpmVersionManage = pnpmMajor !== undefined && Number(pnpmMajor) >= 10;
+  return disablePnpmVersionManage
+    ? { pm, ignoredLockfiles, disablePnpmVersionManage: true }
+    : { pm, ignoredLockfiles };
+}
+
+function stripJsonComments(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const next = text[index + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      if (index < text.length) out += '\n';
+    } else if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {
+  if (config['extends'] !== undefined) {
+    return refuse(
+      `Mocha configuration in "${source}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
+  if (config['watch'] === true) {
+    return refuse(`Mocha configuration in "${source}" enables watch mode.`);
+  }
+  if (
+    config['dry-run'] === true ||
+    config['dryRun'] === true ||
+    config['pass-on-failing-test-suite'] === true ||
+    config['passOnFailingTestSuite'] === true
+  ) {
+    return refuse(`Mocha configuration in "${source}" sets a flag that contradicts a single run.`);
+  }
+  for (const key of ['reporter-option', 'reporter-options', 'reporterOption', 'reporterOptions']) {
+    const value = config[key];
+    if (value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0)) {
+      return refuse(
+        `Mocha configuration in "${source}" sets "${key}", which can conflict with Temrax's xunit report.`,
+      );
+    }
+  }
+  if (config['reporter'] !== undefined) {
+    const reporter = config['reporter'];
+    if (typeof reporter !== 'string' || !MOCHA_BUILTIN_REPORTERS.has(reporter.toLowerCase())) {
+      return refuse(
+        `Mocha configuration in "${source}" sets custom reporter "${String(reporter)}".`,
+      );
+    }
+  }
+  return null;
+}
+
+/** Validates `.mocharc.*`, an explicit `--config` file, and `package.json#mocha` statically. */
+export function mochaConfigProblem(
+  read: PresetProject['read'],
+  paths: readonly string[],
+  scope: string,
+  manifest: Manifest | null,
+  explicitConfig: string | null,
+): string | null {
+  const pkgMocha = manifest?.['mocha'];
+  if (pkgMocha !== undefined) {
+    if (!isRecord(pkgMocha)) {
+      return refuse(`Mocha configuration in "${manifestPath(scope)}" is unreadable.`);
+    }
+    const problem = checkMochaRecord(pkgMocha, manifestPath(scope));
+    if (problem) return problem;
+  }
+  let fullPath: string | null = null;
+  if (explicitConfig) {
+    fullPath = scope === '.' ? explicitConfig : posix.normalize(`${scope}/${explicitConfig}`);
+  } else {
+    // Mocha walks upwards from a workspace member to find the nearest .mocharc.* file.
+    let dir = scope;
+    while (true) {
+      const local = findConfigFile(paths, dir, MOCHA_CONFIG);
+      if (local) {
+        fullPath = dir === '.' ? local : posix.normalize(`${dir}/${local}`);
+        break;
+      }
+      if (dir === '.' || dir === '/') break;
+      const parent = posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (!fullPath) return null;
+  const text = read(fullPath);
+  if (text === null) {
+    return explicitConfig ? refuse(`Mocha configuration "${fullPath}" cannot be read.`) : null;
+  }
+  if (/\.jsonc?$/iu.test(fullPath)) {
+    try {
+      const parsed: unknown = JSON.parse(stripJsonComments(text));
+      if (!isRecord(parsed)) return refuse(`Mocha configuration in "${fullPath}" is unreadable.`);
+      return checkMochaRecord(parsed, fullPath);
+    } catch {
+      return refuse(`Mocha configuration in "${fullPath}" is unreadable.`);
+    }
+  }
+  if (/\.ya?ml$/iu.test(fullPath)) {
+    for (const rawLine of text.split(/\r?\n/u)) {
+      const line = rawLine.replace(/\s+#.*$/u, '').trim();
+      if (!line || line.startsWith('#')) continue;
+      if (/^['"]?extends['"]?\s*:/iu.test(line)) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+        );
+      }
+      if (/^['"]?watch['"]?\s*:\s*true$/iu.test(line)) {
+        return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
+      }
+      if (
+        /^['"]?(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)['"]?\s*:\s*true$/iu.test(
+          line,
+        )
+      ) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" sets a flag that contradicts a single run.`,
+        );
+      }
+      if (/^['"]?(?:reporter-options?|reporterOptions?)['"]?\s*:/u.test(line)) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" sets reporter options that can conflict with Temrax's xunit report.`,
+        );
+      }
+      const reporterMatch = /^['"]?reporter['"]?\s*:\s*(.*)$/u.exec(line);
+      if (reporterMatch) {
+        const value = reporterMatch[1]!.trim().replace(/^(['"])(.*)\1$/u, '$2');
+        if (!value) {
+          return refuse(
+            `Mocha configuration in "${fullPath}" sets reporter to a list or non-string value.`,
+          );
+        }
+        if (!MOCHA_BUILTIN_REPORTERS.has(value.toLowerCase())) {
+          return refuse(`Mocha configuration in "${fullPath}" sets custom reporter "${value}".`);
+        }
+      }
+    }
+    return null;
+  }
+  // JS / CJS / MJS config: statically reject extends, dynamic composition (spread/require/import),
+  // watch, contradicting flags, reporter options, or non-builtin / dynamic reporter settings.
+  if (/(?:^|[{,\s])['"]?extends['"]?\s*:/mu.test(text)) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
+  if (
+    /\.\.\./u.test(text) ||
+    /\brequire\s*\(/u.test(text) ||
+    /^\s*import\b/mu.test(text) ||
+    /\bimport\s*\(/u.test(text)
+  ) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" loads or spreads external settings that Temrax cannot read statically.`,
+    );
+  }
+  if (/(?:^|[{,\s])['"]?watch['"]?\s*:\s*true\b/mu.test(text)) {
+    return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
+  }
+  if (
+    /(?:^|[{,\s])['"]?(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)['"]?\s*:\s*true\b/mu.test(
+      text,
+    )
+  ) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" sets a flag that contradicts a single run.`,
+    );
+  }
+  if (/(?:^|[{,\s])['"]?(?:reporter-options?|reporterOptions?)['"]?\s*:/mu.test(text)) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" sets reporter options that can conflict with Temrax's xunit report.`,
+    );
+  }
+  const jsReporter = /(?:^|[{,\s])['"]?reporter['"]?\s*:\s*([^,\r\n}]+)/mu.exec(text);
+  if (jsReporter) {
+    const literal = /^(['"])([^'"]+)\1$/u.exec(jsReporter[1]!.trim());
+    if (!literal || !MOCHA_BUILTIN_REPORTERS.has(literal[2]!.toLowerCase())) {
+      return refuse(
+        `Mocha configuration in "${fullPath}" sets custom reporter "${jsReporter[1]!.trim()}".`,
+      );
+    }
+  }
+  return null;
+}
+
+export interface VitestProjectInfo {
+  readonly hasBrowserProject: boolean;
+  readonly complete: boolean;
+  readonly unitProjects: readonly string[];
+  readonly omittedProjects: readonly string[];
+}
+
+function stripJsComments(text: string): string {
+  let out = '';
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const next = text[index + 1];
+    if (quote) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      if (index < text.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+function splitTopLevelItems(body: string): string[] | null {
+  const items: string[] = [];
+  let start = 0;
+  let brace = 0;
+  let bracket = 0;
+  let paren = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = 0; index < body.length; index += 1) {
+    const ch = body[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') brace += 1;
+    else if (ch === '}') brace -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket -= 1;
+    else if (ch === '(') paren += 1;
+    else if (ch === ')') paren -= 1;
+    else if (ch === ',' && brace === 0 && bracket === 0 && paren === 0) {
+      items.push(body.slice(start, index).trim());
+      start = index + 1;
+    }
+    if (brace < 0 || bracket < 0 || paren < 0) return null;
+  }
+  if (quote !== null || brace !== 0 || bracket !== 0 || paren !== 0) return null;
+  const last = body.slice(start).trim();
+  if (last) items.push(last);
+  return items.filter((item) => item.length > 0);
+}
+
+function extractTopLevelProps(objectLiteral: string): Map<string, string> | null {
+  const trimmed = objectLiteral.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  const entries = splitTopLevelItems(trimmed.slice(1, -1));
+  if (!entries) return null;
+  const props = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.startsWith('...')) return null;
+    const colon = /^(['"]?)([A-Za-z_$][\w$-]*)\1\s*:\s*([\s\S]+)$/u.exec(entry);
+    if (!colon) continue;
+    props.set(colon[2]!, colon[3]!.trim());
+  }
+  return props;
+}
+
+function extractBalancedBracket(text: string, openIndex: number): string | null {
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = openIndex; index < text.length; index += 1) {
+    const ch = text[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return text.slice(openIndex + 1, index);
+    }
+  }
+  return null;
+}
+
+/**
+ * Classifies top-level inline Vitest `projects` entries. Marks `complete: false` whenever any
+ * entry is dynamic, a string glob, unnamed, or unreadable so callers never drop projects silently.
+ */
+export function vitestProjectInfo(configText: string | null): VitestProjectInfo {
+  const empty: VitestProjectInfo = {
+    hasBrowserProject: false,
+    complete: false,
+    unitProjects: [],
+    omittedProjects: [],
+  };
+  if (!configText) return empty;
+  const stripped = stripJsComments(configText);
+  const projectsMatch = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(stripped);
+  if (!projectsMatch) return empty;
+  const openBracket = projectsMatch.index + projectsMatch[0].length - 1;
+  const arrayBody = extractBalancedBracket(stripped, openBracket);
+  if (arrayBody === null) return empty;
+  const elements = splitTopLevelItems(arrayBody);
+  if (!elements || elements.length === 0) return empty;
+
+  const unitProjects: string[] = [];
+  const omittedProjects: string[] = [];
+  let hasBrowserProject = false;
+  let complete = true;
+
+  for (const element of elements) {
+    if (!element.startsWith('{') || !element.endsWith('}')) {
+      complete = false;
+      continue;
+    }
+    const outerProps = extractTopLevelProps(element);
+    if (!outerProps) {
+      complete = false;
+      continue;
+    }
+    const rawTest = outerProps.get('test');
+    const testProps = rawTest !== undefined ? extractTopLevelProps(rawTest) : outerProps;
+    if (!testProps) {
+      complete = false;
+      continue;
+    }
+    const rawName = testProps.get('name');
+    const nameMatch = rawName ? /^(['"])([^'"]+)\1$/u.exec(rawName) : null;
+    if (!nameMatch) {
+      complete = false;
+      continue;
+    }
+    const name = nameMatch[2]!;
+    let isBrowser = false;
+    const rawBrowser = testProps.get('browser');
+    if (rawBrowser !== undefined) {
+      const browserProps = extractTopLevelProps(rawBrowser);
+      if (browserProps) {
+        const enabled = browserProps.get('enabled');
+        const provider = browserProps.get('provider') ?? '';
+        isBrowser =
+          enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
+      } else {
+        complete = false;
+      }
+    }
+    if (isBrowser) {
+      hasBrowserProject = true;
+      omittedProjects.push(name);
+    } else if (/^e2e(?:[-_]|$)/iu.test(name)) {
+      omittedProjects.push(name);
+    } else {
+      unitProjects.push(name);
+    }
+  }
+  return { hasBrowserProject, complete, unitProjects, omittedProjects };
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
-  jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
+  jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
   vitest:
     '--test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml"',
+  mocha:
+    '--test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml"',
   playwright:
     '--test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout',
   bun: '--test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml"',
@@ -305,7 +820,7 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
   deno: '--test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml"',
 };
 
-function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
+export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
   return runner === 'generic'
     ? `--test-command "<command>" --test-reports "<path>" --test-folder ${dir}`
     : `${RUNNER_FLAG_EXAMPLES[runner]} --test-folder ${dir}`;
@@ -333,11 +848,13 @@ export function isBarePackageMarker(
     findConfigFile(paths, dir, JEST_CONFIG) ||
     findConfigFile(paths, dir, VITEST_CONFIG) ||
     findConfigFile(paths, dir, PLAYWRIGHT_CONFIG) ||
+    findConfigFile(paths, dir, MOCHA_CONFIG) ||
+    manifest['mocha'] !== undefined ||
     paths.includes(`${dir}/bunfig.toml`)
   );
 }
 
-function detectNestedRunner(
+export function detectNestedRunner(
   paths: readonly string[],
   dir: string,
   manifest: Manifest,
@@ -355,6 +872,14 @@ function detectNestedRunner(
     mentions(/\bjest\b/u)
   ) {
     return 'jest';
+  }
+  if (
+    deps.has('mocha') ||
+    findConfigFile(paths, dir, MOCHA_CONFIG) ||
+    manifest['mocha'] !== undefined ||
+    mentions(/\bmocha\b/u)
+  ) {
+    return 'mocha';
   }
   if (
     deps.has('@playwright/test') ||
@@ -392,6 +917,7 @@ export interface NestedScan {
   readonly nested: readonly NestedProject[];
   readonly mainTestFiles: number;
   readonly nestedDirs: ReadonlySet<string>;
+  readonly githubNotRun: readonly NotRun[];
 }
 
 export function inspectNestedProjects(
@@ -403,10 +929,19 @@ export function inspectNestedProjects(
   let rootDenoRefusal: string | null = null;
   const denoFiles = new Map<string, string>();
   const packageDirs = new Set<string>();
+  const githubPackageDirs = new Set<string>();
   for (const entry of paths) {
-    if (IGNORED_DIR.test(posix.dirname(entry))) continue;
+    const dir = posix.dirname(entry);
+    if (
+      posix.basename(entry) === 'package.json' &&
+      /^\.github(?:\/|$)/u.test(dir) &&
+      !/(?:^|\/)node_modules(?:\/|$)/u.test(dir)
+    ) {
+      githubPackageDirs.add(dir);
+      continue;
+    }
+    if (IGNORED_DIR.test(dir)) continue;
     if (/(?:^|\/)deno\.jsonc?$/u.test(entry) && !/(?:^|\/)(?:tests?|__tests__)\//u.test(entry)) {
-      const dir = posix.dirname(entry);
       if (dir === '.') {
         rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}.`;
       } else if (!denoFiles.has(dir)) {
@@ -415,7 +950,6 @@ export function inspectNestedProjects(
       continue;
     }
     if (posix.basename(entry) === 'package.json') {
-      const dir = posix.dirname(entry);
       if (dir !== '.' && !memberSet.has(dir)) packageDirs.add(dir);
     }
   }
@@ -564,7 +1098,32 @@ export function inspectNestedProjects(
     }
   }
 
-  return { rootDenoRefusal, nested, mainTestFiles, nestedDirs };
+  const githubDirs = [...githubPackageDirs].sort();
+  const githubTestCount = new Map<string, number>();
+  for (const entry of paths) {
+    if (!entry.startsWith('.github/') || /(?:^|\/)node_modules\//u.test(entry)) continue;
+    if (!JS_TEST_FILE.test(entry)) continue;
+    let bestDir: string | null = null;
+    for (const dir of githubDirs) {
+      if (entry.startsWith(`${dir}/`) && (bestDir === null || dir.length > bestDir.length)) {
+        bestDir = dir;
+      }
+    }
+    if (bestDir !== null) githubTestCount.set(bestDir, (githubTestCount.get(bestDir) ?? 0) + 1);
+  }
+  const githubNotRun: NotRun[] = [];
+  for (const dir of githubDirs) {
+    if ((githubTestCount.get(dir) ?? 0) === 0) continue;
+    const manifest = readManifest(read, `${dir}/package.json`);
+    const runner = manifest ? detectNestedRunner(paths, dir, manifest) : 'generic';
+    githubNotRun.push({
+      folder: dir,
+      file: `${dir}/package.json`,
+      reason: `is a .github helper package with tests that Temrax does not run automatically; to include it, pass ${folderExample(runner, dir)}`,
+    });
+  }
+
+  return { rootDenoRefusal, nested, mainTestFiles, nestedDirs, githubNotRun };
 }
 
 /** One-line `temrax init` notes for JavaScript external prerequisites and Java/Gradle overlaps. */
@@ -595,5 +1154,6 @@ export function javascriptExternalNote(
     }
   }
   lines.push(...javaSetupNotes(configured, paths, read));
+  lines.push(...dotnetSetupNotes(configured));
   return lines.length > 0 ? lines.join('\n') : null;
 }

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { executionWorld, ends, toyAdapter, toyReport, type Script } from './support/execution.ts';
 import { newRun } from './support/verification.ts';
-import { readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import {
   deliveryGreen,
   indexJournals,
@@ -186,7 +186,7 @@ test(
     const run = await cachedRun(
       t,
       (file, start) => {
-        rmSync(file);
+        unlinkSync(file);
         if (start === 0) symlinkSync('absent', file);
         else writeFileSync(file, 'finished');
       },
