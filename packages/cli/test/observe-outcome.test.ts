@@ -2262,9 +2262,12 @@ test('a merge keeps its number when the gate looked at the same commit for the b
   fetched(21, upper);
   says(session(1), { '10:00': 1 });
   says(session(2), { '10:03': 2 });
-  assert.deepEqual(costsOf(await report()), {
+  const shown = await report();
+  assert.deepEqual(costsOf(shown), {
     ...{ 20: [priceOf(1), 0], 21: [priceOf(2), 0], none: 0 },
   });
+  // Both numbers have that head in a record, so neither of them is certain.
+  assert.deepEqual(doubted(shown).toSorted(), ['20', '21']);
 });
 
 test('the sign of an older head stays when a push by hand hides the landing', async (t) => {
