@@ -6,4 +6,4 @@ Report anything that makes Temrax run, read, send or change something that [What
 
 Include the affected version, the behavior you observed and its impact. Keep vulnerability details out of public issues and pull requests. Remove credentials and personal information from any examples.
 
-You get a first answer in the private report within three working days. A confirmed vulnerability is fixed in a new version, and we warn through a GitHub security advisory, a deprecation notice on the affected versions on npm and the changelog.
+You usually get a first answer within three working days. Fixes land in the newest release only; older versions get a deprecation notice on npm when a vulnerability affects them. We also warn through a GitHub security advisory and the changelog.

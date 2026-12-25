@@ -37,7 +37,8 @@ Antigravity. This page is for the person who approves Temrax in a company. It de
 - **Who makes it.** Temrax is open source under the Apache-2.0 licence, maintained by one person,
   Bruno Persi, with no company behind it. It costs nothing and has no support contract. Questions
   and faults go to the issues of the repository; [SECURITY.md](../../SECURITY.md) says how to
-  report a vulnerability and how we warn about one.
+  report a vulnerability and how we warn about one. Fixes land in the newest release only; older
+  versions get a deprecation notice on npm when a vulnerability affects them.
 - **Not yet:** a central lock above the configuration of a project, a list of components for each
   release, and a security test by an outside party. Until then your rules for the main branch on
   GitHub decide who can release files to a provider, and every package carries a provenance
