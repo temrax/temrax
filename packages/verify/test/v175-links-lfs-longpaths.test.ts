@@ -938,6 +938,31 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
   }
 });
 
+test('runBounded answers with the failure of a task that had waited, and starts nothing after it', async () => {
+  const gates: { resolve: () => void; reject: (error: Error) => void }[] = [];
+  const begun: number[] = [];
+  const failing = runBounded([0, 1, 2, 3, 4, 5, 6], 3, async (_item, index) => {
+    begun.push(index);
+    await new Promise<void>((resolve, reject) => gates.push({ resolve, reject }));
+  });
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  };
+  await settle();
+  assert.deepEqual(begun, [0, 1, 2]);
+  // The fourth had to wait for a place.
+  gates[0]!.resolve();
+  await settle();
+  assert.deepEqual(begun, [0, 1, 2, 3]);
+  const first = new Error('first');
+  gates[3]!.reject(first);
+  await settle();
+  gates[1]!.resolve();
+  gates[2]!.reject(new Error('second'));
+  await assert.rejects(failing, (error) => error === first);
+  assert.deepEqual(begun, [0, 1, 2, 3]);
+});
+
 test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and preserves dirty_tree > line endings', async (t) => {
   const globalCfg = join(temporaryFolder(t, 'walk-global'), 'gitconfig');
   writeFileSync(globalCfg, '');

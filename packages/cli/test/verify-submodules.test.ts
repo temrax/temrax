@@ -106,6 +106,7 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
         ['blocked', 'plan', 'unsupported_submodule'],
       );
       assert.deepEqual(again.detail.submodules, FOLDERS, what);
+      assert.ok(again.detail.hint.length > 0, `${op} ${what}`);
       assert.equal(executions(), 0, `${op} ${what}`);
     }
   };
@@ -121,10 +122,16 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
     git(world.repository, quiet);
     await refusesAll(`with ${names.length} in .gitmodules`);
     git(world.repository, ['config', 'core.pager', 'cat']);
+    resetCalls();
     assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
     const unsafe = world.line();
     assert.equal(unsafe.reason, 'unsafe_git_configuration');
     assert.deepEqual(unsafe.detail.keys, ['core.pager']);
+    assert.equal(await run(['verify', 'run', ...world.shared()], host), EXIT.refused);
+    const refused = world.line();
+    assert.equal(refused.refusal, 'unsafe_git_configuration');
+    assert.match(refused.message, /reads: "core\.pager"\. Remove/u);
+    assert.equal(executions(), 0);
     git(world.repository, ['config', '--unset', 'core.pager']);
   }
 });
