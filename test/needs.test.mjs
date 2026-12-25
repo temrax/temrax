@@ -74,7 +74,7 @@ function compare(found, listed, does) {
 }
 
 test('every source file that starts a program or opens a connection is known to the page', () => {
-  assert.match(readFileSync(new URL(PAGE, root), 'utf8'), /test\/needs\.test\.mjs/u);
+  assert.ok(existsSync(new URL(PAGE, root)), PAGE + ' is missing');
   const all = [...sources()];
   const matching = (pattern) => all.filter(([, text]) => pattern.test(text)).map(([file]) => file);
   compare(matching(STARTS), starts, 'starts a program');

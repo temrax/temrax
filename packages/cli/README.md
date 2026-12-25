@@ -72,7 +72,7 @@ The personal-host mark (`temrax host`) is the one place outside the home folder 
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
 `<home>/.temrax/state/host/personal-host.json`.
 
-The table names the places this page refers to. [What Temrax needs and what it does](../../docs/delivery/needs.md#what-temrax-writes-on-the-computer)
+The table names the places this page refers to. [What Temrax needs and what it does](../../docs/delivery/needs.md#what-temrax-writes-and-reads-on-the-computer)
 lists every place that Temrax writes. Two of them can be moved: the folder of the keeper by
 `TEMRAX_HELPER_STORE`, and the store of `temrax observe` by `--root` or by a `TEMRAX_OBS_…` variable,
 as the section of that command says.
