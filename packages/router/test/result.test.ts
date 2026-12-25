@@ -204,221 +204,61 @@ test('a finding needs its severity first and a location; prose about severities 
   );
 });
 
-test('the report state stands first or with its label directly below an opening heading', () => {
-  const answers: [string, string, string | null][] = [
-    [
-      'the heading first',
-      '# Test plan\n\n**State: finished.** No goal is missing.\n\n## Rows',
-      'finished',
-    ],
-    ['no blank line below it', '## Plan\r\nState: owner_needed\r\n', 'owner_needed'],
-    ['the state first', 'State: finished\n\n# Test plan', 'finished'],
-    ['a reason after a dash', '## Report\n\nStatus: blocked - unreadable', 'blocked'],
-    ['its word in a sentence', '# Plan\n\n**State: finished.**\n\nNothing is blocked.', 'finished'],
-    ['in bold', '**State:** blocked. A protective goal is missing for A3.', 'blocked'],
-    ['a sentence after it', '**State: finished**, with seven open questions.', 'finished'],
-    ['the same state again', '# Plan\n\nState: finished\n\nRows\n\nState: finished', 'finished'],
-    ['no label below the heading', '# Plan\n\nfinished', null],
-    ['prose before it', 'Here is the plan.\n\nState: finished', null],
-    ['the choices without a label', 'finished, owner_needed or blocked', null],
-    ['another state further down', '# P\n\n**State: finished.**\n\n**State: blocked.**', null],
-    ['text between them', '# Plan\n\nBase 4f9b4851.\n\nState: finished', null],
-    ['in a table', '# Plan\n\n| State | finished |\n| --- | --- |', null],
-    ['in a list', '# Plan\n\n- State: finished', null],
-    ['in a code block', '# Plan\n\n```text\nState: finished\n```', null],
-    ['in the running text', '# Plan\n\nThe answer has State: finished as asked.', null],
-    ['two states', 'State: finished\n\n# Plan\n\nState: blocked', null],
-    ['two states below a heading', '# Plan\n\nState: finished\nState: owner_needed', null],
-    ['the instruction quoted', '# Plan\n\nState: finished, owner_needed or blocked', null],
-    ['the instruction quoted first', 'State: "finished", "owner_needed" or "blocked"', null],
-    ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
-    ['the instruction itself', STATE_FORMAT, null],
-    ['a code block by indentation', '# Plan\n\n    State: finished', null],
-    ['a code block by a tab', '# Plan\n\n\tState: finished', null],
-    ['the choices with semicolons', 'State: finished; owner_needed; blocked', null],
-    ['the choices with dashes', 'State: finished - owner_needed - blocked', null],
-    ['the choices in brackets', 'State: finished (or owner_needed, or blocked)', null],
-    ['the choices with more text', 'State: finished, owner_needed or blocked, as asked', null],
-    ['the choices with an and', '# P\n\nState: finished, owner_needed and blocked', null],
-    ['the choices with a last and', 'State: finished, owner_needed, and blocked', null],
-    ['another state in a heading', '# P\n\nState: finished\n\n## State: blocked', null],
-    ['a second heading first', '# P\n\n## Goals\n\nState: finished', null],
-    ['a question', '# P\n\nState: finished? No.', null],
-    ['a state taken back', '# P\n\nState: finished (not yet)', null],
-    ['two states on one line', 'State: finished. State: blocked', null],
-    [
-      'another one behind the same',
-      '# P\n\nState: finished. State: finished. State: blocked.',
-      null,
-    ],
-    [
-      'the same three times',
-      '# P\n\nState: finished. State: finished. State: finished.',
-      'finished',
-    ],
-    [
-      'another state in a code block',
-      'State: finished\n\n```text\nState: blocked\n```',
-      'finished',
-    ],
-    ['two states on a later line', 'State: finished\n\nState: finished. State: blocked.', null],
-    ['running text below a heading', '# Plan\n\nStatus: finished goals are listed below.', null],
-    // Words of a plan that are no second state.
-    [
-      'a goal that is blocked',
-      'State: finished\n\nStatus: blocked jobs keep their cost.',
-      'finished',
-    ],
-    [
-      'a second one with the other label',
-      '# P\n\nState: finished\n\nStatus: blocked (see A3)',
-      null,
-    ],
-    ['a second one by a dash', '# P\n\nState: finished\n\nStatus: blocked - see A3', null],
-    ['a second one of the report', 'State: finished\n\nReport state: blocked as A3 shows', null],
-    ['a second one with a reason', '# P\n\nState: finished\n\nState: blocked (see A3)', null],
-    ['a second one in a sentence', '# P\n\nState: finished\n\nState: blocked because of A3', null],
-    ['a second one in bold', '# P\n\nState: finished\n\n**State:** blocked (see A3)', null],
-    ['a second one in a list', '# P\n\nState: finished\n\n- State: blocked', null],
-    ['a second one in a numbered list', 'State: finished\n\n2. State: owner_needed', null],
-    ['a second one in a quotation', '# P\n\nState: finished\n\n> State: blocked', null],
-    ['a second one with a capital', '# P\n\nState: finished\n\nState: Blocked', null],
-    ['the same state in a list', '# P\n\nState: finished\n\n- State: finished', 'finished'],
-    ['the choices further down', 'State: finished\n\nState: finished | blocked', 'finished'],
-    ['another state right behind it', 'State: finished, blocked jobs are listed below.', null],
-    ['another state with a reason', 'State: finished, owner_needed for the licence.', null],
-    ['its word in the next sentence', 'State: finished. Nothing is blocked.', 'finished'],
-    ['the words on the next line', 'State: finished\nblocked, owner_needed: none.', 'finished'],
-    ['a bare state on the next line', 'State: finished\nblocked', 'finished'],
-    ['the choices line by line', 'State: finished\nowner_needed\nblocked', null],
-    [
-      'the choices with their meaning',
-      'State: finished (all goals), owner_needed (a question) or blocked (no base)',
-      null,
-    ],
-    [
-      'the choices below another state',
-      'blocked\n\nState: finished, owner_needed or blocked',
-      'blocked',
-    ],
-    // On the first line a word can follow, below a heading only the end of a line or a sentence.
+test('the report state is read from the opening of an answer and from nothing below it', () => {
+  for (const [what, text, state] of [
+    // The first line. A word may follow the state there.
     ['a word after it', 'State: blocked jobs', 'blocked'],
     ['a word after the other label', 'Status: blocked jobs', 'blocked'],
-    ['a word after it below a heading', '# Plan\n\nState: blocked jobs', null],
-    ['the choices with slashes', 'State: finished / owner_needed / blocked', null],
-    ['in a row of a table', '# Plan\n\n| State: finished | A1 |', null],
-    ['a bare one and another in a heading', 'finished\n\n## State: blocked by A3', null],
-    ['a bare one and another in a list', 'finished\n\n- State: blocked by A3', null],
-    ['a bare one and another in a quotation', 'finished\n\n> State: blocked by A3', null],
-    ['a bare one and a property', 'finished\n\nStatus: blocked jobs keep their cost.', 'finished'],
-    // What stands behind the marks of a code block is the name of a language.
-    ['a language below a heading', '# Plan\n\n```State: finished\nexample\n```', null],
-    ['a language on the first line', '```State: finished\nexample\n```', null],
-    ['in simple backticks', '`State: finished`', 'finished'],
-    // Lists of the possible states, whatever their capitals and what follows.
-    ['the choices in capitals', '# P\n\nState: finished, Owner_needed or Blocked', null],
-    ['one other choice and a reason', 'State: finished or blocked, depending on A3', null],
-    ['one other choice by a stroke', 'finished / blocked (choose one)', null],
+    ['a sentence after it', '**State: finished**, with seven open questions.', 'finished'],
+    ['simple backticks', '`State: finished`', 'finished'],
+    ['the same state again', 'State: finished. The plan is finished.', 'finished'],
+    ['a longer word', 'State: finished. No row is unblocked.', 'finished'],
+    // Below a heading: the next line that is not blank, with its label, at the end of a sentence.
+    ['a heading', '# Plan\n\n**State: finished.** No goal is missing.\n\n## Rows', 'finished'],
+    ['no blank line below it', '## Plan\r\nState: owner_needed\r\n', 'owner_needed'],
+    ['more blank lines', '# Plan\n\n \n\nState: finished', 'finished'],
+    ['a reason after a dash', '## Report\n\nStatus: blocked - unreadable', 'blocked'],
+    ['no label there', '# Plan\n\nfinished', null],
+    ['a word after it there', '# Plan\n\nState: blocked jobs', null],
+    ['a question there', '# Plan\n\nState: finished? No.', null],
+    ['a state taken back there', '# Plan\n\nState: finished (not yet)', null],
+    ['a text first', '# Plan\n\nBase 4f9b4851.\n\nState: finished', null],
+    ['a second heading first', '# Plan\n\n## Goals\n\nState: finished', null],
+    ['a list there', '# Plan\n\n- State: finished', null],
+    ['a table there', '# Plan\n\n| State: finished | A1 |', null],
+    ['a quotation there', '# Plan\n\n> State: finished', null],
+    ['a code block there', '# Plan\n\n```text\nState: finished\n```', null],
+    ['a language there', '# Plan\n\n```State: finished\nexample\n```', null],
+    ['a code block by indentation', '# Plan\n\n    State: finished', null],
+    ['a code block by a tab', '# Plan\n\n\tState: finished', null],
+    ['nothing there', '# State: finished', null],
+    // An opening that names a second state.
+    ['the choices with an or', 'finished, owner_needed or blocked', null],
+    ['the choices with an and', 'State: finished, owner_needed and blocked', null],
+    ['the choices with strokes', 'State: finished | owner_needed | blocked', null],
+    ['the choices with other signs', 'State: finished; owner_needed; blocked', null],
+    ['the choices in capitals', 'State: finished, Owner_needed or Blocked', null],
+    ['the choices below a heading', '# Plan\n\nState: finished, owner_needed or blocked', null],
+    ['two states', 'State: finished. State: Blocked.', null],
+    ['two states below a heading', '# Plan\n\nState: finished. State: blocked.', null],
+    ['two words of the second', 'State: finished - owner needed for A3', null],
+    ['a sign in the second', 'State: finished or owner\\_needed', null],
+    // No opening at all.
+    ['a text before it', 'Here is the plan.\n\nState: finished', null],
+    ['a language', '```State: finished\nexample\n```', null],
     ['no answer', '', null],
-  ];
-  // Every way in which a further line, or the rest of a line, speaks against the state. In each of
-  // them the same state changes nothing.
-  for (const [what, line] of [
-    ['a capital on the same line', 'State: finished. State: Blocked.'],
-    ['a quotation without a space', '>State: blocked'],
-    ['a quotation in a quotation', '> > State: blocked'],
-    ['a list in a list', '- a\n    - State: blocked'],
-    ['a task', '- [ ] State: blocked'],
-    ['a done task in bold', '- [x] **State:** blocked'],
-    ['a bullet sign', '• State: blocked'],
-    ['quotation marks', '"State: blocked"'],
-    ['signs around the state', 'State: [blocked]'],
-    ['a second one behind a property', 'Status: blocked jobs are listed. State: blocked.'],
-    ['one behind the choices', 'State: finished | blocked. State: blocked.'],
-    ['a hard space', 'State:\u00a0blocked'],
-    ['a wide colon', 'State： blocked'],
-    ['an invisible character', '\u200bState: blocked'],
-    ['a lone carriage return', 'Text\rState: blocked'],
-    ['a line separator', 'Text\u2028State: blocked'],
-    ['code on one line before it', '```example```\n\nState: blocked'],
-    ['a language inside a code block', '```\na\n```text\nb\n```\n\nState: blocked'],
-    ['a list three levels deep', '- a\n    - b\n        - State: blocked'],
-    ['a list by tabs', '- a\n\t- b\n\t\t- State: blocked'],
-    ['emphasis by underscores', '_State: blocked_'],
-    ['a state in underscores', 'State: __blocked__'],
-    ['a state with its reason', 'State: blocked (owner needed)'],
-    ['a state in bold before a word', '**Status: blocked** by A3'],
-    ['a reason with all three words', 'State: blocked, not finished: owner needed'],
-    ['a numbered heading', '## 1.2 State: blocked'],
-    ['a list by letters', 'a) State: blocked'],
-    ['a final state', 'Final state: blocked'],
-    ['a text of a list', '1. A3\n\n    State: blocked'],
-    ['a paragraph that goes on', 'The result:\n    State: blocked'],
-    ['tags', '<b>State:</b> blocked'],
-    ['a link', '[State](#state): blocked'],
-    ['a link with another address', '[State](#report-state): blocked'],
-    ['a link by its name', '[**State**][1]: blocked'],
-    ['a link around the colon', '[State:](#report-state "the state") blocked'],
-    ['a link by a tag', '<a href="#report-state">State</a>: blocked'],
-    ['a remark behind the label', '**State (corrected): blocked**'],
-    ['a footnote behind the label', 'State[^1]: blocked'],
-    ['marks of code that go on with a text', 'Result:\n    ```text\n    State: blocked\n    ```'],
-    ['such marks behind a tab', 'Result:\n\t```text\n\tState: blocked\n\t```'],
-    ['such marks in a list', '- Result:\n      ~~~\n      State: blocked\n      ~~~'],
-    ['such marks in a quotation', '> Result:\n>     ~~~\n>     State: blocked\n>     ~~~'],
-    ['a text of an item that begins further out', '- a\nb\n\n    State: blocked'],
-    ['such marks behind an item far in', 'Result:\n    - ```text\n      State: blocked\n      ```'],
-    ['such marks behind a number below a text', 'Result:\n2. ```text\n   State: blocked\n   ```'],
-    [
-      'such marks below a list that has ended',
-      '- a\n\nResult:\n    ```\n    State: blocked\n    ```',
-    ],
-    ['such marks below a wide item', '-    a\n    ```\n    State: blocked\n    ```'],
-    ['a quotation inside code', '```\n> ```\n```\n\nState: blocked\n\n```\na\n```'],
-    ['a second text of an item', '- a\n\n  b\n\n    State: blocked'],
-    ['a footnote', 'State: blocked\u00b9'],
-    ['code in a list before it', '- ```text\n  a\n  ```\n\nState: blocked'],
-    ['code that its list ends', '- ```\n  a\n\nState: blocked\n\n```\nb\n```'],
-    ['code with a text at its end', '```\na\n``` b\n\nState: blocked\n\n```\nc\n```'],
-    ['code with marks far in', '```\na\n    ```\n```\n\nState: blocked\n\n```\nb\n```'],
-    ['code that nothing closes', '```text\na\n\nState: blocked'],
-    ['code on one line and a block', '```a```\n\nState: blocked\n\n```\nb\n```'],
-    ['a language and a block', '```\na\n```text\nb\n```\n\nState: blocked\n\n```\nc\n```'],
-    ['fewer marks and a block', '````\na\n```\nb\n````\n\nState: blocked\n\n````\nc\n````'],
-    ['an item far in below a text', 'Rows:\n\n    - State: blocked'],
+    // What stands further down is not read.
+    ['another state further down', 'State: finished\n\n# Plan\n\nState: blocked', 'finished'],
+    ['another heading further down', '# Plan\n\nState: finished\n\n## State: blocked', 'finished'],
+    ['another state right below', 'finished\nowner_needed', 'finished'],
   ] as const)
-    for (const [first, spoken] of [
-      ['State: finished\n\n', line],
-      ['# Plan\n\nState: finished\n\n', line],
-    ] as const) {
-      assert.equal(parseReportState(first + spoken), null, what);
-      const same = spoken.replace(/blocked(?![^]*blocked)/iu, 'finished');
-      assert.equal(parseReportState(first + same), 'finished', what);
-    }
-  for (const owner of ['owner needed', 'owner\\_needed', 'owner\u2011needed', '_owner_needed_'])
-    assert.equal(parseReportState('State: finished\n\nState: ' + owner), null, owner);
-  assert.equal(parseReportState('State: finished\n\nState: blo\u00adcked'), null);
-  assert.equal(parseReportState('finished. Report_state：Blocked'), null);
-  // What is no further statement: code, a table, running text and a property.
-  for (const line of [
-    '    State: blocked',
-    '```text\nState: blocked\n```',
-    '~~~\nState: blocked\n~~~',
-    '- ```text\n  State: blocked\n  ```',
-    '1. a\n\n    ```yaml\n    - state: blocked\n    ```',
-    '> ```\n> State: blocked\n> ```',
-    '```State: blocked\na\n```',
-    '- a\n  \t```text\n  \tState: blocked\n  \t```',
-    '| State: blocked |',
-    'The state of A3 is blocked.',
-    '- **Status:** blocked jobs keep their cost.',
-  ])
-    assert.equal(parseReportState('State: finished\n\n' + line), 'finished', line);
-  for (const [what, text, state] of answers) assert.equal(parseReportState(text), state, what);
-  // The instruction names every state, and its example is an answer that can be read.
+    assert.equal(parseReportState(text), state, what);
+  // The instruction names every state and says what is read, and its example can be read.
   for (const state of ['finished', 'owner_needed', 'blocked'])
     assert.ok(STATE_FORMAT.includes(`\nState: ${state}\n`), state);
+  assert.match(STATE_FORMAT, /^Only this line is read\..* change this line\.$/mu);
   assert.equal(parseReportState(STATE_FORMAT.split('An example:\n\n')[1]!), 'finished');
+  assert.equal(parseReportState(STATE_FORMAT), null);
 });
 
 test('the report state is the first line alone, with an optional label', () => {
