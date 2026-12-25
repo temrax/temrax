@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
@@ -110,7 +110,9 @@ export function delivered(t: TestContext, gate: Gate) {
     const args = ['--repository', repository, '--root', root, '--verify-results', results];
     assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(readFileSync(join(root, line.reportJson), 'utf8'));
+    const report: ObservationReport = JSON.parse(
+      readFileSync(resolve(root, line.reportJson), 'utf8'),
+    );
     return { line, report, markdown: readFileSync(line.report, 'utf8') };
   };
 }
@@ -222,7 +224,7 @@ export async function reported(t: TestContext, world: World, repository: string)
   assert.equal(exit, EXIT.passed);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
-  const file = join(store, line.reportJson);
+  const file = resolve(store, line.reportJson);
   const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
   return { line, report };
 }
