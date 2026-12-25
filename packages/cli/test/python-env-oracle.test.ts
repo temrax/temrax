@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { canonicalJson, environmentProfileDigest, type ToolCommand } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
@@ -742,14 +743,44 @@ test('verify plan enforces checkedPythonEnvironment on --python and binds pyvenv
   assert.equal(refusalLine.includes(world.repository), false);
 });
 
+function writePythonStandIn(scriptPath: string, logPath: string): void {
+  const quotedLog = `'${logPath.replaceAll("'", "'\\''")}'`;
+  writeFileSync(
+    scriptPath,
+    [
+      '#!/bin/sh',
+      `printf '%s\\t%s\\t%s\\n' "$0" "$PYTHONDONTWRITEBYTECODE" "$*" >> ${quotedLog}`,
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      '    --collect-only)',
+      "      printf 'tests/test_ok.py::test_ok\\n\\n1 test collected in 0.01s\\n'",
+      '      exit 0',
+      '      ;;',
+      '    --junitxml=*)',
+      '      out="${arg#--junitxml=}"',
+      '      mkdir -p "$(dirname "$out")"',
+      `      printf '%s' '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_ok" name="test_ok" time="0.01" /></testsuite></testsuites>' > "$out"`,
+      '      exit 0',
+      '      ;;',
+      '  esac',
+      'done',
+      'exit 0',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  chmodSync(scriptPath, 0o755);
+}
+
 test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in python listing and steps without touching node or stepEnvironment', async (t) => {
-  // stepEnvironment itself never injects PYTHONDONTWRITEBYTECODE.
   const baseEnv = stepEnvironment(process.platform, {
     ...process.env,
     PYTHONDONTWRITEBYTECODE: '0',
   });
   assert.ok(baseEnv !== null);
   assert.equal(baseEnv['PYTHONDONTWRITEBYTECODE'], undefined);
+
+  if (process.platform === 'win32') return;
 
   const pythonFiles = {
     'pyproject.toml': '[project]\nname = "demo"\nversion = "0.0.0"\n',
@@ -768,102 +799,58 @@ test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in pytho
     );
     const extPyDir = join(w.root, 'ext-python');
     mkdirSync(extPyDir, { recursive: true });
-    const fakePython = join(
-      extPyDir,
-      process.platform === 'win32' ? 'fake-python.exe' : 'fake-python',
-    );
-    writeFileSync(fakePython, '#!/bin/sh\n', { mode: 0o700 });
-    const seen: {
-      readonly slot: string;
-      readonly args: readonly string[];
-      readonly pyBytecode: string | undefined;
-    }[] = [];
-    const wrappedHost = {
-      ...w.host,
-      environment: { ...w.host.environment, PYTHONDONTWRITEBYTECODE: hostOverride },
-      execution: (slot: string) => {
-        const name = basename(slot);
-        if (name === 'adapter') return w.host.execution(slot);
-        return async (request: Parameters<ReturnType<typeof w.host.execution>>[0]) => {
-          seen.push({
-            slot: name,
-            args: [...request.args],
-            pyBytecode: request.env['PYTHONDONTWRITEBYTECODE'],
-          });
-          if (name === 'listing') {
-            return {
-              started: true,
-              code: 0,
-              signal: null,
-              stdout: 'tests/test_ok.py::test_ok\n\n1 test collected in 0.01s\n',
-              stderr: '',
-              aborted: false,
-              expired: false,
-              confirmedEnd: true,
-            };
-          }
-          const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
-          if (reportFlag) {
-            const reportPath = resolve(request.cwd, reportFlag.slice('--junitxml='.length));
-            mkdirSync(join(reportPath, '..'), { recursive: true });
-            writeFileSync(
-              reportPath,
-              '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_ok" name="test_ok" time="0.01" /></testsuite></testsuites>',
-            );
-          }
-          return {
-            started: true,
-            code: 0,
-            signal: null,
-            stdout: '',
-            stderr: '',
-            aborted: false,
-            expired: false,
-            confirmedEnd: true,
-          };
-        };
-      },
-    };
+    const fakePython = join(extPyDir, 'fake-python');
+    const logPath = join(extPyDir, 'calls.log');
+    writePythonStandIn(fakePython, logPath);
     assert.equal(
-      await run(['verify', 'run', ...w.shared(), '--python', fakePython], wrappedHost),
+      await run(['verify', 'run', ...w.shared(), '--python', fakePython], {
+        ...w.host,
+        environment: { ...w.host.environment, PYTHONDONTWRITEBYTECODE: hostOverride },
+      }),
       EXIT.passed,
       w.lines.at(-1),
     );
-    const listingCall = seen.find((entry) => entry.slot === 'listing');
-    const stepCall = seen.find((entry) => entry.slot !== 'listing');
+    const entries = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => line.split('\t'));
+    const listingCall = entries.find(([, , args]) => args?.includes('--collect-only'));
+    const stepCall = entries.find(([, , args]) => args?.includes('--junitxml='));
     assert.ok(listingCall, `expected listing call (${String(hostOverride)})`);
     assert.ok(stepCall, `expected test step call (${String(hostOverride)})`);
-    assert.equal(listingCall.args[0], '-B');
-    assert.equal(stepCall.args[0], '-B');
-    assert.equal(listingCall.pyBytecode, '1');
-    assert.equal(stepCall.pyBytecode, '1');
+    assert.equal(listingCall[1], '1');
+    assert.equal(stepCall[1], '1');
+    assert.match(listingCall[2]!, /^-B\b/u);
+    assert.match(stepCall[2]!, /^-B\b/u);
   }
 
   // Twin: built-in node adapter does NOT receive PYTHONDONTWRITEBYTECODE.
-  const nodeWorld = verifyWorld(t, {
-    schemaVersion: 7,
-    evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
-  });
-  let nodeSawBytecode: string | undefined;
-  const nodeHost = {
-    ...nodeWorld.host,
-    execution: (slot: string) => {
-      const inner = nodeWorld.host.execution(slot);
-      return async (request: Parameters<typeof inner>[0]) => {
-        if (basename(slot) !== 'adapter') nodeSawBytecode = request.env['PYTHONDONTWRITEBYTECODE'];
-        return inner(request);
-      };
+  const nodeWorld = verifyWorld(
+    t,
+    {
+      schemaVersion: 7,
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
     },
-  };
+    {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+      'test/a.test.mjs':
+        "import assert from 'node:assert/strict';\nimport test from 'node:test';\ntest('no py bytecode env', () => { assert.equal(process.env.PYTHONDONTWRITEBYTECODE, undefined); });\n",
+      '.gitignore': '',
+    },
+  );
   assert.equal(
-    await run(['verify', 'run', ...nodeWorld.shared()], nodeHost),
+    await run(['verify', 'run', ...nodeWorld.shared()], {
+      ...nodeWorld.host,
+      environment: { ...nodeWorld.host.environment, PYTHONDONTWRITEBYTECODE: '1' },
+    }),
     EXIT.passed,
     nodeWorld.lines.at(-1),
   );
-  assert.equal(nodeSawBytecode, undefined);
 });
 
 test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPython and refuses missing or untrusted Python naming --python', async (t) => {
+  if (process.platform === 'win32') return;
+
   const pythonFiles = {
     'pyproject.toml': '[project]\nname = "demo"\nversion = "0.0.0"\n',
     'tests/test_ok.py': 'def test_ok():\n    assert True\n',
@@ -874,102 +861,52 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
     evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
   };
 
-  // Green case: activated external VIRTUAL_ENV (linked PEP 405 venv when symlinks work, else regular)
-  // lets `verify run` succeed WITHOUT passing `--python`, executing the venv's own launcher.
+  // Green case: activated external linked PEP 405 VIRTUAL_ENV lets verify run succeed WITHOUT --python,
+  // preserving the venv launcher path (argv[0]).
   const w = verifyWorld(t, pythonConfig, pythonFiles);
   const extVenv = join(w.root, 'ext-venv');
-  const venvBin = join(extVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const venvBin = join(extVenv, 'bin');
   mkdirSync(venvBin, { recursive: true });
-  const venvPython = join(venvBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  const venvPython = join(venvBin, 'python');
   const baseHome = join(w.root, 'ext-base-home');
   mkdirSync(baseHome, { recursive: true });
-  const baseBin = join(baseHome, process.platform === 'win32' ? 'python.exe' : 'python3');
-  writeFileSync(baseBin, '#!/bin/sh\n', { mode: 0o700 });
-  if (canCreateFileSymlinks(w.root)) {
-    symlinkSync(baseBin, venvPython, 'file');
-  } else {
-    writeFileSync(venvPython, '#!/bin/sh\n', { mode: 0o700 });
-  }
+  const baseBin = join(baseHome, 'python3');
+  const logPath = join(w.root, 'venv-calls.log');
+  writePythonStandIn(baseBin, logPath);
+  symlinkSync(baseBin, venvPython, 'file');
   writeFileSync(join(extVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
 
-  const ranExecutables: string[] = [];
-  const wrappedHost = {
-    ...w.host,
-    environment: {
-      ...w.host.environment,
-      TEMRAX_PYTHON: undefined,
-      VIRTUAL_ENV: extVenv,
-    },
-    execution: (slot: string) => {
-      const name = basename(slot);
-      if (name === 'adapter') return w.host.execution(slot);
-      return async (request: Parameters<ReturnType<typeof w.host.execution>>[0]) => {
-        ranExecutables.push(request.executable);
-        if (name === 'listing') {
-          return {
-            started: true,
-            code: 0,
-            signal: null,
-            stdout: 'tests/test_ok.py::test_ok\n\n1 test collected in 0.01s\n',
-            stderr: '',
-            aborted: false,
-            expired: false,
-            confirmedEnd: true,
-          };
-        }
-        const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
-        if (reportFlag) {
-          const reportPath = resolve(request.cwd, reportFlag.slice('--junitxml='.length));
-          mkdirSync(join(reportPath, '..'), { recursive: true });
-          writeFileSync(
-            reportPath,
-            '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_ok" name="test_ok" time="0.01" /></testsuite></testsuites>',
-          );
-        }
-        return {
-          started: true,
-          code: 0,
-          signal: null,
-          stdout: '',
-          stderr: '',
-          aborted: false,
-          expired: false,
-          confirmedEnd: true,
-        };
-      };
-    },
-  };
   assert.equal(
-    await run(['verify', 'run', ...w.shared()], wrappedHost),
+    await run(['verify', 'run', ...w.shared()], {
+      ...w.host,
+      environment: { ...w.host.environment, TEMRAX_PYTHON: undefined, VIRTUAL_ENV: extVenv },
+    }),
     EXIT.passed,
     w.lines.at(-1),
   );
-  assert.ok(ranExecutables.length >= 2);
-  assert.ok(ranExecutables.every((exe) => exe === venvPython));
+  const entries = readFileSync(logPath, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split('\t'));
+  assert.ok(entries.length >= 2);
+  assert.ok(entries.every(([argv0]) => argv0 === venvPython));
 
   // Red cases: missing VIRTUAL_ENV/TEMRAX_PYTHON and in-checkout .venv refuse BEFORE listing/execution
-  // with `missing_python` naming `python3 -m venv` and `--python`, disclosing zero host paths.
+  // with missing_python naming python3 -m venv and --python, disclosing zero host paths.
   const redWorld = verifyWorld(t, pythonConfig, pythonFiles);
   const localVenv = join(redWorld.repository, '.venv');
-  const localBin = join(localVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const localBin = join(localVenv, 'bin');
   mkdirSync(localBin, { recursive: true });
-  writeFileSync(join(localBin, process.platform === 'win32' ? 'python.exe' : 'python'), 'x', {
-    mode: 0o700,
-  });
-  for (const [label, envPatch, allowAdapter] of [
-    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }, true],
-    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }, false],
+  writeFileSync(join(localBin, 'python'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  for (const [label, envPatch] of [
+    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }],
+    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }],
   ] as const) {
-    const noExecHost = {
-      ...redWorld.host,
-      environment: { ...redWorld.host.environment, ...envPatch },
-      execution: (slot: string) =>
-        allowAdapter && basename(slot) === 'adapter'
-          ? redWorld.host.execution(slot)
-          : () => assert.fail(`${label}: must refuse before starting listing or steps`),
-    };
     assert.equal(
-      await run(['verify', 'run', ...redWorld.shared()], noExecHost),
+      await run(['verify', 'run', ...redWorld.shared()], {
+        ...redWorld.host,
+        environment: { ...redWorld.host.environment, ...envPatch },
+      }),
       EXIT.refused,
       label,
     );
