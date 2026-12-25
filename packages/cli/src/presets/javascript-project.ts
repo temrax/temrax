@@ -482,26 +482,31 @@ function normalizeScopeSubpath(scope: string, rel: string): string | null {
   return joined;
 }
 
-/**
- * Reads `compilerOptions.outDir`, optional `rootDir`, and whether `noEmit` / `emitDeclarationOnly`
- * prevents JavaScript emission from `<scope>/tsconfig.json`, following relative `"extends"` chains
- * up to 3 hops.
- */
-export function readTsConfigInfo(
-  paths: readonly string[],
-  read: PresetProject['read'],
-  scope: string,
-): {
+export interface TsConfigInfo {
+  readonly configPath: string;
   readonly outDir: string | null;
   readonly rootDir: string | null;
   readonly noEmit: boolean;
-} | null {
-  let currentPath: string | null = scope === '.' ? 'tsconfig.json' : `${scope}/tsconfig.json`;
-  if (!paths.includes(currentPath)) return null;
+  readonly emitDeclarationOnly: boolean;
+  readonly hasReferences: boolean;
+}
+
+/**
+ * Reads `compilerOptions.outDir`, optional `rootDir`, `noEmit`, `emitDeclarationOnly`, and
+ * `references` from a tracked tsconfig file, following relative `"extends"` chains up to 3 hops.
+ */
+export function readTsConfigFileInfo(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  startPath: string,
+): TsConfigInfo | null {
+  if (!paths.includes(startPath)) return null;
+  let currentPath: string | null = startPath;
   let outDir: string | null = null;
   let rootDir: string | null = null;
   let noEmitFlag: boolean | null = null;
   let emitDeclOnlyFlag: boolean | null = null;
+  let hasReferences = false;
   const visited = new Set<string>();
 
   for (let hop = 0; hop < 4 && currentPath && !visited.has(currentPath); hop += 1) {
@@ -509,6 +514,9 @@ export function readTsConfigInfo(
     if (!paths.includes(currentPath)) break;
     const obj = readJsoncRecord(read, currentPath);
     if (!obj) break;
+    if (hop === 0 && Array.isArray(obj['references']) && obj['references'].length > 0) {
+      hasReferences = true;
+    }
     const opts = isRecord(obj['compilerOptions']) ? obj['compilerOptions'] : null;
     if (opts) {
       if (outDir === null && typeof opts['outDir'] === 'string' && opts['outDir'].trim()) {
@@ -535,7 +543,13 @@ export function readTsConfigInfo(
         emitDeclOnlyFlag = opts['emitDeclarationOnly'];
       }
     }
-    const ext = typeof obj['extends'] === 'string' ? obj['extends'].trim() : null;
+    const rawExt = obj['extends'];
+    const ext =
+      typeof rawExt === 'string'
+        ? rawExt.trim()
+        : Array.isArray(rawExt) && typeof rawExt[rawExt.length - 1] === 'string'
+          ? (rawExt[rawExt.length - 1] as string).trim()
+          : null;
     if (!ext || !ext.startsWith('.')) break;
     const dir = posix.dirname(currentPath);
     let next = posix.normalize(dir === '.' ? ext : `${dir}/${ext}`);
@@ -543,7 +557,27 @@ export function readTsConfigInfo(
     currentPath = next;
   }
 
-  return { outDir, rootDir, noEmit: Boolean(noEmitFlag) || Boolean(emitDeclOnlyFlag) };
+  return {
+    configPath: startPath,
+    outDir,
+    rootDir,
+    noEmit: Boolean(noEmitFlag),
+    emitDeclarationOnly: Boolean(emitDeclOnlyFlag),
+    hasReferences,
+  };
+}
+
+/** Reads `<scope>/tsconfig.json` via `readTsConfigFileInfo`. */
+export function readTsConfigInfo(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+): TsConfigInfo | null {
+  return readTsConfigFileInfo(
+    paths,
+    read,
+    scope === '.' ? 'tsconfig.json' : `${scope}/tsconfig.json`,
+  );
 }
 
 export function readTsConfigOutDir(
@@ -727,111 +761,372 @@ function literalPrefixOfPattern(pattern: string): string | null {
   return literal.join('/');
 }
 
+export interface NonEmittingTscInfo {
+  readonly setting: 'noEmit' | 'emitDeclarationOnly' | 'noEmit and emitDeclarationOnly';
+  readonly configPath: string | null;
+  readonly hookScript: string;
+}
+
+type BuildCheckResult =
+  | { readonly kind: 'emits' }
+  | { readonly kind: 'non-emitting'; readonly info: NonEmittingTscInfo }
+  | { readonly kind: 'none' };
+
+interface TsBuildContext {
+  readonly paths: readonly string[];
+  readonly read: PresetProject['read'];
+  readonly scope: string;
+}
+
+function tokenizeCommandLink(link: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < link.length; i += 1) {
+    const ch = link[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/u.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function resolveTsConfigArg(scope: string, arg: string, paths: readonly string[]): string | null {
+  const clean = arg.trim().replaceAll('\\', '/');
+  if (!clean || clean.startsWith('/')) return null;
+  const joined = scope === '.' ? posix.normalize(clean) : posix.normalize(`${scope}/${clean}`);
+  if (joined === '.') return paths.includes('tsconfig.json') ? 'tsconfig.json' : null;
+  if (paths.includes(joined)) return joined;
+  if (paths.includes(`${joined}/tsconfig.json`)) return `${joined}/tsconfig.json`;
+  return null;
+}
+
+function formatNonEmittingSetting(
+  noEmit: boolean,
+  emitDeclarationOnly: boolean,
+): NonEmittingTscInfo['setting'] {
+  if (noEmit && emitDeclarationOnly) return 'noEmit and emitDeclarationOnly';
+  return noEmit ? 'noEmit' : 'emitDeclarationOnly';
+}
+
+function findTscInvocationArgs(tokens: readonly string[]): readonly string[] | null {
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tok)) {
+      i += 1;
+      continue;
+    }
+    const base = posix.basename(tok.replaceAll('\\', '/')).toLowerCase();
+    if (base === 'cross-env' || base === 'env') {
+      i += 1;
+      continue;
+    }
+    if (base === 'npx' || base === 'bunx') {
+      i += 1;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) i += 1;
+      continue;
+    }
+    if (base === 'pnpm' || base === 'yarn' || base === 'bun') {
+      const next = tokens[i + 1]?.toLowerCase();
+      if (next === 'exec' || next === 'dlx') {
+        i += 2;
+        continue;
+      }
+      if (next === 'tsc' || next === 'vue-tsc') {
+        return tokens.slice(i + 2);
+      }
+      return null;
+    }
+    if (base === 'node' && i + 1 < tokens.length) {
+      const targetBase = posix.basename(tokens[i + 1]!.replaceAll('\\', '/')).toLowerCase();
+      if (targetBase === 'tsc' || targetBase === 'tsc.js') return tokens.slice(i + 2);
+      return null;
+    }
+    if (base === 'tsc' || base === 'tsc.cmd' || base === 'vue-tsc') {
+      return tokens.slice(i + 1);
+    }
+    return null;
+  }
+  return null;
+}
+
+function evaluateTscLink(link: string, hookScript: string, ctx: TsBuildContext): BuildCheckResult {
+  const tokens = tokenizeCommandLink(link);
+  const args = findTscInvocationArgs(tokens);
+  if (args === null) return { kind: 'none' };
+
+  const isBuildMode = args.some((arg) => {
+    const lower = arg.toLowerCase();
+    return lower === '-b' || lower === '--build';
+  });
+  if (isBuildMode) {
+    const projectArgs: string[] = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      const lower = arg.toLowerCase();
+      if (lower === '--locale') {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      projectArgs.push(arg);
+    }
+    const resolvedPaths =
+      projectArgs.length > 0
+        ? projectArgs.map((arg) => resolveTsConfigArg(ctx.scope, arg, ctx.paths))
+        : [ctx.scope === '.' ? 'tsconfig.json' : `${ctx.scope}/tsconfig.json`];
+    let firstBlocked: TsConfigInfo | null = null;
+    for (const cfgPath of resolvedPaths) {
+      if (!cfgPath) return { kind: 'emits' };
+      const cfg = readTsConfigFileInfo(ctx.paths, ctx.read, cfgPath);
+      if (!cfg || cfg.hasReferences || (!cfg.noEmit && !cfg.emitDeclarationOnly)) {
+        return { kind: 'emits' };
+      }
+      if (!firstBlocked) firstBlocked = cfg;
+    }
+    if (firstBlocked) {
+      return {
+        kind: 'non-emitting',
+        info: {
+          setting: formatNonEmittingSetting(firstBlocked.noEmit, firstBlocked.emitDeclarationOnly),
+          configPath: firstBlocked.configPath,
+          hookScript,
+        },
+      };
+    }
+    return { kind: 'emits' };
+  }
+
+  // Real `tsc` uses case-insensitive option names, space-separated lowercase `true`/`false`
+  // boolean arguments (last wins), and rejects `=` syntax like `--noEmit=false` (TS5023).
+  let cliNoEmit: boolean | null = null;
+  let cliEmitDeclOnly: boolean | null = null;
+  let projectArg: string | null = null;
+  let hasExplicitTsFiles = false;
+  let invalidEqualsOpt: 'noEmit' | 'emitDeclarationOnly' | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    const lower = arg.toLowerCase();
+    if (lower === '--noemit') {
+      const next = args[i + 1];
+      if (next === 'true') {
+        cliNoEmit = true;
+        i += 1;
+      } else if (next === 'false') {
+        cliNoEmit = false;
+        i += 1;
+      } else {
+        cliNoEmit = true;
+      }
+    } else if (lower === '--emitdeclarationonly') {
+      const next = args[i + 1];
+      if (next === 'true') {
+        cliEmitDeclOnly = true;
+        i += 1;
+      } else if (next === 'false') {
+        cliEmitDeclOnly = false;
+        i += 1;
+      } else {
+        cliEmitDeclOnly = true;
+      }
+    } else if (lower.startsWith('--noemit=')) {
+      invalidEqualsOpt = 'noEmit';
+    } else if (lower.startsWith('--emitdeclarationonly=')) {
+      invalidEqualsOpt = 'emitDeclarationOnly';
+    } else if (lower === '-p' || lower === '--project') {
+      if (i + 1 < args.length) {
+        projectArg = args[i + 1]!;
+        i += 1;
+      }
+    } else if (!arg.startsWith('-') && /\.[cm]?tsx?$/iu.test(arg)) {
+      hasExplicitTsFiles = true;
+    }
+  }
+
+  if (invalidEqualsOpt !== null) {
+    return {
+      kind: 'non-emitting',
+      info: { setting: invalidEqualsOpt, configPath: null, hookScript },
+    };
+  }
+
+  let cfg: TsConfigInfo | null = null;
+  if (projectArg !== null) {
+    const resolved = resolveTsConfigArg(ctx.scope, projectArg, ctx.paths);
+    cfg = resolved ? readTsConfigFileInfo(ctx.paths, ctx.read, resolved) : null;
+  } else if (!hasExplicitTsFiles) {
+    cfg = readTsConfigInfo(ctx.paths, ctx.read, ctx.scope);
+  }
+
+  const effNoEmit = cliNoEmit !== null ? cliNoEmit : (cfg?.noEmit ?? false);
+  const effDeclOnly =
+    cliEmitDeclOnly !== null ? cliEmitDeclOnly : (cfg?.emitDeclarationOnly ?? false);
+  if (!effNoEmit && !effDeclOnly) return { kind: 'emits' };
+
+  const fromConfig =
+    (effNoEmit && cliNoEmit === null && Boolean(cfg?.noEmit)) ||
+    (effDeclOnly && cliEmitDeclOnly === null && Boolean(cfg?.emitDeclarationOnly));
+  return {
+    kind: 'non-emitting',
+    info: {
+      setting: formatNonEmittingSetting(effNoEmit, effDeclOnly),
+      configPath: fromConfig ? cfg!.configPath : null,
+      hookScript,
+    },
+  };
+}
+
 function commandLinkRunsBuild(
   rawLink: string,
   selfKey: string,
+  hookScript: string,
   scripts: Readonly<Record<string, string>>,
   depth: number,
-  tsConfigNoEmit = false,
-): boolean {
-  if (depth > 3) return false;
+  ctx: TsBuildContext,
+): BuildCheckResult {
+  if (depth > 3) return { kind: 'none' };
   const link = rawLink.trim();
-  if (!link) return false;
-  // `tsc --noEmit`, `tsc --emitDeclarationOnly`, and plain `tsc` against a `noEmit`/`emitDeclarationOnly`
-  // tsconfig never emit runnable JS files.
-  if (/\b(?:tsc|vue-tsc)\b/u.test(link)) {
-    const cliNoEmit = /(?:^|\s)--noEmit(?:\s|$|=true\b)/u.test(link);
-    const cliEmitOverride = /(?:^|\s)--noEmit(?:=false|\s+false)\b/u.test(link);
-    const cliDeclOnly = /(?:^|\s)--emitDeclarationOnly(?:\s|$|=true\b)/u.test(link);
-    const cliDeclOverride = /(?:^|\s)--emitDeclarationOnly(?:=false|\s+false)\b/u.test(link);
-    const usesOtherProject = /(?:^|\s)(?:-p|--project|-b|--build)(?:=|\s|$)/u.test(link);
-    const blockedByConfig =
-      tsConfigNoEmit && !usesOtherProject && !cliEmitOverride && !cliDeclOverride;
-    if (!cliNoEmit && !cliDeclOnly && !blockedByConfig) return true;
-  }
+  if (!link) return { kind: 'none' };
+
+  const tscResult = evaluateTscLink(link, hookScript, ctx);
+  if (tscResult.kind === 'emits') return tscResult;
+
   if (
     /\b(?:tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|vite\s+build|next\s+build)\b/u.test(
       link,
     )
   ) {
-    return true;
+    return { kind: 'emits' };
   }
-  for (const m of link.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)/gu)) {
+
+  let nonEmitting: NonEmittingTscInfo | null =
+    tscResult.kind === 'non-emitting' ? tscResult.info : null;
+
+  for (const m of link.matchAll(
+    /\b(?:(?:npm|pnpm|yarn|bun)\s+run\s+|(?:yarn|pnpm)\s+)([A-Za-z0-9:_-]+)/gu,
+  )) {
     const target = m[1]!;
-    if (target !== selfKey && scriptRunsBuild(target, scripts, depth + 1, tsConfigNoEmit)) {
-      return true;
+    if (
+      target === selfKey ||
+      target === 'exec' ||
+      target === 'dlx' ||
+      target === 'run' ||
+      !Object.hasOwn(scripts, target)
+    ) {
+      continue;
     }
+    const sub = scriptRunsBuild(target, hookScript, scripts, depth + 1, ctx);
+    if (sub.kind === 'emits') return sub;
+    if (sub.kind === 'non-emitting' && !nonEmitting) nonEmitting = sub.info;
   }
   for (const m of link.matchAll(/\b(?:npm-run-all2?|run-[sp])\s+([^\n&|;]+)/gu)) {
     for (const token of m[1]!.trim().split(/\s+/u)) {
       if (token.startsWith('-') || token === selfKey) continue;
-      if (
-        Object.hasOwn(scripts, token) &&
-        scriptRunsBuild(token, scripts, depth + 1, tsConfigNoEmit)
-      ) {
-        return true;
-      }
+      if (!Object.hasOwn(scripts, token)) continue;
+      const sub = scriptRunsBuild(token, hookScript, scripts, depth + 1, ctx);
+      if (sub.kind === 'emits') return sub;
+      if (sub.kind === 'non-emitting' && !nonEmitting) nonEmitting = sub.info;
     }
   }
-  return false;
+  return nonEmitting ? { kind: 'non-emitting', info: nonEmitting } : { kind: 'none' };
 }
 
 function scriptRunsBuild(
   key: string,
+  hookScript: string,
   scripts: Readonly<Record<string, string>>,
-  depth = 0,
-  tsConfigNoEmit = false,
-): boolean {
-  if (depth > 3) return false;
+  depth: number,
+  ctx: TsBuildContext,
+): BuildCheckResult {
+  if (depth > 3) return { kind: 'none' };
   const val = scripts[key];
-  if (!val) return false;
-  return val
-    .split(/\s*(?:&&|;)\s*/u)
-    .some((link) => commandLinkRunsBuild(link, key, scripts, depth, tsConfigNoEmit));
+  if (!val) return { kind: 'none' };
+  let nonEmitting: NonEmittingTscInfo | null = null;
+  for (const link of val.split(/\s*(?:&&|;)\s*/u)) {
+    const res = commandLinkRunsBuild(link, key, hookScript, scripts, depth, ctx);
+    if (res.kind === 'emits') return res;
+    if (res.kind === 'non-emitting' && !nonEmitting) nonEmitting = res.info;
+  }
+  return nonEmitting ? { kind: 'non-emitting', info: nonEmitting } : { kind: 'none' };
 }
 
-function scriptBuildsBeforeRunner(
+function inspectBuildBeforeRunner(
   scriptKey: string | undefined,
   scripts: Readonly<Record<string, string>>,
-  tsConfigNoEmit = false,
-): boolean {
-  if (!scriptKey) return false;
+  ctx: TsBuildContext,
+): BuildCheckResult {
+  if (!scriptKey) return { kind: 'none' };
+  let nonEmitting: NonEmittingTscInfo | null = null;
   const preKey = `pre${scriptKey}`;
-  if (Object.hasOwn(scripts, preKey) && scriptRunsBuild(preKey, scripts, 0, tsConfigNoEmit)) {
-    return true;
+  if (Object.hasOwn(scripts, preKey)) {
+    const preRes = scriptRunsBuild(preKey, preKey, scripts, 0, ctx);
+    if (preRes.kind === 'emits') return preRes;
+    if (preRes.kind === 'non-emitting') nonEmitting = preRes.info;
   }
   const raw = scripts[scriptKey];
-  if (!raw || !raw.includes('&&')) return false;
-  const beforeLast = raw.slice(0, raw.lastIndexOf('&&'));
-  return beforeLast
-    .split(/\s*(?:&&|;)\s*/u)
-    .some((link) => commandLinkRunsBuild(link, scriptKey, scripts, 0, tsConfigNoEmit));
+  if (raw && raw.includes('&&')) {
+    const beforeLast = raw.slice(0, raw.lastIndexOf('&&'));
+    for (const link of beforeLast.split(/\s*(?:&&|;)\s*/u)) {
+      const res = commandLinkRunsBuild(link, scriptKey, scriptKey, scripts, 0, ctx);
+      if (res.kind === 'emits') return res;
+      if (res.kind === 'non-emitting' && !nonEmitting) nonEmitting = res.info;
+    }
+  }
+  return nonEmitting ? { kind: 'non-emitting', info: nonEmitting } : { kind: 'none' };
 }
 
 function pickProjectBuildCommand(
   pm: PackageManager,
   scopeScripts: Readonly<Record<string, string>>,
   rootScripts: Readonly<Record<string, string>>,
-  hasTsConfig: boolean,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+  tsInfo: TsConfigInfo | null,
 ): string {
   const pmRun = (scriptName: string) =>
     pm === 'yarn1' || pm === 'yarn4' ? `yarn ${scriptName}` : `${pm} run ${scriptName}`;
-  const isCleanBuildScript = (name: string, scripts: Readonly<Record<string, string>>) => {
+  const isCleanBuildScript = (
+    name: string,
+    scripts: Readonly<Record<string, string>>,
+    scriptScope: string,
+  ) => {
     const val = scripts[name];
     if (!val) return false;
     if (RUNNER_MENTION.test(val) || /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/u.test(val)) {
       return false;
     }
-    return scriptRunsBuild(name, scripts);
+    return (
+      scriptRunsBuild(name, name, scripts, 0, { paths, read, scope: scriptScope }).kind === 'emits'
+    );
   };
   const preferred = ['compile', 'build:compile', '_build:compile', 'build:ts', 'build'];
   for (const name of preferred) {
-    if (isCleanBuildScript(name, rootScripts)) return pmRun(name);
+    if (isCleanBuildScript(name, rootScripts, '.')) return pmRun(name);
   }
   for (const name of preferred) {
-    if (isCleanBuildScript(name, scopeScripts)) return pmRun(name);
+    if (isCleanBuildScript(name, scopeScripts, scope)) return pmRun(name);
   }
-  return hasTsConfig ? 'npx tsc' : pmRun('build');
+  if (tsInfo) {
+    const overrides: string[] = [];
+    if (tsInfo.noEmit) overrides.push('--noEmit false');
+    if (tsInfo.emitDeclarationOnly) overrides.push('--emitDeclarationOnly false');
+    return overrides.length > 0 ? `npx tsc ${overrides.join(' ')}` : 'npx tsc';
+  }
+  return pmRun('build');
 }
 
 export interface UnbuiltCompiledTargetInfo {
@@ -840,6 +1135,7 @@ export interface UnbuiltCompiledTargetInfo {
   readonly pattern: string;
   readonly scriptKey: string | undefined;
   readonly buildCommand: string;
+  readonly nonEmitting?: NonEmittingTscInfo;
 }
 
 /**
@@ -867,9 +1163,10 @@ export function findUnbuiltCompiledTarget(
   const tsInfo = readTsConfigInfo(paths, read, target.scope);
   const tsOutDir = tsInfo?.outDir ?? null;
 
-  if (!directFallback && scriptBuildsBeforeRunner(target.scriptKey, scripts, tsInfo?.noEmit)) {
-    return null;
-  }
+  const buildCheck = directFallback
+    ? ({ kind: 'none' } as const)
+    : inspectBuildBeforeRunner(target.scriptKey, scripts, { paths, read, scope: target.scope });
+  if (buildCheck.kind === 'emits') return null;
   if (scopeAlreadyBuilt.has(target.scope)) return null;
 
   const patterns: string[] = [];
@@ -970,7 +1267,16 @@ export function findUnbuiltCompiledTarget(
       compiledDir: compiledFull,
       pattern,
       scriptKey: target.scriptKey,
-      buildCommand: pickProjectBuildCommand(pm, scripts, rootScripts, tsInfo !== null),
+      buildCommand: pickProjectBuildCommand(
+        pm,
+        scripts,
+        rootScripts,
+        paths,
+        read,
+        target.scope,
+        tsInfo,
+      ),
+      ...(buildCheck.kind === 'non-emitting' ? { nonEmitting: buildCheck.info } : {}),
     };
   }
   return null;
@@ -986,8 +1292,13 @@ export function targetBuildsScope(
 ): boolean {
   if (target.runner === 'node' && Boolean(target.nodePositional)) return false;
   const manifest = target.scope === '.' ? root : (memberMap.get(target.scope)?.manifest ?? null);
-  const tsInfo = readTsConfigInfo(paths, read, target.scope);
-  return scriptBuildsBeforeRunner(target.scriptKey, scriptsOf(manifest), tsInfo?.noEmit);
+  return (
+    inspectBuildBeforeRunner(target.scriptKey, scriptsOf(manifest), {
+      paths,
+      read,
+      scope: target.scope,
+    }).kind === 'emits'
+  );
 }
 
 function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {

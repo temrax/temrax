@@ -241,23 +241,129 @@ test('fast-glob shape: unbuilt compiled out/ refuses printing compile and test c
     'only lib/other.js tracked must still refuse mocha lib/checks.js',
   );
 
-  for (const [label, compilerOptions] of [
-    ['tsconfig noEmit: true', { rootDir: 'src', outDir: 'out', noEmit: true }],
+  for (const [label, compilerOptions, settingName] of [
+    ['tsconfig noEmit: true', { rootDir: 'src', outDir: 'out', noEmit: true }, 'noEmit'],
     [
       'tsconfig emitDeclarationOnly: true',
       { rootDir: 'src', outDir: 'out', declaration: true, emitDeclarationOnly: true },
+      'emitDeclarationOnly',
     ],
   ] as const) {
     const noEmitTsFiles: Files = {
-      ...fastGlobFiles({ pretest: 'tsc' }),
+      ...fastGlobFiles({ pretest: 'npm run compile' }),
       'tsconfig.json': JSON.stringify({ compilerOptions }),
     };
     const noEmitAns = jsCommands({
       paths: Object.keys(noEmitTsFiles),
       read: (p) => noEmitTsFiles[p] ?? null,
     });
-    assert.equal(typeof noEmitAns, 'string', `${label}: plain pretest tsc must still refuse`);
+    assert.equal(typeof noEmitAns, 'string', `${label}: plain pretest compile must still refuse`);
+    assert.match(
+      noEmitAns as string,
+      new RegExp(`"${settingName}" is enabled in "tsconfig\\.json"`, 'u'),
+    );
+    assert.doesNotMatch(
+      noEmitAns as string,
+      /Run "npm run compile" in "pretest"/u,
+      `${label}: refusal must name the non-emitting setting rather than recommending the same compile script`,
+    );
   }
+
+  // 7. Codex 2 compiler-flag controls (20:17Z):
+  //    (a) `tsc --noEmit false` overrides `noEmit: true` and passes;
+  //    (b) `tsc --emitDeclarationOnly false` overrides `emitDeclarationOnly: true` and passes;
+  //    (c) `tsc -p .` with `noEmit: true` resolves to the same tsconfig.json and refuses;
+  //    (d) `tsc -p tsconfig.build.json` (which sets `noEmit: false`) passes;
+  //    (e) `noEmit: true` + `emitDeclarationOnly: true` with only `--noEmit false` still refuses.
+  const noEmitOverrideFiles: Files = {
+    ...fastGlobFiles({ compile: 'tsc --noEmit false', pretest: 'npm run compile' }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { rootDir: 'src', outDir: 'out', noEmit: true },
+    }),
+  };
+  assert.notEqual(
+    typeof jsCommands({
+      paths: Object.keys(noEmitOverrideFiles),
+      read: (p) => noEmitOverrideFiles[p] ?? null,
+    }),
+    'string',
+    'tsc --noEmit false must override tsconfig noEmit: true',
+  );
+
+  const declOverrideFiles: Files = {
+    ...fastGlobFiles({ compile: 'tsc --emitDeclarationOnly false', pretest: 'npm run compile' }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        rootDir: 'src',
+        outDir: 'out',
+        declaration: true,
+        emitDeclarationOnly: true,
+      },
+    }),
+  };
+  assert.notEqual(
+    typeof jsCommands({
+      paths: Object.keys(declOverrideFiles),
+      read: (p) => declOverrideFiles[p] ?? null,
+    }),
+    'string',
+    'tsc --emitDeclarationOnly false must override tsconfig emitDeclarationOnly: true',
+  );
+
+  const pDotFiles: Files = {
+    ...fastGlobFiles({ compile: 'tsc -p .', pretest: 'npm run compile' }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { rootDir: 'src', outDir: 'out', noEmit: true },
+    }),
+  };
+  const pDotAns = jsCommands({
+    paths: Object.keys(pDotFiles),
+    read: (p) => pDotFiles[p] ?? null,
+  });
+  assert.equal(typeof pDotAns, 'string', 'tsc -p . with root noEmit: true must refuse');
+  assert.match(pDotAns as string, /"noEmit" is enabled in "tsconfig\.json"/u);
+
+  const pBuildFiles: Files = {
+    ...fastGlobFiles({ compile: 'tsc -p tsconfig.build.json', pretest: 'npm run compile' }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { rootDir: 'src', outDir: 'out', noEmit: true },
+    }),
+    'tsconfig.build.json': JSON.stringify({
+      extends: './tsconfig.json',
+      compilerOptions: { noEmit: false },
+    }),
+  };
+  assert.notEqual(
+    typeof jsCommands({
+      paths: Object.keys(pBuildFiles),
+      read: (p) => pBuildFiles[p] ?? null,
+    }),
+    'string',
+    'tsc -p tsconfig.build.json overriding noEmit: false must pass',
+  );
+
+  const bothFlagsOneOverrideFiles: Files = {
+    ...fastGlobFiles({ compile: 'tsc --noEmit false', pretest: 'npm run compile' }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        rootDir: 'src',
+        outDir: 'out',
+        noEmit: true,
+        declaration: true,
+        emitDeclarationOnly: true,
+      },
+    }),
+  };
+  const bothAns = jsCommands({
+    paths: Object.keys(bothFlagsOneOverrideFiles),
+    read: (p) => bothFlagsOneOverrideFiles[p] ?? null,
+  });
+  assert.equal(
+    typeof bothAns,
+    'string',
+    'noEmit: true + emitDeclarationOnly: true with only --noEmit false must still refuse',
+  );
+  assert.match(bothAns as string, /"emitDeclarationOnly" is enabled in "tsconfig\.json"/u);
 });
 
 test('chevrotain shape: workspace members running compiled lib/ via .mocharc.cjs refuse without build hook and pass with precoverage', async (t) => {

@@ -2240,6 +2240,33 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
             return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
           })()
         : '--test-command "<command>" --test-reports "<path>"';
+    if (unbuilt.nonEmitting) {
+      const ne = unbuilt.nonEmitting;
+      if (ne.configPath) {
+        const overrideFlag =
+          ne.setting === 'noEmit and emitDeclarationOnly'
+            ? '--noEmit false --emitDeclarationOnly false'
+            : ne.setting === 'noEmit'
+              ? '--noEmit false'
+              : '--emitDeclarationOnly false';
+        return (
+          `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+          `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${ne.setting}" is enabled in "${ne.configPath}", so a fresh checkout fails before running tests. ` +
+          `Enable JavaScript output (disable "${ne.setting}" in "${ne.configPath}", pass "${overrideFlag}", or use a build tsconfig) and run "temrax init" again, ` +
+          `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+        );
+      }
+      const cliFlags =
+        ne.setting === 'noEmit and emitDeclarationOnly'
+          ? '--noEmit" and "--emitDeclarationOnly'
+          : `--${ne.setting}`;
+      return (
+        `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+        `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${cliFlags}" is passed on the command line, so a fresh checkout fails before running tests. ` +
+        `Remove "${cliFlags}" so TypeScript emits JavaScript and run "temrax init" again, ` +
+        `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+      );
+    }
     return (
       `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
       `which are not tracked in Git and have no build step in "${scriptLabel}" or "${preHookLabel}", so a fresh checkout fails before running tests. ` +
