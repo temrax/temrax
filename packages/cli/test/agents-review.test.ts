@@ -310,6 +310,18 @@ test('a list of its own is checked like every other, and its dead end names the 
     ['gpt', 'key_missing'],
     ['gemini', null],
   ]);
+  assert.deepEqual(
+    describe(byKey).agents.map(({ provider, writtenBy, refusal }) => [
+      provider,
+      !!writtenBy,
+      refusal,
+    ]),
+    [
+      ['openai', false, null],
+      ['anthropic', false, null],
+      ['google', true, 'key_missing'],
+    ],
+  );
 
   file.review.writtenBy[0].profiles = ['openai-review'];
   const { hints } = describe(file);
