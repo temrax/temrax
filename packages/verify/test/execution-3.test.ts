@@ -389,6 +389,20 @@ test('a step cannot hide a file behind a name that only looks like the ignore fi
   assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
 });
 
+test('a file whose name only looks like the ignore file may come where a rule of the commit matches it', async (t) => {
+  const alike = '.g\u0131tignore';
+  const world = await executionWorld(t, { baseFiles: { '.gitignore': `${alike}\n` } });
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => writeFileSync(join(root, 'toy', alike), '*\n')),
+      }),
+    ),
+  );
+  assert.equal(run.verdict, 'passed');
+});
+
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
   // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
   const ignoreFile = (root: string, folder: string, text: string) =>
