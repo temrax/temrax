@@ -670,8 +670,12 @@ export async function init(argv: readonly string[], host: Host) {
       await githubSite({ repository: root, git: gitExecutable(host, options) }, initHost)
     ).host;
   }
-  if (githubHost !== publicHost)
-    settings = json({ ...JSON.parse(settings), schemaVersion: 10, githubHost });
+  if (githubHost !== publicHost) {
+    const config = JSON.parse(settings);
+    // Keep the project's command layout byte for byte when its host is already confirmed.
+    if (config.githubHost !== githubHost)
+      settings = json({ ...config, schemaVersion: 10, githubHost });
+  }
 
   // Check all destinations before the first write. No existing file is ever truncated.
   const agents = prepareProcedure(

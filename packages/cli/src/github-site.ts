@@ -1,4 +1,4 @@
-import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
+import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
 import {
   baseConfiguration,
@@ -72,6 +72,16 @@ export async function githubSite(
     return { host: expected, name: remote?.name ?? null };
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
+    if (
+      init &&
+      error instanceof ConfigRefusal &&
+      error.code !== 'source_unavailable' &&
+      error.code !== 'unsupported_source'
+    )
+      throw new CliRefusal(
+        'init_conflict',
+        'Check temrax.config.json on the default branch before running temrax init again.',
+      );
     throw new CliRefusal(
       'github_host_unavailable',
       'Check the configuration on main and the origin of this repository.',

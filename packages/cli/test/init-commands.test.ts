@@ -700,6 +700,26 @@ test('init groups refusals beyond three projects and tailors the 32-command hint
   assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
 });
 
+test('Enterprise init preserves a reformatted command configuration on the default branch', async (t) => {
+  const world = project(t, NODE);
+  const server = 'code.example.org';
+  git(world.folder, ['remote', 'add', 'origin', 'https://' + server + '/toy/app.git']);
+  const first = await world.init(
+    '--github-host',
+    server,
+    '--test-command',
+    'make test',
+    '--test-reports',
+    'out/*.xml',
+  );
+  assert.equal(first.exit, EXIT.passed, first.answer.message);
+  const compact = JSON.stringify(JSON.parse(world.read())) + '\n';
+  commitAll(world.folder, { 'temrax.config.json': compact });
+  const second = await world.init();
+  assert.equal(second.exit, EXIT.passed, second.answer.message);
+  assert.equal(world.read(), compact);
+});
+
 test('init upgrades untouched 1.0.0 config on LF/CRLF without conflict and keeps user-edited config refused', async (t) => {
   // 1. Java project previously initialized with 1.0.0 default v7 config (both LF and CRLF) upgrades to v10.
   for (const eol of ['\n', '\r\n'] as const) {
