@@ -7,11 +7,22 @@ import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
+import { parseConfig } from '@temrax/schema/config';
 import { run } from '../src/cli.ts';
-import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
+import { init } from '../src/init.ts';
+import {
+  checkCommands,
+  COMMAND_OPTIONS,
+  MAXIMUM_COMMANDS,
+  namedCommands,
+  recognizedCommands,
+} from '../src/commands/setup.ts';
 import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
+import * as cppPreset from '../src/presets/cpp.ts';
+import { presets as registeredPresets } from '../src/presets/index.ts';
+import { MAX_COMMANDS as JS_MAX_COMMANDS } from '../src/presets/javascript-project.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
@@ -77,7 +88,7 @@ const nodeCommand = {
 const pythonCommand = {
   name: 'python',
   tool: 'python',
-  args: ['-m', 'pytest', '-p', 'no:cacheprovider', '--junitxml={reports}/pytest.xml'],
+  args: ['-B', '-m', 'pytest', '-p', 'no:cacheprovider', '--junitxml={reports}/pytest.xml'],
   format: 'junit-xml',
   reports: [{ files: '{reports}/pytest.xml' }],
 };
@@ -284,6 +295,7 @@ test('setup names untested folders once, relative to the project that owns them'
   assert.deepEqual(recognizedCommands('.', [], 'node', [node, empty]), {
     setup: null,
     notCovered: [{ technology: 'Example', folder: 'libs/old/pkg' }],
+    notes: [],
   });
   assert.throws(() => recognizedCommands('.', [], null, [project('svc/api', [], ['pkg'])]), {
     code: 'stack_unknown',
@@ -669,12 +681,17 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
   assert.equal((await world.init(...name)).answer.refusal, 'init_conflict');
   rmSync(join(world.folder, 'temrax.config.json'));
   assert.equal((await world.init(...name)).answer.stack, 'command');
-  // A refused second technology is never swallowed by a root Node or Python adapter.
+  // A refused second technology that holds more test files than the root still refuses.
   for (const [label, rootFiles] of [
-    ['Node plus refused second technology', NODE],
-    ['Python plus refused second technology', PYTHON],
+    ['Node plus larger refused second technology', NODE],
+    ['Python plus larger refused second technology', PYTHON],
   ] as const) {
-    const blocked = project(t, { ...rootFiles, 'ios/Gemfile': '' });
+    const blocked = project(t, {
+      ...rootFiles,
+      'ios/Gemfile': '',
+      'ios/test/a_test.rb': '',
+      'ios/test/b_test.rb': '',
+    });
     const res = await blocked.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
     assert.equal(res.answer.refusal, 'stack_unsupported', label);
@@ -710,7 +727,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       recognizedCommands(root, [], 'node', [
         { folder: '.', preset: presetOf('JavaScript', answer) },
       ]),
-      { setup: null, notCovered: [] },
+      { setup: null, notCovered: [], notes: [] },
     );
   }
 
@@ -734,6 +751,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       {
         setup: { commands: [sampleCommand], environment: ['PLAYWRIGHT_BROWSERS_PATH'] },
         notCovered: [],
+        notes: [],
       },
       `${adapter} keepAdapter: false hands over commands`,
     );
@@ -751,6 +769,212 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
       `${adapter} keepAdapter: false with empty commands throws stack_unknown`,
     );
   }
+
+  // Preset notes are preserved, trimmed/filtered, and deduplicated both when keeping an adapter and when emitting commands.
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: true,
+          notes: ['', '   ', '\t\n', 'Install pytest.', '  Install pytest.  ', '\r\n'],
+        }),
+      },
+    ]),
+    { setup: null, notCovered: [], notes: ['Install pytest.'] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: true,
+          notes: ['', '   '],
+        }),
+      },
+    ]),
+    { setup: null, notCovered: [], notes: [] },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          keepAdapter: false,
+          notes: ['Handed over.'],
+        }),
+      },
+    ]),
+    {
+      setup: { commands: [sampleCommand], environment: [] },
+      notCovered: [],
+      notes: ['Handed over.'],
+    },
+  );
+  assert.deepEqual(
+    recognizedCommands(root, [], null, [
+      {
+        folder: 'a',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Install pytest.', 'Second note.'],
+        }),
+      },
+      {
+        folder: 'b',
+        preset: presetOf('Python', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Second note.', 'Third note.', '  Install pytest.  '],
+        }),
+      },
+    ]).notes,
+    ['Install pytest.', 'Second note.', 'Third note.'],
+  );
+
+  // A kept adapter's notes are preserved even when another project runs alongside it (whether the kept adapter emits commands or stays empty).
+  assert.deepEqual(
+    recognizedCommands(root, [], 'python', [
+      {
+        folder: '.',
+        preset: presetOf('Python', {
+          commands: [],
+          environment: [],
+          keepAdapter: true,
+          notes: ['Kept Python note.'],
+        }),
+      },
+      {
+        folder: 'service',
+        preset: presetOf('Go', {
+          commands: [sampleCommand],
+          environment: [],
+          notes: ['Sibling Go note.'],
+        }),
+      },
+    ]).notes,
+    ['Kept Python note.', 'Sibling Go note.'],
+  );
+
+  // Notes never mask empty-command refusals or over-limit refusals.
+  assert.throws(
+    () =>
+      recognizedCommands(root, [], 'python', [
+        {
+          folder: '.',
+          preset: presetOf('Python', {
+            commands: [],
+            environment: [],
+            keepAdapter: false,
+            notes: ['Only a hint.'],
+          }),
+        },
+      ]),
+    { code: 'stack_unknown' },
+  );
+  const validCommand = {
+    ...sampleCommand,
+    args: ['--no-install', 'jest', '--outputFile={reports}/jest.json'],
+  };
+  const sixtyFour = recognizedCommands(
+    root,
+    [],
+    null,
+    Array.from({ length: 64 }, (_, index) => ({
+      folder: `pkg-${index}`,
+      preset: presetOf('Python', {
+        commands: [validCommand],
+        environment: [],
+        notes: ['Note'],
+      }),
+    })),
+  );
+  assert.equal(sixtyFour.setup?.commands.length, 64);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: sixtyFour.setup!.commands } },
+      }),
+    ),
+  );
+  assert.throws(
+    () =>
+      recognizedCommands(
+        root,
+        [],
+        null,
+        Array.from({ length: 65 }, (_, index) => ({
+          folder: `pkg-${index}`,
+          preset: presetOf('Python', {
+            commands: [sampleCommand],
+            environment: [],
+            notes: ['Note'],
+          }),
+        })),
+      ),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Found 65 projects, and Temrax runs at most 64 test commands\./u.test(error.message),
+  );
+
+  // Notes never mask Rule 1 refusals (refusedTestFiles > coveredTestFiles) or zero-covered refusals.
+  assert.throws(
+    () =>
+      recognizedCommands(root, ['bad/Gemfile', 'bad/test/a_test.rb', 'bad/test/b_test.rb'], null, [
+        {
+          folder: 'ok',
+          preset: presetOf('Go', {
+            commands: [sampleCommand],
+            environment: [],
+            testFiles: 1,
+            notes: ['Must not hide Rule 1 refusal.'],
+          }),
+        },
+        {
+          folder: 'bad',
+          preset: presetOf('Ruby', 'Found Minitest tests.'),
+        },
+      ]),
+    { code: 'stack_unsupported' },
+  );
+
+  // V1.78: MAXIMUM_COMMANDS === MAX_COMMANDS === 64; 64 colliding long base names all stay <= 32 chars and pass parseConfig.
+  assert.equal(MAXIMUM_COMMANDS, 64);
+  assert.equal(JS_MAX_COMMANDS, 64);
+  const collidingLong = recognizedCommands(
+    root,
+    [],
+    null,
+    Array.from({ length: 64 }, (_, index) => ({
+      folder: `very-long-workspace-package-name-${index}`,
+      preset: presetOf('Python', {
+        commands: [{ ...validCommand, name: 'very-long-command-base-names' }],
+        environment: [],
+      }),
+    })),
+  );
+  assert.equal(collidingLong.setup?.commands.length, 64);
+  const uniqueNames = new Set(collidingLong.setup!.commands.map((c) => c.name));
+  assert.equal(uniqueNames.size, 64);
+  assert.ok(collidingLong.setup!.commands.every((c) => c.name.length <= 32));
+  assert.doesNotThrow(() =>
+    parseConfig(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: collidingLong.setup!.commands } },
+      }),
+    ),
+  );
 
   // A refusal string from the root preset overrides the standard adapter and refuses directly.
   assert.throws(
@@ -782,6 +1006,7 @@ test('recognizedCommands honors keepAdapter and lets root presets replace or ref
             preset: presetOf(rootTitle, {
               commands: [sampleCommand],
               environment: [],
+              notes: ['Must never swallow refusal.'],
               ...(keepAdapter === undefined ? {} : { keepAdapter }),
             }),
           },
@@ -829,29 +1054,478 @@ test('the CMake project of a library of headers is found in its test folder', as
   assert.equal(await commandsOf({ ...NODE, ...sample }), undefined);
 });
 
-test('init groups refusals beyond three projects and tailors the 32-command hint to the technology', async (t) => {
-  // Five refused C/C++ projects: first three are shown and the remaining two are counted.
+test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larger refused parts refuse with all projects listed largest-first', async (t) => {
+  // fzf shape: Go main suite (2 test files) beside a smaller refused Ruby side suite (1 test file) -> exit 0 + Ruby in notRun.
+  const fzfWorld = project(t, {
+    'go.mod': 'module example.com/fzf\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    Gemfile: 'source "https://rubygems.org"\n',
+    'test/test_go.rb': 'require "minitest/autorun"\n',
+  });
+  const fzfRes = await fzfWorld.init();
+  assert.equal(fzfRes.exit, EXIT.passed, JSON.stringify(fzfRes.answer));
+  assert.equal(fzfRes.answer.stack, 'command');
+  assert.deepEqual(
+    fzfRes.answer.commands.map((c: { tool: string }) => c.tool),
+    ['go'],
+  );
+  assert.equal(fzfRes.answer.notRun?.length, 1);
+  assert.equal(fzfRes.answer.notRun[0].technology, 'Ruby');
+  assert.equal(fzfRes.answer.notRun[0].folder, '.');
+  assert.equal(fzfRes.answer.notRun[0].file, 'Gemfile');
+  assert.match(fzfRes.answer.notRun[0].reason, /could not be configured automatically:/u);
+  assert.match(fzfWorld.shown.join('\n'), /Ruby tests in "\." do not run: "Gemfile"/u);
+
+  // Kept root Node adapter (2 tests) + smaller refused Ruby side folder (1 test) -> keeps Node adapter & names Ruby in notRun.
+  const keptNodeWorld = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'test/one.test.js': '',
+    'test/two.test.js': '',
+    'apps/ruby-sdk/Gemfile': 'source "https://rubygems.org"\n',
+    'apps/ruby-sdk/test/sdk_test.rb': 'require "minitest/autorun"\n',
+  });
+  const keptRes = await keptNodeWorld.init();
+  assert.equal(keptRes.exit, EXIT.passed, JSON.stringify(keptRes.answer));
+  assert.equal(keptRes.answer.stack, 'node');
+  assert.equal(keptRes.answer.notRun?.length, 1);
+  assert.equal(keptRes.answer.notRun[0].folder, 'apps/ruby-sdk');
+  assert.equal(keptRes.answer.notRun[0].file, 'apps/ruby-sdk/Gemfile');
+
+  // Equal test file count (1 covered == 1 refused): Rule 1 ("at least as many") continues with exit 0 + notRun.
+  const equalWorld = project(t, {
+    'go.mod': 'module example.com/eq\n',
+    'a_test.go': 'package eq\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'side/Gemfile': 'source "https://rubygems.org"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+  });
+  const equalRes = await equalWorld.init();
+  assert.equal(equalRes.exit, EXIT.passed, JSON.stringify(equalRes.answer));
+  assert.equal(equalRes.answer.notRun?.length, 1);
+
+  // Refused part holds MORE test files than covered part (1 covered < 2 refused): refuses cleanly naming the refused part.
+  const biggerRefused = project(t, {
+    'go.mod': 'module example.com/small\n',
+    'a_test.go': 'package small\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'main-ruby/Gemfile': 'source "https://rubygems.org"\n',
+    'main-ruby/test/one_test.rb': 'require "minitest/autorun"\n',
+    'main-ruby/test/two_test.rb': 'require "minitest/autorun"\n',
+  });
+  const biggerRes = await biggerRefused.init();
+  assert.equal(biggerRes.exit, EXIT.refused);
+  assert.equal(biggerRes.answer.refusal, 'stack_unsupported');
+  assert.match(biggerRes.answer.message, /Found Ruby in "main-ruby"\./u);
+  assert.ok(biggerRefused.untouched());
+
+  // Five refused C/C++ projects + N3 Python: EVERY refusal is shown (no 3-project cap),
+  // ordered largest-first (4, 4, 3, 2, 1, 1) preserving discovery order on ties (`b` before `d`, `a` before `e`).
   const refusedFiles: Record<string, string> = {};
-  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+  const counts: readonly [string, number][] = [
+    ['a', 1],
+    ['b', 4],
+    ['c', 2],
+    ['d', 4],
+    ['e', 1],
+  ];
+  for (const [name, count] of counts) {
     refusedFiles[`${name}/CMakeLists.txt`] = 'cmake_minimum_required(VERSION 3.21)\nproject(x)\n';
-    refusedFiles[`${name}/x_test.cpp`] = 'int main() { return 0; }\n';
+    for (let i = 1; i <= count; i++) refusedFiles[`${name}/t${i}_test.cpp`] = 'int main() {}\n';
   }
+  for (let i = 1; i <= 3; i++)
+    refusedFiles[`py-untracked/tests/test_u${i}.py`] = 'def test_u(): pass\n';
   const refusedWorld = project(t, refusedFiles);
   const refused = await refusedWorld.init();
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unsupported');
-  assert.match(refused.answer.message, /Found C or C\+\+ in "a"\./u);
-  assert.match(refused.answer.message, /Found C or C\+\+ in "b"\./u);
-  assert.match(refused.answer.message, /Found C or C\+\+ in "c"\./u);
-  assert.doesNotMatch(refused.answer.message, /Found C or C\+\+ in "d"\./u);
-  assert.match(
-    refused.answer.message,
-    /And 2 more projects could not be configured automatically\./u,
+  assert.ok(refusedWorld.untouched());
+  const expectedOrder = [
+    'Found C or C++ in "b".',
+    'Found C or C++ in "d".',
+    'Found Python tests without a project file in "py-untracked"',
+    'Found C or C++ in "c".',
+    'Found C or C++ in "a".',
+    'Found C or C++ in "e".',
+  ];
+  let lastIndex = -1;
+  for (const marker of expectedOrder) {
+    const idx = refused.answer.message.indexOf(marker);
+    assert.ok(idx > lastIndex, `expected "${marker}" in order: ${refused.answer.message}`);
+    lastIndex = idx;
+  }
+  assert.doesNotMatch(refused.answer.message, /more projects? could not be configured/u);
+
+  // Covered project with 0 test files alongside a refused project still refuses without writing files.
+  const zeroCovered = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+    'side/Gemfile': 'source "https://rubygems.org"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+  });
+  const zeroCovRes = await zeroCovered.init();
+  assert.equal(zeroCovRes.exit, EXIT.refused);
+  assert.equal(zeroCovRes.answer.refusal, 'stack_unsupported');
+  assert.ok(zeroCovered.untouched());
+
+  // Exact tie: 2 covered Go tests == 1 refused Ruby preset test + 1 markerless N3 Python test -> exit 0 + both in notRun without duplicates.
+  const combinedTie = project(t, {
+    'go.mod': 'module example.com/tie\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    'side-rb/Gemfile': 'source "https://rubygems.org"\n',
+    'side-rb/test/rb_test.rb': 'require "minitest/autorun"\n',
+    'py-side/tests/test_py.py': 'def test_py(): pass\n',
+    'py-side/tests/helpers.py': 'X = 1\n',
+    'py-side/tests/conftest.py': 'Y = 2\n',
+    'py-side/tests/__init__.py': '',
+  });
+  const combinedTieRes = await combinedTie.init();
+  assert.equal(combinedTieRes.exit, EXIT.passed, JSON.stringify(combinedTieRes.answer));
+  assert.equal(combinedTieRes.answer.notRun?.length, 2);
+  assert.deepEqual(
+    combinedTieRes.answer.notRun.map((entry: { technology: string; folder: string }) => [
+      entry.technology,
+      entry.folder,
+    ]),
+    [
+      ['Ruby', 'side-rb'],
+      ['Python', 'py-side'],
+    ],
+  );
+  // Adding one more real markerless Python test tips the balance (2 covered < 3 refused) -> refuses.
+  const combinedTip = project(t, {
+    'go.mod': 'module example.com/tie\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    'side-rb/Gemfile': 'source "https://rubygems.org"\n',
+    'side-rb/test/rb_test.rb': 'require "minitest/autorun"\n',
+    'py-side/tests/test_py1.py': 'def test_1(): pass\n',
+    'py-side/tests/test_py2.py': 'def test_2(): pass\n',
+  });
+  const combinedTipRes = await combinedTip.init();
+  assert.equal(combinedTipRes.exit, EXIT.refused);
+  assert.equal(combinedTipRes.answer.refusal, 'stack_unsupported');
+
+  // V1.114 N3 (FradSer/dotclaude shape): Python test folders without a project manifest are counted
+  // under Rule 1 — refusing largest-first when they outnumber configured tests, or listed in notRun
+  // when a larger main suite dominates.
+  const dotclaude = project(t, {
+    'git/requirements.txt': 'pytest==9.0.0\n',
+    'git/tests/test_git.py': 'def test_git():\n    assert True\n',
+    'plugin-a/tests/test_a1.py': 'def test_a1():\n    assert True\n',
+    'plugin-b/tests/test_b1.py': 'def test_b1():\n    assert True\n',
+    'plugin-b/tests/test_b2.py': 'def test_b2():\n    assert True\n',
+  });
+  const dotRes = await dotclaude.init();
+  assert.equal(dotRes.exit, EXIT.refused);
+  assert.equal(dotRes.answer.refusal, 'stack_unsupported');
+  assert.match(dotRes.answer.message, /Found Python tests without a project file in "plugin-b"/u);
+  assert.match(dotRes.answer.message, /Found Python tests without a project file in "plugin-a"/u);
+  assert.ok(
+    dotRes.answer.message.indexOf('"plugin-b"') < dotRes.answer.message.indexOf('"plugin-a"'),
+    `expected larger markerless folder plugin-b first: ${dotRes.answer.message}`,
   );
 
-  // 34 Go modules: refusal names Go and shows a go test example rather than Maven.
+  const sideMarkerlessPy = project(t, {
+    'go.mod': 'module example.com/app\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    'scripts/test_release.py': 'def test_rel():\n    assert True\n',
+  });
+  const sidePyRes = await sideMarkerlessPy.init();
+  assert.equal(sidePyRes.exit, EXIT.passed, JSON.stringify(sidePyRes.answer));
+  assert.equal(sidePyRes.answer.notRun?.length, 1);
+  assert.equal(sidePyRes.answer.notRun[0].technology, 'Python');
+  assert.equal(sidePyRes.answer.notRun[0].folder, 'scripts');
+  assert.equal(sidePyRes.answer.notRun[0].file, 'scripts/test_release.py');
+
+  // V1.114a: deps/ is passed over like vendor/, and Bazel has its own entry rather than "C or C++".
+  const depsPassedOver = project(t, {
+    'go.mod': 'module example.com/node-like\n',
+    'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'deps/v8/CMakeLists.txt': 'project(v8)\n',
+    'deps/v8/test_v8.cc': 'int main() { return 0; }\n',
+  });
+  const depsRes = await depsPassedOver.init();
+  assert.equal(depsRes.exit, EXIT.passed, JSON.stringify(depsRes.answer));
+  assert.equal(depsRes.answer.notRun, undefined);
+
+  const bazelOnly = project(t, {
+    'MODULE.bazel': 'module(name = "demo")\n',
+    'java/BUILD': 'java_test(name = "smoke")\n',
+  });
+  const bazelRes = await bazelOnly.init();
+  assert.equal(bazelRes.exit, EXIT.refused);
+  assert.equal(bazelRes.answer.refusal, 'stack_unsupported');
+  assert.match(bazelRes.answer.message, /^Found Bazel in the repository root\./u);
+  assert.doesNotMatch(bazelRes.answer.message, /C or C\+\+/u);
+  assert.match(bazelRes.answer.message, /bazel-testlogs/u);
+  assert.match(bazelRes.answer.message, /\.\/test\.sh \{reports\}/u);
+
+  const bazelBuildBazel = project(t, {
+    'WORKSPACE.bazel': '',
+    'shop/BUILD.bazel': 'shop_cc_test(name = "calc")\n',
+  });
+  const bazelBuildRes = await bazelBuildBazel.init();
+  assert.equal(bazelBuildRes.exit, EXIT.refused);
+  assert.equal(bazelBuildRes.answer.refusal, 'stack_unsupported');
+  assert.match(bazelBuildRes.answer.message, /^Found Bazel in the repository root\./u);
+  assert.match(bazelBuildRes.answer.message, /bazel-testlogs/u);
+  assert.match(bazelBuildRes.answer.message, /\.\/test\.sh \{reports\}/u);
+
+  // Dart or Flutter title matches Rule 1 test counting (`*_test.dart` only, ignoring `test/helper.dart`).
+  const dartRefusingPreset: Preset = {
+    title: 'Dart or Flutter',
+    markers: ['pubspec.yaml'],
+    commands: () => 'Use a junitreport wrapper.',
+  };
+  const goSinglePreset: Preset = {
+    title: 'Go',
+    markers: ['go.mod'],
+    commands: () => ({
+      commands: [
+        {
+          name: 'go-test',
+          tool: 'go',
+          args: ['test', './...'],
+          format: 'junit-xml',
+          reports: [{ files: '{reports}/go.xml' }],
+        },
+      ],
+      environment: [],
+    }),
+  };
+  const dartHelperRepo = project(t, {
+    'go.mod': 'module example.com/small\n',
+    'a_test.go': 'package small\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'mobile/pubspec.yaml': 'name: mobile\n',
+    'mobile/test/a_test.dart': 'void main() {}\n',
+    'mobile/test/helper.dart': 'String helper() => "x";\n',
+  });
+  const dartTiePaths = [
+    'go.mod',
+    'a_test.go',
+    'mobile/pubspec.yaml',
+    'mobile/test/a_test.dart',
+    'mobile/test/helper.dart',
+  ];
+  const dartTie = recognizedCommands(dartHelperRepo.folder, dartTiePaths, null, [
+    { folder: '.', preset: goSinglePreset },
+    { folder: 'mobile', preset: dartRefusingPreset },
+  ]);
+  assert.equal(dartTie.setup?.commands.length, 1);
+  assert.equal(dartTie.notRun?.length, 1);
+  assert.equal(dartTie.notRun?.[0]?.technology, 'Dart or Flutter');
+  assert.throws(
+    () =>
+      recognizedCommands(
+        dartHelperRepo.folder,
+        [...dartTiePaths, 'mobile/test/b_test.dart'],
+        null,
+        [
+          { folder: '.', preset: goSinglePreset },
+          { folder: 'mobile', preset: dartRefusingPreset },
+        ],
+      ),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'stack_unsupported' &&
+      /Found Dart or Flutter in "mobile"\./u.test(error.message),
+  );
+
+  // Bazel markers belong ONLY to the Bazel preset entry, never to C or C++.
+  const bazelPreset = registeredPresets.find((entry) => entry.title === 'Bazel');
+  assert.ok(bazelPreset);
+  assert.deepEqual([...bazelPreset.markers].sort(), [
+    'MODULE.bazel',
+    'WORKSPACE',
+    'WORKSPACE.bazel',
+  ]);
+  for (const marker of ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel']) {
+    assert.equal(
+      cppPreset.markers.includes(marker),
+      false,
+      `cpp.markers must not include ${marker}`,
+    );
+  }
+
+  for (const marker of ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel'] as const) {
+    const bazelEmpty = project(t, {
+      [marker]: '',
+      'BUILD.bazel': 'cc_library(name = "lib")\n',
+    });
+    const bazelEmptyRes = await bazelEmpty.init();
+    assert.equal(bazelEmptyRes.exit, EXIT.refused, marker);
+    assert.equal(bazelEmptyRes.answer.refusal, 'stack_unknown', marker);
+    assert.match(
+      bazelEmptyRes.answer.message,
+      /Found Bazel in the repository root, but no test/u,
+      marker,
+    );
+    assert.doesNotMatch(bazelEmptyRes.answer.message, /C or C\+\+/u, marker);
+  }
+
+  // Mixed Bazel + nested CMake resolves through separate presets and Rule 1.
+  const cmakeLarger = project(t, {
+    'MODULE.bazel': 'module(name = "demo")\n',
+    'java/BUILD': 'java_test(name = "smoke")\n',
+    'cpp/CMakeLists.txt':
+      'cmake_minimum_required(VERSION 3.21)\nproject(app CXX)\nenable_testing()\nadd_test(NAME a COMMAND a)\n',
+    'cpp/a_test.cpp': 'int main() {}\n',
+    'cpp/b_test.cpp': 'int main() {}\n',
+  });
+  const cmakeLargerRes = await cmakeLarger.init();
+  assert.equal(cmakeLargerRes.exit, EXIT.passed, JSON.stringify(cmakeLargerRes.answer));
+  assert.deepEqual(
+    cmakeLarger.stack().commands!.map((c) => c.cwd),
+    ['cpp'],
+  );
+  assert.equal(cmakeLargerRes.answer.notRun?.[0]?.technology, 'Bazel');
+
+  const bazelLarger = project(t, {
+    'MODULE.bazel': 'module(name = "demo")\n',
+    'a/BUILD': 'cc_test(name = "t1")\n',
+    'b/BUILD': 'cc_test(name = "t2")\n',
+    'cpp/CMakeLists.txt':
+      'cmake_minimum_required(VERSION 3.21)\nproject(app CXX)\nenable_testing()\nadd_test(NAME a COMMAND a)\n',
+    'cpp/a_test.cpp': 'int main() {}\n',
+  });
+  const bazelLargerRes = await bazelLarger.init();
+  assert.equal(bazelLargerRes.exit, EXIT.refused);
+  assert.equal(bazelLargerRes.answer.refusal, 'stack_unsupported');
+  assert.match(bazelLargerRes.answer.message, /Found Bazel in the repository root\./u);
+
+  // Codex 2 Major 1: helper modules inside tests/ never tip Rule 1 (1 real test + helper vs 2 Ruby
+  // tests still refuses), while a second real test file (2 vs 2) passes; preset-reported testFiles
+  // wins over generic filename heuristics.
+  const helperNotATest = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'tests/test_x.py': 'def test_x():\n    assert True\n',
+    'tests/helpers.py': 'import unittest.mock\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const helperRes = await helperNotATest.init();
+  assert.equal(helperRes.exit, EXIT.refused, JSON.stringify(helperRes.answer));
+  assert.equal(helperRes.answer.refusal, 'stack_unsupported');
+  assert.match(helperRes.answer.message, /Found Ruby in "side"\./u);
+
+  const twoRealTests = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'tests/test_x.py': 'def test_x():\n    assert True\n',
+    'tests/test_y.py': 'def test_y():\n    assert True\n',
+    'tests/helpers.py': 'import unittest.mock\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const twoRealRes = await twoRealTests.init();
+  assert.equal(twoRealRes.exit, EXIT.passed, JSON.stringify(twoRealRes.answer));
+  assert.equal(twoRealRes.answer.notRun?.length, 1);
+
+  const customPreset = (count: number) => ({
+    title: 'Python',
+    markers: ['pytest.ini'],
+    commands: () => ({ commands: [pythonCommand], environment: [], testFiles: count }),
+  });
+  const rubyRefused = {
+    title: 'Ruby',
+    markers: ['Gemfile'],
+    commands: () => 'Found Minitest tests.',
+  };
+  const customPaths = [
+    'pytest.ini',
+    'check_a.py',
+    'check_b.py',
+    'side/Gemfile',
+    'side/test/a_test.rb',
+    'side/test/b_test.rb',
+  ];
+  const presetTied = recognizedCommands('.', customPaths, null, [
+    { preset: customPreset(2), folder: '.' },
+    { preset: rubyRefused, folder: 'side' },
+  ]);
+  assert.equal(presetTied.setup?.commands.length, 1);
+  assert.equal(presetTied.notRun?.length, 1);
+  assert.throws(
+    () =>
+      recognizedCommands('.', customPaths, null, [
+        { preset: customPreset(1), folder: '.' },
+        { preset: rubyRefused, folder: 'side' },
+      ]),
+    /Found Ruby in "side"\./u,
+  );
+  // Explicit testFiles: 0 overrides filename heuristics even when test_*.py files are present.
+  assert.throws(
+    () =>
+      recognizedCommands(
+        '.',
+        ['pytest.ini', 'tests/test_a.py', 'tests/test_b.py', 'side/Gemfile', 'side/test/a_test.rb'],
+        null,
+        [
+          { preset: customPreset(0), folder: '.' },
+          { preset: rubyRefused, folder: 'side' },
+        ],
+      ),
+    /Found Ruby in "side"\./u,
+  );
+
+  // R6: refused project file fallback picks first sorted direct marker, or folder when no direct marker exists.
+  const multiMarkerRefused = {
+    title: 'Ruby',
+    markers: ['z.cfg', 'a.cfg'],
+    commands: () => 'Found unsupported suite.',
+  };
+  const twoMarkers = recognizedCommands(
+    '.',
+    ['pytest.ini', 'side/z.cfg', 'side/a.cfg', 'side/test/a_test.rb'],
+    null,
+    [
+      { preset: customPreset(2), folder: '.' },
+      { preset: multiMarkerRefused, folder: 'side' },
+    ],
+  );
+  assert.equal(twoMarkers.notRun?.[0]?.file, 'side/a.cfg');
+  const noDirectMarker = recognizedCommands('.', ['pytest.ini', 'side/test/a_test.rb'], null, [
+    { preset: customPreset(2), folder: '.' },
+    { preset: multiMarkerRefused, folder: 'side' },
+  ]);
+  assert.equal(noDirectMarker.notRun?.[0]?.file, 'side');
+});
+
+test('init tailors the 64-command hint to the technology', async (t) => {
+  // 64 Go modules succeed with valid schema-v10 configuration; 65 refuse naming Go and 65/64.
+  const go64Files: Record<string, string> = {};
+  for (let i = 1; i <= 64; i++) {
+    const mod = `mod-${String(i).padStart(2, '0')}`;
+    go64Files[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
+    go64Files[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
+  }
+  const go64World = project(t, go64Files);
+  const ok64 = await go64World.init();
+  assert.equal(ok64.exit, EXIT.passed, JSON.stringify(ok64.answer));
+  assert.equal(go64World.stack().commands!.length, 64);
+  assert.doesNotThrow(() => parseConfig(go64World.read()));
+
+  // Explicit CLI --test-command/--test-reports pairs also accept 64 and refuse 65 without writing files.
+  const cliArgs = (count: number) =>
+    Array.from({ length: count }, (_, i) => [
+      '--test-command',
+      `tool run --out={reports}/r-${i + 1}.xml`,
+      '--test-reports',
+      `{reports}/r-${i + 1}.xml`,
+    ]).flat();
+  const cli64 = project(t, { 'README.md': 'demo\n' });
+  assert.equal((await cli64.init(...cliArgs(64))).exit, EXIT.passed);
+  assert.equal(cli64.stack().commands!.length, 64);
+  const cli65 = project(t, { 'README.md': 'demo\n' });
+  const cli65Res = await cli65.init(...cliArgs(65));
+  assert.equal(cli65Res.exit, EXIT.refused);
+  assert.ok(cli65.untouched());
+
+  // 65 Go modules: refusal names Go and shows a go test example rather than Maven.
   const goFiles: Record<string, string> = {};
-  for (let i = 1; i <= 34; i++) {
+  for (let i = 1; i <= 65; i++) {
     const mod = `mod-${String(i).padStart(2, '0')}`;
     goFiles[`${mod}/go.mod`] = `module example.com/${mod}\ngo 1.22\n`;
     goFiles[`${mod}/a_test.go`] = 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n';
@@ -860,15 +1534,15 @@ test('init groups refusals beyond three projects and tailors the 32-command hint
   const tooMany = await goWorld.init();
   assert.equal(tooMany.exit, EXIT.refused);
   assert.equal(tooMany.answer.refusal, 'stack_unsupported');
-  assert.match(tooMany.answer.message, /Found 34 Go test commands, and Temrax runs at most 32/u);
+  assert.match(tooMany.answer.message, /Found 65 Go test commands, and Temrax runs at most 64/u);
   assert.match(tooMany.answer.message, /go test -json/u);
   assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
 
-  // 34 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
+  // 65 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
   const csproj =
     '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n';
   const dotnetFiles: Record<string, string> = {};
-  for (let i = 1; i <= 34; i++) {
+  for (let i = 1; i <= 65; i++) {
     const proj = `Proj${String(i).padStart(2, '0')}`;
     dotnetFiles[`${proj}/${proj}.csproj`] = csproj;
     dotnetFiles[`${proj}/UnitTest1.cs`] = 'public class UnitTest1 {}\n';
@@ -960,6 +1634,77 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
   assert.match(zigRes.answer.message, /--test-command.*JUnit XML.*--test-reports/u);
   assert.doesNotMatch(zigRes.answer.message, /\bmvn\b|<command>|<path/u);
+});
+
+test('init prints preset notes to the terminal for both kept-adapter and command-stack setups without changing config', async (t) => {
+  for (const [label, setupResult, notCovered, preSetUp] of [
+    ['kept adapter', null, [], false],
+    ['kept adapter beside sibling', null, [{ technology: 'Go', folder: 'service' }], true],
+    ['command stack', { commands: [pythonCommand], environment: [] }, [], false],
+  ] as const) {
+    const { root, host: plain, lines } = makeHost(t);
+    const dir = join(root, 'init-notes-' + label.replaceAll(' ', '-'));
+    mkdirSync(dir);
+    git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+    commitAll(dir, {
+      'pyproject.toml': '[project]\nname = "demo"\n',
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+      ...(preSetUp ? { 'temrax.config.json': PYTHON_BEFORE } : {}),
+    });
+    const shown: string[] = [];
+    const terminalHost = {
+      ...plain,
+      terminal: () => ({
+        show: (text: string) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const exit = await init(['--repository', dir], terminalHost, () => ({
+      setup: setupResult,
+      notCovered,
+      notes: [`Preset note for ${label}.`],
+      notRun: [],
+    }));
+    assert.equal(exit, EXIT.passed, label);
+    const stdoutJson = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+    assert.equal('notes' in stdoutJson, false, `${label}: stdout JSON must not include notes`);
+    const configText = readFileSync(join(dir, 'temrax.config.json'), 'utf8');
+    const parsedConfig = JSON.parse(configText) as Record<string, unknown>;
+    assert.equal('notes' in parsedConfig, false, `${label}: config must not include notes`);
+    assert.doesNotThrow(() => resolveConfig({ project: configText }), label);
+    if (setupResult === null) {
+      assert.equal(
+        configText,
+        PYTHON_BEFORE,
+        `${label}: v7 config must stay byte-for-byte unchanged`,
+      );
+    }
+    assert.ok(
+      shown.some((text) => text.includes(`Preset note for ${label}.`)),
+      `expected init to print preset note for ${label}, got: ${shown.join('\n')}`,
+    );
+    if (notCovered.length > 0) {
+      assert.ok(
+        shown.some((text) => text.includes('service')),
+        `expected notCovered sibling note alongside preset note, got: ${shown.join('\n')}`,
+      );
+    }
+  }
+
+  // N4 end-to-end without stubbing recognized(): real .NET MTP preset emits a setup note via init on every OS.
+  const dotnetMtp = project(t, {
+    'global.json': '{"test":{"runner":"Microsoft.Testing.Platform"}}\n',
+    'Directory.Build.props':
+      '<Project><PropertyGroup><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup></Project>\n',
+    'tests/UnitTests/UnitTests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="NUnit" Version="4.3.2" /><PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="1.6.3" /></ItemGroup></Project>\n',
+    'tests/UnitTests/UnitTest1.cs': 'public class UnitTest1 {}\n',
+  });
+  const dotnetMtpRes = await dotnetMtp.init();
+  assert.equal(dotnetMtpRes.exit, EXIT.passed, JSON.stringify(dotnetMtpRes.answer));
+  assert.equal('notes' in dotnetMtpRes.answer, false);
+  assert.equal('notes' in (JSON.parse(dotnetMtp.read()) as Record<string, unknown>), false);
+  assert.match(dotnetMtp.shown.join('\n'), /MSBUILDDISABLENODEREUSE=1/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {

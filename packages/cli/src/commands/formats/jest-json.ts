@@ -118,6 +118,7 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   let passed = 0;
   let pending = 0;
   let todo = 0;
+  let skippedSuitePending = 0;
   let passedSuiteCount = 0;
   let skippedSuiteCount = 0;
   let skippedSuiteHasPassed = false;
@@ -145,6 +146,7 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
         if (suite['status'] === 'skipped') skippedSuiteHasPassed = true;
       } else if (kind === 'pending') {
         pending += 1;
+        if (suite['status'] === 'skipped') skippedSuitePending += 1;
       } else if (kind === 'todo') {
         todo += 1;
       } else {
@@ -170,13 +172,19 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   if (!cases.some((entry) => entry.outcome === 'failed')) {
     if (skippedSuiteHasPassed)
       throw new UnreadableReport('skipped test suite contains passing assertions');
+    // Jest 30 runners such as jest-runner-eslint omit skipped-suite assertions from
+    // numTotalTests and numPendingTests while still recording them in assertionResults.
+    const countsAgree =
+      (totalTests === assertions && pendingTests === pending) ||
+      (skippedSuitePending > 0 &&
+        totalTests === assertions - skippedSuitePending &&
+        pendingTests === pending - skippedSuitePending);
     if (
       totalSuites !== suites.length ||
       passedSuites !== passedSuiteCount ||
       pendingSuites !== skippedSuiteCount ||
-      totalTests !== assertions ||
+      !countsAgree ||
       passedTests !== passed ||
-      pendingTests !== pending ||
       todoTests !== todo
     )
       throw new UnreadableReport('its totals disagree with its test results');

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { command, commandWorld, configuration } from './support/test-command.ts';
+import { command, commandWorld, configuration, runOnce } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 import { EXIT } from '../src/outcome.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
@@ -54,6 +54,20 @@ test('VSTest and Microsoft.Testing.Platform reports count each execution and nam
     const result = judge(fixture(name));
     assert.deepEqual(result, { passed, skipped, failed, flaky: [], problems: [] }, name);
   }
+  // T1: <TestEntries> is not cross-checked; a missing entry and an extra entry leave valid UnitTestResult cases readable.
+  const withAlteredEntries = fixture('xunit')
+    .toString()
+    .replace(
+      /<TestEntries>[\s\S]*?<\/TestEntries>/u,
+      '<TestEntries><TestEntry testId="99999999-9999-9999-9999-999999999999" executionId="99999999-9999-9999-9999-999999999999" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d"/></TestEntries>',
+    );
+  assert.deepEqual(judge(Buffer.from(withAlteredEntries)), {
+    passed: 1,
+    skipped: 1,
+    failed: [],
+    flaky: [],
+    problems: [],
+  });
 });
 
 const mixed = fixture('xunit').toString();
@@ -64,6 +78,99 @@ function refuse(text: string) {
   assert.equal(result.passed, 0);
   assert.match(result.problems[0]!, /tests\.trx.*unreadable/u);
 }
+
+// Reduced VSTest 18.0.1 reports from the same project with and without the target runtime.
+test('a failed host with zero counters cannot stand in for an empty completed run', async (t) => {
+  const failed = fixture('host-failed').toString();
+  const withEmptyResults = failed.replace('<ResultSummary', '<Results/><ResultSummary');
+  const withPrivateSentinels = failed
+    .replace('Example host output.', 'PRIVATE_SENTINEL_OUTPUT missing runtime net99.0')
+    .replace('Example host error.', 'PRIVATE_SENTINEL_RUNINFO');
+  for (const report of [failed, withEmptyResults, withPrivateSentinels]) {
+    refuse(report);
+    const problem = judge(Buffer.from(report)).problems[0]!;
+    assert.match(problem, /run failed without test results.*test host and target runtime/u);
+    assert.doesNotMatch(
+      problem,
+      /Example host|PRIVATE_SENTINEL_OUTPUT|PRIVATE_SENTINEL_RUNINFO|net99\.0/u,
+    );
+  }
+  // Truncated / non-zero counter / nested-result variants must refuse as inconsistent/unexpected,
+  // NOT emit the zero-result host-failure diagnosis.
+  for (const [label, mutated, pattern] of [
+    ['total="1"', failed.replace('total="0"', 'total="1"'), /summary disagrees with results/u],
+    ['failed="1"', failed.replace('failed="0"', 'failed="1"'), /inconsistent failed/u],
+    ['executed="1"', failed.replace('executed="0"', 'executed="1"'), /inconsistent executed/u],
+    ['error="1"', failed.replace('error="0"', 'error="1"'), /unexpected counter error/u],
+    ['aborted="1"', failed.replace('aborted="0"', 'aborted="1"'), /unexpected counter aborted/u],
+    [
+      'nested UnitTestResult in ResultSummary',
+      failed.replace(
+        '</ResultSummary>',
+        '<UnitTestResult executionId="11111111-1111-1111-1111-111111111111" testName="X" outcome="Failed"/></ResultSummary>',
+      ),
+      /unexpected UnitTestResult/u,
+    ],
+    [
+      'nested InnerResults in ResultSummary',
+      failed.replace('</ResultSummary>', '<InnerResults/></ResultSummary>'),
+      /unexpected InnerResults/u,
+    ],
+  ] as const) {
+    assert.throws(
+      () => read(mutated),
+      (error: unknown) =>
+        error instanceof UnreadableReport &&
+        pattern.test(error.message) &&
+        !/test host and target runtime/u.test(error.message),
+      label,
+    );
+  }
+  const completed = failed
+    .replace('Failed', 'Completed')
+    .replace(/<Output>[\s\S]*<\/RunInfos>/u, '');
+  assert.deepEqual(read(completed), []);
+  assert.ok(judge(Buffer.from(completed)).problems.length);
+
+  // Through commandStack: both host-failed and completed zero-test reports return tool_failed at exit 0 and 1.
+  const trxCommand = command({
+    name: 'dotnet',
+    format: 'trx',
+    reports: [{ files: '{reports}/tests.trx' }],
+  });
+  for (const [label, text] of [
+    ['host-failed', failed],
+    ['completed-empty', completed],
+  ] as const) {
+    for (const exit of [0, 1]) {
+      const result = await runOnce(t, trxCommand, {
+        'plan.json': JSON.stringify({ write: { '{reports}/tests.trx': text }, exit }),
+      });
+      assert.equal(result.evidence, 'tool_failed', `${label} exit ${exit}`);
+    }
+  }
+});
+
+test('data rows and a skip count once each even when the skip counter is zero', () => {
+  const rows = fixture('rows').toString();
+  for (const report of [rows, rows.replace('notExecuted="0"', 'notExecuted="1"')]) {
+    assert.deepEqual(read(report), [
+      { id: 'Rows.Positive(1)', outcome: 'passed' },
+      { id: 'Rows.Offline', outcome: 'skipped' },
+      { id: 'Rows.Positive(2)', outcome: 'passed' },
+    ]);
+    for (const row of report.match(/<UnitTestResult [^>]+\/>/gu)!) {
+      refuse(report.replace(row, ''));
+      refuse(report.replace(row, row + row));
+    }
+    refuse(report.slice(0, report.indexOf('</Results>')));
+    refuse(report + report);
+    refuse(
+      report.replace('total="3" executed="2" passed="2"', 'total="4" executed="3" passed="3"'),
+    );
+    refuse(report.replace('outcome="Passed"', 'outcome="Inconclusive"'));
+  }
+});
 
 test('the SDK byte-order mark and Windows line endings preserve a pass and a skip', () => {
   const windows = '\uFEFF' + mixed.replace(/^\uFEFF/u, '').replace(/\r?\n/gu, '\r\n');

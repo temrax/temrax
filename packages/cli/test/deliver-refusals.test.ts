@@ -153,3 +153,114 @@ test('an activated Python environment keeps its own interpreter path', async (t)
     process.execPath,
   );
 });
+
+test('a linked external PEP 405 Python environment is accepted while checkout-linked ones are refused', async (t) => {
+  const { world, service, target, row, hostFor } = await setup(t, 'python');
+  const baseDir = join(world.world.root, 'base-python');
+  mkdirSync(baseDir, { recursive: true });
+  const baseBin = join(baseDir, process.platform === 'win32' ? 'python.exe' : 'python3');
+  writeFileSync(baseBin, 'base-interpreter', { mode: 0o700 });
+  const venv = join(world.world.root, 'linked-venv');
+  const bin = join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(bin, { recursive: true });
+  const link = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
+  try {
+    symlinkSync(baseBin, link, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('host does not allow creating file symlinks');
+      return;
+    }
+    throw error;
+  }
+  writeFileSync(join(venv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+  const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
+  assert.equal(pythonProgram(host, world.work), link);
+
+  // An in-checkout .venv symlink pointing to the same external base interpreter is refused.
+  const localVenv = join(world.work, '.venv');
+  const localBin = join(localVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(localBin, { recursive: true });
+  const localLink = join(localBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, localLink, 'file');
+  writeFileSync(join(localVenv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+  assert.throws(
+    () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: localVenv } }, world.work),
+    { code: 'missing_python' },
+  );
+
+  // An external venv whose pyvenv.cfg home points into the checkout is refused before execution with zero path disclosure.
+  const poisonedVenv = join(world.world.root, 'SECRET-POISONED-VENV-SENTINEL');
+  const poisonedBin = join(poisonedVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(poisonedBin, { recursive: true });
+  const poisonedLink = join(poisonedBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, poisonedLink, 'file');
+  writeFileSync(join(poisonedVenv, 'pyvenv.cfg'), `home = ${world.work}\n`);
+  // P4 command boundaries at deliver: "home inside", "target inside", and "no home" all refuse with
+  // missing_python, zero path disclosure, and never start execution.
+  const targetInsideVenv = join(world.world.root, 'SECRET-TARGET-INSIDE-VENV');
+  const targetInsideBin = join(targetInsideVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(targetInsideBin, { recursive: true });
+  const inCheckoutTarget = join(world.work, 'planted-python');
+  writeFileSync(inCheckoutTarget, 'planted', { mode: 0o700 });
+  const targetInsideLink = join(
+    targetInsideBin,
+    process.platform === 'win32' ? 'python.exe' : 'python',
+  );
+  symlinkSync(inCheckoutTarget, targetInsideLink, 'file');
+  writeFileSync(join(targetInsideVenv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
+
+  const noHomeVenv = join(world.world.root, 'SECRET-NO-HOME-VENV');
+  const noHomeBin = join(noHomeVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(noHomeBin, { recursive: true });
+  const noHomeLink = join(noHomeBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  symlinkSync(baseBin, noHomeLink, 'file');
+  writeFileSync(join(noHomeVenv, 'pyvenv.cfg'), 'include-system-site-packages = false\n');
+
+  for (const [label, envOverride, sentinel] of [
+    [
+      'home inside (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: poisonedVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-POISONED-VENV-SENTINEL',
+    ],
+    [
+      'home inside (TEMRAX_PYTHON)',
+      { VIRTUAL_ENV: undefined, TEMRAX_PYTHON: poisonedLink },
+      'SECRET-POISONED-VENV-SENTINEL',
+    ],
+    [
+      'target inside (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: targetInsideVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-TARGET-INSIDE-VENV',
+    ],
+    [
+      'no home (VIRTUAL_ENV)',
+      { VIRTUAL_ENV: noHomeVenv, TEMRAX_PYTHON: undefined },
+      'SECRET-NO-HOME-VENV',
+    ],
+  ] as const) {
+    await assert.rejects(
+      deliverProject(
+        {
+          ...hostFor([row]),
+          environment: { ...world.host.environment, ...envOverride },
+          execution: () =>
+            assert.fail(
+              `deliverProject must not start execution on refused linked venv (${label})`,
+            ),
+        },
+        target,
+      ),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'missing_python' &&
+        /python3 -m venv/u.test(error.message) &&
+        !/venv --copies|regular interpreter file/iu.test(error.message) &&
+        !error.message.includes(sentinel) &&
+        !error.message.includes(world.work),
+      label,
+    );
+  }
+  assert.deepEqual(service.advances(), []);
+});

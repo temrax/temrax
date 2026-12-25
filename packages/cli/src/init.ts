@@ -54,6 +54,7 @@ import {
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MAXIMUM_COMMANDS,
   namedCommands,
   ownCommands,
   projectFiles,
@@ -273,8 +274,6 @@ function prepareConfiguration(
 const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
-const MAXIMUM_REFUSALS = 3;
-const MAXIMUM_COMMANDS = 32;
 
 type SkillsLinkResolution =
   | { readonly kind: 'default' }
@@ -456,24 +455,28 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
     },
   }));
   try {
-    return { ...recognizedCommands(root, paths, adapter, tracked), notRun };
+    const result = recognizedCommands(root, paths, adapter, tracked);
+    const extraNotRun = result.notRun ?? [];
+    const coveredByExtra = (item: TestsNotRun) =>
+      extraNotRun.some(
+        (extra) =>
+          extra.technology === item.technology &&
+          (extra.folder === '.' ||
+            item.folder === extra.folder ||
+            item.folder.startsWith(`${extra.folder}/`)),
+      );
+    return {
+      setup: result.setup,
+      notCovered: result.notCovered,
+      notes: result.notes,
+      notRun: [...notRun.filter((item) => !coveredByExtra(item)), ...extraNotRun],
+    };
   } catch (error) {
     if (error instanceof CliRefusal && error.code === 'stack_unsupported') {
       const refused = observed.filter(
         (item): item is { readonly project: FoundProject; readonly answer: string } =>
           typeof item.answer === 'string',
       );
-      if (refused.length > MAXIMUM_REFUSALS) {
-        const shown = refused
-          .slice(0, MAXIMUM_REFUSALS)
-          .map(({ project, answer }) => `Found ${placeOf(project)}. ${answer}`)
-          .join(' ');
-        const rest = refused.length - MAXIMUM_REFUSALS;
-        throw new CliRefusal(
-          'stack_unsupported',
-          `${shown} And ${rest} more ${rest === 1 ? 'project' : 'projects'} could not be configured automatically.`,
-        );
-      }
       if (refused.length === 0) {
         const covered = observed.filter(
           (
@@ -523,7 +526,12 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
  */
-async function stackSettings(host: Host, root: string, options: ParsedOptions) {
+async function stackSettings(
+  host: Host,
+  root: string,
+  options: ParsedOptions,
+  recognize: typeof recognized = recognized,
+) {
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -535,10 +543,14 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     settings: json(own === 'python' ? withStack({ adapter: 'python' }) : configuration),
     commands: [],
     notCovered: [],
+    presetNotes: [] as readonly string[],
   };
   const files = await projectFiles(host, root);
   const { committed, paths } = files;
-  const withCommands = ({ commands, environment, withoutTests = [] }: CommandSetup) => {
+  const withCommands = (
+    { commands, environment, withoutTests = [] }: CommandSetup,
+    presetNotes: readonly string[] = [],
+  ) => {
     checkCommitted(commands, committed);
     const stack = {
       adapter: COMMAND_STACK,
@@ -547,14 +559,20 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
     checkCommands(settings);
-    return { stack: COMMAND_STACK, settings, commands, notCovered: withoutTests };
+    return {
+      stack: COMMAND_STACK,
+      settings,
+      commands,
+      notCovered: withoutTests,
+      presetNotes,
+    };
   };
 
   const named = namedCommands(options, files);
   if (named) return { ...withCommands(named), files };
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
-  const { setup, notCovered, notRun } = recognized(root, paths, adapter);
+  const { setup, notCovered, notes: presetNotes, notRun } = recognize(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
     adapter !== null &&
@@ -568,7 +586,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
         : null;
     };
     return {
-      ...withCommands(setup),
+      ...withCommands(setup, presetNotes),
       profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
       externalNote: javascriptExternalNote(setup.commands, paths, readFile),
       rustNote: nextestNote(setup.commands),
@@ -577,7 +595,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     };
   }
   if (committed && own === 'unknown') throw unknownProject(paths);
-  return { ...standard, notCovered, notRun, files };
+  return { ...standard, notCovered, presetNotes, notRun, files };
 }
 
 /** Writes one prepared change. A file that changed since it was read stops the write. */
@@ -626,7 +644,11 @@ function unwritten(name: string, error: unknown): unknown {
   );
 }
 
-export async function init(argv: readonly string[], host: Host) {
+export async function init(
+  argv: readonly string[],
+  host: Host,
+  recognize: typeof recognized = recognized,
+) {
   const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
@@ -634,8 +656,8 @@ export async function init(argv: readonly string[], host: Host) {
   // A subfolder holds another project than the repository, so this comes before any look at it.
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
-  const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, files } = selected;
+  const selected = await stackSettings(host, root, options, recognize);
+  const { stack, settings, commands, notCovered, presetNotes, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
@@ -803,6 +825,7 @@ export async function init(argv: readonly string[], host: Host) {
   const reports = reportsInCheckout(commands);
   const notes = [
     ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
+    ...presetNotes,
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0

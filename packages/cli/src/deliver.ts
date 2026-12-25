@@ -26,6 +26,7 @@ import { parseOptions } from './options.ts';
 import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
+import { environmentPython } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -43,30 +44,9 @@ export function installedProgram(paths: readonly string[]) {
   }
 }
 
-// The verifier hashes a regular file. Resolving an environment's link to its base
-// interpreter would run a different set of packages.
+// Keep the virtual environment's own interpreter path so PEP 405 argv[0] selects its packages.
 export function pythonProgram(host: Host, root: string) {
-  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
-  const program =
-    TEMRAX_PYTHON ??
-    (VIRTUAL_ENV &&
-      join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
-  if (program && isAbsolute(program)) {
-    try {
-      checkProvenance(root, [
-        { role: 'adapter', location: dirname(program) },
-        { role: 'adapter', location: program },
-      ]);
-      accessSync(program, constants.X_OK);
-      if (lstatSync(program).isFile()) return program;
-    } catch {
-      // Do not disclose local paths.
-    }
-  }
-  throw new CliRefusal(
-    'missing_python',
-    'Activate a trusted external Python environment made with venv --copies. Use a regular interpreter file.',
-  );
+  return environmentPython(root, host.environment, host.platform).executable;
 }
 
 /** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */

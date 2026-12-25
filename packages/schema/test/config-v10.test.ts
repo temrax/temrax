@@ -141,6 +141,19 @@ test('a command that does not say exactly what runs and where its reports lie is
     assert.equal(code(text), 'invalid_document', reason);
 });
 
+test('configuration 10 accepts up to 64 test commands and refuses 65 while keeping per-command limits at 32', () => {
+  const list = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ ...command, name: `tests-${index + 1}` }));
+  assert.equal(code(commands(...list(64))), 'accepted');
+  assert.equal(code(commands(...list(65))), 'invalid_document');
+  const reportList = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ files: `{reports}/r-${index + 1}.xml` }));
+  assert.equal(code(places(...reportList(32))), 'accepted');
+  assert.equal(code(places(...reportList(33))), 'invalid_document');
+  assert.equal(code(commands({ ...command, name: 'a'.repeat(32) })), 'accepted');
+  assert.equal(code(commands({ ...command, name: 'a'.repeat(33) })), 'invalid_document');
+});
+
 test('names of credentials and of variables that change the watching program are refused', () => {
   for (const name of [
     'TEMRAX_PYTHON',
