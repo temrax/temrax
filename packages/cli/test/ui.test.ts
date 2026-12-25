@@ -13,6 +13,7 @@ import {
   type UsageMeasurement,
 } from '@temrax/observer';
 import { resolveConfig, reviewSettings, workSettings } from '@temrax/core/config';
+import { reasonCodes } from '@temrax/gate';
 import { checkCatalog } from '@temrax/pricing';
 import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
 import {
@@ -31,6 +32,8 @@ import {
 } from '../src/ui/cost-model.ts';
 import type { ConfigHistory } from '../src/ui/config-history.ts';
 import { renderPage, type PageData } from '../src/ui/page.ts';
+import schemaV1 from '../../schema/verify-result-v1.schema.json' with { type: 'json' };
+import schemaV2 from '../../schema/verify-result-v2.schema.json' with { type: 'json' };
 import { dataOf } from './support/page.ts';
 
 const PAGE = new URL('../src/ui/page/', import.meta.url);
@@ -229,7 +232,7 @@ function view(more: readonly ObserverEvent[] = []) {
     models: [{ ...profile, model: 'invented-reviewer' }],
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
-  const stored = { decisions: [], runs: null };
+  const stored = { decisions: [], refused: [], runs: null };
   return { report, analysis, measurements, lines, deliveries, ...stored, config, unfetched: 0 };
 }
 
@@ -282,6 +285,23 @@ test('the page adds up to the figures of the report for the same journal', () =>
       ['TOY.4', 'open', '6.00', []],
     ],
   );
+});
+
+test('the page has plain words for every reason to refuse a delivery', () => {
+  const words = runInNewContext(`${read('figures.js')};${read('outcomes.js')};REFUSALS`, {
+    DATA: { cost: null },
+  }) as Readonly<Record<string, string>>;
+  const [first, second] = [schemaV1, schemaV2].map((schema) => JSON.stringify(schema));
+  const codes = Object.keys(words);
+  // The codes of a test run are those of its two formats, and the rest are those of the gate.
+  const ofTests = codes.filter((name) => `${first}${second}`.includes(`"${name}"`));
+  assert.deepEqual(
+    codes.filter((name) => !ofTests.includes(name)).toSorted(),
+    [...reasonCodes].toSorted(),
+  );
+  assert.equal(ofTests.length, 14);
+  for (const [name, text] of Object.entries(words))
+    assert.ok(/^[A-Z][^_]+\.$/u.test(text), `${name}: ${text}`);
 });
 
 test('a sum is an upper bound only when nothing in it is unknown', () => {

@@ -1090,7 +1090,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. So does work before a session's first call that is older
+  that did not land stays without an outcome, unless its last delivery was refused. So does work before a session's first call that is older
   than the branch, when the session was elsewhere or made other commits by then, and so do the closing
   answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
   their session to the commands they start. `temrax observe session --role architect` says that a session plans or
@@ -1218,7 +1218,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
-`report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
+`report` (the full path of the report for a person), `reportJson` (the same report for programs, its place relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
@@ -1276,6 +1276,11 @@ experimental.
   its content policy forbids every request. The page changes nothing. It shows commands to copy.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
   `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
+- **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
+  as part of the all-in cost. The row stays until the change lands. What refused it has to be recorded on
+  this computer, as a test run or a decision of the gate. After a failed test only the collection that
+  `temrax deliver` starts knows the pull request, so with `collectAfterDelivery` off the work stays without an
+  outcome.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
