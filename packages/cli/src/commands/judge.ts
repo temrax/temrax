@@ -8,6 +8,9 @@ import type { ReportCase, ReportReader } from './formats/types.ts';
 import { UnreadableReport } from './formats/types.ts';
 import { MODULE, moduleOf } from './patterns.ts';
 
+/** Display-only callback receiving each failed occurrence's 0-based index in `failed`, name, and raw message. */
+export type JudgedFailureSink = (failedIndex: number, id: string, message: string) => void;
+
 export interface ExpectedReports {
   readonly files: string;
   readonly optional: boolean;
@@ -104,16 +107,34 @@ export function expectedReports(place: ReportPlace, modules: readonly string[]):
   return { files: place.files, optional: place.optional ?? false, modules };
 }
 
+/** Whether the command exited non-zero without writing any report bytes (e.g. compile failure). */
+export function endedWithoutReport(index: ReportIndex): boolean {
+  return (
+    index.exit !== null &&
+    index.exit !== 0 &&
+    (index.reports.length === 0 ||
+      (index.expected === 'stdout' && index.reports.every((entry) => entry.size === 0)))
+  );
+}
+
 /** Judges the reports of one command; `read` gives the bytes of the copy with that number. */
 export function judgeReports(
   index: ReportIndex,
   reader: ReportReader,
   read: (index: number) => Uint8Array | null,
+  onFailure?: JudgedFailureSink,
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
   const problems = [...index.problems];
+  if (endedWithoutReport(index)) {
+    problems.unshift(
+      `The command ended with exit code ${index.exit} before writing any test report.`,
+    );
+    return { passed: 0, failed: [], skipped: 0, flaky: [], problems };
+  }
   const cases: ReportCase[] = [];
+  const messageByCase = new Map<number, string>();
   const counts = index.reports.map(({ path, size, sha256 }, number) => {
     const bytes = read(number);
     if (
@@ -125,8 +146,18 @@ export function judgeReports(
       return 0;
     }
     try {
-      const own = reader(bytes);
+      const reportMessages = new Map<number, string>();
+      const own = reader(
+        bytes,
+        onFailure ? (caseIndex, message) => reportMessages.set(caseIndex, message) : undefined,
+      );
+      const baseIndex = cases.length;
       cases.push(...own);
+      for (const [caseIndex, message] of reportMessages) {
+        if (caseIndex >= 0 && caseIndex < own.length) {
+          messageByCase.set(baseIndex + caseIndex, message);
+        }
+      }
       return own.length;
     } catch (error) {
       if (!(error instanceof UnreadableReport)) throw error;
@@ -152,7 +183,16 @@ export function judgeReports(
               : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${where}".`,
           );
     }
-  const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);
+  const failed: string[] = [];
+  for (const [caseIndex, entry] of cases.entries()) {
+    if (entry.outcome !== 'failed') continue;
+    const failedIndex = failed.length;
+    failed.push(entry.id);
+    if (onFailure) {
+      const message = messageByCase.get(caseIndex);
+      if (message !== undefined) onFailure(failedIndex, entry.id, message);
+    }
+  }
   const passed = cases.filter((entry) => entry.outcome === 'passed').length;
   const skipped = cases.length - failed.length - passed;
   if (failed.length === 0 && passed === 0 && problems.length === 0)

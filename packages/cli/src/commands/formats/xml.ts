@@ -1,15 +1,18 @@
-// The XML part of a report format: elements with their attributes, no text. It accepts namespaces,
-// processing instructions and any element, and refuses a document type and everything that is not
-// well formed. A prefix is dropped from an element's name, so a prefixed result is still seen.
+// The XML part of a report format: elements, attributes, and bounded text/CDATA. It accepts
+// namespaces, processing instructions and any element, and refuses a document type and everything
+// that is not well formed. A prefix is dropped from an element's name, so a prefixed result is
+// still seen.
 import { UnreadableReport } from './types.ts';
 
 export interface XmlElement {
   readonly name: string;
   readonly attributes: ReadonlyMap<string, string>;
   readonly children: readonly XmlElement[];
+  readonly text: string;
 }
 
 const maximumDepth = 256;
+const maximumElementText = 8192;
 const space = '[ \\t\\r\\n]';
 // The names of XML 1.0, fifth edition: its productions NameStartChar and NameChar.
 const nameStart =
@@ -89,11 +92,17 @@ export function readXml(bytes: Uint8Array): XmlElement {
     name: string;
     attributes: Map<string, string>;
     children: XmlElement[];
+    text: string;
     tag: string;
   };
   const open: Open[] = [];
   let root: XmlElement | null = null;
   let at = declared(text, bytes);
+  const appendText = (chunk: string) => {
+    const current = open.at(-1);
+    if (!current || chunk.length === 0 || current.text.length >= maximumElementText) return;
+    current.text += chunk.slice(0, maximumElementText - current.text.length);
+  };
   const match = (pattern: RegExp) => {
     pattern.lastIndex = at;
     const found = pattern.exec(text);
@@ -110,7 +119,7 @@ export function readXml(bytes: Uint8Array): XmlElement {
     const between = text.slice(at, next < 0 ? undefined : next);
     if (open.length === 0 ? /[^ \t\r\n]/u.test(between) : between.includes(']]>'))
       refuse('not well formed');
-    value(between);
+    appendText(value(between));
     if (next < 0) break;
     at = next;
     if (text.startsWith('<!--', at)) {
@@ -122,7 +131,9 @@ export function readXml(bytes: Uint8Array): XmlElement {
       skipPast('?>', at);
     } else if (text.startsWith('<![CDATA[', at)) {
       if (open.length === 0) refuse('not well formed');
-      skipPast(']]>', at + 9);
+      const start = at + 9;
+      skipPast(']]>', start);
+      appendText(text.slice(start, at - 3));
     } else if (text.startsWith('</', at)) {
       const closed = match(endTag);
       if (!closed || open.pop()?.tag !== closed[1]) refuse('not well formed');
@@ -139,7 +150,13 @@ export function readXml(bytes: Uint8Array): XmlElement {
       const ended = match(tagEnd);
       if (!ended) refuse('not well formed');
       const tag = started[1]!;
-      const element = { name: tag.slice(tag.indexOf(':') + 1), attributes, children: [], tag };
+      const element: Open = {
+        name: tag.slice(tag.indexOf(':') + 1),
+        attributes,
+        children: [],
+        text: '',
+        tag,
+      };
       if (open.length > 0) open.at(-1)!.children.push(element);
       else root = element;
       if (ended[1] === '') open.push(element);
