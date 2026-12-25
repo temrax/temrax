@@ -226,6 +226,8 @@ function starterEnded(folder: string, identity: Identity): boolean {
   try {
     const note: unknown = JSON.parse(readFileSync(join(folder, STARTER), 'utf8'));
     if (typeof note !== 'object' || note === null) return false;
+    // Exactly the two fields the writer writes; a record with anything more is another form.
+    if (Object.keys(note).length !== 2) return false;
     const { pid, created } = note as { pid?: unknown; created?: unknown };
     if (!Number.isSafeInteger(pid) || typeof created !== 'string') return false;
     return identity.state({ pid: pid as number, created }) === 'ended';

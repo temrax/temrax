@@ -304,8 +304,11 @@ test('a test whose starter cannot be proven gone keeps its checkout until it has
   };
   // A note that names a process nobody can judge, a note of another form, and none at all.
   const note = join(verification!, 'starter');
-  const { pid } = JSON.parse(readFileSync(note, 'utf8')) as { pid: number };
+  const written = JSON.parse(readFileSync(note, 'utf8')) as { pid: number; created: string };
+  const { pid } = written;
   for (const [what, text] of [
+    // The note of the ended starter itself, with one field more: another form, so it lives.
+    ['a third field', JSON.stringify({ ...written, version: 2 })],
     ['a birth time nobody can compare', JSON.stringify({ pid, created: 'x' })],
     ['a living process', JSON.stringify({ pid: process.pid, created: 'x' })],
     ['no record', '[]'],
