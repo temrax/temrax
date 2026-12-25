@@ -491,7 +491,7 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   location are not counted.
 - **Report state.** Read from the opening of a QA or role answer alone: its first line, with an
   optional `State:` or `Status:` label, or below an opening heading the next line that is not blank,
-  there only with the label and at the end of a line or a sentence. An opening that names a second state,
+  there only with the label and with the end of the line, a dash or one of `.,;:!` behind it. An opening that names a second state,
   such as a list of the possible ones, or that opens a code block is none. What stands further down is
   not read. Otherwise `state_missing`.
 

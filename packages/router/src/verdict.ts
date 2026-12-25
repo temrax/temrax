@@ -213,7 +213,7 @@ const FIRST_LINE = new RegExp(
   `^(?![ \\t]*\`{3})[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}`,
   'u',
 );
-/** Below a heading the label is needed, and the state ends the line or a sentence. */
+/** Below a heading the label is needed, and the state ends the line or a part of a sentence. */
 const BELOW_HEADING = new RegExp(
   `^(?! *\`{3}) {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))`,
   'u',

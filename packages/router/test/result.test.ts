@@ -253,6 +253,8 @@ test('the report state is read from the opening of an answer and from nothing be
     ['another state right below', 'finished\nowner_needed', 'finished'],
   ] as const)
     assert.equal(parseReportState(text), state, what);
+  for (const sign of ['.', ',', ';', ':', '!', ' -', ' \u2013', ' \u2014'])
+    assert.equal(parseReportState(`# Plan\n\n**State: finished**${sign} see A3`), 'finished', sign);
   // The instruction names every state and says what is read, and its example can be read.
   for (const state of ['finished', 'owner_needed', 'blocked'])
     assert.ok(STATE_FORMAT.includes(`\nState: ${state}\n`), state);
