@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { USAGE } from '../src/cli.ts';
 import { CLI_NAME, NEEDED_NODE, olderNode } from '../src/main.ts';
 import { EXIT } from '../src/outcome.ts';
 
@@ -63,5 +64,7 @@ test('an older Node.js can read the entry, and it ends as a refused call', async
   // The hook of a client never disturbs it.
   const silent = { status: 0, stdout: '', stderr: '' };
   assert.deepEqual(on('24.11.1', 'observe', 'hook', '--client', 'claude-code'), silent);
-  assert.partialDeepStrictEqual(on('24.12.0', '--help'), { status: 0, stderr: '' });
+  const enough = on('24.12.0', '--help');
+  assert.deepEqual([enough.status, enough.stderr], [0, '']);
+  assert.ok(enough.stdout.startsWith(USAGE), enough.stdout);
 });

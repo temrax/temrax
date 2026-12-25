@@ -764,7 +764,8 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.match(JSON.parse(lines.at(-1)!).message, /no "origin" remote.*git remote add origin/u);
 
     // 3. Non-GitHub origin (must not echo credentials or URL)
-    const remoteCredential = ['user', 'secret'].join(':');
+    const words = ['name-mark', 'word-mark'];
+    const remoteCredential = words.join(':');
     git(repo, [
       'remote',
       'add',
@@ -774,7 +775,7 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
-    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /secret|gitlab\.example/u);
+    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /name-mark|word-mark|gitlab\.example/u);
 
     // 4. Detached HEAD with GitHub origin
     git(repo, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
@@ -793,6 +794,8 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
       [refusal, message],
       ['checkout_refused', cures.gitSettings(['core.sshcommand'])],
     );
+    assert.equal(await run(['deliver'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).message, message);
     git(repo, ['config', '--unset', 'core.sshCommand']);
     // A sign-in in its address stays out of the answer.
     const signIn = `url.https://${remoteCredential}@example.invalid/.insteadOf`;
@@ -800,7 +803,9 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(await run(['init'], client), EXIT.refused);
     const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
     assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
-    assert.ok(!JSON.stringify([lines, output]).includes('secret'));
+    assert.equal(await run(['deliver'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    for (const word of words) assert.ok(!JSON.stringify([lines, output]).includes(word), word);
     git(repo, ['config', '--unset', signIn]);
 
     // 5. Branch other than default (names both git switch and git pull)
