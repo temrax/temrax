@@ -44,7 +44,7 @@ import type { Result } from '@temrax/schema';
 import type { ReadProfile } from '@temrax/schema/governance';
 import type { FailureReport } from '@temrax/gate';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { readGitObjects } from './git-objects.ts';
+import { readGitBlobs, readGitMetadata } from './git-objects.ts';
 import type { Host } from './host.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import type { Places } from './places.ts';
@@ -112,34 +112,66 @@ export async function readView(
   deadline: number,
   baseOnly = false,
 ): Promise<JobView> {
-  let read;
+  const environment: Readonly<Record<string, string>> =
+    host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {};
+  const execution = host.execution(places.gitJobDirectory);
+  let metadata;
   try {
-    read = await readGitObjects({
-      execution: host.execution(places.gitJobDirectory),
+    metadata = await readGitMetadata({
+      execution,
       node: host.node,
       git: commits.git,
       repository: commits.repository,
       workingFolder: places.state,
       base: commits.base,
       candidate: commits.candidate,
-      environment:
-        host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {},
+      baseOnly,
+      environment,
       deadline,
     });
   } catch (error) {
     const cause = error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed';
     return { cause, failure: viewFailureOf(error, cause) };
   }
+  let readError: unknown = null;
   try {
     const view = await buildView({
-      objects: read.objects,
+      streamed: {
+        base: metadata.base,
+        candidate: metadata.candidate,
+        readBlobs: async (ids) => {
+          try {
+            const batch = await readGitBlobs({
+              execution,
+              node: host.node,
+              git: commits.git,
+              repository: commits.repository,
+              workingFolder: places.state,
+              ids,
+              environment,
+              deadline,
+            });
+            const loaded = new Map<string, Uint8Array>();
+            for (const [id, object] of batch.loaded) loaded.set(id, object.bytes);
+            return { loaded, oversized: batch.oversized };
+          } catch (error) {
+            readError = error;
+            throw error;
+          }
+        },
+      },
       baseOnly,
       base: commits.base,
       candidate: commits.candidate,
       security,
     });
-    return { view, diffSha256: read.diffSha256 };
+    return { view, diffSha256: metadata.diffSha256 };
   } catch (error) {
+    const source = readError ?? error;
+    if (source instanceof UnconfirmedEnd)
+      return { cause: 'end_unconfirmed', failure: viewFailureOf(source, 'end_unconfirmed') };
+    if (readError !== null)
+      return { cause: 'git_read_failed', failure: viewFailureOf(readError, 'git_read_failed') };
     return { cause: 'view_refused', failure: viewFailureOf(error, 'view_refused') };
   }
 }

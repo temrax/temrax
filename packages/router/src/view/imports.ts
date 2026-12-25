@@ -13,3 +13,345 @@ export function* importedPackages(path: string, text: string): Iterable<string> 
     if (root === 'packages' && name) yield name;
   }
 }
+
+export interface GoModuleRoot {
+  readonly prefix: string;
+  readonly dir: string;
+}
+
+export interface PathIndex {
+  readonly paths: ReadonlySet<string>;
+  readonly byDir: ReadonlyMap<string, readonly string[]>;
+  readonly byJvmFileSuffix: ReadonlyMap<string, readonly string[]>;
+  readonly byPackageSuffix: ReadonlyMap<string, readonly string[]>;
+}
+
+const SOURCE_ROOT_MARKER = /(?:^|\/)(?:src\/(?:main|test)\/(?:java|kotlin)|java|kotlin|src)\//u;
+const TS_JS_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/u;
+const TS_JS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json'];
+
+function dirOf(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash === -1 ? '' : path.slice(0, slash);
+}
+
+function addToMap(map: Map<string, string[]>, key: string, value: string): void {
+  let list = map.get(key);
+  if (list === undefined) map.set(key, (list = []));
+  list.push(value);
+}
+
+function canonicalSourceSuffix(path: string): string {
+  const match = SOURCE_ROOT_MARKER.exec(path);
+  return match ? path.slice(match.index + match[0].length) : path;
+}
+
+/**
+ * Builds O(1) lookup tables over a repository's releasable paths so lightweight lexical import
+ * resolution stays fast even on 50k+ file monorepos.
+ */
+export function buildPathIndex(allPaths: Iterable<string>): PathIndex {
+  const paths = new Set<string>();
+  const byDir = new Map<string, string[]>();
+  const byJvmFileSuffix = new Map<string, string[]>();
+  const byPackageSuffix = new Map<string, string[]>();
+  const seenPackageDir = new Set<string>();
+
+  for (const path of allPaths) {
+    paths.add(path);
+    const dir = dirOf(path);
+    addToMap(byDir, dir, path);
+    if (path.endsWith('.java') || path.endsWith('.kt') || path.endsWith('.kts')) {
+      const suffix = canonicalSourceSuffix(path);
+      addToMap(byJvmFileSuffix, suffix, path);
+      if (suffix !== path) addToMap(byJvmFileSuffix, path, path);
+      const pkgDir = dirOf(suffix);
+      if (pkgDir && !seenPackageDir.has(`${pkgDir}\0${dir}`)) {
+        seenPackageDir.add(`${pkgDir}\0${dir}`);
+        addToMap(byPackageSuffix, pkgDir, dir);
+      }
+    } else if (path.endsWith('.cs')) {
+      const parts = dir ? dir.split('/') : [];
+      for (let start = 0; start < parts.length; start += 1) {
+        const suffix = parts.slice(start).join('/').toLowerCase();
+        const key = `cs:${suffix}`;
+        if (!seenPackageDir.has(`${key}\0${dir}`)) {
+          seenPackageDir.add(`${key}\0${dir}`);
+          addToMap(byPackageSuffix, key, dir);
+        }
+      }
+    }
+  }
+  return { paths, byDir, byJvmFileSuffix, byPackageSuffix };
+}
+
+/** Extracts `module <path>` declarations from loaded `go.mod` files, longest prefix first. */
+export function parseGoModules(manifests: ReadonlyMap<string, string>): readonly GoModuleRoot[] {
+  const modules: GoModuleRoot[] = [];
+  for (const [path, text] of manifests) {
+    if (path !== 'go.mod' && !path.endsWith('/go.mod')) continue;
+    const match = /^\s*module\s+(\S+)/mu.exec(text);
+    if (!match) continue;
+    const prefix = match[1]!.replace(/^["`]|["`]$/gu, '').replace(/\/+$/u, '');
+    if (prefix) modules.push({ prefix, dir: dirOf(path) });
+  }
+  return modules.sort((a, b) => b.prefix.length - a.prefix.length || (a.dir < b.dir ? -1 : 1));
+}
+
+function* pythonModules(path: string, text: string): Iterable<string> {
+  const directory = posix.dirname(path);
+  for (const line of text.replace(/\\\r?\n/gu, ' ').split(/[;\r\n]/u)) {
+    const statement = /^\s*(?:from\s+([.\w]+)\s+)?import\s+(.+)/u.exec(line);
+    if (!statement) continue;
+    const parent = statement[1] ?? '';
+    const dots = /^\.*/u.exec(parent)![0].length;
+    const module = parent.slice(dots).replaceAll('.', '/');
+    const roots = dots ? [posix.join(directory, '../'.repeat(dots - 1))] : ['.', 'src', directory];
+    for (const root of roots) {
+      const prefix = posix.join(root, module);
+      if (module) yield prefix;
+      for (const part of statement[2]!.split(',')) {
+        const name = /^\s*\(?\s*([\w.]+)/u.exec(part)?.[1];
+        if (name) yield posix.join(prefix, name.replaceAll('.', '/'));
+      }
+    }
+  }
+}
+
+function* goImportPaths(text: string): Iterable<string> {
+  let inBlock = false;
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.replace(/\/\/.*$/u, '').trim();
+    if (!line) continue;
+    if (!inBlock) {
+      const single = /^import\s+(?:[A-Za-z_.]\w*\s+)?["`]([^"`]+)["`]/u.exec(line);
+      if (single) {
+        yield single[1]!;
+        continue;
+      }
+      if (/^import\s*\(/u.test(line)) {
+        const inline = /^import\s*\(\s*(?:[A-Za-z_.]\w*\s+)?["`]([^"`]+)["`]\s*\)/u.exec(line);
+        if (inline) yield inline[1]!;
+        else inBlock = true;
+      }
+      continue;
+    }
+    if (line.startsWith(')')) {
+      inBlock = false;
+      continue;
+    }
+    const entry = /^(?:[A-Za-z_.]\w*\s+)?["`]([^"`]+)["`]/u.exec(line);
+    if (entry) yield entry[1]!;
+  }
+}
+
+function findRustSrcRoot(path: string, index: PathIndex): string {
+  for (let dir = dirOf(path); ; dir = dirOf(dir)) {
+    const candidate = dir ? `${dir}/Cargo.toml` : 'Cargo.toml';
+    if (index.paths.has(candidate)) return dir ? `${dir}/src` : 'src';
+    if (!dir) break;
+  }
+  const srcPos = path.indexOf('/src/');
+  if (srcPos !== -1) return path.slice(0, srcPos + 4);
+  return path.startsWith('src/') ? 'src' : dirOf(path);
+}
+
+export interface DirectImportContext {
+  readonly manifests?: ReadonlyMap<string, string>;
+  readonly goModules?: readonly GoModuleRoot[];
+}
+
+/**
+ * Lightweight, line-level direct import resolver (no parser). Covers TS/JS, Python, Go, Java,
+ * Kotlin, C#, and Rust `mod`/`use crate::` where a line directly names a file or package in the
+ * repository. Returns only paths present in `index.paths`.
+ */
+export function directImportTargets(
+  path: string,
+  text: string,
+  index: PathIndex,
+  context: DirectImportContext = {},
+): ReadonlySet<string> {
+  const results = new Set<string>();
+  const addExact = (candidate: string) => {
+    const normalized = posix.normalize(candidate).replace(/^\.\//u, '');
+    if (normalized !== path && index.paths.has(normalized)) results.add(normalized);
+  };
+  const addRelativeTs = (target: string) => {
+    const name = posix.normalize(target).replace(/^\.\//u, '');
+    const candidates = [
+      name,
+      ...TS_JS_EXTENSIONS.flatMap((ext) => [name + ext, `${name}/index${ext}`]),
+    ];
+    if (name.endsWith('.js'))
+      candidates.push(`${name.slice(0, -3)}.ts`, `${name.slice(0, -3)}.tsx`);
+    if (name.endsWith('.mjs') || name.endsWith('.cjs')) candidates.push(`${name.slice(0, -2)}ts`);
+    for (const candidate of candidates) addExact(candidate);
+  };
+
+  if (TS_JS_EXT.test(path)) {
+    const clean = text.replace(/\/\*[\s\S]*?\*\//gu, ' ');
+    const source = clean === text ? text : `${text}\n${clean}`;
+    const manifests = context.manifests ?? new Map<string, string>();
+    for (const [, specifier] of source.matchAll(
+      /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu,
+    )) {
+      if (!specifier) continue;
+      if (/^\.\.?\//u.test(specifier)) {
+        addRelativeTs(posix.join(posix.dirname(path), specifier));
+        continue;
+      }
+      const workspace = /^@temrax\/([a-z0-9-]+)(\/.*)?$/u.exec(specifier);
+      if (!workspace) continue;
+      const root = `packages/${workspace[1]}/`;
+      const manifest = `${root}package.json`;
+      addExact(manifest);
+      const json = manifests.get(manifest);
+      let entry: unknown;
+      if (json) {
+        try {
+          const pkg = JSON.parse(json) as { exports?: unknown };
+          entry =
+            typeof pkg.exports === 'string' && !workspace[2]
+              ? pkg.exports
+              : pkg.exports && typeof pkg.exports === 'object'
+                ? (pkg.exports as Record<string, unknown>)[`.${workspace[2] ?? ''}`]
+                : undefined;
+        } catch {
+          // Unreadable manifest falls back to package src below.
+        }
+      }
+      if (typeof entry === 'string' && entry.startsWith('./')) {
+        addRelativeTs(posix.join(root, entry));
+      } else {
+        for (const candidate of index.paths)
+          if (candidate.startsWith(`${root}src/`)) results.add(candidate);
+      }
+    }
+    return results;
+  }
+
+  if (path.endsWith('.py')) {
+    for (const name of pythonModules(path, text)) {
+      addExact(`${name}.py`);
+      addExact(`${name}/__init__.py`);
+    }
+    return results;
+  }
+
+  if (path.endsWith('.go')) {
+    const modules = context.goModules ?? [];
+    for (const pkg of goImportPaths(text)) {
+      for (const mod of modules) {
+        if (pkg !== mod.prefix && !pkg.startsWith(`${mod.prefix}/`)) continue;
+        const rel = pkg === mod.prefix ? '' : pkg.slice(mod.prefix.length + 1);
+        const dir = mod.dir ? (rel ? `${mod.dir}/${rel}` : mod.dir) : rel;
+        for (const file of index.byDir.get(dir) ?? [])
+          if (file.endsWith('.go') && !file.endsWith('_test.go') && file !== path)
+            results.add(file);
+        break;
+      }
+    }
+    return results;
+  }
+
+  if (path.endsWith('.java') || path.endsWith('.kt') || path.endsWith('.kts')) {
+    for (const line of text.split(/\r?\n/u)) {
+      const match =
+        /^\s*import\s+(static\s+)?([A-Za-z_][\w.]*(?:\.\*)?)(?:\s+as\s+[A-Za-z_]\w*)?\s*;?\s*(?:\/\/.*)?$/u.exec(
+          line,
+        );
+      if (!match) continue;
+      const isStatic = Boolean(match[1]);
+      const spec = match[2]!;
+      if (spec.endsWith('.*')) {
+        const pkgDir = spec.slice(0, -2).replaceAll('.', '/');
+        for (const dir of index.byPackageSuffix.get(pkgDir) ?? []) {
+          for (const file of index.byDir.get(dir) ?? [])
+            if ((file.endsWith('.java') || file.endsWith('.kt')) && file !== path)
+              results.add(file);
+        }
+        continue;
+      }
+      const asPath = spec.replaceAll('.', '/');
+      const candidates = [asPath];
+      if (isStatic) {
+        const lastSlash = asPath.lastIndexOf('/');
+        if (lastSlash !== -1) candidates.push(asPath.slice(0, lastSlash));
+      }
+      for (const stem of candidates) {
+        for (const ext of ['.java', '.kt']) {
+          for (const hit of index.byJvmFileSuffix.get(`${stem}${ext}`) ?? [])
+            if (hit !== path) results.add(hit);
+        }
+      }
+    }
+    return results;
+  }
+
+  if (path.endsWith('.cs')) {
+    for (const line of text.split(/\r?\n/u)) {
+      const match =
+        /^\s*(?:global\s+)?using\s+(?:static\s+)?(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;/u.exec(
+          line,
+        );
+      if (!match) continue;
+      const ns = match[1]!;
+      const parts = ns.split('.');
+      for (let start = 0; start < parts.length; start += 1) {
+        const key = `cs:${parts.slice(start).join('/').toLowerCase()}`;
+        const dirs = index.byPackageSuffix.get(key);
+        if (!dirs) continue;
+        for (const dir of dirs)
+          for (const file of index.byDir.get(dir) ?? [])
+            if (file.endsWith('.cs') && file !== path) results.add(file);
+        break;
+      }
+    }
+    return results;
+  }
+
+  if (path.endsWith('.csproj')) {
+    const dir = dirOf(path);
+    for (const [, raw] of text.matchAll(/<ProjectReference\b[^>]*\bInclude="([^"]+)"/gu)) {
+      if (!raw) continue;
+      const rel = raw.replaceAll('\\', '/');
+      addExact(dir ? posix.join(dir, rel) : rel);
+    }
+    return results;
+  }
+
+  if (path.endsWith('.rs')) {
+    const dir = dirOf(path);
+    const base = posix.basename(path, '.rs');
+    const isRootModule = base === 'mod' || base === 'lib' || base === 'main';
+    const srcRoot = findRustSrcRoot(path, index);
+    for (const line of text.split(/\r?\n/u)) {
+      const modDecl = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/u.exec(line);
+      if (modDecl) {
+        const name = modDecl[1]!;
+        const prefix = dir ? `${dir}/` : '';
+        addExact(`${prefix}${name}.rs`);
+        addExact(`${prefix}${name}/mod.rs`);
+        if (!isRootModule) {
+          addExact(`${prefix}${base}/${name}.rs`);
+          addExact(`${prefix}${base}/${name}/mod.rs`);
+        }
+        continue;
+      }
+      const useCrate =
+        /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+crate::([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/u.exec(line);
+      if (useCrate) {
+        const segments = useCrate[1]!.split('::');
+        for (let len = segments.length; len >= 1; len -= 1) {
+          const rel = segments.slice(0, len).join('/');
+          addExact(`${srcRoot}/${rel}.rs`);
+          addExact(`${srcRoot}/${rel}/mod.rs`);
+        }
+      }
+    }
+    return results;
+  }
+
+  return results;
+}

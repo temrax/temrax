@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { compileSecretPatterns, fixedSecretPatterns } from '@temrax/schema/config';
 
 export type WithheldReason = 'excluded' | 'redacted' | 'unreadable';
@@ -145,4 +146,19 @@ export function entryName(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/** A deterministic label for a name that must never appear itself (non-UTF-8 or secret-like). */
+export function hiddenPathLabel(kind: string, bytes: Uint8Array | string): string {
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  return `[${kind} ${hash}]`;
+}
+
+export interface TreeMetadataEntry {
+  /** Raw path bytes relative to repository root (`/`-separated, no leading or trailing slash). */
+  readonly rawPath: Uint8Array;
+  readonly mode: string;
+  readonly id: string;
+  /** Exact blob byte size from Git metadata, or `null` for non-blobs (links, submodules). */
+  readonly bytes: number | null;
 }
