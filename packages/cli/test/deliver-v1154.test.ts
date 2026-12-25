@@ -313,7 +313,7 @@ test('V1.154 (b): preflight checkLanding rate limit stops before tests start', a
 });
 
 test('V1.154 (b): rate limit on gate read keeps saved green verification for retry with zero extra test starts', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
+  const { world, target, row, hostFor } = await setup(t, 'command');
   const startsFile = join(world.world.root, 'starts');
   const branch = landingAnswer(row.base, row.head).data.repository.defaultBranchRef;
   const gqlStub = makeStandIn(
@@ -446,8 +446,8 @@ test('V1.154 (b): doctor /user rate limit reports rate_limited instead of gh_sig
   const limitedChecks = await platformChecks(limitedHost, github, [single]);
   assert.deepEqual(limitedChecks, [
     {
-      name: VCS_SETTINGS_CHECK,
-      status: 'failed',
+      id: VCS_SETTINGS_CHECK,
+      status: 'blocked',
       reason: 'rate_limited',
       detail: { retryAfter: '2026-12-25T13:00:00Z' },
     },
@@ -468,8 +468,8 @@ test('V1.154 (b): doctor /user rate limit reports rate_limited instead of gh_sig
   const signedOutChecks = await platformChecks(signedOutHost, github, [single]);
   assert.deepEqual(signedOutChecks, [
     {
-      name: VCS_SETTINGS_CHECK,
-      status: 'failed',
+      id: VCS_SETTINGS_CHECK,
+      status: 'blocked',
       reason: 'gh_sign_in_required',
       detail: { action: 'gh auth login' },
     },
