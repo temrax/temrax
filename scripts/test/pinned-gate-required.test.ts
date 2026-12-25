@@ -824,10 +824,13 @@ test('version 10 keeps required review in the preliminary judgement', (t) => {
   assert.equal(launch(w.input(), searchList(t), stopped.seams, OWN), 2);
   assert.deepEqual(children(stopped), ['preliminary']);
   assert.deepEqual(enqueues(stopped), []);
-  const ready = desk(t, w);
-  assert.equal(launch(w.input(), searchList(t), ready.seams, OWN), 0);
-  assert.deepEqual(children(ready), ['preliminary', 'confirmation', 'records']);
-  assert.equal(enqueues(ready).length, 1);
+  const previous = world(t, JSON.stringify({ ...JSON.parse(config()), schemaVersion: 9 }));
+  for (const base of [previous, w]) {
+    const ready = desk(t, base);
+    assert.equal(launch(base.input(), searchList(t), ready.seams, OWN), 0);
+    assert.deepEqual(children(ready), ['preliminary', 'confirmation', 'records']);
+    assert.equal(enqueues(ready).length, 1);
+  }
 });
 
 test('unknown versions stop the launcher before a pinned child', (t) => {

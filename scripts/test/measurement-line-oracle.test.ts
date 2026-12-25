@@ -180,6 +180,82 @@ test('collection uses package names only when the verified tool accepts a patter
   }
 });
 
+test('a refused pin stops collection before the observer module is loaded', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  const tool = world.tool('refused', decision);
+  const marker = join(world.folder, 'loaded');
+  write(
+    join(tool, 'packages/cli/src/observe.ts'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'loaded');`,
+  );
+  let checked = false;
+  const exit = await collect(['--repository', repository, '--tool', tool], {
+    environment: world.environment,
+    verifiedTool() {
+      checked = true;
+      return false;
+    },
+    run: () => assert.fail('no command may run after a refused pin'),
+  });
+  assert.equal(exit, 0);
+  assert.ok(checked);
+  assert.ok(!existsSync(marker));
+});
+
+for (const accepts of [true, false]) {
+  test(`collection posts each package line to its own pull request (pattern option: ${accepts})`, async (t) => {
+    const world = fixture(t);
+    const repository = mkdtempSync(join(world.folder, 'repo-'));
+    write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+    protectProject(repository);
+    const tool = world.tool('observer', decision);
+    if (accepts)
+      write(
+        join(tool, 'packages/cli/src/observe.ts'),
+        "export const SOURCE_OPTIONS = { '--delivery-pattern': 'value' };",
+      );
+    write(
+      join(tool, 'packages/observer/src/index.ts'),
+      'export const measurementLine = (report, id) => report[id] ?? null;',
+    );
+    const reportJson = '.temrax/observation/operational/reports/20300102T030405123Z.json';
+    const first = line.replace('TOY.1', 'V1.82');
+    const second = line.replace('TOY.1', 'CI-29');
+    write(join(world.root, reportJson), JSON.stringify({ 'CI-29': second, 'V1.82': first }));
+    const marks = marksFolder(repository, world.root, world.environment)!;
+    for (const number of [12, 31]) write(join(marks, number + '.submitted'), 'submitted\n');
+    const posts: string[][] = [];
+    const exit = await collect(['--repository', repository, '--tool', tool], {
+      environment: world.environment,
+      verifiedTool: () => true,
+      run(command, args) {
+        if (args[1] === 'observe') {
+          assert.equal(args.includes('--delivery-pattern'), accepts);
+          return { status: 0, stdout: JSON.stringify({ reportJson }) };
+        }
+        if (command === 'git')
+          return {
+            status: 0,
+            stdout:
+              '2030-01-02T00:00:00Z\tV1.82 First (#12)\n2030-01-01T00:00:00Z\tCI-29 Second (#31)\n',
+          };
+        if (command === 'gh') return { status: 0, stdout: '{"comments":[]}' };
+        assert.equal(args[0], join(tool, 'scripts', 'checked-gh.ts'));
+        posts.push([args[3]!, readFileSync(args[5]!, 'utf8').split('\n')[1]!]);
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.equal(exit, 0);
+    assert.deepEqual(posts, [
+      ['12', first],
+      ['31', second],
+    ]);
+  });
+}
+
 function check(world: ReturnType<typeof fixture>, tool: string, project: string, enabled: boolean) {
   const repository = mkdtempSync(join(world.folder, 'repo-'));
   write(join(repository, 'temrax.config.json'), project);
