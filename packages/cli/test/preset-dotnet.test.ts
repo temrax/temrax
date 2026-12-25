@@ -2033,17 +2033,17 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
   assert.match(String(condRefusal), /under Condition="'\$\(TargetFramework\)' == 'net8\.0'"/u);
   assert.match(
     String(condRefusal),
-    /dotnet test \.\/tests\/Transports\.AspNetCore\.Tests\/Transports\.AspNetCore\.Tests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger 'trx;LogFileName=dotnet\.trx'/u,
+    /dotnet test \.\/tests\/Transports\.AspNetCore\.Tests\/Transports\.AspNetCore\.Tests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger "trx;LogFileName=dotnet\.trx"/u,
   );
   assert.match(
     String(condRefusal),
     /--test-format trx and --test-reports "\{reports\}\/dotnet\.trx"/u,
   );
 
-  // Shell-safety (V1.189): `$label` is single-quoted so PowerShell/bash/zsh do not expand it,
-  // an unsafe single quote falls back to prose, and leading `-` avoids `dotnet add -...`.
-  const dollarRefusal = setup({
-    'tests/Price$label.csproj': [
+  // Shell-safety (V1.189 5-shell rule): spaces are double-quoted cleanly, while `$`, `%`, `'`,
+  // and leading `-` fall back to prose (no single quotes anywhere).
+  const spaceRefusal = setup({
+    'tests/Order Tests/Order Tests.csproj': [
       '<Project Sdk="Microsoft.NET.Sdk">',
       '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
       "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
@@ -2052,23 +2052,32 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
       '</Project>',
     ].join('\n'),
   });
-  assert.equal(typeof dollarRefusal, 'string');
-  assert.match(String(dollarRefusal), /dotnet test '\.\/tests\/Price\$label\.csproj'/u);
-  assert.doesNotMatch(String(dollarRefusal), /"\.\/tests\/Price\$label\.csproj"/u);
+  assert.equal(typeof spaceRefusal, 'string');
+  assert.match(String(spaceRefusal), /dotnet test "\.\/tests\/Order Tests\/Order Tests\.csproj"/u);
 
-  const quoteRefusal = setup({
-    "tests/owner's.csproj": [
-      '<Project Sdk="Microsoft.NET.Sdk">',
-      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
-      "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
-      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
-      '  </ItemGroup>',
-      '</Project>',
-    ].join('\n'),
-  });
-  assert.equal(typeof quoteRefusal, 'string');
-  assert.doesNotMatch(String(quoteRefusal), /dotnet test/u);
-  assert.match(String(quoteRefusal), /--test-command, --test-format trx and --test-reports\./u);
+  for (const unsafePath of [
+    'tests/Price$label.csproj',
+    'tests/100%real.csproj',
+    "tests/owner's.csproj",
+  ]) {
+    const unsafeRefusal = setup({
+      [unsafePath]: [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+        "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+        '  </ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    });
+    assert.equal(typeof unsafeRefusal, 'string', unsafePath);
+    assert.doesNotMatch(String(unsafeRefusal), /dotnet test/u, unsafePath);
+    assert.match(
+      String(unsafeRefusal),
+      /--test-command, --test-format trx and --test-reports\./u,
+      unsafePath,
+    );
+  }
 
   const dashTrxRefusal = setup({
     'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),

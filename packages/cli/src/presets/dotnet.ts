@@ -1413,19 +1413,20 @@ function workflowSelectedProjects(
 }
 
 const PLAIN_SHELL_WORD = /^[\w./][\w@./+-]*$/u;
-const UNSAFE_SHELL_WORD = /['"\u2018-\u201b\\*?[\p{Cc}\p{Zl}\p{Zp}]|^[-:]/u;
+// Characters unsafe inside double quotes across PowerShell 5.1/7, cmd.exe, bash, and zsh.
+const UNSAFE_DOUBLE_QUOTED = /["'`$%!\\\u2018-\u201b*?[\p{Cc}\p{Zl}\p{Zp}]|^[-:]/u;
 
-function shellWord(text: string): string | null {
+function safeDoubleQuotedWord(text: string): string | null {
   if (PLAIN_SHELL_WORD.test(text)) return text;
-  return text === '' || UNSAFE_SHELL_WORD.test(text) ? null : `'${text}'`;
+  return text === '' || UNSAFE_DOUBLE_QUOTED.test(text) ? null : `"${text}"`;
 }
 
 function testAdvice(reason: string, file: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
-  const projectWord = shellWord(`./${file}`);
+  const projectWord = safeDoubleQuotedWord(`./${file}`);
   const vstestShape =
     projectWord !== null
-      ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger 'trx;LogFileName=dotnet.trx'`
+      ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=dotnet.trx"`
       : null;
   if (reason === 'TargetFramework or TargetFrameworks')
     return (

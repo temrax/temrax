@@ -635,9 +635,9 @@ function mostlyLeft(
   const guidance = hasOmitted
     ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
       `or make each independent (list it in [workspace].exclude or add [workspace] to its Cargo.toml), commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
-      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports '${ownProfile.report}' and --test-folder for each project.`
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`
     : `Otherwise check which of those independent projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
-      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports '${ownProfile.report}' and --test-folder for each project.`;
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`;
   return (
     `Most Rust tests are in projects that the workspace of Cargo.toml does not hold: ${folders}. ` +
     'If a script of your own runs them, name it with --test-command and its reports with --test-reports. ' +
