@@ -88,10 +88,13 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
     rewrite(world, (entries) => entries.delete(named));
     assert.equal((await answer()).known, null, `plan of call ${call} missing`);
     restore();
-    // The bytes of another valid plan, which holds the step as well and which no earlier run names.
-    rewrite(world, (entries) => entries.set(named, unnamed));
-    await refusedAt(call, unnamed, `plan of call ${call} changed`);
-    restore();
+    // The bytes of another valid plan, which holds the step as well: one that no earlier run names,
+    // and one that the same reading asks for under its own name.
+    for (const other of [unnamed, intact.asked[0]![0]!]) {
+      rewrite(world, (entries) => entries.set(named, other));
+      await refusedAt(call, other, `plan of call ${call} changed`);
+      restore();
+    }
   }
 
   // A text under its own digest that Temrax does not write so, and a record that is no plan.
