@@ -2992,8 +2992,9 @@ function accountForTests(
     }
   }
 
-  // 4. Account for nested Jest/Vitest/Playwright config files tucked inside subfolders of active scopes
+  // 4. Account for nested Jest/Vitest config files tucked inside subfolders of active scopes
   // (for example `private/react-native-fantom/config/jest.config.js`) that no planned command selects.
+  // Nested Playwright configs stay accounted for by Tier 1 in `account.ts`.
   const plannedConfigs = new Set<string>();
   for (const target of planned) {
     const explicit = configArgFrom(target.args ?? []);
@@ -3011,9 +3012,7 @@ function accountForTests(
       ? 'Jest'
       : VITEST_CONFIG.test(base)
         ? 'Vitest'
-        : PLAYWRIGHT_CONFIG.test(base)
-          ? 'Playwright'
-          : null;
+        : null;
     if (!runnerLabel) continue;
     const dir = posix.dirname(file);
     if (IGNORED_DIR.test(dir) || /(?:^|\/)(?:evals?|benchmarks?)(?:\/|$)/iu.test(dir)) continue;

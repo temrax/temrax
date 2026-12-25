@@ -190,6 +190,28 @@ test('V1.167: secrets, service blocks, and non-test workflows are excluded; NODE
     /API_KEY|STRIPE_SECRET|AUTH_TOKEN|GENERIC_BEARER|GITHUB_TOKEN|ORACLE_PASSWORD|DYNAMIC_VAR/u,
   );
   assert.doesNotMatch(text, /de_DE|max-old-space-size|Europe\/Paris|Asia\/Tokyo|ghp_/u);
+
+  // Codex 2 edge cases: job-level `env:` placed AFTER `steps:` is collected; `uses:` step env
+  // (e.g. `actions/checkout@v4` with TZ) never leaks into a subsequent `run: npm test` step.
+  const jobEnvAfterSteps = environmentSetupNotes(configured, ['.github/workflows/ci.yml'], () =>
+    ['jobs:', '  test:', '    steps:', '      - run: npm test', '    env:', '      TZ: UTC'].join(
+      '\n',
+    ),
+  );
+  assert.match(jobEnvAfterSteps.join('\n'), /does not take over: TZ\./u);
+
+  const checkoutOnlyEnv = environmentSetupNotes(configured, ['.github/workflows/ci.yml'], () =>
+    [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        env:',
+      '          TZ: UTC',
+      '      - run: npm test',
+    ].join('\n'),
+  );
+  assert.deepEqual(checkoutOnlyEnv, []);
 });
 
 test('V1.167: tracked .env* files are named from paths only and never read', () => {
@@ -442,6 +464,13 @@ export default defineConfig((configEnv) => ({
     ),
     { unconditional: false, gatedModes: ['browser'] },
   );
+  // Codex 2 edge case: tight `{browser:` with no space after `{` is still recognized as mode-gated.
+  assert.deepEqual(
+    vitestBrowserConfigState(
+      `export default defineConfig(({ mode }) => ({ test: { ...(mode === 'browser' ? {browser: { enabled: true }} : {}) } }));`,
+    ),
+    { unconditional: false, gatedModes: ['browser'] },
+  );
 
   // Valid ollama shape: runs unit `test`, skips `test:browser` and `test:ui` into `notRun`.
   const ollamaFiles: Files = {
@@ -549,6 +578,14 @@ export default defineConfig((configEnv) => ({
     [
       'default test mode condition',
       `export default defineConfig(({ mode }) => ({ test: { ...(mode === 'test' ? { browser: { enabled: true } } : {}) } }));`,
+    ],
+    [
+      'compound OR condition ending in browser mode (Codex 2)',
+      `export default defineConfig(({ mode }) => ({ test: { ...(mode === 'test' || mode === 'browser' ? { browser: { enabled: true, provider: playwright() } } : {}) } }));`,
+    ],
+    [
+      'compound OR condition starting with browser mode (Codex 2)',
+      `export default defineConfig(({ mode }) => ({ test: { ...(mode === 'browser' || mode === 'test' ? { browser: { enabled: true, provider: playwright() } } : {}) } }));`,
     ],
   ] as const) {
     assert.equal(

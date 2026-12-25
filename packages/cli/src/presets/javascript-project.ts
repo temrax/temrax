@@ -721,8 +721,8 @@ function extractTopLevelProps(objectLiteral: string): Map<string, string> | null
 function extractBalancedDelim(
   text: string,
   openIndex: number,
-  openChar: '[' | '{',
-  closeChar: ']' | '}',
+  openChar: '[' | '{' | '(',
+  closeChar: ']' | '}' | ')',
 ): string | null {
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
@@ -773,6 +773,47 @@ function browserObjectEnabled(rawBrowser: string): boolean {
   return enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
 }
 
+function extractWholeConditionBefore(stripped: string, opEndPos: number): string | null {
+  // Walk backward from right before `?` or `&&` to the opening boundary (`(`, `{`, `,`, `;`, `=`, `?`, `:`).
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let start = 0;
+  for (let i = opEndPos - 1; i >= 0; i -= 1) {
+    const ch = stripped[i]!;
+    if (quote) {
+      if (ch === quote && stripped[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ')' || ch === '}' || ch === ']') {
+      depth += 1;
+      continue;
+    }
+    if (ch === '(' || ch === '{' || ch === '[') {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      start = i + 1;
+      break;
+    }
+    if (depth === 0 && (ch === ',' || ch === ';' || ch === '?' || ch === ':')) {
+      start = i + 1;
+      break;
+    }
+  }
+  let cond = stripped.slice(start, opEndPos).trim();
+  while (cond.startsWith('(') && cond.endsWith(')')) {
+    const inner = extractBalancedDelim(cond, 0, '(', ')');
+    if (inner === null || inner.length !== cond.length - 2) break;
+    cond = inner.trim();
+  }
+  return cond || null;
+}
+
 function enclosingBlockModeGate(stripped: string, index: number): string | null {
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
@@ -796,23 +837,44 @@ function enclosingBlockModeGate(stripped: string, index: number): string | null 
         continue;
       }
       if (ch !== '{') continue;
-      // Inspect immediately before this enclosing `{` for a ternary `?`, `&&`, or `if (...)` mode gate.
-      const before = stripped.slice(Math.max(0, pos - 160), pos).trimEnd();
-      const ternary =
-        /(?:(?:[A-Za-z_$][\w$]*\.)?mode\s*===?\s*(['"])([^'"]+)\1|(['"])([^'"]+)\3\s*===?\s*(?:[A-Za-z_$][\w$]*\.)?mode)\s*(?:\?|&&)\s*\(?$/u.exec(
-          before,
-        );
-      if (ternary) {
-        const mode = ternary[2] ?? ternary[4]!;
-        if (mode !== 'test') return mode;
+      // Inspect immediately before this enclosing `{` (allowing optional `(` after `?`/`&&`).
+      let end = pos;
+      while (end > 0 && /\s/u.test(stripped[end - 1]!)) end -= 1;
+      if (end > 0 && stripped[end - 1] === '(') {
+        end -= 1;
+        while (end > 0 && /\s/u.test(stripped[end - 1]!)) end -= 1;
       }
-      const ifStmt =
-        /\bif\s*\(\s*(?:(?:[A-Za-z_$][\w$]*\.)?mode\s*===?\s*(['"])([^'"]+)\1|(['"])([^'"]+)\3\s*===?\s*(?:[A-Za-z_$][\w$]*\.)?mode)\s*\)$/u.exec(
-          before,
-        );
-      if (ifStmt) {
-        const mode = ifStmt[2] ?? ifStmt[4]!;
-        if (mode !== 'test') return mode;
+      if (end > 0 && stripped[end - 1] === '?') {
+        const cond = extractWholeConditionBefore(stripped, end - 1);
+        const mode = cond ? extractModeGateFromCondition(cond) : null;
+        if (mode !== null) return mode;
+      } else if (end > 1 && stripped[end - 2] === '&' && stripped[end - 1] === '&') {
+        const cond = extractWholeConditionBefore(stripped, end - 2);
+        const mode = cond ? extractModeGateFromCondition(cond) : null;
+        if (mode !== null) return mode;
+      } else if (end > 0 && stripped[end - 1] === ')') {
+        // Check `if (<cond>) { ... }`
+        let pDepth = 1;
+        let openParen = -1;
+        for (let i = end - 2; i >= 0; i -= 1) {
+          const c = stripped[i]!;
+          if (c === ')') pDepth += 1;
+          else if (c === '(') {
+            pDepth -= 1;
+            if (pDepth === 0) {
+              openParen = i;
+              break;
+            }
+          }
+        }
+        if (
+          openParen >= 0 &&
+          /\bif\s*$/u.test(stripped.slice(Math.max(0, openParen - 16), openParen))
+        ) {
+          const cond = stripped.slice(openParen + 1, end - 1).trim();
+          const mode = extractModeGateFromCondition(cond);
+          if (mode !== null) return mode;
+        }
       }
     }
   }
@@ -857,7 +919,8 @@ export function vitestBrowserConfigState(configText: string | null): {
       continue;
     }
     if (!browserObjectEnabled(rawBrowser)) continue;
-    const blockGate = enclosingBlockModeGate(stripped, match.index);
+    const keyStart = match.index + (/[{,\s]/u.test(match[0][0]!) ? 1 : 0);
+    const blockGate = enclosingBlockModeGate(stripped, keyStart);
     if (blockGate !== null) {
       if (!gatedModes.includes(blockGate)) gatedModes.push(blockGate);
     } else {

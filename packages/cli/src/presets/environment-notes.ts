@@ -350,11 +350,24 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
   let inJobs = false;
   let jobsIndent = -1;
   let currentJobIndent = -1;
+  let jobChildIndent = -1;
   let jobEnv = new Map<string, string>();
+  let jobHasTestStep = false;
+  let workflowHasTestStep = false;
   let skipUntilIndent = -1;
 
   const mergeIntoFound = (map: ReadonlyMap<string, string>) => {
     for (const [k, v] of map) found.set(k, v);
+  };
+
+  const flushJob = () => {
+    if (jobHasTestStep) {
+      workflowHasTestStep = true;
+      mergeIntoFound(jobEnv);
+    }
+    jobEnv = new Map();
+    jobHasTestStep = false;
+    jobChildIndent = -1;
   };
 
   let i = 0;
@@ -377,6 +390,7 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
 
     // Top-level sections
     if (ind === 0) {
+      if (inJobs && currentJobIndent >= 0) flushJob();
       if (/^env\s*:\s*$/u.test(trimmed)) {
         const block = collectYamlEnvBlock(lines, i + 1, 0);
         for (const [k, v] of block.vars) workflowEnv.set(k, v);
@@ -387,7 +401,9 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
         inJobs = true;
         jobsIndent = 0;
         currentJobIndent = -1;
+        jobChildIndent = -1;
         jobEnv = new Map();
+        jobHasTestStep = false;
         i += 1;
         continue;
       }
@@ -405,23 +421,25 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
     // New job header directly under `jobs:`
     if (currentJobIndent === -1 || ind === currentJobIndent) {
       if (/^[A-Za-z0-9_-]+\s*:\s*$/u.test(trimmed) && ind > jobsIndent) {
+        if (currentJobIndent >= 0) flushJob();
         currentJobIndent = ind;
-        jobEnv = new Map();
         i += 1;
         continue;
       }
     }
 
     if (currentJobIndent >= 0 && ind > currentJobIndent) {
+      if (jobChildIndent === -1) jobChildIndent = ind;
+
       // Skip `services:` and `container:` blocks inside jobs completely (avoids DB/service env vars).
-      if (/^(?:services|container)\s*:/u.test(trimmed)) {
+      if (ind === jobChildIndent && /^(?:services|container)\s*:/u.test(trimmed)) {
         skipUntilIndent = ind;
         i += 1;
         continue;
       }
 
-      // Job-level `env:`
-      if (/^env\s*:\s*$/u.test(trimmed) && ind === currentJobIndent + 2) {
+      // Job-level `env:` (works whether placed before or after `steps:`).
+      if (ind === jobChildIndent && /^env\s*:\s*$/u.test(trimmed)) {
         const block = collectYamlEnvBlock(lines, i + 1, ind);
         for (const [k, v] of block.vars) jobEnv.set(k, v);
         i = block.nextIndex;
@@ -429,7 +447,7 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
       }
 
       // `steps:` inside a job
-      if (/^steps\s*:\s*$/u.test(trimmed)) {
+      if (ind === jobChildIndent && /^steps\s*:\s*$/u.test(trimmed)) {
         const stepsIndent = ind;
         i += 1;
         let stepIndent = -1;
@@ -437,10 +455,8 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
         let stepRun = '';
 
         const flushStep = () => {
-          if (!stepRun) return;
-          if (TEST_RUN_COMMAND.test(stepRun)) {
-            mergeIntoFound(workflowEnv);
-            mergeIntoFound(jobEnv);
+          if (stepRun && TEST_RUN_COMMAND.test(stepRun)) {
+            jobHasTestStep = true;
             mergeIntoFound(stepEnv);
             mergeIntoFound(parseShellEnvAssignments(stepRun, true));
           }
@@ -502,6 +518,9 @@ function collectGithubWorkflowVars(content: string): Map<string, string> {
 
     i += 1;
   }
+
+  if (inJobs && currentJobIndent >= 0) flushJob();
+  if (workflowHasTestStep) mergeIntoFound(workflowEnv);
 
   return found;
 }
