@@ -311,13 +311,13 @@ function fallbackEmbedTags(
 /** The shell removes the outer quotes before setup reads the individual Go arguments. */
 function suiteAdvice(folder: string, root: string, kind: string): string {
   const why = `is left out because the folder is named ${kind}`;
-  const directory = shellWord(folder);
-  const pattern = shellWord(`./${root}/...`);
-  // Single quotes inside a double-quoted option do not prevent expansion by the outer shell.
-  if (directory === null || pattern === null || /[$`%!{}\u201c-\u201f]/u.test(folder + root))
+  // The inner delimiters are for Temrax's commandWords. Only the whole option goes to the shell.
+  const argument = (value: string) => (/[\s&;()]/u.test(value) ? `'${value}'` : value);
+  const change = folder === '.' ? '' : ` -C ${argument(folder)}`;
+  const line = shellWord(`go${change} test -json ${argument(`./${root}/...`)}`);
+  if (line === null || folder.startsWith('-') || /['{}]/u.test(folder + root))
     return `${why}. To include ${JSON.stringify(posix.join(folder, root))}, name its Go test command and use go-json reports on stdout.`;
-  const change = folder === '.' ? '' : ` -C ${directory}`;
-  return `${why}; to run it too, add \`--test-command "go${change} test -json ${pattern}" --test-format go-json --test-reports stdout\``;
+  return `${why}; to run it too, add \`--test-command ${line} --test-format go-json --test-reports stdout\``;
 }
 
 const excludedSuiteRootOf = (
