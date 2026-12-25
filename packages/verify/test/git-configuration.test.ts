@@ -89,6 +89,18 @@ test('an ordinary setting of a project passes, and its doubtful neighbour is nam
   assert.deepEqual(await named(`${address}.insteadOf`, 'https://example.invalid/'), [
     'url.https://***@example.invalid/.insteadof',
   ]);
+  const signIn = 'user:' + 'invented-token' + '@example.invalid';
+  for (const [name, shown] of [
+    [`https://${signIn}/a/b.git`, 'https://***@example.invalid/a/b.git'],
+    [`${signIn}:a/b.git`, '***@example.invalid:a/b.git'],
+    ['git@example.invalid:a/b.git', 'git@example.invalid:a/b.git'],
+  ] as const)
+    for (const variable of ['uploadpack', 'url'])
+      assert.deepEqual(
+        await named(`remote.${name}.${variable}`, 'example'),
+        [`remote.${shown}.${variable}`],
+        shown,
+      );
   assert.deepEqual(await named('url.https://example.invalid/.insteadOf', 'https://a.invalid/'), [
     'url.https://example.invalid/.insteadof',
   ]);

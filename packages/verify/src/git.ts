@@ -498,8 +498,9 @@ async function treeDifference(
         } else if (allowTextLinks && status.isFile()) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
-            const bytes = await readFile(path);
-            if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;
+            const bytes = await readFile(path).catch(() => null);
+            if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
+              dirty = true;
           }
         } else {
           dirty = true;
@@ -1035,7 +1036,13 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
     // An address in a key can hold a sign-in. The keys are only shown, so it is left out.
-    if (!isInertConfigurationKey(key)) keys.add(key.replace(/\/\/[^/]*@/gu, '//***@'));
+    // `name:sign-in@host:path` names no scheme. The name alone, as in `git@host:path`, is no secret.
+    if (!isInertConfigurationKey(key))
+      keys.add(
+        key
+          .replace(/\/\/[^/]*@/gu, '//***@')
+          .replace(/^([^.]*\.)[^/@:]+:(?!\/\/)[^/]*@/u, '$1***@'),
+      );
   }
   return [...keys].sort();
 }
