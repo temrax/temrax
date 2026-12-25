@@ -471,6 +471,7 @@ test('an answer cut off at its output limit says so, and another limit does not'
   assert.equal((await ended('content_filter')).cause, 'content_rejected');
   for (const [finish, cause, outcome] of [
     ['MAX_TOKENS', 'output_limit_exceeded', 'limit_exceeded'],
+    ['CONTINUATION', 'output_limit_exceeded', 'limit_exceeded'],
     ['SAFETY', 'model_refused', 'model_refused'],
   ] as const) {
     const { result } = await exercise([
