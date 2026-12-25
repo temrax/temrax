@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
@@ -71,19 +72,6 @@ test('a project cloned anew at the same place delivers, and runs of an earlier v
   assert.notEqual(await journalOf(work), journal);
   assert.equal(service.advances().length, 7);
 
-  // Neither are they the runs of a clone that brings the store of the plans along.
-  const ref = 'refs/temrax/approvals';
-  git(work, ['clone', '--no-local', '--quiet', work, copy]);
-  git(copy, ['fetch', '--quiet', work, `${ref}:${ref}`]);
-  rmSync(work, { recursive: true, force: true });
-  renameSync(copy, work);
-  git(work, ['remote', 'set-url', 'origin', `https://github.com/${NAME}.git`]);
-  const brought = await deliver();
-  assert.notEqual(brought, anew);
-  assert.equal(starts(), 5);
-  assert.equal(await deliver(), brought);
-  assert.equal(starts(), 5);
-
   // Without the beginning of its store a clone cannot tell its own runs from others.
   const [last, ...earlier] = git(work, ['rev-list', 'refs/temrax/approvals']).trim().split('\n');
   assert.deepEqual(earlier, []);
@@ -101,6 +89,48 @@ test('a project cloned anew at the same place delivers, and runs of an earlier v
     code: 'verify_refused',
     message: /git fetch --unshallow origin refs\/temrax\/approvals/u,
   });
+});
+
+test('a clone that brings the old approvals along goes on with the old runs, and with their failures', async (t) => {
+  const { world, hostFor, row } = await setup(t);
+  const { work, base } = world;
+  const fail = join(world.world.root, 'fail');
+  const source = `import { existsSync } from 'node:fs';
+import test from 'node:test';
+test('does as it is told', () => {
+  if (existsSync(${JSON.stringify(fail)})) throw new Error('told to fail');
+});
+`;
+  writeFileSync(join(work, 'test', 'told.test.mjs'), source);
+  git(work, ['add', '--all']);
+  git(work, ['commit', '--quiet', '--message', 'Told']);
+  row.head = git(work, ['rev-parse', 'HEAD']).trim();
+  const host = hostFor([row]);
+  const deliver = async () => {
+    const exit = await deliverProject(host, await project(host, work, gitPath()));
+    assert.equal(exit, EXIT.passed, JSON.stringify(world.last()));
+    return world.last().green;
+  };
+  const cloneAnew = () => {
+    const copy = join(world.world.root, 'copy');
+    const ref = 'refs/temrax/approvals';
+    git(work, ['clone', '--no-local', '--quiet', work, copy]);
+    git(copy, ['fetch', '--quiet', work, `${ref}:${ref}`]);
+    rmSync(work, { recursive: true, force: true });
+    renameSync(copy, work);
+    git(work, ['remote', 'set-url', 'origin', `https://github.com/${NAME}.git`]);
+  };
+  const first = await deliver();
+  cloneAnew();
+  assert.equal(await deliver(), first);
+  // The old clone finds the same files red after that.
+  writeFileSync(fail, '');
+  const verify = ['verify', 'run', '--repository', work, '--base', base, '--git', gitPath()];
+  assert.equal(await run(verify, world.host), EXIT.domainBlocked);
+  assert.equal(world.last().reason, 'red_evidence');
+  rmSync(fail);
+  cloneAnew();
+  assert.notEqual(await deliver(), first);
 });
 
 test('a green run of one worktree is taken over in another one of the same clone', async (t) => {
