@@ -568,7 +568,27 @@ test('V1.143: Gradle includeBuild listed in notRun is excluded from report modul
   assert.ok(fileLiteralAnswer.commands[0]!.reports[0]!.modules?.includes('!build-logic'));
   assert.ok(fileLiteralAnswer.notRun?.some((entry) => entry.folder === 'build-logic'));
 
-  // Refusal twin 1: dynamic includeBuild expression cannot be resolved statically and must refuse.
+  // READING-635 Should 1: dynamic `includeBuild(name)` whose build holds NO tests (every tested
+  // folder is declared in settings.gradle) keeps setting up cleanly like main instead of refusing.
+  const dynamicWithoutTests: Files = {
+    'settings.gradle.kts': 'pluginManagement { includeBuild(extraBuild) }\ninclude(":app")',
+    'build-logic/conventions/src/main/kotlin/Plugin.kt': 'class Plugin',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+  };
+  const dynamicNoTestsAnswer = answerOf(dynamicWithoutTests);
+  assert.equal(dynamicNoTestsAnswer.commands.length, 1);
+  assert.ok(dynamicNoTestsAnswer.commands[0]!.reports !== 'stdout');
+  assert.deepEqual(
+    requiredModules(
+      dynamicNoTestsAnswer.commands[0]!.reports[0]!,
+      Object.keys(dynamicWithoutTests),
+    ),
+    ['app'],
+  );
+
+  // Refusal twin 1: dynamic includeBuild expression with unaccounted tests cannot be resolved
+  // statically and must refuse.
   for (const line of ['includeBuild(extraBuild)', 'includeBuild("$logicDir")']) {
     const dynamicTwin: Files = {
       ...mockitoShape,

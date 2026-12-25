@@ -3,6 +3,7 @@
 // variants or opaque target setups refuse with the choices and a ready command line to copy.
 import { posix } from 'node:path';
 import type { ReportPlace } from '@temrax/schema/config';
+import { inspectGradleSettings } from './java-gradle-settings.ts';
 import { gradleNotRunAnalysis } from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
@@ -612,14 +613,40 @@ export function androidOrMultiplatformCommands(
   const environment = usesAndroid ? ANDROID_ENV : JVM_ENV;
 
   if (auxInfo.dynamicIncludeBuild !== null) {
-    const { file, expr } = auxInfo.dynamicIncludeBuild;
-    return (
-      `This Gradle project declares a dynamic includeBuild (${expr} in "${file}") that Temrax cannot resolve from reading alone, ` +
-      'so Temrax cannot verify which modules run or which convention plugins apply. ' +
-      `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/testDebugUnitTest/TEST-*.xml', environment)}\` ` +
-      'with the test tasks that count. ' +
-      'For a folder below the repository root add --test-folder with its name.'
+    const nestedSettingsDirs = new Set(
+      ownPaths
+        .filter((path) => /^.+\/settings\.gradle(?:\.kts)?$/u.test(path))
+        .map((path) => posix.dirname(path)),
     );
+    const settingsSummary = inspectGradleSettings(project);
+    const hasUnaccountedTests = ownPaths.some((path) => {
+      const match = testSource.exec(path);
+      if (!match) return false;
+      const folder = match[1] ?? '.';
+      const set = match[2]!;
+      if (folder === '.' || !isModuleFolder(folder) || set === 'testFixtures') return false;
+      for (const nested of nestedSettingsDirs) {
+        if (folder === nested || folder.startsWith(`${nested}/`)) return true;
+      }
+      if (
+        settingsSummary !== null &&
+        (settingsSummary.unconditionalDirs.has(folder) ||
+          settingsSummary.conditionalDirs.has(folder))
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (hasUnaccountedTests) {
+      const { file, expr } = auxInfo.dynamicIncludeBuild;
+      return (
+        `This Gradle project declares a dynamic includeBuild (${expr} in "${file}") that Temrax cannot resolve from reading alone, ` +
+        'so Temrax cannot verify which modules run or which convention plugins apply. ' +
+        `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/testDebugUnitTest/TEST-*.xml', environment)}\` ` +
+        'with the test tasks that count. ' +
+        'For a folder below the repository root add --test-folder with its name.'
+      );
+    }
   }
 
   let flavoredAllVariantsModules: ReadonlySet<string> = new Set();
