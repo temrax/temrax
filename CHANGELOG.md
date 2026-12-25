@@ -10,6 +10,109 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.1.0
+
+Temrax now works with any project whose tests one command starts and reports as JUnit XML or TRX, in any language. `temrax init` writes that command for the most common build tools. After a delivery you can see what the change cost.
+
+A project set up with 1.0.0 needs no change. `temrax deliver` works on with the configuration it has. Run `temrax init` once more to add the commands for your agent. The steps stand under Packages.
+
+### Packages
+
+All 25 packages move together on 2026-12-30. The price catalog adds one Google model, whose calls had an unknown cost until now.
+
+**Updating from 1.0.0**
+
+Update the `temrax` package to `1.1.0`. Your existing `temrax.config.json`, open pull requests and local delivery records keep working without any change.
+
+1. Run `temrax doctor` to check your computer. Then run `temrax init` once on your default branch, so that Temrax renews its section in `AGENTS.md` and installs the commands for your agent, and commit those files.
+2. Go on delivering open and new pull requests with `temrax deliver`. An open one may have to take in the default branch first, and the answer says so.
+3. Run `temrax observe` or `temrax ui` in the project folder to see your cost and your history. Your earlier deliveries from this checkout appear by themselves.
+
+None of these steps asks you to change `schemaVersion` by hand.
+
+To go back to `1.0.0`, install `temrax@1.0.0`. A project that only verifies keeps delivering right away. If you turned review on, or if your configuration has version 10 (test commands of your own, the collection switched off), put your `temrax.config.json` of 1.0.0 back on the default branch, so that 1.0.0 can merge again. These are gone again then: `temrax ui`, and `temrax observe` without options. Your Git history and the setup files stay.
+
+In detail:
+
+- `npx temrax` takes the newest version by itself. After `npm install --global temrax`, install again with `temrax@latest`.
+- Run `temrax init` again, look at the updated files and commit them. It adds the nine files with the commands for your agent, renews an untouched Temrax section in `AGENTS.md` in place and keeps all surrounding text. Where Gemini CLI is used it adds `GEMINI.md` with one import. The configuration of a plain Node.js or Python project, `CLAUDE.md` and your settings stay as they are. An untouched default `temrax.config.json` of 1.0.0 in a project that 1.1.0 now sets up with test commands, such as Java, is raised to version 10. Sections and configurations that you changed stay, and `init` names them with `init_conflict`. A second run changes nothing and says `Already set up.`.
+- **Everybody who works on a project with test commands of its own needs 1.1.0.** Its configuration has version 10. That is every language except plain Node.js and Python, and a new project with Vitest. Temrax 1.0.0 merges nothing there, but gives a misleading reason: `deliver` answers `base_changed` and `init` answers `stack_unknown`.
+- In a project of 1.0.0 only a new setting asks for version 10, such as `"observation": { "collectAfterDelivery": false }`, which switches the collection after a delivery off. Set `"schemaVersion"` to 10 together with it.
+- Changed answers of experimental commands: `temrax observe` names a change by the number of its pull request and counts it as verified when everything the project requires has passed. With `--delivery-pattern` you keep your own names.
+
+### Guarantees
+
+**Any language**
+
+- A project names its own test commands in `evidence.stack.commands`. Temrax takes them from the base commit, runs all of them on every change, unless this checkout holds a passing run of the same state, and reads their JUnit XML, TRX, `jest-json` or Go reports. A command that ends red, a missing report, a module without a report or a run without a passed case never counts as green (mechanics).
+- `temrax init` writes the commands for Java and Kotlin (Maven, Gradle, with the unit tests of Android and Kotlin Multiplatform that run on the computer), .NET (xUnit, NUnit, MSTest in C#, F# and Visual Basic), C and C++ (CMake with CTest), PHP (PHPUnit, Pest), Go, Rust (`cargo-nextest`), Scala (sbt), Swift packages and for Jest, Mocha, Yarn and Bun. A repository with several languages gets commands for each. A side folder that cannot be set up is named (`notCovered`, `notRun`) and does not stop the rest. When the files leave a doubt, `init` stops and says what to add (mechanics). Dart, Flutter and Elixir tests are named with what to add; their command you name yourself (mechanics).
+- In a JavaScript project `temrax init` runs each test script, test runner and Vitest project it recognizes, or names it as not run. It follows pnpm scripts that call others by a pattern, and it sets up the unit tests of a Vitest project that has browser tests beside them. JavaScript folders without tests are named (mechanics). Scripts whose name says nothing about tests can stay unseen.
+- With pnpm 10 a test run no longer downloads the pnpm version that `packageManager` names (mechanics).
+- .NET Framework 4.6.2 to 4.8.1 in SDK-style projects on Windows (mechanics).
+- `temrax init` names the tests that a Maven or Gradle build leaves out (mechanics).
+- `temrax init` names tests that no configured command runs, each folder in one line (mechanics).
+
+**Setting up**
+
+- `temrax init` adds its entries to an existing `.claude/settings.json` and leaves everything else as it is. It also works when `AGENTS.md` and `CLAUDE.md` are one file under two names. What it writes takes over the licence header and the line endings of the project and passes the usual formatters (mechanics).
+- `temrax init` installs three commands for the agent: `temrax-spec`, `temrax-define` and `temrax-ship`. They are marked so that Claude Code, Codex and Antigravity start them only when you call them (mechanics). What the agent does with them follows their text (text rule).
+- A `test` script that is exactly `node --test` is verified, and Vitest 4.1 and newer works with `test.each` (mechanics).
+- An `extends` value in a TypeScript build configuration is read in one pass, however long it is. Every value keeps its answer (mechanics).
+- [Remove Temrax](docs/delivery/remove.md) names everything that setup and the commands leave, and how to take it out.
+
+**Delivering**
+
+- A review that asked for changes can run again after a correction in any file of the pull request. That uses one of its rounds (mechanics).
+- An unchanged delivery reuses its passing run also when several test commands write files that Git ignores, if each passed at its first attempt (mechanics).
+- `temrax deliver` works with a GitHub merge queue for every project, also with its own test command. Nothing enters the queue without a passing run (mechanics).
+- On Windows the helper is put in place while a virus scanner holds its new files for a moment. When the files stay held, the refusal says which and where (mechanics).
+
+**Agents and reviews**
+
+- On macOS a review no longer stops because a folder that nobody touched seemed changed (mechanics).
+
+**Cost and time**
+
+- `temrax observe` runs without options and ends with the cost per verified outcome, an estimate at API list prices. Its data stay in your own `.temrax` folder. Reviews and QA plans count by themselves. What is unknown is called unknown (mechanics).
+- `temrax ui` shows the same figures on one local page. It loads nothing from the network (mechanics).
+- With the name of the GitHub repository, `temrax observe` also reads the times in CI and in the merge queue (mechanics).
+- After each delivery Temrax collects cost and time in the background, on this computer. The result of a delivery never depends on it. `"observation": { "collectAfterDelivery": false }` switches it off (mechanics).
+- The working and waiting time of an author is measured without a hook, for Claude Code and Codex. Tokens of Antigravity count as well (mechanics).
+- Work that a session did before the branch of its change existed counts for no change, and `temrax ui` names the amount (mechanics). Amounts of sessions that ran before the update to 1.1.0 can change once.
+- What planning cost counts for the pull request it was done for (mechanics), when the agent names that pull request as its instructions say (text rule).
+
+`init` and `deliver` without flags and the other [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+Every project runs all its configured test commands on every change. Only a passing run of exactly the same state is reused. Tests that no command starts stay unseen. `temrax init` names those it recognizes.
+
+Not every project sets itself up. In our first check of 36 public projects about one in three did. For most others `temrax init` says what is missing.
+
+Temrax installs no language tools and no test libraries. It judges what the project's own command reports: a test tool that hides a failure from its report also hides it from Temrax. New single-user projects still require verification and the gate, not a review. The other non-promises of [1.0.0](#100) stay.
+
+The cost is an estimate from the records of the clients, never an invoice.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Git 2.38 or later. The platforms are those of [1.0.0](#100): its installation runs with an agent were made with 0.10.x releases, and there is no new one. Before the release the packed files updated Node.js projects of 1.0.0 and set up a Java project on Windows 11 x64, each with real deliveries on GitHub. Scripted deliveries with a small project were merged on GitHub-hosted Linux arm64 and in containers of Ubuntu, Debian, Fedora and Alpine.
+
+Behind each new language stands at least one merged delivery on GitHub, in a small project of our own on Windows or Linux. Plain C, F# and Visual Basic were set up and tested, not merged. That shows that the path works. It does not qualify large projects.
+
+### Gaps
+
+- Temrax's own check inside a merge queue, and team mode, need a plain Node.js or Python project. With another project your own CI decides in the queue. `temrax deliver` there is proven with our stand-in for GitHub, not with a real queue.
+- C and C++ on Windows: a build with the Microsoft compiler seems to hang after it has ended unless one switch is set. The [C++ page](docs/technologies/cpp.md) names it.
+- Tests on an Android device and targets of Kotlin Multiplatform other than the JVM are named and not set up. Rust's documentation tests need a separate run.
+- Python with uv or Poetry and Ruby need their test command named by hand.
+- The default branch has to be called `main`.
+- Without a merge queue the default branch must not be protected.
+- Checkouts on Windows whose symbolic links are text files, and clones with an entry of Git LFS in their configuration, are refused.
+- Repositories with Git submodules are refused.
+- Results and the output of failed commands stay in your `.temrax` folder until you delete them. They can hold private data.
+
+The gaps of 1.0.0 for macOS, native Linux and team merges are still open. See [all gaps](docs/delivery/gaps.md).
+
 ## 1.0.0
 
 The first stable release. Set a project up once with `temrax init`. After that your coding agent
