@@ -4,6 +4,8 @@
 
 Start here if you use Temrax in your own repository:
 
+- [What Temrax needs and what it does](needs.md) — prerequisites, programs started, network
+  endpoints, local folders, and security review notes.
 - [When setup or delivery stops](when-it-stops.md) — what to check when `temrax init` or
   `temrax deliver` stops, and how to read delivery outcomes (`merged`, `enqueued`, `verified`).
 - [What a green delivery establishes](guarantees.md) — what Temrax checks before merging, platform
@@ -13,6 +15,8 @@ Start here if you use Temrax in your own repository:
   Temrax, including the ones that failed and why.
 - [Temrax with your merge queue](your-merge-queue.md) — using `temrax deliver` with a GitHub merge
   queue and your own CI.
+- [Required workflow check on GitHub](team.md) — enforcing project test commands on GitHub Actions
+  with `temrax init --team`.
 - [Compatibility from Temrax 1.0](compatibility.md) — which CLI commands, config keys, and JSON
   records stay stable across 1.x.
 - [Remove Temrax from a project](remove.md) — step-by-step removal of setup files, local refs, and
@@ -21,4 +25,7 @@ Start here if you use Temrax in your own repository:
 ## For maintainers
 
 Every other page in this folder is a maintainer runbook, internal test procedure, or engineering
-proof record for developing Temrax itself. You do not need them to use Temrax.
+proof record for developing Temrax itself — including [workspace package boundaries](package-boundaries.md),
+[repository checks](scaffold-evidence.md), [mechanics replay](mechanics-replay.md),
+[Windows process supervision proof](windows-process-proof.md), and
+[Windows FFI keeper prototype proof](windows-ffi-keeper-proof.md). You do not need them to use Temrax.

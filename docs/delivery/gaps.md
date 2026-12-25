@@ -50,7 +50,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   queue refuses the plan of such a project as `tool_missing` (required runner not supported by the
   server check). Team mode (tested internally in [the two-developer merge-queue procedure](github-team.md))
   requires that check, so it does not support project test commands yet. The separate
-  `teamCheck` workflow can run project commands with `operation.mode` set to `single-user`.
+  [`teamCheck` workflow](team.md) can run project commands with `operation.mode` set to `single-user`.
 - **Output of a red test command.** Local delivery names the failed cases and the local file with
   what the command printed (it does not inline the full text, and Temrax never deletes that file).
   The `teamCheck` workflow step summary includes the end of the output.

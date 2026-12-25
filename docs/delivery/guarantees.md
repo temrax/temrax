@@ -60,7 +60,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Python stack | Trial | Python and pytest exercise the shared verification core on a second stack; other layouts need their own checks. | [Real runner](../../packages/runner-pytest/test/real-pytest.test.ts) |
 | Client trials | Trial | Assisted client runs and installation runs cover specific deliveries; interruption, resumption, and STOP have separate offline tests. | [Clients and replay](client-runs.md), [installation runs](#installation-runs) |
 | Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment after 1.0. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
-| Order fidelity | Text rule | Keep the owner's acceptance criteria intact; weakening one requires approval, and counts alone do not prove compliance. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
+| Order fidelity | Text rule | Keep the owner's acceptance criteria intact; weakening one requires approval, and counts alone do not prove every criterion was met. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
 | Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
 | Privacy | Mechanics | Observer records exclude prompts and answers, and team exports admit only listed fields. Local reports still need host protection. | [Privacy cases](../../packages/observer/test/claim-20-oracle.test.ts) |
@@ -160,4 +160,4 @@ around a Temrax refusal. Their medians are 6 min 48 s to the first green merge,
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified
-environments, compliance with instructions or superiority over other methods.
+environments, following every instruction or superiority over other methods.

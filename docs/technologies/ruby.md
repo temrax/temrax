@@ -1,5 +1,9 @@
 # Ruby (RSpec, Bundler and Minitest)
 
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Ruby and Bundler on `PATH` outside the checkout with gems installed (`bundle install`).
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
 Temrax runs Ruby projects managed with Bundler that test with RSpec. RSpec writes its own JSON
 report with `--format json --out`, so no extra gem such as `rspec_junit_formatter` is required.
 Minitest writes no structured report by itself and is not auto-configured; it works with a JUnit

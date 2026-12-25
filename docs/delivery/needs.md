@@ -56,8 +56,11 @@ Antigravity. This page is for the person who approves Temrax in a company. It de
 
 ## What it needs
 
-- Node.js 24.12 or later (24.x or 26.x) with npm, and Git and GitHub CLI (`gh`) in their standard
-  locations, with `gh` signed in. No administrator rights and no compiler.
+- Node.js 24.12 or later (24.x or 26.x) with npm, Git 2.38 or later (2.41 on Windows), and GitHub
+  CLI (`gh`) in their standard locations, with `gh` signed in. No administrator rights and no
+  compiler.
+- On Windows, open a normal terminal before cloning the project and running Temrax so that new
+  folders belong to your account.
 - A repository on github.com. GitHub Enterprise Server is not supported yet.
 - Windows 11 x64, Linux x64 or arm64, WSL2 with Windows interop disabled, or macOS with a logged-in
   desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
@@ -76,24 +79,24 @@ Antigravity. This page is for the person who approves Temrax in a company. It de
   carries a provenance statement (a named workflow of the public repository built it from a tag on
   `main`), which `npm audit signatures` checks.
 - Four packages contain native programs. Each of these files is pinned by its SHA-256 in the
-  installation and checked before every start. Windows x64: the embeddable Python runtime 3.15.2
-  from python.org, 39 unchanged files with 26.5 MB in all, whose programs and libraries carry the
-  signature of their publisher, and beside it our script `keeper.py`. Linux x64 and arm64: one
-  helper of our own for each, built statically with Zig 0.15.2 and musl as
-  [the release page](releasing.md#build-req-dist-001) describes, not signed. macOS: one helper of
-  our own for each processor, signed ad hoc and not notarized.
+  installation and checked before every start. Windows x64: the embeddable Python runtime 3.15.3
+  from python.org, 33 unchanged files with 17.1 MB in all (omitting unused OpenSSL and SQLite
+  modules), whose programs and libraries carry the signature of their publisher, and beside it our
+  script `keeper.py`. Linux x64 and arm64: one helper of our own for each, built statically with
+  Zig 0.15.2 and musl as [the release page](releasing.md) describes, not signed. macOS: one helper
+  of our own for each processor, signed ad hoc and not notarized.
 
 ## Which commands run code of the project
 
 <!-- prettier-ignore -->
 | Command | Does it run code of the project? |
 | --- | --- |
-| `verify run`, `deliver` | Yes. They list the tests and run them. |
+| `verify run`, `deliver`, `team check` | Yes. They list the tests and run them. |
 | `gate` | Yes, when it is called for one user with GitHub and no green record exists yet. It then verifies the whole selection in a temporary work tree. |
 | `verify plan`, `verify approve`, `verify confirm` | Yes. Listing the tests already loads code of the project. |
 | `slot run`, `route --operation work` | Yes. `slot run` runs the command that you name, and the routed worker runs commands of its own in a work tree. |
 | `qa`, `review run` | Temrax does not. The reviewing client gets read tools only: Codex runs with hooks and plugins switched off, Claude Code with one rule that allows the copy. In two trials with Antigravity a start hook that lay in the project did not run. That no client ever acts on a setting inside the released files is not verified; see [Known gaps](gaps.md#qualification). |
-| `init`, `observe`, `ui`, `doctor`, `host` | No. Temrax starts nothing from the project. The one exception is `doctor --verify-repository`. |
+| `init`, `agents`, `keys`, `observe`, `ui`, `doctor`, `host`, `team checkout` | No. Temrax starts nothing from the project. The one exception is `doctor --verify-repository`. |
 
 ## Which programs Temrax starts
 
@@ -112,7 +115,7 @@ from the test tools of the project, no program comes from the project folder or 
 | `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
 | The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py`, on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run | No sign-in |
 | Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | Every supervised run; when a folder is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
-| Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind | Read the state of Smart App Control, which goes into the record; name the processes that were left | Reading only |
+| Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind, or to check whether a cloned repository belongs to Administrators | Read the state of Smart App Control, which goes into the record; name the processes that were left; advise when a checkout belongs to Administrators | Reading only |
 | Windows: `tasklist.exe`, `explorer.exe`; `taskkill.exe`; `cmd.exe /d /s /c` | `temrax ui`; only when the fetch in the background hangs; only when the test command is a `.cmd` file | Open the page in the browser; end exactly this fetch; start this file | None; `cmd.exe` as the tests |
 | Linux: `xdg-mime`, `xdg-open`. WSL: `/usr/bin/wslpath`; where Windows interop is on, which the supervised commands refuse, also `tasklist.exe` and `explorer.exe` of Windows | `temrax ui` | Open the page in the browser of the user, or name the file where no browser can be reached | None |
 | macOS: `launchctl`, `codesign --verify`, `xattr`, `sw_vers`, `/bin/ps`, `/bin/chmod`, `open` | Supervised runs; `temrax ui` | The keeper runs as a one-time job in the session of the user, with no entry under `LaunchAgents`. `codesign` checks the signature of our helper. `xattr` only reads its attributes: a helper that carries the quarantine mark is refused, and the mark is never removed. `/bin/chmod` keeps a folder of Temrax private, `open` shows the page | None |
@@ -128,9 +131,9 @@ command), an installer, or anything with raised rights.
 | Address | Who connects | When |
 | --- | --- | --- |
 | `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
-| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API |
-| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API |
-| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it | Only with a review or QA that is billed over an Anthropic API key. Temrax refuses the job when the environment names another address |
+| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) to check the model list |
+| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) to check the model list |
+| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself in `temrax keys set anthropic` | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), or `temrax keys set anthropic` (unless `--no-check`) |
 | The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
@@ -234,6 +237,6 @@ demand, on hosted runners, and reported nothing.
 <!-- prettier-ignore -->
 | What may be reported | Why | What it means |
 | --- | --- | --- |
-| `python.exe` in a folder of the user; Python, OpenSSL and SQLite in an inventory | On Windows the keeper is a script on the unchanged runtime from python.org | Application control lets it run only with a rule |
-| Advisories for Python 3.15.2 and SQLite 3.53.4 from a scanner that reads the Windows libraries | They name parts of the runtime: archives, HTTP, mail, name lookup, TLS and SQL | `keeper.py` imports `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`, and nothing else. It never loads OpenSSL or SQLite, opens no network connection, unpacks no archive and reads no database |
+| `python.exe` in a folder of the user; Python in a software inventory | On Windows the keeper is a script on the unchanged 3.15.3 embeddable runtime from python.org (33 files; OpenSSL and SQLite modules are omitted) | Application control lets it run only with a rule |
+| Advisories for Python 3.15.3 standard-library modules from a scanner that reads the Windows runtime | They name parts of the runtime that the keeper never loads | `keeper.py` imports `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`, and nothing else. It opens no network connection, unpacks no archive and reads no database |
 | A `node` process keeps running after the command and reads `~/.claude`, `~/.codex`, `~/.gemini` | The cost figures | It ends by itself and can be switched off. None of it leaves the computer |

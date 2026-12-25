@@ -1,5 +1,9 @@
 # Python (uv, Poetry, pytest, unittest)
 
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Python with `pytest` installed in your `uv`, Poetry or external virtual environment.
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
 Temrax supports Python repositories managed with **uv**, **Poetry**, or **pip / venv** running
 **pytest**, including `unittest.TestCase` suites executed through pytest.
 

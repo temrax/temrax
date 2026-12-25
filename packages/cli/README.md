@@ -113,9 +113,12 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 
 ## What the computer needs
 
+See [What Temrax needs and what it does](https://github.com/temrax/temrax/blob/main/docs/delivery/needs.md#what-it-needs)
+for full OS, Windows, proxy and approval details, and [Delivery guides](https://github.com/temrax/temrax/blob/main/docs/delivery/README.md)
+for troubleshooting, merge queues and removal.
+
 - Node.js 24.12 or newer 24.x, or 26.x, with npm.
-- Git 2.38 or newer at its usual place. A project with other line ends in its checkout than in its
-  commits needs 2.41.
+- Git 2.38 or later (2.41 on Windows) at its usual place.
 - GitHub CLI in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`, signed in with `gh auth login`.
   On Windows it is the installer's folder.
 
@@ -334,7 +337,8 @@ then, too.
 ## `temrax team checkout` and `temrax team check`
 
 These commands take no options. Run them as separate steps of the required GitHub workflow
-`.github/workflows/temrax.yml` from main. Give only checkout a read-only `GITHUB_TOKEN`.
+`.github/workflows/temrax.yml` from main (see [Required workflow check on GitHub](https://github.com/temrax/temrax/blob/main/docs/delivery/team.md)
+for the six-step setup). Give only checkout a read-only `GITHUB_TOKEN`.
 It fetches the event commit and main into the empty workspace, checks the Git parents and
 leaves no credential there. Install the project's tools between the steps. Python projects
 need the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
@@ -1127,26 +1131,26 @@ the record counts. The caller pushes exactly those tips.
 Partitioned plans (`--parts`) identify the tool by its full `--pin-commit`. The older unpartitioned
 format also requires `--pin-tag`. A label cannot substitute for a commit.
 
-`gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
-1b options job G ([design note](https://github.com/temrax/temrax/blob/main/docs/design/queue-gate.md), "Trust boundaries of G and V").
-P plans at `--group` from a read-only worktree without executing the candidate. The protected base
+`gate queue-plan` is the merge-queue planner, and `gate queue-run` with its merge-queue options is
+the merge-queue gate ([design note](https://github.com/temrax/temrax/blob/main/docs/design/queue-gate.md)).
+The planner runs at `--group` from a read-only worktree without executing the candidate. The protected base
 sets the mode. A single-user plan includes every selected group. A team plan needs a matching
-architect confirmation for `--head` and may exclude only eligible groups. P creates `--out` with
+architect confirmation for `--head` and may exclude only eligible groups. The planner creates `--out` with
 `manifest.json` and its records under `evidence/<sha256>`. Exit 0 reports `planned` with the
 manifest digest and either `selection: full` or the team confirmation. Exit 1 reports `unplanned`
 and writes nothing. A Node `adapter_refused` names in `checks` the
 check it could not plan and why (`launcher_unknown` for a project tool whose identity the lockfile
-does not give exactly). P plans from the current subject. With `--remote` in place of
-`--repository` (row M7.6e) P takes only Q and B: it reads Q's queue entry through `--gh` with
-`gate queue-run`'s reader, fetches Q, H and the published records from the remote into a
-repository of its own, and resolves the pull request, H and the contract chosen for H with G's own
-steps; the contract head comes from the published contract store. A step that fails exits 1 with
-`unplanned` and G's reason (`entry_stale`, `contract_unchosen` and the others, or
+does not give exactly). The planner plans from the current subject. With `--remote` in place of
+`--repository`, it reads the queue entry through `--gh` with
+`gate queue-run`'s reader, fetches the group, head and published records from the remote into a
+repository of its own, and resolves the pull request, head and contract chosen for the head with the
+gate's own steps; the contract head comes from the published contract store. A step that fails exits
+1 with `unplanned` and the gate's reason (`entry_stale`, `contract_unchosen` and the others, or
 `contract_unstored`, `contract_unreadable`), and the line names the pull request and head from the
-moment P read Q's entry current. The three subject options come all three or not at all; given
-with `--remote` they must agree with what P resolved, else `subject_mismatch` names both. Every
-option form is checked before anything is read. G's `gate queue-run` takes
-`--history-out` with the other stage 1b options and writes only the current store tips and manifest there.
+moment the planner read the queue entry current. The three subject options come all three or not at
+all; given with `--remote` they must agree with what the planner resolved, else `subject_mismatch`
+names both. Every option form is checked before anything is read. `gate queue-run` also takes
+`--history-out` with its merge-queue options and writes only the current store tips and manifest there.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
 the named surfaces, and the approver types the account. The record is written only for an account
@@ -1428,17 +1432,17 @@ approval is stored for exactly this base, head, the merge's tree and the contrac
 A store with a record the reader refuses, or a commit that does not resolve, is a refusal
 (`verify_refused`), never `confirmation_missing`.
 
-**The queue run's V (stage 1b).** `queue-run` is job V of the merge queue run. `--repository` is
-its checkout of the group commit (`checkout_mismatch` otherwise), `--plan` P's artifact folder of
-the same run (`plan_unreadable` for a manifest or record that does not read, or a record not under
-its digest), `--attempt` V's own attempt of the run. It counts the cases, builds the scaffold,
-derives the server approval, stores both in the checkout's approval store, runs P's obligations as
-`run` does, and writes `--out`: `manifest.json` (`ci-verify-run`) and the green record, step
-records and dispatches as `evidence/<sha256>`. Exit 0 is `ran` with the green record's digest;
-exit 1 is `failed` with the reason, and the manifest names no green record; its `run` names, among
-where it stopped, how each project tool of the plan bound to the launcher V's install wrote
-(`launchers`: `bound`, `missing`, `version_mismatch`, `integrity_mismatch`, `bin_mismatch`,
-`unreadable`; row M7.6n).
+**Merge-queue verification (`queue-run`).** `verify queue-run` is the merge-queue verifier.
+`--repository` is its checkout of the group commit (`checkout_mismatch` otherwise), `--plan` is the
+planner's artifact folder of the same run (`plan_unreadable` for a manifest or record that does not
+read, or a record not under its digest), `--attempt` is the verifier's own attempt of the run. It
+counts the cases, builds the scaffold, derives the server approval, stores both in the checkout's
+approval store, runs the planner's obligations as `run` does, and writes `--out`: `manifest.json`
+(`ci-verify-run`) and the green record, step records and dispatches as `evidence/<sha256>`. Exit 0
+is `ran` with the green record's digest; exit 1 is `failed` with the reason, and the manifest names
+no green record; its `run` names, among where it stopped, how each project tool of the plan bound
+to the installed launcher (`launchers`: `bound`, `missing`, `version_mismatch`,
+`integrity_mismatch`, `bin_mismatch`, `unreadable`).
 
 Every rule comes from `temrax.config.json` at the base, read through Git: the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
@@ -1455,8 +1459,8 @@ plans as before. Before any other Git call the repository's own Git configuratio
 read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
 
 1. **Plan** (all three operations): the installed adapter runs out of process through the
-   supervisor; `planChange` plans the change between base and `HEAD` (tier 1: no test graph, the
-   whole suite); the adapter's `steps` answer gives each step's qualification, report and listing.
+   supervisor; `planChange` plans the change between base and `HEAD` (whole suite when no test
+   graph applies); the adapter's `steps` answer gives each step's qualification, report and listing.
    A step whose runner lists its cases runs its listing through the supervisor with the step
    environment; its report path must be writable inside the checkout (no link on its way, no case
    alias). A listing that cannot run that way, has no tool or does not end confirmed with exit code

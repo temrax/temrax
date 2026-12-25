@@ -11,8 +11,8 @@ npx temrax doctor
 ```
 
 `"exit": 0` means no counted check was blocked. Optional checks such as `--probe-profiles` appear
-as `not_run` until you ask for them. See [What the computer needs](../../packages/cli/README.md#what-the-computer-needs)
-for minimum versions and Linux installation commands.
+as `not_run` until you ask for them. See [What Temrax needs and what it does](needs.md#what-it-needs)
+and [OS install commands](../../packages/cli/README.md#what-the-computer-needs) for minimum versions.
 
 ## Understanding a successful delivery (`exit: 0`)
 

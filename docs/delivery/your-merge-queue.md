@@ -45,5 +45,5 @@ If a check fails, GitHub takes the change out of the queue. Fix it on the branch
 Temrax also has a [server check](../design/queue-gate.md) that judges inside the queue for plain
 Node.js and Python projects (exercised internally in the
 [maintainer two-developer queue procedure](github-team.md)). It does not run custom project test
-commands yet. The separate `teamCheck` workflow runs project commands with `operation.mode` set to
+commands yet. The separate [`teamCheck` workflow](team.md) runs project commands with `operation.mode` set to
 `single-user`.

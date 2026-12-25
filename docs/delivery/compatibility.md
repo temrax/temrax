@@ -52,17 +52,21 @@ A supplied executable is never evidence of a passed probe.
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository --git` |
 | `agents review` | `--written-by --by --second --expect --repository --git` |
+| `keys` | `--json --repository` |
+| `keys set` | `<anthropic\|google\|openai> --no-check --repository` |
+| `keys remove` | `<anthropic\|google\|openai> --repository` |
 | `team checkout` | None |
 | `team check` | None |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
 | `route` | Clients + `--agy --repository --base --candidate --operation --role --prompt-file --result --answer --probe-record --config-dir --route --read-confinement --caller-provider` |
-| `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
+| `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --agy --codex-home --launcher --prompt-file --result --answer` |
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
 | `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
