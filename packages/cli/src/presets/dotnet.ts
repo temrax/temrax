@@ -951,6 +951,18 @@ function sourceCountsByProjectDir(
   return counts;
 }
 
+function testAdvice(reason: string): string {
+  const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  if (reason.startsWith('conditional PackageReference '))
+    return (
+      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
+      flags
+    );
+  if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
+    return 'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.';
+  return flags;
+}
+
 export function commands(
   project: PresetProject,
   options?: { readonly platform?: NodeJS.Platform },
@@ -1055,7 +1067,7 @@ export function commands(
       const message =
         error instanceof Unclear && error.fullMessage
           ? error.fullMessage
-          : `Cannot determine how to test "${file}" (${error.message}). Name the command with --test-command, --test-format trx and --test-reports.`;
+          : `Cannot determine how to test "${file}" (${error.message}). ${testAdvice(error.message)}`;
       unclear.push({
         folder,
         file,

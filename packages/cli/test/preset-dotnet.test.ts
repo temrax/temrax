@@ -608,6 +608,35 @@ test('project targets override shared defaults even when the same value appears 
   }
 });
 
+test('uncertain test metadata names the decision before asking for a TRX report', () => {
+  const csproj = (spec: string) =>
+    setup({
+      'Demo.csproj': `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>${spec}</Project>`,
+    });
+  const sdk = '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk"/></ItemGroup>';
+  const conditional = csproj(
+    sdk.replace('<PackageReference', '<PackageReference Condition="check"'),
+  );
+  assert.ok(typeof conditional === 'string');
+  assert.match(
+    conditional,
+    /conditional PackageReference.*target framework.*configuration.*property.*TRX/u,
+  );
+  const platform = csproj(
+    sdk.replace('<ItemGroup>', `<ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">`),
+  );
+  assert.ok(typeof platform === 'string');
+  assert.match(platform, /operating system.*--test-format trx/u);
+  const unknown = csproj(
+    '<PropertyGroup><IsTestProject>$(TestFlag)</IsTestProject></PropertyGroup>' + sdk,
+  );
+  assert.ok(typeof unknown === 'string');
+  assert.match(unknown, /IsTestProject.*true.*false.*--test-format trx/u);
+  const known = csproj('<PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>' + sdk);
+  assert.ok(typeof known !== 'string');
+  assert.equal(known.commands.length, 1);
+});
+
 test('a conditional test flag in shared props names its source and the affected test project', () => {
   const files = {
     'Directory.Build.props':
