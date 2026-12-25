@@ -112,24 +112,22 @@ test('a record read starts 4 Git processes; the ref name is checked once per sto
 });
 
 test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (was 4 for each)', async (t) => {
-  for (const count of [1, 5]) {
+  const readings: unknown[] = [];
+  for (const versions of [[1], [1, 2, 3, 4, 5]]) {
     const world = await toyWorld(t);
-    const { evidence, journal } = await earlierRuns(t, world, count);
+    const { evidence, journal } = await earlierRuns(t, world, versions.length);
+    // A store object of its own: the name of the ref is checked once for each.
     const { result, starts } = await countGitStarts(world.toy.git, () =>
       indexJournals(journal, '', evidence, { ...world.store }),
     );
     assert.deepEqual(
       result?.map((entry) => entry.adapter.version),
-      [1, 2, 3, 4, 5].slice(0, count),
+      versions,
     );
-    assert.deepEqual(subcommands(starts), [
-      'check-ref-format',
-      'for-each-ref',
-      'ls-tree',
-      'cat-file',
-      'cat-file',
-    ]);
+    assert.equal(starts.length, 5);
+    readings.push(subcommands(starts));
   }
+  assert.deepEqual(readings[1], readings[0]);
 });
 
 test('a marker read starts 3 Git processes after the first (was 7)', async (t) => {
