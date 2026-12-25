@@ -89,6 +89,7 @@ import { placesOf } from './places.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import {
+  commandFailuresMayNeedEnvironment,
   failuresMayNeedEnvironment,
   greenCaseCounts,
   redSteps,
@@ -625,24 +626,21 @@ async function causeView(
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
             : null,
         );
-  const envFiles =
+  const needsEnvironment =
     cure === cures.redTest
-      ? (red.failures ?? [])
-          .map(({ details }) => details)
-          .filter((file): file is string => file !== undefined)
+      ? failuresMayNeedEnvironment(
+          (red.failures ?? [])
+            .map(({ details }) => details)
+            .filter((file): file is string => file !== undefined),
+        )
       : cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand
-        ? (answer.commands ?? []).flatMap(({ failed, output, reports }) =>
-            failed.length === 0
-              ? []
-              : [...(output === undefined ? [] : [output]), ...(reports ?? [])],
-          )
-        : [];
-  const environmentHint =
-    envFiles.length > 0 && failuresMayNeedEnvironment(envFiles)
-      ? cure === cures.redTest
-        ? cures.redTestEnvironment
-        : cures.redTestOfCommandEnvironment
-      : null;
+        ? commandFailuresMayNeedEnvironment(answer.commands ?? [])
+        : false;
+  const environmentHint = needsEnvironment
+    ? cure === cures.redTest
+      ? cures.redTestEnvironment
+      : cures.redTestOfCommandEnvironment
+    : null;
   return {
     ...(cure === null ? {} : { hint: cure }),
     ...(environmentHint === null ? {} : { environmentHint }),

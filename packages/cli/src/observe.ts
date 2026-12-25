@@ -570,9 +570,13 @@ async function observeSettings(
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
       const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
       const message =
-        error.code === 'source_unavailable'
-          ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
-          : `Could not read temrax.config.json (${detail}). Check the file syntax and settings on the default branch, or pass --config-dir with a valid configuration folder.`;
+        base.configDir !== null
+          ? error.code === 'source_unavailable'
+            ? `Could not find temrax.config.json in --config-dir (${detail}). Check the folder path, or omit --config-dir to use the default branch.`
+            : `Could not read temrax.config.json from --config-dir (${detail}). Check the file syntax and settings, or omit --config-dir to use the default branch.`
+          : error.code === 'source_unavailable'
+            ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
+            : `Could not read temrax.config.json on the default branch (${detail}). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.`;
       throw new Refusal('config_refused', message);
     }
     throw error;
@@ -1587,7 +1591,7 @@ async function checkOptions(
     if (error instanceof NotSetUp && base.configDir !== null)
       throw new CliRefusal(
         'source_missing',
-        'the folder of option --config-dir holds no configuration',
+        'The folder of option --config-dir holds no configuration. Check the folder path, or omit --config-dir to use the default branch.',
       );
     return null;
   });

@@ -1,6 +1,10 @@
 // Which sentence stands beside which stop. A wrong one sends a user the wrong way, so each reason is
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   baseCure,
@@ -10,6 +14,7 @@ import {
   passedOnSecond,
   runCure,
 } from '../src/cures.ts';
+import { commandFailuresMayNeedEnvironment, failuresMayNeedEnvironment } from '../src/red-steps.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -215,4 +220,146 @@ test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separa
   ]) {
     assert.equal(mayNeedEnvironment(envError), true, envError);
   }
+});
+
+test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to failed cases only', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-env-scope-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Real Node JUnit XML reports: an unrelated passing case naming DATABASE_URL must not trigger.
+  const runNodeJUnit = (name: string, script: string) => {
+    const scriptFile = join(dir, `${name}.test.mjs`);
+    const reportFile = join(dir, `${name}.xml`);
+    writeFileSync(scriptFile, script);
+    const childEnv = { ...process.env };
+    delete childEnv['NODE_TEST_CONTEXT'];
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          '--test',
+          '--test-reporter=junit',
+          `--test-reporter-destination=${reportFile}`,
+          scriptFile,
+        ],
+        { stdio: 'pipe', env: childEnv },
+      );
+    } catch {
+      // Expected non-zero exit because the test fails.
+    }
+    return reportFile;
+  };
+
+  const plainPassingAndFailing = runNodeJUnit(
+    'plain',
+    "import test from 'node:test';\ntest('parser', () => {});\ntest('wrong sum', () => { throw new Error('bad sum'); });\n",
+  );
+  const envNamedPassingPlainFailing = runNodeJUnit(
+    'env-passing',
+    "import test from 'node:test';\ntest('DATABASE_URL parser', () => {});\ntest('wrong sum', () => { throw new Error('bad sum'); });\n",
+  );
+  const plainPassingEnvFailing = runNodeJUnit(
+    'env-failing',
+    "import test from 'node:test';\ntest('parser', () => {});\ntest('wrong sum', () => { throw new Error('DATABASE_URL is not set'); });\n",
+  );
+  assert.equal(failuresMayNeedEnvironment([plainPassingAndFailing]), false);
+  assert.equal(failuresMayNeedEnvironment([envNamedPassingPlainFailing]), false);
+  assert.equal(failuresMayNeedEnvironment([plainPassingEnvFailing]), true);
+
+  // Jest JSON: passing assertion naming DATABASE_URL stays false; failed assertion triggers true.
+  const jestPassingEnv = join(dir, 'jest-pass.json');
+  writeFileSync(
+    jestPassingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            { title: 'DATABASE_URL parser', status: 'passed', failureMessages: [] },
+            { title: 'wrong sum', status: 'failed', failureMessages: ['Error: bad sum'] },
+          ],
+        },
+      ],
+    }),
+  );
+  const jestFailingEnv = join(dir, 'jest-fail.json');
+  writeFileSync(
+    jestFailingEnv,
+    JSON.stringify({
+      success: false,
+      testResults: [
+        {
+          status: 'failed',
+          assertionResults: [
+            { title: 'parser', status: 'passed', failureMessages: [] },
+            {
+              title: 'connects',
+              status: 'failed',
+              failureMessages: ['Error: DATABASE_URL is not set'],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(failuresMayNeedEnvironment([jestPassingEnv]), false);
+  assert.equal(failuresMayNeedEnvironment([jestFailingEnv]), true);
+
+  // Go test -json: passing TestDATABASE_URLParser output stays false; failed test output triggers true.
+  const goPassingEnv = join(dir, 'go-pass.jsonl');
+  writeFileSync(
+    goPassingEnv,
+    [
+      { Action: 'start', Package: 'example.com/a' },
+      { Action: 'run', Package: 'example.com/a', Test: 'TestDATABASE_URLParser' },
+      {
+        Action: 'output',
+        Package: 'example.com/a',
+        Test: 'TestDATABASE_URLParser',
+        Output: 'DATABASE_URL ok\n',
+      },
+      { Action: 'pass', Package: 'example.com/a', Test: 'TestDATABASE_URLParser' },
+      { Action: 'run', Package: 'example.com/a', Test: 'TestWrongSum' },
+      { Action: 'output', Package: 'example.com/a', Test: 'TestWrongSum', Output: 'bad sum\n' },
+      { Action: 'fail', Package: 'example.com/a', Test: 'TestWrongSum' },
+      { Action: 'fail', Package: 'example.com/a' },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n') + '\n',
+  );
+  assert.equal(failuresMayNeedEnvironment([goPassingEnv]), false);
+
+  // TRX: passing UnitTestResult naming DATABASE_URL stays false; failed ErrorInfo triggers true.
+  const trxPassingEnv = join(dir, 'pass.trx');
+  writeFileSync(
+    trxPassingEnv,
+    '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>' +
+      '<UnitTestResult testName="DATABASE_URL_Parser" outcome="Passed"><Output><StdOut>DATABASE_URL</StdOut></Output></UnitTestResult>' +
+      '<UnitTestResult testName="WrongSum" outcome="Failed"><Output><ErrorInfo><Message>bad sum</Message></ErrorInfo></Output></UnitTestResult>' +
+      '</Results></TestRun>',
+  );
+  assert.equal(failuresMayNeedEnvironment([trxPassingEnv]), false);
+
+  // Command reports with failure text suppress noisy stdout logs naming passing tests.
+  const noisyLog = join(dir, 'output.log');
+  writeFileSync(noisyLog, 'PASS DATABASE_URL parser\nFAIL wrong sum\n');
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      {
+        ...command(['wrong sum'], noisyLog),
+        reports: [envNamedPassingPlainFailing],
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      {
+        ...command(['wrong sum'], noisyLog),
+        reports: [plainPassingEnvFailing],
+      },
+    ]),
+    true,
+  );
 });

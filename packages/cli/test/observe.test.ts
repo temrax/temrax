@@ -449,7 +449,7 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     if (argv.includes('--config-dir')) {
       assert.match(
         String(last(world).message),
-        /^Could not find temrax\.config\.json on the default branch \(source_unavailable(?:, project)?\)\. /u,
+        /^Could not find temrax\.config\.json in --config-dir \(source_unavailable(?:, project)?\)\. Check the folder path, or omit --config-dir to use the default branch\.$/u,
       );
     }
     assert.ok(!existsSync(join(project.repository, '.temrax')), argv.join(' '));
@@ -472,11 +472,58 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     if (code === 'config_refused') {
       assert.match(
         String(last(world).message),
-        /^Could not read temrax\.config\.json \([^)]+\)\. Check the file syntax and settings/u,
+        /^Could not read temrax\.config\.json from --config-dir \([^)]+\)\. Check the file syntax and settings, or omit --config-dir to use the default branch\.$/u,
       );
     }
     assert.ok(!existsSync(join(project.repository, '.temrax')));
   }
+  // Without --config-dir, missing or malformed default-branch configuration points to the branch.
+  const noConfigRepo = join(world.root, 'no-config-branch');
+  mkdirSync(noConfigRepo);
+  git(noConfigRepo, null, 'init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(noConfigRepo, 'README.md'), 'hello\n');
+  git(noConfigRepo, null, 'add', 'README.md');
+  git(noConfigRepo, null, 'commit', '--quiet', '-m', 'init');
+  assert.equal(
+    await run(
+      ['observe', '--repository', noConfigRepo, '--main', 'refs/heads/main', '--root', world.root],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'config_refused');
+  assert.match(
+    String(last(world).message),
+    /^Could not find temrax\.config\.json on the default branch \(source_unavailable(?:, project)?\)\. Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder\.$/u,
+  );
+  writeFileSync(join(noConfigRepo, 'temrax.config.json'), '{not-json');
+  git(noConfigRepo, null, 'add', 'temrax.config.json');
+  git(noConfigRepo, null, 'commit', '--quiet', '-m', 'bad config');
+  assert.equal(
+    await run(
+      ['observe', '--repository', noConfigRepo, '--main', 'refs/heads/main', '--root', world.root],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'config_refused');
+  assert.match(
+    String(last(world).message),
+    /^Could not read temrax\.config\.json on the default branch \([^)]+\)\. Check the file syntax and settings, or pass --config-dir with a valid configuration folder\.$/u,
+  );
+  // `temrax ui --config-dir <missing>` gives a next step on source_missing.
+  assert.equal(
+    await run(
+      ['ui', '--repository', project.repository, '--config-dir', join(world.root, 'missing')],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'source_missing');
+  assert.match(
+    String(last(world).message),
+    /^The folder of option --config-dir holds no configuration\. Check the folder path, or omit --config-dir to use the default branch\.$/u,
+  );
   // The valid twin of the same command line runs.
   assert.equal(await run(args(project), world.host), EXIT.passed);
   // A refusal never repeats an input value.
