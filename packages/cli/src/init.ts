@@ -30,7 +30,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
-import { ignoreChange, ignoreNote, missingLines } from './tool-folders.ts';
+import { ignoreChange, toolFolders, toolNotes } from './tool-folders.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -739,11 +739,11 @@ export async function init(argv: readonly string[], host: Host) {
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
   const dirty = uncommittedPaths(host, root);
-  const ignoreLines = missingLines(host, root, files.paths, textIn(root));
+  const tools = toolFolders(host, root, files.paths, textIn(root));
   const ignoring =
-    ignoreLines.length === 0
+    tools.lines.length === 0
       ? null
-      : ignoreChange(root, ignoreLines, style.eol, dirty?.files.has('.gitignore') ?? false);
+      : ignoreChange(root, tools.lines, style.eol, dirty?.files.has('.gitignore') ?? false);
   if (ignoring !== null && typeof ignoring !== 'string') wanted.push(ignoring);
   const planned = wanted.filter((change) => change.write);
   const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
@@ -819,9 +819,15 @@ export async function init(argv: readonly string[], host: Host) {
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(ignored.length > 0 ? { ignored: ignored.map(({ name }) => name) } : {}),
-      ...(ignoring === null
+      ...(tools.lines.length + tools.open.length === 0
         ? {}
-        : { gitignore: { lines: ignoreLines, written: typeof ignoring !== 'string' } }),
+        : {
+            gitignore: {
+              lines: tools.lines,
+              written: ignoring !== null && typeof ignoring !== 'string',
+              ...(tools.open.length > 0 ? { open: tools.open } : {}),
+            },
+          }),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
@@ -862,9 +868,7 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(ignoring === null
-      ? []
-      : [ignoreNote(ignoreLines, typeof ignoring === 'string' ? ignoring : null)]),
+    ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0 ? [ignoredNote(ignored, ['temrax.config.json', ...helpers])] : []),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),

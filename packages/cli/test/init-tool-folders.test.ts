@@ -80,8 +80,7 @@ test('setup finds the folder of Husky by its call or by the committed hooks', as
     [below('cd .. && husky web/.husky'), ['web/.husky/_/']],
     // A script of its own starts it.
     [husky({ prepare: 'node .husky/install.mjs' }, { '.husky/install.mjs': '' }), ['.husky/_/']],
-    // Without a hook Git names `.husky/` itself, and no line for `_` would help.
-    [husky({ prepare: 'husky' }), undefined],
+    [husky({ prepare: 'husky ../outside' }), undefined],
     // Husky does nothing in a folder without `.git`, and neither do other words of it.
     [below('husky'), undefined],
     [below('cd .. && husky add .husky/pre-commit && husky uninstall'), undefined],
@@ -145,6 +144,10 @@ test('nothing is added that the project has decided already', async (t) => {
     ['.husky/_/*\nweb/.husky/_/', ['.husky/_/']],
     ['.husky/_/**\nweb/.husky/_/', ['.husky/_/']],
     ['web/.husky/_/\n!*', ['.husky/_/', 'web/.husky/_/']],
+    // `**` can stand for more than one folder, and a name can match just one file.
+    ['**/.husky/_/*', ['.husky/_/', 'web/.husky/_/']],
+    ['x\ncontent\n.gitignore', ['.husky/_/', 'web/.husky/_/']],
+    ['web/', ['.husky/_/']],
   ] as const) {
     const one = project(t, { ...hooks, '.gitignore': `${rule}\n` });
     assert.deepEqual((await one.init()).answer.gitignore?.lines, lines, rule);
@@ -158,6 +161,62 @@ test('nothing is added that the project has decided already', async (t) => {
   );
   const rule = { '.gitignore': '.pytest_cache/\n' };
   assert.equal((await project(t, { ...go, ...many, ...rule }).init()).answer.gitignore, undefined);
+});
+
+test('setup says where a verification stops also with the lines', async (t) => {
+  // A closer rule takes the folder back in, for one of the two.
+  const uses: Files = {
+    ...go,
+    'api/pytest.ini': '[pytest]\n',
+    'api/.gitignore': '!.pytest_cache/\n',
+  };
+  const closer = project(t, { ...uses, 'web/pytest.ini': '[pytest]\n' });
+  const open = [
+    { folder: 'api/.pytest_cache/', reason: 'a rule in api/.gitignore takes it back in' },
+  ];
+  assert.deepEqual((await closer.init()).answer.gitignore, {
+    lines: ['.pytest_cache/'],
+    written: true,
+    open,
+  });
+  assert.match(
+    closer.shown(),
+    /stops at api\/\.pytest_cache\/ once its tool has run: a rule in api/u,
+  );
+  commitAll(closer.folder, {});
+  leave(closer, 'api/.pytest_cache', 'web/.pytest_cache');
+  assert.deepEqual(await beside(closer), ['api/.pytest_cache/']);
+  // Setup never writes a line that helps nobody, and a second one says the same.
+  const alone = project(t, uses);
+  for (const again of [false, true]) {
+    const { answer } = await alone.init();
+    assert.deepEqual(answer.gitignore, { lines: [], written: false, open });
+    assert.equal(answer.changed.includes('.gitignore'), false, String(again));
+    commitAll(alone.folder, { again: String(again) });
+  }
+  // The one line would cover a file that is tracked elsewhere.
+  const kept = project(t, { ...go, 'api/uv.lock': '', 'old/.venv/keep': '' });
+  assert.deepEqual((await kept.init()).answer.gitignore, {
+    lines: [],
+    written: false,
+    open: [{ folder: 'api/.venv/', reason: 'the project tracks a file that the line would cover' }],
+  });
+  // Before the first hook Git lists the whole folder. The line helps from the first hook on.
+  const bare = project(t, husky({ prepare: 'husky' }));
+  const first = (await bare.init()).answer.gitignore;
+  assert.deepEqual(first.lines, ['.husky/_/']);
+  assert.equal(first.open[0].folder, '.husky/');
+  assert.match(
+    bare.shown(),
+    /stops at \.husky\/ once its tool has run: nothing in it is committed yet/u,
+  );
+  commitAll(bare.folder, {});
+  const second = (await bare.init()).answer;
+  assert.deepEqual([second.changed, second.gitignore.lines], [[], []]);
+  leave(bare, '.husky/_');
+  assert.deepEqual(await beside(bare), ['.husky/']);
+  commitAll(bare.folder, { '.husky/pre-commit': '' });
+  assert.deepEqual(await beside(bare), []);
 });
 
 test('an unusual .gitignore stays whole, or somebody gets the line to add', async (t) => {
