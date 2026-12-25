@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyRules } from '../src/commands/team.ts';
+import { runCommand } from '../src/commands/run-command.ts';
 import { commandNotices, commandLog, endLines, summary } from '../src/commands/team-summary.ts';
 import { fetchTeam, teamBase } from '../src/commands/team-git.ts';
 import { teamEvent } from '@temrax/vcs-github';
@@ -13,6 +14,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
@@ -208,6 +210,61 @@ test('a failed build strips terminal controls and accounts for the other command
   assert.equal(text.includes('1 more command did not run.'), !ran);
   assert.equal(text.includes('later, rules of main: passed'), ran);
 });
+test('a build server holding a stream cannot hide the command exit or its final line', async (t) => {
+  const world = makeHost(t, null);
+  const repo = makeRepository(world.root, {
+    'build.mjs': `
+      import {spawn} from 'node:child_process';
+      import {existsSync} from 'node:fs';
+      import {setTimeout as delay} from 'node:timers/promises';
+      spawn(process.execPath,['server.mjs'],{stdio:['ignore','ignore','inherit']}).unref();
+      for (let i=0;i<200 && !existsSync('ready');i++) await delay(25);
+      console.error('last diagnostic');
+      process.exitCode=7;
+    `,
+    'server.mjs': `
+      import {existsSync,writeFileSync} from 'node:fs';
+      console.error('server ready');
+      writeFileSync('ready','');
+      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 8000);
+      const poll = setInterval(() => {
+        if (existsSync('done')) { clearInterval(poll); clearTimeout(limit); writeFileSync('stopped',''); }
+      }, 25);
+    `,
+  });
+  const tail = join(world.root, 'build.log');
+  try {
+    const exit = await runCommand(
+      {
+        name: 'build',
+        cwd: '.',
+        start: process.execPath,
+        file: null,
+        args: ['build.mjs'],
+        reports: [],
+        git: gitPath(),
+        tail,
+      },
+      join(world.root, 'build.json'),
+      repo,
+    );
+    assert.equal(exit, 7);
+    assert.deepEqual(readFileSync(tail, 'utf8').trim().split(/\r?\n/u), [
+      'server ready',
+      'last diagnostic',
+    ]);
+    assert.ok(!existsSync(join(repo, 'expired')));
+  } finally {
+    writeFileSync(join(repo, 'done'), '');
+    for (
+      let i = 0;
+      i < 100 && !existsSync(join(repo, 'expired')) && !existsSync(join(repo, 'stopped'));
+      i++
+    )
+      await delay(25);
+  }
+});
+
 test('a summary distinguishes one unstarted command from a complete run', (t) => {
   const world = makeHost(t, null);
   const path = join(world.root, 'summary');
@@ -421,7 +478,12 @@ test('a changed package script is visible beside a passing run', async (t) => {
   assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
   assert.deepEqual(f.calls(), ['script false']);
   assert.deepEqual(answer.notices, [{ code: 'command_inputs_changed', files: ['package.json'] }]);
-  assert.match(readFileSync(f.summary, 'utf8'), /command_inputs_changed\npackage.json/u);
+  const text = readFileSync(f.summary, 'utf8');
+  assert.match(
+    text,
+    /This pull request changes files that decide what a test command of main does\. That is no fault; it is named so that a reviewer sees it:\npackage\.json/u,
+  );
+  assert.doesNotMatch(text, /command_inputs_changed/u);
 });
 
 test('identical verification base and head run both commands including a wrapper', async (t) => {

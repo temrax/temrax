@@ -175,7 +175,11 @@ export function summary(
   }
   for (const n of Object.values(result.remaining ?? {}))
     if (n) lines.push(n + (n === 1 ? ' more command did not run.' : ' more commands did not run.'));
-  for (const item of result.notices ?? []) lines.push(item.code, ...item.files);
+  for (const item of result.notices ?? [])
+    lines.push(
+      'This pull request changes files that decide what a test command of main does. That is no fault; it is named so that a reviewer sees it:',
+      ...item.files,
+    );
   if (result.commands?.some((c) => c.outcome !== 'passed'))
     lines.push('The whole output of the command is in the log of this step.');
   // Project output is text, never instructions or markup for the summary renderer.

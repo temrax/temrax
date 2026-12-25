@@ -92,10 +92,10 @@ function start(
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     child.once('error', reject);
-    // Only the team capture needs the last bytes from the streams.
-    child.once(
-      command.tail ? 'close' : 'exit',
-      (code: number | null, signal: NodeJS.Signals | null) => {
+    // Wait for trailing output, but never for a build server that inherited the pipes.
+    child.once('exit', (code, signal) => {
+      const endedAt = Date.now();
+      const finish = () => {
         if (command.tail) {
           try {
             // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
@@ -114,10 +114,19 @@ function start(
         resolve({
           pid: child.pid ?? null,
           exit: code ?? 128 + (constants.signals[signal!] ?? 0),
-          endedAt: Date.now(),
+          endedAt,
         });
-      },
-    );
+      };
+      if (!command.tail) return finish();
+      const timeout = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 2000);
+      child.once('close', () => {
+        clearTimeout(timeout);
+        finish();
+      });
+    });
   });
 }
 
