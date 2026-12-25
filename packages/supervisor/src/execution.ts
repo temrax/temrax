@@ -1,6 +1,6 @@
-import { createJobDirectory } from './job-directory.ts';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createJobDirectory } from './job-directory.ts';
 import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';

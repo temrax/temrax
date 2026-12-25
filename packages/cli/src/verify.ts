@@ -775,11 +775,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       if (error instanceof PlanStopped)
         throw new CliRefusal(
           error.stop,
-          (operation === 'run' && error.stop === 'base_unresolved'
-            ? projectOwnerAdvice(host.platform, request.repository)
-            : null) ??
-            baseCure(error.stop, error.detail) ??
-            'the verification base was refused',
+          (await planAdvice(host, request, error)) ?? 'the verification base was refused',
         );
       if (error instanceof VerifyRefusal)
         throw refusedBy(error, request.git, 'verification refused');
@@ -1094,6 +1090,16 @@ async function verifyOperation(
   return request.places ? operate(request.places) : ownCheckout(host, request.repository, operate);
 }
 
+async function planAdvice(host: Host, request: VerifyRequest, error: PlanStopped) {
+  if (request.operation === 'run' && error.stop === 'base_unresolved') {
+    const advice = projectOwnerAdvice(host.platform, request.repository);
+    // A readable checkout with a missing base still needs the ordinary fetch advice.
+    if (advice && (await resolveCommit(request, 'HEAD').catch(() => undefined)) === null)
+      return advice;
+  }
+  return baseCure(error.stop, error.detail);
+}
+
 function blockedAggregate(
   host: Host,
   request: VerifyRequest,
@@ -1207,7 +1213,7 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
-          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
+          detail: { hint: (await planAdvice(host, request, error)) ?? undefined, ...error.detail },
         }),
       );
       return EXIT.domainBlocked;

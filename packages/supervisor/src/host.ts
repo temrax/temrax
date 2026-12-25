@@ -3,8 +3,8 @@
 // the platform themselves.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createJobDirectory } from './job-directory.ts';
 import { join } from 'node:path';
+import { createJobDirectory } from './job-directory.ts';
 import { darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
@@ -37,7 +37,7 @@ export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, sett
 export { policyContext } from './windows/policy.ts';
 export { disposableFolder } from './disposable.ts';
 export { prepareSlotDirectory } from './job-directory.ts';
-export { administratorsOwnProject, processElevation } from './windows/folders.ts';
+export { processElevation } from './windows/folders.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
   HelperCause,
