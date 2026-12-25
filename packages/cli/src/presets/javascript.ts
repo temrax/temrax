@@ -51,8 +51,10 @@ import {
   DEV_FLAG,
   followScriptHop,
   followWrappedScriptHop,
+  hasDanglingValueFlag,
   hasRunnerPositionals,
   inspectScriptLink,
+  isArglessHelperScript,
   isOwnLauncherCommand,
   isBuildOrCheckScript,
   isPureCheckLink,
@@ -144,6 +146,7 @@ function emitTarget(
   pm: PackageManager,
   disablePnpmVersionManage: boolean,
   member: WorkspaceMember | undefined,
+  rootDeps: ReadonlySet<string>,
   hasPnpmWorkspace: boolean,
   used: Set<string>,
   singleLegacy: boolean,
@@ -193,6 +196,11 @@ function emitTarget(
     reports: target.runner === 'playwright' ? 'stdout' : [{ files: file }],
   });
 
+  const pnpmConfigArgs =
+    pm === 'pnpm' && disablePnpmVersionManage
+      ? ['--config.manage-package-manager-versions=false']
+      : [];
+
   if (target.scriptKey && !directFallback) {
     const flags = reportFlags(target, file, name);
     if (
@@ -202,10 +210,6 @@ function emitTarget(
     ) {
       return refuse(`Script "${target.scriptKey}" has characters unsafe on Windows.`);
     }
-    const pnpmConfigArgs =
-      pm === 'pnpm' && disablePnpmVersionManage
-        ? ['--config.manage-package-manager-versions=false']
-        : [];
     if (isRoot) {
       if (pm === 'npm')
         return makeCommand('npm', ['--silent', 'run', target.scriptKey, '--', ...flags]);
@@ -292,6 +296,23 @@ function emitTarget(
   }
   if (target.runner === 'vitest') {
     const cfg = !isRoot ? (target.config ?? member?.vitestConfig) : undefined;
+    if (!isRoot && pm === 'pnpm' && !rootDeps.has('vitest') && member?.deps.has('vitest')) {
+      const selector = hasPnpmWorkspace
+        ? ['--filter', `./${target.scope}`]
+        : ['--dir', target.scope];
+      return makeCommand('pnpm', [
+        ...pnpmConfigArgs,
+        '--silent',
+        ...selector,
+        'exec',
+        'vitest',
+        'run',
+        ...(cfg ? ['--config', cfg] : []),
+        ...args,
+        '--reporter=junit',
+        `--outputFile=${file}`,
+      ]);
+    }
     const scopeArgs = !isRoot ? ['--root', target.scope, ...(cfg ? ['--config', cfg] : [])] : [];
     return makeCommand('npx', [
       '--no-install',
@@ -697,6 +718,9 @@ function scanExtraScripts(
               (part) => isBuildOrCheckScript(part, key, scripts, 0) || /\bbuild\b/iu.test(part),
             ),
         );
+        const hasScopeUnitTests = planned.some(
+          (entry) => entry.scope === scope && entry.runner !== 'playwright',
+        );
         const selectsBrowserOrOmittedProject =
           rootHasVitestBrowserProject &&
           scope === '.' &&
@@ -705,6 +729,11 @@ function scanExtraScripts(
               /^(?:e2e|browser)/iu.test(project),
             ),
           );
+        const selectsNonUnitProject = resolved.some((target) =>
+          vitestProjectArgs(target.args ?? []).some((project) =>
+            /^(?:e2e|browser|visual)/iu.test(project),
+          ),
+        );
         const selectsBrowserEnv =
           /^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) &&
           /(?:^|\s)[A-Z0-9_]*SCOPE\s*=\s*browser(?:\s|$)|\bbrowser\b/iu.test(value);
@@ -714,6 +743,10 @@ function scanExtraScripts(
           resolved.every((target) => target.runner === 'vitest') &&
           (selectsBrowserOrOmittedProject ||
             selectsBrowserEnv ||
+            (hasScopeUnitTests &&
+              (selectsNonUnitProject ||
+                /^test[:_-](?:browser|visual)(?:[:_-]|$)/iu.test(key) ||
+                (scope !== '.' && /^test[:_-]e2e(?:[:_-]|$)/iu.test(key)))) ||
             (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) && hasBuildLink));
         if (isSeparateVitestBrowserOrE2e) {
           notRun.push({
@@ -722,6 +755,28 @@ function scanExtraScripts(
             reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
           });
           continue;
+        }
+        if (
+          resolved.length > 0 &&
+          resolved.every(
+            (target) =>
+              hasDanglingValueFlag(target.args ?? []) ||
+              isArglessHelperScript(key, target.runner, target.args ?? []),
+          )
+        ) {
+          if (hasUnitTests) {
+            notRun.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: `is a helper script "${key}" that expects an argument, not a standalone suite`,
+            });
+            continue;
+          }
+          if (resolved.every((target) => hasDanglingValueFlag(target.args ?? []))) {
+            return refuse(
+              `Script "${key}" in ${manifestPath(scope)} ends with a flag that expects an argument.`,
+            );
+          }
         }
         if (
           hasUnitTests &&
@@ -1234,24 +1289,44 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const memberHasRunner = (member: WorkspaceMember, runner: TestRunner) =>
     Boolean(memberOwnScripts.get(member.folder)?.some((target) => target.runner === runner));
 
+  const rootHasJsTests = hasRootJsTestFile(paths, nestedDirs, memberFolders);
+  const rootHasTestScriptFor = (pattern: RegExp) =>
+    Object.entries(rootScripts).some(([key, value]) => {
+      if (!/^test(?:[:_-]|$)/u.test(key) || !isRealTestScript(value) || !pattern.test(value)) {
+        return false;
+      }
+      const parsed = inspectScriptLink(value);
+      return !(
+        parsed.kind === 'runner' &&
+        (hasDanglingValueFlag(parsed.args) ||
+          isArglessHelperScript(key, parsed.runner, parsed.args))
+      );
+    });
+  const memberHasTests = (folder: string) => memberJsTestFiles(paths, folder).length > 0;
   const jestMembers = members.filter(
     (m) =>
       m.jestConfig ||
       m.manifest['jest'] !== undefined ||
-      m.deps.has('jest') ||
+      (m.deps.has('jest') && memberHasTests(m.folder)) ||
       memberHasRunner(m, 'jest'),
   );
   const vitestMembers = members.filter(
-    (m) => m.vitestConfig || m.deps.has('vitest') || memberHasRunner(m, 'vitest'),
+    (m) =>
+      m.vitestConfig ||
+      (m.deps.has('vitest') && memberHasTests(m.folder)) ||
+      memberHasRunner(m, 'vitest'),
   );
   const playwrightMembers = members.filter(
-    (m) => m.playwrightConfig || m.deps.has('@playwright/test') || memberHasRunner(m, 'playwright'),
+    (m) =>
+      m.playwrightConfig ||
+      (m.deps.has('@playwright/test') && memberHasTests(m.folder)) ||
+      memberHasRunner(m, 'playwright'),
   );
   const mochaMembers = members.filter(
     (m) =>
       m.mochaConfig ||
       m.manifest['mocha'] !== undefined ||
-      m.deps.has('mocha') ||
+      (m.deps.has('mocha') && memberHasTests(m.folder)) ||
       memberHasRunner(m, 'mocha') ||
       Object.entries(scriptsOf(m.manifest)).some(
         ([k, v]) => /^test(?:[:_-]|$)/u.test(k) && /\bmocha\b/u.test(v),
@@ -1351,7 +1426,10 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     if (
       !hasPlanned('vitest', '.') &&
       (rootVitestConfig ||
-        (rootDeps.has('vitest') && !vitestMembers.length && !memberOwnScripts.size))
+        (rootDeps.has('vitest') &&
+          (rootHasJsTests || rootHasTestScriptFor(/\b(?:vitest|vp\s+test)\b/u)) &&
+          !vitestMembers.length &&
+          !memberOwnScripts.size))
     ) {
       planned.push({
         runner: 'vitest',
@@ -1391,7 +1469,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     }
     if (
       rootHasJest ||
-      rootDeps.has('jest') ||
+      (rootDeps.has('jest') && (rootHasJsTests || rootHasTestScriptFor(/\bjest\b/u))) ||
       jestMembers.length > 0 ||
       singleRoot?.runner === 'jest'
     ) {
@@ -1412,6 +1490,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       !hasPlanned('mocha', '.') &&
       ((rootHasMocha && !membersHoldMocha) ||
         (rootDeps.has('mocha') &&
+          (rootHasJsTests || rootHasTestScriptFor(/\bmocha\b/u)) &&
           !mochaMembers.length &&
           !memberOwnScripts.size &&
           !planned.length))
@@ -1472,6 +1551,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     (rootPlaywrightConfig ||
       (rootDeps.has('@playwright/test') &&
         !playwrightMembers.length &&
+        (rootHasJsTests || isRealTestScript(rootScripts['test:e2e'])) &&
         (!planned.length ||
           !hasExtraPlaywrightScript ||
           isRealTestScript(rootScripts['test:e2e']))))
@@ -1815,6 +1895,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       pm,
       disablePnpmVersionManage,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
+      rootDeps,
       hasPnpmWorkspace,
       usedNames,
       singleLegacy,
@@ -1891,6 +1972,9 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       };
     }
     if (isOwnLauncherCommand(rawTestScript, 'test', rootScripts)) return OWN_LAUNCHER_REFUSAL;
+    if (KNOWN_DEV_RUNNERS.some(([pkg]) => rootDeps.has(pkg))) {
+      return refuse('Its package.json test script does not match the detected test runner.');
+    }
     return refuse('Temrax does not know the test script of its package.json.');
   }
   if (isRealTestScript(rawTestScript) && rootResult === null) {

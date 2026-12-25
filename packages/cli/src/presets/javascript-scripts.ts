@@ -1112,6 +1112,37 @@ export function hasRunnerPositionals(args: readonly string[]): boolean {
   return false;
 }
 
+const DANGLING_VALUE_FLAG =
+  /^(?:-t|--testNamePattern|-g|--grep|--filter|--testPathPattern|--testPathIgnorePatterns|--testRegex|-f|--file|-c|--config|--project|--projects|--selectProjects|--reporter|--test-name-pattern)$/u;
+
+const HELPER_SCRIPT_NAME =
+  /^test[:_-](?:file|block|single|one|only|pattern|grep|filter|match|case|focused|selected|changed|affected|related|debug|inspect)$/iu;
+
+/** Whether runner arguments end with a flag that waits for a caller-supplied value (e.g. `jest -t`). */
+export function hasDanglingValueFlag(args: readonly string[]): boolean {
+  return args.length > 0 && DANGLING_VALUE_FLAG.test(args.at(-1)!);
+}
+
+/**
+ * Whether a secondary script is a targeted developer helper (e.g. `test-file`: `npx jest -i`)
+ * that expects a filename or pattern on the command line rather than defining a standalone suite.
+ */
+export function isArglessHelperScript(
+  key: string,
+  runner: TestRunner,
+  args: readonly string[],
+): boolean {
+  if (!HELPER_SCRIPT_NAME.test(key)) return false;
+  const hasPos =
+    runner === 'node' ? nodePositionalArgs(args).length > 0 : hasRunnerPositionals(args);
+  if (hasPos) return false;
+  return !args.some((arg) =>
+    /^-(?:c|-config|-projects?|-selectProjects|t|-testNamePattern|-testPathPattern|-testRegex|g|-grep|-test-name-pattern)$/u.test(
+      splitFlag(arg)[0],
+    ),
+  );
+}
+
 function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
   if (
     hopKey &&

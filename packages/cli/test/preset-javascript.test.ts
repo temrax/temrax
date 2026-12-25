@@ -5409,3 +5409,144 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     JSON.stringify(watchHopSecondary.notRun),
   );
 });
+
+test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and member browser/e2e/visual Vitest', () => {
+  // 1. Helper scripts expecting an argument (dopamine shape: dangling `-t`, argless `test-file`)
+  //    go to notRun beside unit tests; a named suite with positional files still runs, and a
+  //    dangling flag as the sole test script refuses.
+  const dopamine = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        'test:main': 'jest -w 1 --testPathIgnorePatterns /node_modules/ image-processor\\.spec',
+        'test:esm':
+          'node --experimental-vm-modules node_modules/jest/bin/jest.js -w 1 image-processor\\.spec',
+        test: 'npm run test:main && npm run test:esm',
+        'test-block': 'npx jest -w 1 --verbose -t',
+        'test-file': 'npx jest -w 1 --verbose -i',
+        'test:file-upload': 'jest test/upload.test.ts',
+        'test-metadata-editor': 'node --test scripts/test-metadata-editor.cjs',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof dopamine !== 'string', String(dopamine));
+  assert.deepEqual(
+    dopamine.commands.map((c) => c.name).sort(),
+    ['jest-test-esm', 'jest-test-file-upload', 'jest-test-main', 'node-test-metadata-editor'],
+    JSON.stringify(dopamine.commands),
+  );
+  assert.ok(
+    dopamine.notRun?.some((e) => e.reason.includes('"test-block"') && e.reason.includes('helper')),
+    JSON.stringify(dopamine.notRun),
+  );
+  assert.ok(
+    dopamine.notRun?.some((e) => e.reason.includes('"test-file"') && e.reason.includes('helper')),
+    JSON.stringify(dopamine.notRun),
+  );
+
+  const danglingOnly = planPure({
+    'package.json': JSON.stringify({
+      scripts: { 'test:block': 'jest -t' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof danglingOnly, 'string', JSON.stringify(danglingOnly));
+
+  // 2. No synthetic runner planned from a dependency alone without config, script, or test files
+  //    (llama.cpp ui/lib/demo and hermes-agent ui-tui/packages/hermes-ink shapes). When a pnpm
+  //    member DOES have vitest.config.ts and installs vitest locally (not at root), emit pnpm exec.
+  const demoDepOnly = planPure({
+    'package.json': JSON.stringify({
+      scripts: { check: 'tsc --noEmit' },
+      devDependencies: { '@playwright/test': '1.50.0', typescript: '5.9.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/index.ts': 'export const x = 1;\n',
+  });
+  assert.ok(typeof demoDepOnly !== 'string', String(demoDepOnly));
+  assert.equal(demoDepOnly.commands.length, 0);
+  assert.deepEqual(demoDepOnly.withoutTests, ['.']);
+
+  const hermesShape = planPure({
+    'package.json': JSON.stringify({ name: 'hermes', private: true }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - ui-tui/packages/*\n',
+    'apps/web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'ui-tui/packages/hermes-ink/package.json': JSON.stringify({
+      name: 'hermes-ink',
+      scripts: { check: 'tsc --noEmit' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'ui-tui/packages/hermes-ink/src/index.ts': 'export {};\n',
+  });
+  assert.ok(typeof hermesShape !== 'string', String(hermesShape));
+  assert.equal(hermesShape.commands.length, 1, JSON.stringify(hermesShape.commands));
+  assert.ok(
+    hermesShape.notRun?.some(
+      (e) => e.folder === 'ui-tui/packages/hermes-ink' && e.reason.includes('vitest'),
+    ),
+    JSON.stringify(hermesShape.notRun),
+  );
+
+  const pnpmMemberConfigOnly = planPure({
+    'package.json': JSON.stringify({ name: 'ws', private: true }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/ink/package.json': JSON.stringify({
+      name: 'ink',
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/ink/vitest.config.ts': 'export default {};\n',
+    'packages/ink/src/a.test.ts': 'export {};\n',
+  });
+  assert.ok(typeof pnpmMemberConfigOnly !== 'string', String(pnpmMemberConfigOnly));
+  assert.equal(pnpmMemberConfigOnly.commands.length, 1);
+  assert.equal(pnpmMemberConfigOnly.commands[0]!.tool, 'pnpm');
+  assert.ok(argsOf(pnpmMemberConfigOnly.commands[0]!).includes('exec'));
+
+  // 3. Separate member Vitest test:e2e / test:browser / test:visual scripts go to notRun beside
+  //    that member's unit test script (dify shape), while a unit script like test:core still runs.
+  const difyShape = planPure({
+    'package.json': JSON.stringify({ name: 'dify', private: true, packageManager: 'pnpm@10.0.0' }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - cli\n  - web\n  - packages/*\n',
+    'cli/package.json': JSON.stringify({
+      name: 'cli',
+      scripts: {
+        test: 'vp test',
+        'test:e2e': 'vp test --config vitest.e2e.config.ts',
+        'test:extra': 'vp test run --config vitest.extra.config.ts',
+      },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'vp test --project unit', 'test:browser': 'vp test --project browser' },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'packages/dify-ui/package.json': JSON.stringify({
+      name: 'dify-ui',
+      scripts: {
+        test: 'vp test --project unit',
+        'test:visual': 'vp test run --project visual --passWithNoTests',
+      },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+  });
+  assert.ok(typeof difyShape !== 'string', String(difyShape));
+  assert.equal(difyShape.commands.length, 4, JSON.stringify(difyShape.commands));
+  for (const scriptName of ['test:e2e', 'test:browser', 'test:visual']) {
+    assert.ok(
+      difyShape.notRun?.some(
+        (e) => e.reason.includes(`"${scriptName}"`) && e.reason.includes('not in unit tests'),
+      ),
+      `missing ${scriptName}: ${JSON.stringify(difyShape.notRun)}`,
+    );
+  }
+});
