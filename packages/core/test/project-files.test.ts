@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   dependsOn,
@@ -64,6 +64,40 @@ test('program lookup checks both a link and its target and keeps the first usabl
   const file = join(outside, 'tool');
   assert.deepEqual(find(...folders, outside, join(root, 'last')), { found: file, file });
 });
+
+test(
+  'a global Node launcher can point into its installation, never into a checkout',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const root = project(t, {
+      'work/package.json': '{}',
+      'prefix/lib/node_modules/npm/bin/npm-cli.js': '',
+      'prefix/lib/node_modules/.bin/local': '',
+      'prefix/lib/node_modules/npm/node_modules/nested/tool': '',
+    });
+    const prefix = join(root, 'prefix');
+    const bin = join(prefix, 'bin');
+    const file = join(prefix, 'lib/node_modules/npm/bin/npm-cli.js');
+    const found = join(bin, 'npm');
+    mkdirSync(bin);
+    chmodSync(file, 0o755);
+    symlinkSync('../lib/node_modules/npm/bin/npm-cli.js', found);
+    const work = join(root, 'work');
+    assert.deepEqual(programOnPath([work], ['npm'], bin), { found, file });
+    assert.equal(programOnPath([work, join(prefix, 'lib')], ['npm'], bin), null);
+    assert.equal(programOnPath([work], ['npm-cli.js'], dirname(file)), null);
+    const other = join(root, 'bin');
+    mkdirSync(other);
+    symlinkSync(file, join(other, 'npm'));
+    assert.equal(programOnPath([work], ['npm'], other), null);
+    for (const target of ['.bin/local', 'npm/node_modules/nested/tool']) {
+      const local = join(prefix, 'lib/node_modules', target);
+      chmodSync(local, 0o755);
+      symlinkSync(local, join(bin, basename(local)));
+    }
+    assert.equal(programOnPath([work], ['local', 'tool'], bin), null);
+  },
+);
 
 test('a dependency is a name with a version string; any other entry is unknown', () => {
   assert.equal(dependsOn({ devDependencies: { toy: '1.0.0' } }, 'toy'), true);

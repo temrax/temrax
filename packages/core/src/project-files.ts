@@ -59,6 +59,14 @@ export function checkoutOf(root: string): string | null {
 
 const packages = /(?:^|[\\/])node_modules(?:[\\/]|$)/iu;
 
+// On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules.
+function globalLauncher(directory: string, file: string): boolean {
+  if (process.platform === 'win32' || path.basename(directory) !== 'bin') return false;
+  const modules = join(dirname(directory), 'lib', 'node_modules');
+  const target = relative(modules, file);
+  return isInside(modules, file) && !target.startsWith('.') && !packages.test(target);
+}
+
 /** Check both the path used to launch the program and the file behind any links. */
 export function programOnPath(
   checkouts: readonly string[],
@@ -72,9 +80,9 @@ export function programOnPath(
   } catch {
     return null;
   }
-  const excluded = (file: string) =>
-    packages.test(file) ||
+  const inCheckout = (file: string) =>
     roots.some((root) => relative(root, file) === '' || isInside(root, file));
+  const excluded = (folder: string) => packages.test(folder) || inCheckout(folder);
   for (const folder of [...usual, ...(path ?? '').split(delimiter)]) {
     if (!isAbsolute(folder) || (process.platform === 'win32' && parse(folder).root.length < 2))
       continue;
@@ -85,7 +93,8 @@ export function programOnPath(
         if (!statSync(found).isFile()) continue;
         const directory = realpathSync.native(folder);
         const file = realpathSync.native(found);
-        if (excluded(directory) || excluded(file)) continue;
+        if (excluded(directory) || inCheckout(file)) continue;
+        if (packages.test(file) && !globalLauncher(directory, file)) continue;
         if (process.platform !== 'win32') accessSync(found, constants.X_OK);
         return { found, file };
       } catch {
