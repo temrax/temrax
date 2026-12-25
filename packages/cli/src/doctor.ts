@@ -57,6 +57,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
 import { programOnPath } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
@@ -1056,6 +1057,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const projectDir =
       verifyRequest?.candidate.repository ??
       (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
+    const advice = projectOwnerAdvice(host.platform, projectDir);
+    if (advice) steps.unshift(advice);
     const projectConfig = verifyRequest
       ? (base?.read?.config ?? null)
       : (installed ?? readProjectConfig(projectDir));

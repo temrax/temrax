@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { HelperFailure } from '@temrax/supervisor/host';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { deliver } from './deliver.ts';
@@ -226,6 +227,16 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
         ...(typeof code === 'string' && HELD_CODES.includes(code) ? { code } : {}),
+        ...(name === 'verify' &&
+        rest[0] === 'run' &&
+        host.platform === 'win32' &&
+        error instanceof HelperFailure &&
+        error.record.cause.call === 'owner-check'
+          ? {
+              message:
+                'Windows refused the folder ownership or write access check. If you changed terminals, retry in a normal terminal with a project cloned there.',
+            }
+          : {}),
       }),
     );
     return EXIT.failed;
