@@ -135,8 +135,8 @@ test('manifests outside the root crate or workspace are named in notCovered with
   assert.deepEqual(
     outsideWorkspace.commands.map((c) => c.args?.slice(-2)),
     [
-      ['-p', 'orders'],
-      ['-p', 'tax-rate'],
+      ['--manifest-path', 'orders/Cargo.toml'],
+      ['--manifest-path', 'tax/Cargo.toml'],
     ],
   );
   assert.deepEqual(outsideWorkspace.withoutTests, ['xtask']);
@@ -183,7 +183,7 @@ test('exclude leaves folders out by name and the members keep their commands', (
     const commands = answer.commands.map(({ args }) => args!.at(-1));
     return { commands, withoutTests: answer.withoutTests, notRun: answer.notRun };
   };
-  const both = ['crates-orders', 'crates-tax'];
+  const both = ['crates/orders/Cargo.toml', 'crates/tax/Cargo.toml'];
 
   // Git may not even hold the excluded folder.
   assert.deepEqual(answerOf('members = ["crates/*"]\nexclude = ["vdi/host"]'), {
@@ -194,7 +194,7 @@ test('exclude leaves folders out by name and the members keep their commands', (
   // The list counts before a member with a wildcard, and for the folders below its entries.
   for (const exclude of ['["crates/tax"]', '[\n  # slow\n  "./crates/tax/",\n]'])
     assert.deepEqual(answerOf(`members = ["crates/*"]\nexclude = ${exclude}`), {
-      commands: ['crates-orders'],
+      commands: ['crates/orders/Cargo.toml'],
       withoutTests: ['crates/orders/fuzz'],
       notRun: [{ folder: 'crates/tax', file: 'Cargo.toml', reason: underExclude }],
     });
@@ -221,7 +221,7 @@ test('a member below a project outside the workspace keeps its command', () => {
   if (typeof answer === 'string') assert.fail(answer);
   assert.deepEqual(
     answer.commands.map(({ args }) => args!.slice(-2)),
-    [['-p', 'pack']],
+    [['--manifest-path', 'tools/pack/Cargo.toml']],
   );
   assert.deepEqual(answer.withoutTests, ['tools']);
   assert.equal(answer.notRun, undefined);
@@ -343,18 +343,33 @@ test('no printed Rust line holds a placeholder', () => {
 });
 
 test('each package needs its own result even if the workspace selects a smaller default set', () => {
-  for (const [root, expected] of [
-    ['', ['orders', 'tax-rate']],
-    [pkg('shop'), ['shop', 'orders', 'tax-rate']],
-  ] as const) {
-    const answer = setup({ ...workspace, 'Cargo.toml': root + workspace['Cargo.toml'] });
-    if (typeof answer === 'string') assert.fail(answer);
-    assert.deepEqual(
-      answer.commands.map((command) => command.args?.slice(-2)),
-      expected.map((name) => ['-p', name]),
-    );
-    assert.equal(new Set(answer.commands.map((command) => command.name)).size, expected.length);
-  }
+  const virtualAnswer = setup({ ...workspace, 'Cargo.toml': workspace['Cargo.toml'] });
+  if (typeof virtualAnswer === 'string') assert.fail(virtualAnswer);
+  assert.deepEqual(
+    virtualAnswer.commands.map((command) => command.args?.slice(-2)),
+    [
+      ['--manifest-path', 'orders/Cargo.toml'],
+      ['--manifest-path', 'tax/Cargo.toml'],
+    ],
+  );
+  assert.equal(new Set(virtualAnswer.commands.map((command) => command.name)).size, 2);
+
+  // A root package beside non-root default-members avoids both default-members hijacking
+  // and `-p <name>` ambiguity against crates.io namesakes.
+  const rootWithDefaults = setup({
+    ...workspace,
+    'Cargo.toml': pkg('shop') + workspace['Cargo.toml'],
+  });
+  if (typeof rootWithDefaults === 'string') assert.fail(rootWithDefaults);
+  assert.deepEqual(
+    rootWithDefaults.commands.map((command) => command.args?.slice(9)),
+    [
+      ['--workspace', '-E', 'package(=shop)'],
+      ['--manifest-path', 'orders/Cargo.toml'],
+      ['--manifest-path', 'tax/Cargo.toml'],
+    ],
+  );
+  assert.equal(new Set(rootWithDefaults.commands.map((command) => command.name)).size, 3);
 });
 
 test('default members that hold most tests leave the others out by name, a small set does not', () => {
@@ -381,7 +396,10 @@ test('default members that hold most tests leave the others out by name, a small
     if (typeof answer === 'string') assert.fail(answer);
     assert.deepEqual(
       answer.commands.map(({ args }) => args!.slice(-2)),
-      ['crates-orders', 'crates-tax'].map((name) => ['-p', name]),
+      ['crates/orders/Cargo.toml', 'crates/tax/Cargo.toml'].map((file) => [
+        '--manifest-path',
+        file,
+      ]),
     );
     assert.deepEqual(answer.withoutTests, []);
     assert.deepEqual(answer.notRun, [
@@ -541,7 +559,7 @@ test('a package whose tests are all ignored gets no command that finds nothing',
   if (typeof beside === 'string') assert.fail(beside);
   assert.deepEqual(
     beside.commands.map(({ args }) => args!.slice(-2)),
-    [['-p', 'tax-rate']],
+    [['--manifest-path', 'tax/Cargo.toml']],
   );
   // A file that cannot be read may hold a test that runs.
   const unread = { ...files, 'src/lib.rs': ignored };
@@ -647,7 +665,10 @@ test('a crate without a test is named while other packages keep their commands',
   });
   assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
   assert.equal(config.evidence.stack.commands.length, 1);
-  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-2), ['-p', 'tax-rate']);
+  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-2), [
+    '--manifest-path',
+    'tax/Cargo.toml',
+  ]);
   assert.deepEqual(setup({ 'Cargo.toml': pkg('model'), 'src/lib.rs': 'pub struct Model;' }), {
     commands: [],
     environment: [],
@@ -655,7 +676,7 @@ test('a crate without a test is named while other packages keep their commands',
   });
 });
 
-test('workspace commands isolate each package with -p even beside many untested members', () => {
+test('workspace commands isolate each package with --manifest-path even beside many untested members', () => {
   const mixed = setup({
     ...workspace,
     'orders/src/lib.rs': 'pub struct NoTests;',
@@ -664,10 +685,11 @@ test('workspace commands isolate each package with -p even beside many untested 
   });
   if (typeof mixed === 'string') assert.fail(mixed);
   assert.deepEqual(mixed.withoutTests, ['fuzz', 'orders']);
-  assert.deepEqual(mixed.commands[0]!.args?.slice(-2), ['-p', 'tax-rate']);
+  assert.deepEqual(mixed.commands[0]!.args?.slice(-2), ['--manifest-path', 'tax/Cargo.toml']);
   assert.ok(!mixed.commands[0]!.args?.includes('--workspace'));
+  assert.ok(!mixed.commands[0]!.args?.includes('-p'));
 
-  // Even beside 27 untested workspace members, each command stays short with `-p <name>`.
+  // Even beside 27 untested workspace members, each command stays short with `--manifest-path`.
   const many: Record<string, string> = {
     'Cargo.toml': '[workspace]\nmembers = ["tested-a", "tested-b", "untested-*"]\n',
     'tested-a/Cargo.toml': pkg('tested-a'),
@@ -686,13 +708,13 @@ test('workspace commands isolate each package with -p even beside many untested 
   assert.deepEqual(
     isolated.commands.map((command) => command.args?.slice(-2)),
     [
-      ['-p', 'tested-a'],
-      ['-p', 'tested-b'],
+      ['--manifest-path', 'tested-a/Cargo.toml'],
+      ['--manifest-path', 'tested-b/Cargo.toml'],
     ],
   );
 });
 
-test('V1.159: Rust isolates workspace members with -p, skips nightly-only #![feature] members into notRun, and refuses all-nightly crates', () => {
+test('V1.159: Rust isolates workspace members with --manifest-path, skips nightly-only #![feature] members into notRun, and refuses all-nightly crates', () => {
   // rayon-rs/rayon shape: root crate + rayon-core pass on stable, rayon-demo uses #![cfg_attr(test, feature(test))].
   const rayonLike = setup({
     'Cargo.toml': `${pkg('rayon')}[workspace]\nmembers = ["rayon-demo", "rayon-core"]\n`,
@@ -707,11 +729,97 @@ test('V1.159: Rust isolates workspace members with -p, skips nightly-only #![fea
   assert.deepEqual(
     rayonLike.commands.map((command) => command.args?.slice(-2)),
     [
-      ['-p', 'rayon'],
-      ['-p', 'rayon-core'],
+      ['--manifest-path', 'Cargo.toml'],
+      ['--manifest-path', 'rayon-core/Cargo.toml'],
     ],
   );
   assert.ok(rayonLike.commands.every((command) => !command.args?.includes('--workspace')));
+  assert.ok(rayonLike.commands.every((command) => !command.args?.includes('-p')));
+
+  // Workspace with root + non-root default-members AND nightly siblings (both tested and untested) excludes all nightly crates for root.
+  const rootWithNightlyAndDefaults = setup({
+    'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["member", "demo", "nightly-lib"]\ndefault-members = ["member"]\n`,
+    'src/lib.rs': '#[test] fn root_ok() {}',
+    'member/Cargo.toml': pkg('member'),
+    'member/src/lib.rs': '#[test] fn member_ok() {}',
+    'demo/Cargo.toml': pkg('demo'),
+    'demo/src/main.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn bench_smoke() {}\n',
+    'nightly-lib/Cargo.toml': pkg('nightly-lib'),
+    'nightly-lib/src/lib.rs': '#![feature(portable_simd)]\npub fn helper() {}\n',
+  });
+  if (typeof rootWithNightlyAndDefaults === 'string') assert.fail(rootWithNightlyAndDefaults);
+  assert.deepEqual(
+    rootWithNightlyAndDefaults.commands.map((command) => command.args?.slice(9)),
+    [
+      [
+        '--workspace',
+        '--exclude',
+        'demo',
+        '--exclude',
+        'nightly-lib',
+        '-E',
+        'package(=root-crate)',
+      ],
+      ['--manifest-path', 'member/Cargo.toml'],
+    ],
+  );
+  assert.deepEqual(rootWithNightlyAndDefaults.withoutTests, ['nightly-lib']);
+  assert.ok(rootWithNightlyAndDefaults.commands.every((command) => !command.args?.includes('-p')));
+
+  // A one-character default-members glob (`"?"`) matches subfolders like `x`, not literal root `.`.
+  const globDefault = setup({
+    'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["x"]\ndefault-members = ["?"]\n`,
+    'src/lib.rs': '#[test] fn root_ok() {}',
+    'x/Cargo.toml': pkg('x'),
+    'x/src/lib.rs': '#[test] fn x_ok() {}',
+  });
+  if (typeof globDefault === 'string') assert.fail(globDefault);
+  assert.deepEqual(
+    globDefault.commands.map((command) => command.args?.slice(9)),
+    [
+      ['--workspace', '-E', 'package(=root-crate)'],
+      ['--manifest-path', 'x/Cargo.toml'],
+    ],
+  );
+  for (const rootDefault of ['"."', '"./"']) {
+    const literalRoot = setup({
+      'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["x"]\ndefault-members = [${rootDefault}]\n`,
+      'src/lib.rs': '#[test] fn root_ok() {}',
+      'x/Cargo.toml': pkg('x'),
+      'x/src/lib.rs': '#[test] fn x_ok() {}',
+    });
+    if (typeof literalRoot === 'string') assert.fail(literalRoot);
+    assert.deepEqual(
+      literalRoot.commands.map((command) => command.args?.slice(9)),
+      [
+        ['--manifest-path', 'Cargo.toml'],
+        ['--manifest-path', 'x/Cargo.toml'],
+      ],
+    );
+  }
+
+  // At 26 nightly siblings, root stays within the 64-arg cap without `-p`; at 27 it refuses rather than restoring `-p`.
+  const makeManyNightly = (count: number) => {
+    const entries: Record<string, string> = {
+      'Cargo.toml': `${pkg('serde_json')}[workspace]\nmembers = ["extra", "n*"]\ndefault-members = ["extra"]\n`,
+      'src/lib.rs': '#[test] fn root_ok() {}',
+      'extra/Cargo.toml': pkg('extra'),
+      'extra/src/lib.rs': '#[test] fn extra_ok() {}',
+    };
+    for (let i = 0; i < count; i++) {
+      entries[`n${i}/Cargo.toml`] = pkg(`n${i}`);
+      entries[`n${i}/src/lib.rs`] = '#![feature(portable_simd)]\n#[test] fn simd() {}\n';
+    }
+    return setup(entries);
+  };
+  const atLimit = makeManyNightly(26);
+  if (typeof atLimit === 'string') assert.fail(atLimit);
+  assert.equal(atLimit.commands[0]!.args!.length, 64);
+  assert.ok(atLimit.commands.every((command) => !command.args?.includes('-p')));
+  const overLimit = makeManyNightly(27);
+  assert.equal(typeof overLimit, 'string');
+  assert.match(String(overLimit), /Cargo\.toml.*argument limit.*default-members/u);
+  assert.ok(rootWithNightlyAndDefaults.commands.every((command) => !command.args?.includes('-p')));
   assert.deepEqual(rayonLike.notRun, [
     {
       folder: 'rayon-demo',
