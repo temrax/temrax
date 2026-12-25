@@ -28,6 +28,7 @@ import {
   helperFailureOf,
   helperRecordOf,
   hostSupervisor,
+  prepareSlotDirectory,
   settleFailedLaunch,
   runEnvironment,
   identityProbe,
@@ -700,7 +701,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       // Positive evidence that the launch has not begun, for a reap after this process ends: the
       // marker exists before the reservation and goes right before the supervisor is called.
       const marker = unstarted(acquisition, generation);
-      mkdirSync(jobDirectory(acquisition), { recursive: true, mode: 0o700 });
+      prepareSlotDirectory(jobDirectory(acquisition));
       writeFileSync(marker, '', { mode: 0o600 });
       const withdraw = () =>
         update((state) => {

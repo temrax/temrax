@@ -26,7 +26,8 @@ export type NativeSlotWait =
 /** How often an occupied job directory is inspected again; on Windows each inspection runs the keeper. */
 export const NATIVE_SLOT_POLL_MS = 5000;
 
-const live = (state: windowsSupervisor.State | posixSupervisor.State): boolean =>
+/** Whether the supervisor still works on a job in this state. */
+export const live = (state: windowsSupervisor.State | posixSupervisor.State): boolean =>
   state.state === 'reserved' ||
   state.state === 'running' ||
   state.state === 'stop-requested' ||

@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createJobDirectory } from './job-directory.ts';
 import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
@@ -138,7 +138,7 @@ export function executionWith(
     // Set once the job's end is confirmed: from then on nothing cancels or revises that proof.
     let endConfirmed = false;
     try {
-      mkdirSync(slot, { recursive: true, mode: 0o700 });
+      createJobDirectory(slot);
       const executionSlot =
         process.platform === 'win32' ? resolve(slot) : canonicalPath(resolve(slot));
       try {

@@ -24,6 +24,8 @@ export const markers = [
   'WORKSPACE.bazel',
   '*.gyp',
 ];
+/** A library of headers builds nothing itself, so its only project is often the one of its tests. */
+export const onlyInTests = true;
 
 /** It comes with every compiler on Linux and macOS. Ninja would have to be installed. */
 const COMMON_GENERATOR = 'Unix Makefiles';

@@ -157,6 +157,9 @@ test('terminating a real verify step ends the child before capacity returns', as
     assert.notEqual(await running, EXIT.passed);
     assert.equal(world.line().green, null);
     assert.notEqual(world.line().outcome, 'passed');
+    // Somebody ended it. More time would be no cure.
+    const { reason, hint } = world.line();
+    assert.deepEqual([reason, hint], ['interrupted', undefined]);
     assert.deepEqual((await slots.status()).waiting, []);
     listeners.restored();
   } finally {

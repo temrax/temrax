@@ -3,8 +3,8 @@
 // the platform themselves.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createJobDirectory } from './job-directory.ts';
 import { darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
@@ -36,6 +36,7 @@ export { HELPER_STORE_VARIABLE, helperStore };
 export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
 export { disposableFolder } from './disposable.ts';
+export { prepareSlotDirectory } from './job-directory.ts';
 export { processElevation } from './windows/folders.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
@@ -287,6 +288,10 @@ export function jobArtifact(ticket: Ticket): ArtifactRecord | undefined {
   return readArtifactRecord(join(ticket.slot, 'generation-' + ticket.generation));
 }
 
+/** The processes a job holds now. `null` on Linux and macOS, where a caller reads their parents. */
+export const jobProcesses = (ticket: Ticket): readonly number[] | null =>
+  process.platform === 'win32' ? windows.members(ticket) : null;
+
 export { runEnvironment } from './io.ts';
 
 /** The supervisor implementation of this host: Windows, Linux including WSL 2, or macOS. */
@@ -294,7 +299,7 @@ export const hostSupervisor: HostSupervisor =
   process.platform === 'win32'
     ? {
         start(jobDirectory, command, requestId) {
-          mkdirSync(jobDirectory, { recursive: true, mode: 0o700 });
+          createJobDirectory(jobDirectory);
           return windows.start(jobDirectory, command, requestId);
         },
         inspect: windows.inspect,
