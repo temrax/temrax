@@ -64,7 +64,8 @@ never zero and never `not_listable`.
 `verify/journal/<store key>` (one journal folder per approval store: the repository's common Git
 directory, the approval ref and the store's first commit. A green run of another repository is never read
 as a basis, and neither is one of an earlier clone at the same place, whose plans the new clone does not
-have; all worktrees of a clone share theirs), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
+have. A clone that also fetches the approval ref of the old one has them and goes on with its runs and
+their failures; all worktrees of a clone share theirs), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
 the same bytes the store holds, for `temrax observe`), `verify/jobs` (the job directories of
 the adapter and the listings, a folder for each verification). Steps run under the base's execution settings, in the slot state
 folder `evidence.verify.stateDir` of the base's configuration version 4 when it names one, so verify

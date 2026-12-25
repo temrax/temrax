@@ -47,7 +47,7 @@ summary or unsupported result such as nested test results makes a report unreada
 On Windows the VSTest preset also accepts SDK-style projects with literal
 targets `net462`, `net47`, `net471`, `net472`, `net48` and `net481`. Modern
 `-windows` targets (such as `net8.0-windows7.0`) likewise require Windows to
-build and run. Install
+build and run, and `temrax init` prints a one-line note naming them. Install
 the matching targeting packs or restore the reference assemblies. For
 `<TargetFrameworks>net48;net8.0</TargetFrameworks>` restore both targets,
 then run verification on Windows. Each target needs its own passing test and
@@ -94,7 +94,12 @@ Setup follows literal tracked `<Import Project="..." />` files (relative or
 prefixed with `$(MSBuildThisFileDirectory)`) and literal
 [parent props imports](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
 with `GetPathOfFileAbove` for unconditional properties and package references.
-It does not evaluate conditional properties or MSBuild functions. If a build
+For `TargetFramework` and `TargetFrameworks`, setup evaluates plain OS conditions
+of the form `Condition="'$(OS)' == 'Windows_NT'"` and its negation
+(`'$(OS)' != 'Windows_NT'`) for the operating system `temrax init` runs on; it does
+not evaluate any other conditional properties or MSBuild functions. A setup produced
+from OS-conditional target frameworks holds for the operating system it was made on,
+and lists any frameworks skipped for other systems under `notRun`. If a build
 helper sets a non-literal own `IsTestProject` without test packages, setup skips
 it and names it under `notRun`. When clear test projects hold at least as many
 source files as unclear side projects, setup configures the clear projects and

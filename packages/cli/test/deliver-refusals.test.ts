@@ -11,6 +11,7 @@ import { accountHome } from './support/account-home.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
+import { gitPath } from './support/world.ts';
 
 test('a base without a setup is sent to init and not to another fetch', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
@@ -19,12 +20,19 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
   const base = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  const stop = (at: string, message: RegExp) =>
+  const stop = (at: string, message: RegExp | string) =>
     assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
       code: 'base_changed',
       message,
     });
-  await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
+  /** The sentence of a verification against the same base. */
+  const told = async (at: string, message: RegExp): Promise<string> => {
+    const place = ['--repository', world.work, '--base', at, '--git', gitPath()];
+    assert.equal(await run(['verify', 'run', ...place], world.host), EXIT.refused);
+    assert.match(world.last().message, message);
+    return world.last().message;
+  };
+  await stop(base, await told(base, /has no temrax\.config\.json\. Run temrax init, /u));
   // One that cannot be used is corrected there. One that is not here yet is fetched.
   git(world.work, ['switch', '--quiet', 'bare']);
   writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
@@ -32,7 +40,8 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
   const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  await stop(unusable, /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u);
+  const cannot = /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u;
+  await stop(unusable, await told(unusable, cannot));
   await stop('a'.repeat(40), /^Fetch the current base/u);
 });
 
@@ -81,6 +90,9 @@ test('a protected main without a merge queue is named before the tests, with wha
       }),
     };
   };
+  // Main has moved since the branch began.
+  row.base = world.commitOn(row.base, { 'docs/other.md': 'Independent note.\n' }, 'Independent');
+  git(world.work, ['checkout', '--quiet', row.branch]);
   const early = { ...github(closed, open), execution: () => assert.fail('started a test') };
   let message = '';
   await assert.rejects(deliverProject(early, target), (error: CliRefusal) => {
@@ -91,9 +103,11 @@ test('a protected main without a merge queue is named before the tests, with wha
   // The command it gives does what it says.
   const [, repository, base] =
     /temrax verify run --repository "(.+)" --base ([0-9a-f]{40})$/u.exec(message) ?? [];
+  assert.equal(base, world.base);
   const verify = ['verify', 'run', '--repository', repository!, '--base', base!];
   assert.equal(await run(verify, world.host), EXIT.passed);
   assert.equal(world.last().outcome, 'passed');
+  row.base = world.base;
 
   // A Python project is verified with the interpreter that the delivery would take.
   const environment = { ...world.host.environment, TEMRAX_PYTHON: process.execPath };
@@ -115,8 +129,11 @@ test('a protected main without a merge queue is named before the tests, with wha
 
 test('GitHub CLI is found at its usual places, and a missing one or a missing sign-in says what to do', async (t) => {
   /** A computer on which the links at `links` lead to the files beside them. */
-  const at = (links: Readonly<Record<string, string>>) => (paths: readonly string[]) =>
-    paths.map((path) => links[path]).find((file) => file !== undefined);
+  const asked: string[] = [];
+  const at = (links: Readonly<Record<string, string>>) => (paths: readonly string[]) => {
+    asked.push(...paths);
+    return paths.map((path) => links[path]).find((file) => file !== undefined);
+  };
   const linux = { platform: 'linux' } as const;
   const snap = { '/snap/bin/gh': '/usr/bin/snap' };
   const brew = { '/usr/local/bin/gh': '/usr/local/Cellar/gh/2.80.0/bin/gh' };
@@ -127,11 +144,14 @@ test('GitHub CLI is found at its usual places, and a missing one or a missing si
   for (const [platform, places] of [
     ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
     ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
-  ] as const)
+  ] as const) {
+    asked.length = 0;
     assert.throws(() => githubProgram({ platform }, at({})), {
       code: 'missing_gh',
       message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
     });
+    assert.equal(asked.join(', '), places);
+  }
 
   const { target, row, hostFor } = await setup(t);
   const signedOut: Host = {

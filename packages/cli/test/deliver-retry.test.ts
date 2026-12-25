@@ -63,7 +63,7 @@ test('delivery retries use the original result only for the matching contract', 
   });
   await assert.rejects(deliverProject(host, target), {
     code: 'pull_changed',
-    message: /^The verified pull request changed\./u,
+    message: 'The verified pull request changed. Start delivery again.',
   });
   row.head = head;
   onRead(() => {});

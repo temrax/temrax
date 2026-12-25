@@ -158,17 +158,21 @@ test(
     const node = (program: string, ...args: string[]) =>
       childProcess.spawnSync(program, args, { encoding: 'utf8', windowsHide: true });
     assert.match(node(join(windows, 'System32', 'reg.exe'), 'query').stderr, /Cannot find module/u);
-    const { stdout, stderr } = node(
-      process.execPath,
-      ...['--input-type=module', '--eval'],
-      `const { policyContext } = await import(${JSON.stringify(source)});
-      process.env.SystemRoot = ${JSON.stringify(windows)};
-      console.log(JSON.stringify(policyContext()));`,
-    );
+    const read = (place: string) =>
+      node(
+        process.execPath,
+        ...['--input-type=module', '--eval'],
+        `const { policyContext } = await import(${JSON.stringify(source)});
+        process.env.SystemRoot = ${JSON.stringify(place)};
+        console.log(JSON.stringify(policyContext()));`,
+      );
+    const { stdout, stderr } = read(windows);
     assert.deepEqual(JSON.parse(stdout), {
       ...{ smartAppControl: 'unknown', codeIntegrityLog: 'unreadable' },
     });
     assert.equal(stderr, '');
+    // The real programs, whether this Windows has the value or not.
+    assert.equal(read(process.env.SystemRoot!).stderr, '');
   },
 );
 

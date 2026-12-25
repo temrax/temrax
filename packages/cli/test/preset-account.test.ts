@@ -1,0 +1,998 @@
+// End-of-presets repository test account (`packages/cli/src/presets/account.ts`): verifies every
+// Tier 1 external/unconfigured suite (Lua, Elixir, ShellSpec, Bats, Pester, OPA Rego, Robot,
+// Cypress, Playwright, k6), Tier 2 uncovered `test/`/`tests/` folders, deduplication against preset
+// commands and `notRun`, zero-noise guarantees on single-technology repositories, and a 240-seed
+// randomized generator checking the core accounting invariant.
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import {
+  accountForRepositoryTests,
+  standaloneSuiteTitles,
+  type AccountNotRun,
+  type ObservedPreset,
+} from '../src/presets/account.ts';
+import { findProjects, notingNotRun, type TestsNotRun } from '../src/presets/index.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
+
+const goTest = 'package app\nimport "testing"\nfunc TestOk(t *testing.T) {}\n';
+
+function pureAccount(files: Files, adapter: 'node' | 'python' | null = null) {
+  const paths = Object.keys(files).sort();
+  const read = (path: string) => files[path] ?? null;
+  const notRun: TestsNotRun[] = [];
+  const projects = notingNotRun(findProjects(paths), notRun);
+  const commands: { technology: string; folder: string; count: number }[] = [];
+  const withoutTests: { technology: string; folder: string }[] = [];
+  let refused: string | null = null;
+  for (const project of projects) {
+    const prefix = project.folder === '.' ? '' : `${project.folder}/`;
+    const subPaths =
+      project.folder === '.'
+        ? paths
+        : paths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length));
+    const subRead = (p: string) => {
+      const joined = project.folder === '.' ? p : joinPath(project.folder, p);
+      return read(joined);
+    };
+    const answer = project.preset.commands({ paths: subPaths, read: subRead });
+    if (typeof answer === 'string') {
+      refused = answer;
+    } else {
+      if (answer.commands.length > 0) {
+        commands.push({
+          technology: project.preset.title,
+          folder: project.folder,
+          count: answer.commands.length,
+        });
+      }
+      for (const empty of answer.withoutTests ?? []) {
+        withoutTests.push({
+          technology: project.preset.title,
+          folder: project.folder === '.' ? empty : `${project.folder}/${empty}`,
+        });
+      }
+    }
+  }
+  return { adapter, commands, withoutTests, notRun, refused };
+}
+
+function joinPath(base: string, rel: string): string {
+  const parts = `${base}/${rel}`.split('/');
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+async function runInit(t: TestContext, files: Files) {
+  const { root, host, lines } = makeHost(t);
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, files);
+  const exit = await run(['init', '--repository', repo], host);
+  return { exit, answer: JSON.parse(lines.at(-1)!) };
+}
+
+test('Tier 1 names every unconfigured suite beside Go (Lua, Elixir, ShellSpec, Bats, Pester, Rego, Robot, Cypress, Playwright, k6)', async (t) => {
+  const files: Files = {
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'spec/router_spec.lua': 'describe("router", function() end)\n',
+    'spec/yaml/cli_spec.yaml': 'specify cli:\n',
+    'scripts/check_test.exs': 'defmodule CheckTest do use ExUnit.Case end\n',
+    'shell/deploy_spec.sh': 'Describe "deploy" End\n',
+    'ops/smoke.bats': '@test "ok" { true; }\n',
+    'win/Deploy.Tests.ps1': 'Describe "Deploy" {}\n',
+    'policy/auth_test.rego': 'package auth\ntest_allow { true }\n',
+    'acceptance/login.robot': '*** Test Cases ***\nLogin Works\n    Log    ok\n',
+    'acceptance/keywords.robot': '*** Keywords ***\nShared Step\n    Log    hi\n',
+    'cypress/e2e/auth/login.cy.ts': 'describe("login", () => {});\n',
+    'cypress/e2e/cart/add.cy.ts': 'describe("cart", () => {});\n',
+    'cypress/support/commands.ts': 'export {};\n',
+    'browser/playwright.config.ts': 'export default {};\n',
+    'browser/tests/checkout.spec.ts': 'import { test } from "@playwright/test";\n',
+    'pw-only/login.spec.ts': 'import { test, expect } from "@playwright/test";\n',
+    'k6/lib/helper.js': 'export const url = "http://localhost";\n',
+    'k6/load.js': 'import http from "k6/http";\nexport default function () {}\n',
+    'perf/spike.k6.ts': 'import http from "k6/http";\n',
+    'load/stress.js': 'import http from "k6/http";\n',
+    'loadtest/script.js': 'import http from "k6/http";\n',
+    'features/login.feature': 'Feature: Login\n  Scenario: Ok\n',
+    'build/tests/a.tests.ps1': 'Describe "Build" {}\n',
+    'bin/checks/smoke.bats': '@test "bin" { true; }\n',
+    // Noise & ignored folders that must stay silent:
+    'vendor/dep/ignored.bats': '@test "no" { true; }\n',
+    'testdata/ignored.robot': '*** Test Cases ***\nNo\n',
+    'examples/demo.k6.js': 'import http from "k6/http";\n',
+    'src/JDK6Console.js': '// import http from "k6/http"\nexport const k6 = 1;\n',
+    'scripts/build.js': '// import http from "k6/http"\nconsole.log("build");\n',
+  };
+
+  const { exit, answer } = await runInit(t, files);
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  const summary = (answer.notRun as AccountNotRun[]).map(({ technology, folder, file }) => [
+    technology,
+    folder,
+    file,
+  ]);
+  assert.deepEqual(summary, [
+    ['Bats', 'bin/checks', 'bin/checks/smoke.bats'],
+    ['Bats', 'ops', 'ops/smoke.bats'],
+    ['OPA Rego', 'policy', 'policy/auth_test.rego'],
+    ['Pester', 'build/tests', 'build/tests/a.tests.ps1'],
+    ['Pester', 'win', 'win/Deploy.Tests.ps1'],
+    ['Lua', 'spec', 'spec/router_spec.lua'],
+    ['Lua', 'spec/yaml', 'spec/yaml/cli_spec.yaml'],
+    ['ShellSpec', 'shell', 'shell/deploy_spec.sh'],
+    ['Robot Framework', 'acceptance', 'acceptance/login.robot'],
+    ['Gherkin', 'features', 'features/login.feature'],
+    ['Elixir', 'scripts', 'scripts/check_test.exs'],
+    ['Cypress', 'cypress/e2e', 'cypress/e2e/auth/login.cy.ts'],
+    ['Playwright', 'browser', 'browser/playwright.config.ts'],
+    ['Playwright', 'pw-only', 'pw-only/login.spec.ts'],
+    ['k6', 'k6', 'k6/load.js'],
+    ['k6', 'load', 'load/stress.js'],
+    ['k6', 'loadtest', 'loadtest/script.js'],
+    ['k6', 'perf', 'perf/spike.k6.ts'],
+  ]);
+  // Cypress examples/support and Robot keyword-only resource file are excluded cleanly.
+  assert.ok(!summary.some(([, , file]) => file === 'acceptance/keywords.robot'));
+  assert.ok(!summary.some(([, , file]) => file === 'cypress/support/commands.ts'));
+  assert.ok(!summary.some(([, , file]) => file === 'scripts/build.js'));
+});
+
+test('Tier 1 deduplicates against preset-owned Cypress, Playwright, and Elixir entries without suppressing unrelated folders', () => {
+  // 1. Elixir mix.exs already names test/*_test.exs, while *_test.exs outside test/ is still caught.
+  const elixirRes = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'svc/mix.exs': 'defmodule Svc.MixProject do end\n',
+    'svc/test/svc_test.exs': 'defmodule SvcTest do use ExUnit.Case end\n',
+    'svc/test/test_helper.exs': 'ExUnit.start()\n',
+    'svc/extra/other_test.exs': 'defmodule OtherTest do use ExUnit.Case end\n',
+  });
+  assert.deepEqual(
+    elixirRes.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Elixir', 'svc', 'svc/mix.exs'],
+      ['Elixir', 'svc/extra', 'svc/extra/other_test.exs'],
+    ],
+  );
+
+  // 2. Cypress already named by JavaScript preset produces zero duplicate Cypress lines,
+  //    and root cypress.config.ts never hides an unrelated root tests/smoke.sh.
+  const jsCypress = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', 'e2e:cypress': 'cypress open' },
+      devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+    }),
+    'cypress.config.ts': 'export default {};\n',
+    'cypress/e2e/login.cy.ts': 'describe("login", () => {});\n',
+    'src/sum.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+    'tests/smoke.sh': '#!/bin/sh\necho ok\n',
+  });
+  assert.equal(
+    jsCypress.notRun.filter((e) => e.technology === 'Cypress').length,
+    0,
+    JSON.stringify(jsCypress.notRun),
+  );
+  assert.ok(
+    jsCypress.notRun.some((e) => e.technology === 'JavaScript' && /cypress/iu.test(e.reason)),
+    JSON.stringify(jsCypress.notRun),
+  );
+  assert.ok(
+    jsCypress.notRun.some((e) => e.folder === 'tests' && e.file === 'tests/smoke.sh'),
+    JSON.stringify(jsCypress.notRun),
+  );
+
+  // 3. Playwright already run by JavaScript preset produces zero Playwright notRun lines,
+  //    and root playwright.config.ts never hides an unrelated tests/smoke.sh.
+  const jsPlaywright = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.50.0' },
+    }),
+    'playwright.config.ts':
+      'import { defineConfig } from "@playwright/test";\nexport default defineConfig({});\n',
+    'e2e/login.spec.ts': 'import { test } from "@playwright/test";\n',
+    'tests/smoke.sh': '#!/bin/sh\necho ok\n',
+  });
+  assert.equal(
+    jsPlaywright.notRun.filter((e) => /playwright/iu.test(`${e.technology} ${e.reason}`)).length,
+    0,
+    JSON.stringify(jsPlaywright.notRun),
+  );
+  assert.ok(
+    jsPlaywright.notRun.some((e) => e.folder === 'tests' && e.file === 'tests/smoke.sh'),
+    JSON.stringify(jsPlaywright.notRun),
+  );
+
+  // 4. Root `app.cy.ts` does not swallow `sub/login.cy.ts`, and `cypress.config.ts` in `tests/`
+  //    (Ombi shape) claims its `tests/cypress/**` files cleanly into one Cypress line.
+  const ombiShape = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'tests/cypress.config.ts': 'export default {};\n',
+    'tests/cypress/tests/api.spec.ts': 'describe("api", () => {});\n',
+    'tests/cypress/integration/examples/actions.spec.js': 'describe("example", () => {});\n',
+  });
+  assert.deepEqual(
+    ombiShape.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Cypress', 'tests', 'tests/cypress.config.ts']],
+  );
+
+  const rootAndSubCypress = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'app.cy.ts': 'describe("root", () => {});\n',
+    'mobile/login.cy.ts': 'describe("mobile", () => {});\n',
+  });
+  assert.deepEqual(
+    rootAndSubCypress.notRun.map(({ technology, folder }) => [technology, folder]),
+    [
+      ['Cypress', '.'],
+      ['Cypress', 'mobile'],
+    ],
+  );
+});
+
+test('Tier 2 names uncovered test/ and tests/ folders, catches foreign tests inside covered folders, and ignores helpers/data/vendored trees', () => {
+  // 1. Go project with uncovered tests/ (Python + Shell shebang) and integration/test/ (Ruby).
+  const goWithUnrun = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'pkg/app_test.go': goTest,
+    'tests/api/test_api.py': 'def test_ok():\n    pass\n',
+    'tests/api/helper.py': 'x = 1\n',
+    'cli/test/run_checks': '#!/usr/bin/env bash\necho ok\n',
+    'cli/test/Makefile': 'all:\n',
+    'integration/test/check_spec.rb': 'describe "x" do end\n',
+    // Data/doc/helper-only test folders must stay silent:
+    'docs-only/tests/README.md': '# Tests\n',
+    'docs-only/tests/notes.txt': 'notes\n',
+    'docs-only/tests/shot.png': 'png',
+    'docs-only/tests/data.json': '{}',
+    'helpers-only/tests/conftest.py': 'import pytest\n',
+    'helpers-only/tests/test_helper.rb': 'module Helper; end\n',
+    'src/main/java/com/app/test/Helper.java': 'class Helper {}\n',
+    'src/App/Test/TestCase.php': '<?php class TestCase {}',
+    'src/features/cart/cart.ts': 'export const x = 1;\n',
+    'locales/it/messages.js': 'export const ok = "si";\n',
+    '.github/tests/check.sh': '#!/bin/sh\necho gh\n',
+  });
+  assert.deepEqual(
+    goWithUnrun.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Shell', 'cli/test', 'cli/test/run_checks'],
+      ['Ruby', 'integration', 'integration/test/check_spec.rb'],
+      ['Python', 'tests', 'tests/api/test_api.py'],
+    ],
+  );
+
+  // 2. Covered `tests/` with an unmistakable foreign test file catches the foreign test folder,
+  //    while a vendored harness (cJSON tests/unity/ shape) and helper script (bottle shape) stay silent.
+  const mixedInTests = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'tests/unit_test.go': goTest,
+    'tests/build_helper.sh': '#!/bin/sh\necho build\n',
+    'tests/e2e/api_test.py': 'def test_api():\n    pass\n',
+    'tests/unity/README.md': '# Unity\n',
+    'tests/unity/test/spec/gen_spec.rb': 'describe "u" do end\n',
+  });
+  assert.deepEqual(
+    mixedInTests.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Python', 'tests/e2e', 'tests/e2e/api_test.py']],
+  );
+
+  // 3. Nested Go module boundary: a root Go command and root Go build-tag notRun never hide an
+  //    uncovered nested Go module's tests/ folder.
+  const nestedGoGap = accountForRepositoryTests({
+    paths: ['go.mod', 'app_test.go', 'it_test.go', 'sub/go.mod', 'sub/tests/sub_test.go'],
+    read: () => null,
+    observed: [
+      {
+        folder: '.',
+        technology: 'Go',
+        commands: [
+          {
+            name: 'go',
+            tool: 'go',
+            args: ['test', '-json', './...'],
+            format: 'go-json',
+            reports: 'stdout',
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [
+      {
+        technology: 'Go',
+        folder: '.',
+        file: 'it_test.go',
+        reason: 'requires build tag "integration", which default go test does not set',
+      },
+    ],
+  });
+  assert.deepEqual(
+    nestedGoGap.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Go', 'sub/tests', 'sub/tests/sub_test.go']],
+  );
+
+  // Counterpart: `go -C sub test` covers `sub/tests/sub_test.go` (uber-go/zap shape).
+  const nestedGoCovered = accountForRepositoryTests({
+    paths: ['go.mod', 'app_test.go', 'sub/go.mod', 'sub/tests/sub_test.go'],
+    read: () => null,
+    observed: [
+      {
+        folder: '.',
+        technology: 'Go',
+        commands: [
+          {
+            name: 'go-1',
+            tool: 'go',
+            args: ['test', '-json', './...'],
+            format: 'go-json',
+            reports: 'stdout',
+          },
+          {
+            name: 'go-2',
+            tool: 'go',
+            args: ['-C', 'sub', 'test', '-json', './...'],
+            format: 'go-json',
+            reports: 'stdout',
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(nestedGoCovered, []);
+
+  // 4. Maven excluded module missing from both reports and notRun is caught, while included module is covered.
+  const mavenObserved: ObservedPreset[] = [
+    {
+      folder: '.',
+      technology: 'Java or Kotlin',
+      commands: [
+        {
+          name: 'mvn',
+          tool: 'mvn',
+          args: ['verify'],
+          format: 'junit-xml',
+          reports: [
+            {
+              files: '{module}/target/surefire-reports/TEST-*.xml',
+              modules: ['{module}/src/test/java/**/*Test.java', '!dropped'],
+            },
+          ],
+        },
+      ],
+      withoutTests: [],
+    },
+  ];
+  const mavenGap = accountForRepositoryTests({
+    paths: [
+      'pom.xml',
+      'core/pom.xml',
+      'core/src/test/java/CoreTest.java',
+      'dropped/pom.xml',
+      'dropped/src/test/java/DroppedTest.java',
+    ],
+    read: () => null,
+    observed: mavenObserved,
+    notRun: [],
+  });
+  assert.deepEqual(
+    mavenGap.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Java or Kotlin', 'dropped/src/test', 'dropped/src/test/java/DroppedTest.java']],
+  );
+});
+
+test('READING-617 cures: unknown endings in test folders, expanded folder names, standalone unmistakable tests, test-data ignores, Python testpaths, and Rust workspace members', () => {
+  // Point 1: unknown file endings in test folders are named as Other, skipping docs/pics/helpers.
+  const unknownEndings = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'r/tests/testthat/test-foo.R': 'test_that("ok", {})\n',
+    'jl/test/runtests.jl': 'using Test\n',
+    'hs/test/Spec.hs': 'main = putStrLn "ok"\n',
+    'gl/test/x_test.gleam': 'pub fn x_test() {}\n',
+    'n/tests/tfoo.nim': 'assert true\n',
+    'infra/tests/main.tftest.hcl': 'run "ok" {}\n',
+    'chart/tests/deployment_test.yaml': 'suite: deploy\n',
+    'db/tests/001_schema.sql': 'SELECT 1;\n',
+    'dbt/tests/assert_positive.sql': 'SELECT 1;\n',
+    'tests/api.http': 'GET http://example.test\n',
+    'api-client/tests/x.bru': 'meta { name: x }\n',
+    'vim/test/x.vader': 'Execute (ok):\n',
+    'el/test/foo-test.el': '(ert-deftest foo () t)\n',
+    'roles/x/tests/test.yml': '- hosts: localhost\n',
+    'only-pics/tests/logo.png': 'png',
+    'only-docs/tests/guide.txt': 'hi\n',
+    'only-helpers/tests/helper.nim': 'let x = 1\n',
+  });
+  assert.deepEqual(
+    unknownEndings.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Other', 'api-client/tests', 'api-client/tests/x.bru'],
+      ['Other', 'chart/tests', 'chart/tests/deployment_test.yaml'],
+      ['Other', 'db/tests', 'db/tests/001_schema.sql'],
+      ['Other', 'dbt/tests', 'dbt/tests/assert_positive.sql'],
+      ['Other', 'el/test', 'el/test/foo-test.el'],
+      ['Other', 'gl/test', 'gl/test/x_test.gleam'],
+      ['Other', 'hs/test', 'hs/test/Spec.hs'],
+      ['Other', 'infra/tests', 'infra/tests/main.tftest.hcl'],
+      ['Other', 'jl/test', 'jl/test/runtests.jl'],
+      ['Other', 'n/tests', 'n/tests/tfoo.nim'],
+      ['Other', 'r/tests', 'r/tests/testthat/test-foo.R'],
+      ['Other', 'roles/x/tests', 'roles/x/tests/test.yml'],
+      ['Other', 'tests', 'tests/api.http'],
+      ['Other', 'vim/test', 'vim/test/x.vader'],
+    ],
+  );
+
+  // Point 2: expanded test folders (spec/specs/e2e/integration/it/acceptance/features),
+  // unmistakable test names anywhere outside ignored places, and *.feature.
+  const expanded = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'e2e/test_flow.py': 'from playwright.sync_api import sync_playwright\n',
+    'spec/run.sh': '#!/bin/sh\necho ok\n',
+    'integration/check.lua': 'assert(true)\n',
+    'it/cases.py': 'assert True\n',
+    'scripts/test_release.py': 'def test_rel(): pass\n',
+    'tools/check_test.py': 'def test_check(): pass\n',
+    'tools/gen.test.ts': 'test("gen", () => {});\n',
+    'rb/spec/foo_spec.rb': 'describe "foo" do end\n',
+    'cs/Foo.Tests/FooTests.cs': 'class FooTests {}\n',
+    'cr/spec/foo_spec.cr': 'describe "cr" do end\n',
+    'features/login.feature': 'Feature: Login\n',
+    'acceptance/x.feature': 'Feature: Accept\n',
+  });
+  assert.deepEqual(
+    expanded.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Gherkin', 'acceptance', 'acceptance/x.feature'],
+      ['Gherkin', 'features', 'features/login.feature'],
+      ['Other', 'cr/spec', 'cr/spec/foo_spec.cr'],
+      ['Python', 'e2e', 'e2e/test_flow.py'],
+      ['Lua', 'integration', 'integration/check.lua'],
+      ['Python', 'it', 'it/cases.py'],
+      ['Ruby', 'rb/spec', 'rb/spec/foo_spec.rb'],
+      ['Shell', 'spec', 'spec/run.sh'],
+      ['.NET', 'cs/Foo.Tests', 'cs/Foo.Tests/FooTests.cs'],
+      ['Python', 'scripts', 'scripts/test_release.py'],
+      ['Python', 'tools', 'tools/check_test.py'],
+      ['JavaScript', 'tools', 'tools/gen.test.ts'],
+    ],
+  );
+
+  // Should 2: resources/data/assets/golden/snapshots below a test folder stay quiet,
+  // while real foreign tests outside those data subfolders are still named.
+  const mavenData = pureAccount({
+    'pom.xml': '<project/>',
+    'src/test/java/AppTest.java': '@Test void ok() {}',
+    'src/test/resources/scripts/check_test.py': 'def test_data(): pass\n',
+    'src/test/resources/data/test_input.sh': '#!/bin/sh\n',
+    'src/test/resources/policy/authz_test.rego': 'package auth\n',
+    'src/test/js/widget.test.js': 'test("w", () => {});\n',
+  });
+  assert.deepEqual(
+    mavenData.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'src/test/js', 'src/test/js/widget.test.js']],
+  );
+
+  const pythonDataAndTestpaths = pureAccount({
+    'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_app.py': 'def test_ok(): pass\n',
+    'tests/data/sample_test.go': goTest,
+    'tests/data/Widget.test.tsx': 'test("w", () => {});\n',
+    'tests/golden/check_test.py': 'def test_g(): pass\n',
+    'services/b/tests/test_b.py': 'def test_b(): pass\n',
+  });
+  assert.deepEqual(
+    pythonDataAndTestpaths.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Python', 'services/b/tests', 'services/b/tests/test_b.py']],
+  );
+
+  // Should 1 (Rust workspace): a crate outside workspace members is not covered by root nextest.
+  const rustOutside = accountForRepositoryTests({
+    paths: [
+      'Cargo.toml',
+      'crates/a/Cargo.toml',
+      'crates/a/tests/a.rs',
+      'tools/b/Cargo.toml',
+      'tools/b/tests/t.rs',
+    ],
+    read: (p) =>
+      p === 'Cargo.toml' ? '[workspace]\nmembers = ["crates/*"]\n' : '[package]\nname = "x"\n',
+    observed: [
+      {
+        folder: '.',
+        technology: 'Rust',
+        commands: [
+          {
+            name: 'rust-1',
+            tool: 'cargo',
+            args: ['nextest', 'run', '--workspace'],
+            format: 'junit-xml',
+            reports: [{ files: 'target/nextest/ci/junit.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    rustOutside.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Rust', 'tools/b/tests', 'tools/b/tests/t.rs']],
+  );
+
+  // Second-look point: non-code spec/features files, shell launchers outside test folders, and
+  // helper/migration stems outside test folders stay silent while real tests stay named.
+  const secondLook = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    // Row 1: spec/specs/features with non-code files stay silent; e2e and test/tests still catch unknown endings.
+    'spec/openapi.yaml': 'openapi: 3.1.0\n',
+    'specs/api.proto': 'syntax = "proto3";\n',
+    'spec/grammar.ebnf': 'rule = "a";\n',
+    'features/flags.yaml': 'flag: true\n',
+    'e2e/docker-compose.yml': 'services: {}\n',
+    // Row 2: shell test launchers outside test folders stay silent; inside a test folder stays named.
+    'scripts/test_all.sh': '#!/bin/sh\ngo test ./...\n',
+    'hack/e2e_test.sh': '#!/bin/sh\n',
+    'ci/integration_test.sh': '#!/bin/sh\n',
+    // Row 3: helper stems and _test.sql/_test.yaml outside test folders stay silent; real scripts stay named.
+    'migrations/001_test.sql': 'SELECT 1;\n',
+    'deploy/app_test.yaml': 'env: dev\n',
+    'scripts/test_release.py': 'def test_rel(): pass\n',
+    'tools/check_test.py': 'def test_check(): pass\n',
+    'tools/gen.test.ts': 'test("gen", () => {});\n',
+  });
+  assert.deepEqual(
+    secondLook.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Other', 'e2e', 'e2e/docker-compose.yml'],
+      ['Python', 'scripts', 'scripts/test_release.py'],
+      ['Python', 'tools', 'tools/check_test.py'],
+      ['JavaScript', 'tools', 'tools/gen.test.ts'],
+    ],
+  );
+
+  // Row 3 Python counterpart: src/x/test_utils.py beside testpaths = ["tests"] stays silent.
+  const pyHelperOutside = pureAccount({
+    'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_app.py': 'def test_ok(): pass\n',
+    'src/x/test_utils.py': 'def helper(): return 1\n',
+    'src/x/test_helpers.py': 'def helper2(): return 2\n',
+    'src/x/test_support.py': 'def helper3(): return 3\n',
+    'src/x/test_data.py': 'DATA = {}\n',
+    'src/x/test_settings.py': 'DEBUG = True\n',
+    'src/x/test_config.py': 'CFG = {}\n',
+    'src/x/test_base.py': 'class Base: pass\n',
+  });
+  assert.deepEqual(pyHelperOutside.notRun, []);
+});
+
+test('READING-617 08:53Z: commands with cwd below tests/ stay silent across every technology while sibling Playwright in test/ui is still named', async (t) => {
+  const appCsproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>\n';
+  const testCsproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0"/>' +
+    '<PackageReference Include="xunit" Version="2.9.2"/>' +
+    '<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2"/></ItemGroup></Project>\n';
+
+  // 1. Exact .NET shape from 08:53Z: CalcTests.cs and T.cs with [Fact] / [Xunit.Fact] emit zero notRun.
+  for (const [fileName, source] of [
+    [
+      'tests/App.Tests/CalcTests.cs',
+      'using Xunit;\npublic class CalcTests { [Fact] public void Ok() {} }\n',
+    ],
+    ['tests/App.Tests/T.cs', 'public class T { [Xunit.Fact] public void Ok() {} }\n'],
+  ] as const) {
+    const res = await runInit(t, {
+      'src/App/App.csproj': appCsproj,
+      'tests/App.Tests/App.Tests.csproj': testCsproj,
+      [fileName]: source,
+    });
+    assert.equal(res.exit, EXIT.passed, fileName);
+    assert.equal(res.answer.notRun, undefined, `${fileName}: ${JSON.stringify(res.answer.notRun)}`);
+  }
+
+  // 2. Beside the same .NET project, test/ui with package.json + Playwright is still named once.
+  const withUi = await runInit(t, {
+    'src/App/App.csproj': appCsproj,
+    'tests/App.Tests/App.Tests.csproj': testCsproj,
+    'tests/App.Tests/CalcTests.cs':
+      'using Xunit;\npublic class CalcTests { [Fact] public void Ok() {} }\n',
+    'test/ui/package.json': JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }),
+    'test/ui/playwright.config.ts': 'export default {};\n',
+    'test/ui/login.spec.ts': 'import { test } from "@playwright/test";\n',
+  });
+  assert.equal(withUi.exit, EXIT.passed, JSON.stringify(withUi.answer));
+  assert.ok(
+    (withUi.answer.notRun as AccountNotRun[]).some(
+      (entry) => entry.technology === 'Playwright' && entry.folder === 'test/ui',
+    ),
+    JSON.stringify(withUi.answer.notRun),
+  );
+  assert.ok(
+    !(withUi.answer.notRun as AccountNotRun[]).some((entry) => entry.technology === '.NET'),
+    JSON.stringify(withUi.answer.notRun),
+  );
+
+  // 3. Every technology whose command carries a cwd below tests/ stays silent for its own files.
+  const rows: readonly {
+    readonly label: string;
+    readonly paths: readonly string[];
+    readonly observed: readonly ObservedPreset[];
+  }[] = [
+    {
+      label: '.NET',
+      paths: ['tests/App.Tests/App.Tests.csproj', 'tests/App.Tests/CalcTests.cs'],
+      observed: [
+        {
+          folder: 'tests/App.Tests',
+          technology: '.NET',
+          commands: [
+            {
+              name: 'dotnet-1',
+              cwd: 'tests/App.Tests',
+              tool: 'dotnet',
+              args: ['test', './App.Tests.csproj'],
+              format: 'trx',
+              reports: [{ files: '{reports}/dotnet-1.trx' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Go',
+      paths: ['tests/svc/go.mod', 'tests/svc/svc_test.go'],
+      observed: [
+        {
+          folder: 'tests/svc',
+          technology: 'Go',
+          commands: [
+            {
+              name: 'go-1',
+              cwd: 'tests/svc',
+              tool: 'go',
+              args: ['test', '-json', './...'],
+              format: 'go-json',
+              reports: 'stdout',
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Java or Kotlin',
+      paths: ['tests/svc/pom.xml', 'tests/svc/src/test/java/AppTest.java'],
+      observed: [
+        {
+          folder: 'tests/svc',
+          technology: 'Java or Kotlin',
+          commands: [
+            {
+              name: 'maven-1',
+              cwd: 'tests/svc',
+              tool: 'mvn',
+              args: ['verify'],
+              format: 'junit-xml',
+              reports: [{ files: 'target/surefire-reports/TEST-*.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'JavaScript',
+      paths: ['tests/web/package.json', 'tests/web/sum.test.ts'],
+      observed: [
+        {
+          folder: 'tests/web',
+          technology: 'JavaScript',
+          commands: [
+            {
+              name: 'vitest-1',
+              cwd: 'tests/web',
+              tool: 'npx',
+              args: ['vitest', 'run'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/vitest.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Python',
+      paths: ['tests/py/pyproject.toml', 'tests/py/test_app.py'],
+      observed: [
+        {
+          folder: 'tests/py',
+          technology: 'Python',
+          commands: [
+            {
+              name: 'pytest-1',
+              cwd: 'tests/py',
+              tool: 'pytest',
+              args: [],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/pytest.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Rust',
+      paths: ['tests/crate/Cargo.toml', 'tests/crate/tests/it.rs'],
+      observed: [
+        {
+          folder: 'tests/crate',
+          technology: 'Rust',
+          commands: [
+            {
+              name: 'rust-1',
+              cwd: 'tests/crate',
+              tool: 'cargo',
+              args: ['nextest', 'run'],
+              format: 'junit-xml',
+              reports: [{ files: 'target/nextest/ci/junit.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+  ];
+  for (const row of rows) {
+    assert.deepEqual(
+      accountForRepositoryTests({
+        paths: row.paths,
+        read: () => null,
+        observed: row.observed,
+        notRun: [],
+      }),
+      [],
+      `${row.label} with cwd below tests/ must stay silent`,
+    );
+  }
+});
+
+test('standalone unconfigured suites refuse init naming the suite without saying "but no test", while empty playwright.config stays unknown', async (t) => {
+  assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts']), []);
+  assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts', 'e2e/login.spec.ts']), [
+    'Playwright',
+  ]);
+  assert.deepEqual(standaloneSuiteTitles(['acceptance/login.robot']), ['Robot Framework']);
+  assert.deepEqual(standaloneSuiteTitles(['features/login.feature']), ['Gherkin']);
+  assert.deepEqual(standaloneSuiteTitles(['k6/load.js']), ['k6']);
+  assert.deepEqual(standaloneSuiteTitles(['scripts/app_test.exs']), ['Elixir']);
+
+  for (const [label, files, expected] of [
+    [
+      'Lua',
+      { 'spec/app_spec.lua': 'describe("ok", function() end)\n' },
+      /Found Lua in the repository root\. Temrax has no preset for Lua yet\./u,
+    ],
+    [
+      'Robot',
+      { 'acceptance/login.robot': '*** Test Cases ***\nOk\n' },
+      /Found Robot Framework in the repository root\. Temrax has no preset for Robot Framework yet\./u,
+    ],
+    [
+      'Gherkin',
+      { 'features/login.feature': 'Feature: Login\n' },
+      /Found Gherkin in the repository root\. Temrax has no preset for Gherkin yet\./u,
+    ],
+    [
+      'k6',
+      { 'k6/load.js': 'import http from "k6/http";\n' },
+      /Found k6 in the repository root\. Temrax has no preset for k6 yet\./u,
+    ],
+    [
+      'Cypress',
+      { 'cypress/e2e/login.cy.ts': 'describe("x", () => {});\n' },
+      /Found Cypress in the repository root\. Temrax has no preset for Cypress yet\./u,
+    ],
+    [
+      'Elixir without mix.exs',
+      { 'scripts/app_test.exs': 'defmodule A do end\n' },
+      /Found Elixir in the repository root\. Temrax has no preset for Elixir yet\./u,
+    ],
+  ] as const) {
+    const res = await runInit(t, files);
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.equal(res.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(res.answer.message), expected, label);
+    assert.doesNotMatch(String(res.answer.message), /but no test/u, label);
+  }
+});
+
+test('240-seed generator: every accountable test folder is run or named in one line, and single-tech repos stay silent', () => {
+  let state = 0x5eed125;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state;
+  };
+  const pick = <T>(items: readonly T[]): T => items[next() % items.length]!;
+  const chance = (pct: number) => next() % 100 < pct;
+
+  const baseStacks: readonly { readonly name: string; readonly files: Files }[] = [
+    {
+      name: 'go',
+      files: { 'go.mod': 'module example.com/gen\ngo 1.24\n', 'pkg/app_test.go': goTest },
+    },
+    {
+      name: 'maven',
+      files: { 'pom.xml': '<project/>', 'src/test/java/AppTest.java': '@Test void ok() {}' },
+    },
+    {
+      name: 'python',
+      files: {
+        'pyproject.toml': '[project]\nname = "gen"\n',
+        'tests/test_app.py': 'def test_ok(): pass\n',
+      },
+    },
+    {
+      name: 'node',
+      files: {
+        'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+        'test/app.test.js': 'import test from "node:test"; test("ok", () => {});\n',
+      },
+    },
+    {
+      name: 'php',
+      files: {
+        'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+        'phpunit.xml': '<phpunit/>',
+        'tests/AppTest.php': '<?php class AppTest {}',
+      },
+    },
+  ];
+
+  // First check every single-tech base stack emits zero notRun lines, even with ignored noise.
+  for (const base of baseStacks) {
+    const clean = pureAccount({
+      ...base.files,
+      'vendor/x/ignored.bats': '@test "no" { true; }\n',
+      'testdata/ignored_spec.lua': 'describe("no", function() end)\n',
+      'docs/tests/guide.sh': '#!/bin/sh\n',
+      'fixtures/e2e/login.cy.ts': 'describe("no", () => {});\n',
+    });
+    assert.equal(clean.refused, null, base.name);
+    assert.deepEqual(clean.notRun, [], `${base.name} should stay silent`);
+  }
+
+  interface PlantedSuite {
+    readonly technology: string;
+    readonly folder: string;
+    readonly files: Files;
+  }
+
+  const suitePool: readonly PlantedSuite[] = [
+    {
+      technology: 'Bats',
+      folder: 'ops/bats',
+      files: { 'ops/bats/cli.bats': '@test "ok" { true; }\n' },
+    },
+    { technology: 'OPA Rego', folder: 'opa', files: { 'opa/auth_test.rego': 'package auth\n' } },
+    { technology: 'Pester', folder: 'ps', files: { 'ps/App.Tests.ps1': 'Describe "App" {}\n' } },
+    {
+      technology: 'Lua',
+      folder: 'lua-spec',
+      files: { 'lua-spec/app_spec.lua': 'describe("a", function() end)\n' },
+    },
+    {
+      technology: 'ShellSpec',
+      folder: 'sh-spec',
+      files: { 'sh-spec/cli_spec.sh': 'Describe "c" End\n' },
+    },
+    {
+      technology: 'Robot Framework',
+      folder: 'robot',
+      files: { 'robot/app.robot': '*** Test Cases ***\nOk\n' },
+    },
+    { technology: 'Elixir', folder: 'ex', files: { 'ex/app_test.exs': 'defmodule A do end\n' } },
+    {
+      technology: 'Cypress',
+      folder: 'cypress/e2e',
+      files: { 'cypress/e2e/app.cy.ts': 'describe("a", () => {});\n' },
+    },
+    {
+      technology: 'Playwright',
+      folder: 'pw',
+      files: {
+        'pw/playwright.config.ts': 'export default {};\n',
+        'pw/login.spec.ts': 'import { test } from "@playwright/test";\n',
+      },
+    },
+    { technology: 'k6', folder: 'k6', files: { 'k6/load.js': 'import http from "k6/http";\n' } },
+    {
+      technology: 'Gherkin',
+      folder: 'features',
+      files: { 'features/login.feature': 'Feature: Login\n' },
+    },
+    {
+      technology: 'Shell',
+      folder: 'smoke-sh/tests',
+      files: { 'smoke-sh/tests/smoke.sh': '#!/bin/sh\necho ok\n' },
+    },
+    {
+      technology: 'Ruby',
+      folder: 'smoke/test',
+      files: { 'smoke/test/api_spec.rb': 'describe "api" do end\n' },
+    },
+    {
+      technology: 'Other',
+      folder: 'infra/tests',
+      files: { 'infra/tests/main.tftest.hcl': 'run "ok" {}\n' },
+    },
+    {
+      technology: 'Ruby',
+      folder: 'scripts',
+      files: { 'scripts/release_spec.rb': 'describe "rel" do end\n' },
+    },
+  ];
+
+  for (let seed = 0; seed < 240; seed += 1) {
+    const base = pick(baseStacks);
+    const files: Record<string, string> = { ...base.files };
+    const planted: PlantedSuite[] = [];
+    for (const suite of suitePool) {
+      if (chance(30)) {
+        planted.push(suite);
+        Object.assign(files, suite.files);
+      }
+    }
+    if (chance(40)) files['vendor/noise/a.bats'] = '@test "v" { true; }\n';
+    if (chance(40)) files['empty-docs/tests/README.md'] = '# docs\n';
+
+    const result = pureAccount(files);
+    assert.equal(result.refused, null, `seed ${seed} (${base.name}) refused unexpectedly`);
+
+    // 1. Every planted suite folder must be named in notRun with matching technology and folder.
+    for (const suite of planted) {
+      const matches = result.notRun.filter(
+        (entry) => entry.technology === suite.technology && entry.folder === suite.folder,
+      );
+      assert.equal(
+        matches.length,
+        1,
+        `seed ${seed} (${base.name}): expected exactly 1 notRun for ${suite.technology} in ${suite.folder}, got ${JSON.stringify(result.notRun)}`,
+      );
+    }
+
+    // 2. No extra unexpected entries and no duplicate (technology, folder) keys.
+    assert.equal(
+      result.notRun.length,
+      planted.length,
+      `seed ${seed} (${base.name}): count mismatch ${JSON.stringify(result.notRun)}`,
+    );
+    const keys = new Set(result.notRun.map((e) => `${e.technology}\0${e.folder}`));
+    assert.equal(keys.size, result.notRun.length, `seed ${seed}: duplicate keys`);
+  }
+});

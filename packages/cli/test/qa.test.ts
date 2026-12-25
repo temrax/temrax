@@ -272,6 +272,8 @@ test(
     for (const ref of refs)
       assert.throws(() => w.local('grep', 'PLAN-MARK', ref), { status: 1 }, ref);
     await w.judge('result_blocked');
+    const review = await w.review('CHECK-MARK');
+    assert.ok(review.includes('No current QA plan.') && !review.includes('PLAN-MARK'), review);
     // The same plan with its state below the heading counts, and the engineer was told the form.
     const kept = '# Test plan\n\n**State: finished.** No goal is missing.\n\nPLAN-MARK';
     w.respond(kept);
@@ -282,7 +284,7 @@ test(
     assert.ok((await w.records()).some(({ state }) => state === 'finished'));
     await w.judge();
     // At the end, so that nothing in the order can speak last. Only the note about the view follows.
-    for (const { input } of w.calls()) {
+    for (const { input } of w.calls().filter((call) => !call.input.includes('CHECK-MARK'))) {
       const [before, after, ...more] = input.split(STATE_FORMAT);
       assert.ok(before!.includes('BODY-MARK') && more.length === 0, input);
       assert.match(after!, /^\s*QA view [0-9a-f]{64} at base [0-9a-f]{40}\. Read .*\.\s*$/u);
