@@ -318,8 +318,9 @@ interface DeclaredPmSpec {
 const SUPPORTED_PM_NAMES: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const SEMVER_NUM =
   'v?(\\d+)(?:\\.(?:\\d+|[xX*])(?:\\.(?:\\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z._/-]+={0,2})?)?';
-const LOWER_COMPARATOR = new RegExp(`^(?:>=|=|\\^|~)?${SEMVER_NUM}$`, 'u');
-const STRICT_GREATER_COMPARATOR = new RegExp(`^>${SEMVER_NUM}$`, 'u');
+const LOWER_COMPARATOR = new RegExp(`^(?:>=|=|\\^|~>?)?${SEMVER_NUM}$`, 'u');
+const STRICT_GREATER_COMPARATOR =
+  /^>v?(\d+)(?:\.(?:(\d+)|[xX*])(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z._/-]+={0,2})?)?$/u;
 const UPPER_COMPARATOR = new RegExp(`^<=?${SEMVER_NUM}$`, 'u');
 const HYPHEN_RANGE = new RegExp(`^${SEMVER_NUM}\\s+-\\s+${SEMVER_NUM}$`, 'u');
 
@@ -356,25 +357,33 @@ function versionMajorAtLeast(version: string, minMajor: number): boolean {
   const trimmed = version.trim();
   if (!trimmed) return false;
   for (const branch of trimmed.split('||')) {
-    const normalized = branch.trim().replace(/([<>]=?|=|\^|~)\s+/gu, '$1');
+    const normalized = branch.trim().replace(/(~>|[<>]=?|=|\^|~)\s+/gu, '$1');
     if (!normalized) return false;
     const hyphen = HYPHEN_RANGE.exec(normalized);
     if (hyphen) {
       if (Number(hyphen[1]) < minMajor) return false;
       continue;
     }
-    let hasFloor = false;
+    let branchFloor: number | null = null;
     for (const token of normalized.split(/\s+/u)) {
-      const lower = LOWER_COMPARATOR.exec(token) ?? STRICT_GREATER_COMPARATOR.exec(token);
+      const lower = LOWER_COMPARATOR.exec(token);
       if (lower) {
-        if (Number(lower[1]) >= minMajor) hasFloor = true;
-        else return false;
+        const floor = Number(lower[1]);
+        branchFloor = branchFloor === null ? floor : Math.max(branchFloor, floor);
+        continue;
+      }
+      const strictGreater = STRICT_GREATER_COMPARATOR.exec(token);
+      if (strictGreater) {
+        // `>M`, `>M.x`, `>M.*` exclude the entire major `M` (`>= (M+1).0.0`);
+        // `>M.0` or `>M.0.0` still allow higher minors/patches within major `M`.
+        const floor = Number(strictGreater[1]) + (strictGreater[2] === undefined ? 1 : 0);
+        branchFloor = branchFloor === null ? floor : Math.max(branchFloor, floor);
         continue;
       }
       if (UPPER_COMPARATOR.test(token)) continue;
       return false;
     }
-    if (!hasFloor) return false;
+    if (branchFloor === null || branchFloor < minMajor) return false;
   }
   return true;
 }

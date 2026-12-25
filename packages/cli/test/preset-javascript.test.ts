@@ -6352,12 +6352,71 @@ test('devEngines.packageManager classifies the package manager and disables pnpm
     ],
   );
 
+  // Whole-major exclusions (`>10`, `>10.x`), combined lower bounds (`>=10 >=11`), and `~>` tilde
+  // require pnpm 11, while `>10.0` and `>10.0.0` still allow pnpm 10.
+  for (const [label, version, expectPnpm11] of [
+    ['>10', '>10', true],
+    ['>10.x', '>10.x', true],
+    ['11.x || >10', '11.x || >10', true],
+    ['>=10 >=11', '>=10 >=11', true],
+    ['~>11.2.0', '~>11.2.0', true],
+    ['~> 11.2.0', '~> 11.2.0', true],
+    ['>10.0 allows pnpm 10', '>10.0', false],
+    ['>10.0.0 allows pnpm 10', '>10.0.0', false],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        devEngines: { packageManager: { name: 'pnpm', version } },
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '^29.0.0' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.notEqual(typeof res, 'string', `${label}: ${String(res)}`);
+    const args = (res as { readonly commands: readonly { readonly args?: readonly string[] }[] })
+      .commands[0]!.args!;
+    assert.equal(args[0], '--config.manage-package-manager-versions=false', label);
+    assert.equal(
+      args.includes('--config.verify-deps-before-run=false'),
+      expectPnpm11,
+      `${label}: ${JSON.stringify(args)}`,
+    );
+  }
+
+  // Yarn >1 excludes Yarn 1 (refuses default PnP), while >1.0.0 still allows Yarn 1.
+  const yarnGt1 = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '>1' } },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '^29.0.0' },
+    }),
+  });
+  assert.equal(typeof yarnGt1, 'string');
+  assert.match(String(yarnGt1), /Plug'n'Play/u);
+
+  const yarnGt100 = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '>1.0.0' } },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '^29.0.0' },
+    }),
+  });
+  assert.notEqual(typeof yarnGt100, 'string');
+  assert.equal(
+    (yarnGt100 as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!.tool,
+    'yarn',
+  );
+
   // Range and array forms of devEngines.packageManager that require pnpm >= 10 enable the flag;
   // versions allowing pnpm < 10 or malformed values leave it off.
   for (const [label, packageManager, expectFlag] of [
     ['pinned 10.0.0', { name: 'pnpm', version: '10.0.0' }, true],
     ['caret ^10.12.0', { name: 'pnpm', version: '^10.12.0' }, true],
     ['tilde ~10.2.0', { name: 'pnpm', version: '~10.2.0' }, true],
+    ['strict whole major >9', { name: 'pnpm', version: '>9' }, true],
+    ['strict whole major >9.x', { name: 'pnpm', version: '>9.x' }, true],
+    ['combined lower bounds >=9 >=10', { name: 'pnpm', version: '>=9 >=10' }, true],
+    ['strict minor >9.0.0 still allows 9', { name: 'pnpm', version: '>9.0.0' }, false],
     ['bounded >= 10.0.0 < 12.0.0', { name: 'pnpm', version: '>= 10.0.0 < 12.0.0' }, true],
     ['wildcard 10.x', { name: 'pnpm', version: '10.x' }, true],
     ['bare major 10', { name: 'pnpm', version: '10' }, true],
