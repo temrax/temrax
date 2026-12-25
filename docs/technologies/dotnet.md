@@ -104,7 +104,7 @@ needs an explicit `<IsTestProject>true</IsTestProject>` if it also hosts tests.
 
 Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
-configurations stay in place. The limit is 32 commands across the repository.
+configurations stay in place. The limit is 64 commands across the repository.
 
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.

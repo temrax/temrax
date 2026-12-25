@@ -3832,12 +3832,13 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(kavRes.exit, EXIT.passed, JSON.stringify(kavRes.answer));
   assert.deepEqual(kavRes.answer.notCovered, [{ technology: 'JavaScript', folder: 'UI/Web' }]);
 
-  // Refusal twin: a JS folder WITH a test file and no runner still refuses.
+  // More JS tests than Go tests: a missing JS runner must still refuse.
   const kavBad = project(t, {
     'go.mod': 'module example.com/api\ngo 1.24\n',
     'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
     'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
     'UI/Web/src/app.spec.ts': 'export {};\n',
+    'UI/Web/src/view.spec.ts': 'export {};\n',
   });
   assert.equal((await kavBad.init()).exit, EXIT.refused);
 
