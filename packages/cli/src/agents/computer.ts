@@ -36,6 +36,9 @@ export const providerOf = (id: string) =>
   Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id as keyof typeof PROVIDERS] : null;
 /** The profile that makes a writing family known. Temrax never calls it. */
 export const authorId = (family: string) => `${family}-author`;
+/** Such a name with a number makes an author known and does not say that the family writes. */
+export const isNumberedAuthor = (id: string, family: string) =>
+  id.replace(/-\d+$/u, '') === authorId(family) && id !== authorId(family);
 export const labelOf = (id: string) => providerOf(id)?.label ?? id;
 /** Who wrote a work, in words: the vendor, or the family when Temrax does not know its vendor. */
 export const authorLabel = ({

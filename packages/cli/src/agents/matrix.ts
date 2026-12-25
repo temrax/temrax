@@ -24,7 +24,7 @@ import {
 } from '@temrax/router';
 import type { ModelProfile } from '@temrax/router';
 import { jobProfiles } from '../review.ts';
-import { providerOf, PROVIDERS } from './computer.ts';
+import { isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import { hintsOf, MODEL_FORM } from './hints.ts';
 
@@ -346,7 +346,9 @@ function writingProfiles(config: EffectiveConfig): readonly ModelProfile[] {
   const reading = new Set(
     lists.filter(({ role }) => !workers.has(role)).flatMap(({ profiles }) => profiles),
   );
-  return config.models.filter(({ id }) => !reading.has(id));
+  return config.models.filter(
+    ({ id, family }) => !reading.has(id) && !isNumberedAuthor(id, family),
+  );
 }
 
 // Every family the file knows, and the family of each client Temrax works with: a review of work
@@ -435,17 +437,14 @@ function firstReviewer(config: EffectiveConfig, author: Author): Profile | null 
 function pairingsOf(config: EffectiveConfig): Pairing[] {
   const { required, second, familyPolicy } = reviewSettings(config);
   const plans = new Set(qaRequired(config).map(({ role }) => role));
-  const needed = [
-    ...required.map(({ role }) => role),
+  // A file that requires no review can still name reviewers for a review by hand.
+  const byHand = familyPolicy.map(({ role }) => role).filter((role) => !plans.has(role));
+  const roles = new Set([
+    ...(required.length > 0 ? required.map(({ role }) => role) : byHand),
     ...(second.tags.length > 0 || writtenByEntries(config).some(({ role }) => role === second.role)
       ? [second.role]
       : []),
-  ];
-  // A file that requires no review can still name reviewers for a review by hand.
-  const roles =
-    needed.length > 0
-      ? new Set(needed)
-      : familyPolicy.map(({ role }) => role).filter((role) => !plans.has(role));
+  ]);
   const authors = authorsOf(config);
   const pairings = [...roles].flatMap((role) =>
     authors.map((author) => pairingOf(config, role, author)),

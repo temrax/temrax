@@ -103,9 +103,10 @@ test('the commands of a first setup bring every file of init to the main branch'
     mkdirSync(join(project.folder, skill));
     writeFileSync(join(project.folder, skill, 'SKILL.md'), 'A skill of the project.\n');
   }
-  // Somebody has staged a file that is none of the setup's.
-  writeFileSync(join(project.folder, 'notes.txt'), 'Not ready.\n');
-  git('add', 'notes.txt');
+  // Somebody has staged files that are none of the setup's, one of them beside a file of init.
+  const staged = ['.agents/skills/temrax-spec/draft.txt', 'notes.txt'];
+  for (const name of staged) writeFileSync(join(project.folder, name), 'Not ready.\n');
+  git('add', ...staged);
 
   const text = await apply(project, '--setup', 'review', '--writers', 'claude');
   assert.doesNotMatch(text, /git switch/u);
@@ -116,7 +117,11 @@ test('the commands of a first setup bring every file of init to the main branch'
   git('commit', '--quiet', '--message', 'Set up Temrax', ...committed!.split(' '));
   assert.equal(
     git('status', '--porcelain', '--untracked-files=all'),
-    ['A  notes.txt', ...own.toSorted().map((skill) => `?? ${skill}/SKILL.md`), ''].join('\n'),
+    [
+      ...staged.map((name) => `A  ${name}`),
+      ...own.toSorted().map((skill) => `?? ${skill}/SKILL.md`),
+      '',
+    ].join('\n'),
   );
   const { changed } = JSON.parse(init.text) as { changed: string[] };
   const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');

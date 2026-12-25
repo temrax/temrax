@@ -65,6 +65,34 @@ test('one model for both reviews is said whichever of the two lists changes', as
   assert.doesNotMatch(general, /Both reviews of work of (?:Anthropic|Google)/u);
 });
 
+test('one model for both reviews is said for a model that only one of the two lists names', async (t) => {
+  const opus = ['--written-by', 'claude-opus-5-5'];
+  const said = /Check: Both reviews of work of claude-opus-5-5 are by gemini-4-neon\./u;
+  const ofFamily = /Both reviews of work of Anthropic/u;
+  // Only the second list names the model. The call changes the first one, for the whole family.
+  const second = await reviewed(t, 'claude,codex');
+  await written(second, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'openai');
+  await written(second, 'review', ...opus, '--by', 'openai', '--second', 'google');
+  const file = fileOf(second);
+  file.review.writtenBy = file.review.writtenBy.filter(
+    ({ role, model }: { role: string; model?: string }) => role !== 'review' || !model,
+  );
+  second.write(file);
+  const changed = await written(second, 'review', ...ANTHROPIC, '--by', 'google');
+  assert.match(changed, said);
+  assert.doesNotMatch(changed, ofFamily);
+  // Only the first list names it. The call changes the second one.
+  const first = await reviewed(t, 'claude,codex');
+  await written(first, 'review', ...opus, '--by', 'google');
+  const other = await written(
+    first,
+    'review',
+    ...[...ANTHROPIC, '--by', 'openai', '--second', 'google'],
+  );
+  assert.match(other, said);
+  assert.doesNotMatch(other, ofFamily);
+});
+
 test('a model with another first review shows the second one that follows from it', async (t) => {
   const project = await reviewed(t, 'claude,codex,antigravity');
   const second = ['--second', 'claude-opus-5-5:high,gpt-6.3-astra:high'];
@@ -178,17 +206,41 @@ test('an author made known for a list is no writer once the review is off', asyn
 });
 
 test('a review by hand with the usual name of a second one stays when the review turns off', async (t) => {
+  for (const policy of ['other-family', 'any'])
+    for (const writtenBy of [
+      undefined,
+      // A list for an author makes it no second review. What the policy says counts.
+      [{ role: 'second-review', family: 'claude', profiles: ['openai-review'] }],
+    ]) {
+      const project = await reviewed(t, 'claude');
+      const file = { ...fileOf(project), schemaVersion: 10 };
+      const byHand = { role: 'second-review', policy };
+      file.router.assignments.push({ role: 'second-review', profiles: ['openai-review'] });
+      file.review = { ...file.review, writtenBy };
+      file.review.familyPolicy.push(byHand);
+      project.write(file);
+      await written(project, 'apply', '--setup', 'verify');
+      const { router, review, models } = fileOf(project);
+      assert.deepEqual(router.assignments, [
+        { role: 'second-review', profiles: ['openai-review'] },
+      ]);
+      assert.deepEqual([review.familyPolicy, review.writtenBy], [[byHand], writtenBy]);
+      assert.deepEqual(
+        models.map(({ id }: { id: string }) => id),
+        ['openai-review', 'claude-author'],
+      );
+      assert.deepEqual(releases(project), { openai: 'review' });
+    }
+});
+
+test('a list for a review by hand under the usual name brings the release that it needs', async (t) => {
   const project = await reviewed(t, 'claude');
   const file = fileOf(project);
-  const byHand = { role: 'second-review', policy: 'other-family' };
   file.router.assignments.push({ role: 'second-review', profiles: ['openai-review'] });
-  file.review.familyPolicy.push(byHand);
+  file.review.familyPolicy.push({ role: 'second-review', policy: 'other-family' });
   project.write(file);
-  await written(project, 'apply', '--setup', 'verify');
-  const { router, review } = fileOf(project);
-  assert.deepEqual(router.assignments, [{ role: 'second-review', profiles: ['openai-review'] }]);
-  assert.deepEqual(review.familyPolicy, [byHand]);
-  assert.deepEqual(releases(project), { openai: 'review' });
+  await written(project, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'google');
+  assert.deepEqual(releases(project), { openai: 'review', google: 'review' });
 });
 
 test('the way to a first review keeps the QA plans, and another name of the agent is kept', async (t) => {

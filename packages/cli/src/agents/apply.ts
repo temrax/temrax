@@ -16,8 +16,7 @@ import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
-import { skillsFolders } from '../init.ts';
-import { skillFiles } from '../skills.ts';
+import { skillPaths } from '../init.ts';
 import { cmakeScripts } from '../presets/cpp.ts';
 import { nextestProfiles } from '../presets/rust.ts';
 import { gitExecutable } from '../settings.ts';
@@ -57,10 +56,11 @@ const APPLY_OPTIONS = {
 
 /** What `temrax init` writes in every project, beside the skills. */
 const INIT_FILES = [OWN_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
-/** Its skills, each by name: one of the project may begin with "temrax-", too, and stays out. */
-const INIT_SKILLS = [...new Set(skillFiles.map(({ name }) => name.split('/')[2]!))];
 
-/** What `temrax init` left here: what Git takes, and what it ignores. */
+/**
+ * What `temrax init` left here: what Git takes, and what it ignores. File by file, because a folder
+ * can hold what somebody else put there.
+ */
 function setupFilesIn(
   root: string,
   git: string,
@@ -69,23 +69,19 @@ function setupFilesIn(
 ) {
   const all = [
     ...INIT_FILES,
-    ...skillsFolders(host, root).flatMap((folder) =>
-      INIT_SKILLS.map((name) => `${folder}/${name}`),
-    ),
+    ...skillPaths(host, root),
     // Some test commands need a file beside them.
     ...[...nextestProfiles(commands, []), ...cmakeScripts(commands)].map(({ name }) => name),
   ];
   const present = all.filter((path) => existsSync(join(root, path)));
   // Git stops at a path that it ignores and adds nothing then.
-  const isIgnored = (path: string) => {
-    const { status } = spawnSync(git, ['check-ignore', '--quiet', '--', path], {
-      cwd: root,
-      windowsHide: true,
-    });
-    return status === 0;
-  };
+  const { stdout } = spawnSync(git, ['check-ignore', '-z', '--stdin'], {
+    ...{ cwd: root, windowsHide: true, encoding: 'utf8' },
+    input: present.join('\0'),
+  });
+  const named = new Set((stdout ?? '').split('\0'));
   const [taken, ignored] = [false, true].map((wanted) =>
-    present.filter((path) => isIgnored(path) === wanted),
+    present.filter((path) => named.has(path) === wanted),
   );
   return { taken: taken!, ignored: ignored! };
 }

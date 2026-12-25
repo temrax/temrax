@@ -2,7 +2,7 @@
 // touches the review and QA agents and what those need, and nothing else.
 import { reviewDefaults } from '@temrax/core/config';
 import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/config';
-import { authorId, providerOf, PROVIDERS } from './computer.ts';
+import { authorId, isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
 import { LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 
@@ -60,6 +60,9 @@ const GIVEN_IDS: ReadonlySet<string> = new Set([
   ...Object.keys(PROVIDERS).flatMap((provider) => [`${provider}-review`, `${provider}-qa`]),
 ]);
 const isGivenId = (id: string) => GIVEN_IDS.has(id.replace(/-\d+$/u, ''));
+/** Whether a profile has a name for authors, with the number of a second one or without. */
+const isAuthorName = ({ id, family }: ModelProfile) =>
+  AUTHOR_IDS.has(id) || id === authorId(family) || isNumberedAuthor(id, family);
 
 export const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
 export const secondRoleOf = (file: ConfigFile) =>
@@ -82,14 +85,13 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
-/** The second review, if there is one: a review by hand may have its name. */
+/** The second review, if there is one: a review by hand may have its name, and its policy says so. */
 function secondRolesOf(file: ConfigFile): readonly string[] {
   const second = secondRoleOf(file);
-  const isSecond =
-    writtenByOf(file).some(({ role }) => role === second) ||
-    file.review?.familyPolicy?.some(
-      ({ role, policy }) => role === second && policy === 'other-model',
-    );
+  const rule = file.review?.familyPolicy?.find(({ role }) => role === second);
+  const isSecond = rule
+    ? rule.policy === 'other-model'
+    : writtenByOf(file).some(({ role }) => role === second);
   return isSecond ? [second] : [];
 }
 
@@ -199,11 +201,40 @@ function withWriters(file: ConfigFile, writers: readonly string[]): ConfigFile {
   return { ...file, models: [...models, ...made] };
 }
 
+/**
+ * The file without a sign that any other family writes. A profile that a helper or a list still needs
+ * stays with them under a name that says nothing.
+ */
+function withoutOtherWriters(file: ConfigFile, writers: readonly string[]): ConfigFile {
+  const models = [...(file.models ?? [])];
+  const names = new Map<string, string>();
+  for (const [at, profile] of models.entries()) {
+    const { id, family } = profile;
+    if (id !== authorId(family) || writers.includes(family)) continue;
+    names.set(id, newId(models, id, 2));
+    models[at] = { ...profile, id: names.get(id)! };
+  }
+  if (names.size === 0) return file;
+  const renamed = <T extends { readonly profiles?: readonly string[] }>(list?: readonly T[]) =>
+    list?.map((entry) =>
+      entry.profiles
+        ? { ...entry, profiles: entry.profiles.map((id) => names.get(id) ?? id) }
+        : entry,
+    );
+  return {
+    ...file,
+    models,
+    router: { ...file.router, assignments: renamed(file.router?.assignments) },
+    review: { ...file.review, writtenBy: renamed(file.review?.writtenBy) },
+    agents: renamed(file.agents),
+  };
+}
+
 /** The id of the profile that runs this unit. A new one joins `models`. */
 function profileFor(
   models: ModelProfile[],
   unit: Unit,
-  job: string,
+  { role, job }: { readonly role: string; readonly job: string },
   file: ConfigFile,
   writers: readonly string[],
 ): string {
@@ -212,11 +243,14 @@ function profileFor(
     writingIn(file).flatMap(({ id, family }) => (writers.includes(family) ? [id] : [])),
   );
   const same = models.filter(
-    ({ id, ...profile }) => !AUTHOR_IDS.has(id) && !writing.has(id) && sameUnit(unit, profile),
+    (profile) => !isAuthorName(profile) && !writing.has(profile.id) && sameUnit(unit, profile),
   );
-  // The one that a list has already, so that a second call finds what the first one wrote.
+  // The one that this agent has already, then that of another one, so that a second call finds what the
+  // first one wrote. A client can have a profile of the same model beside it.
+  const own = new Set(allProfilesOf(file, role).map(({ id }) => id));
   const used = usedProfiles(file);
-  const known = same.find(({ id }) => used.has(id)) ?? same[0];
+  const known =
+    same.find(({ id }) => own.has(id)) ?? same.find(({ id }) => used.has(id)) ?? same[0];
   if (known) return known.id;
   const { provider, family, model, effort } = unit;
   // Another effort of a model keeps the way in which the project reaches it.
@@ -280,29 +314,38 @@ function withProfiles(
   let changed = file.router?.assignments;
   for (const [role, entry] of roles) {
     const ids = (entry?.units ?? []).map((unit) =>
-      profileFor(models, unit, entry!.job, file, writers),
+      profileFor(models, unit, { role, job: entry!.job }, file, writers),
     );
     changed = withRole(changed, role, entry && { role, profiles: [...new Set(ids)] });
   }
+  const listed = new Set((changed ?? []).flatMap(({ profiles }) => profiles));
+  const isDropped = (profile: ModelProfile) => {
+    const { id, family } = profile;
+    if (others.has(id) || listed.has(id)) return false;
+    if (!isAuthorName(profile)) return own.has(id);
+    // Without named writers a family that only the project knows keeps its own.
+    if (id === authorId(family) && !AUTHOR_IDS.has(id) && writers.length === 0) return false;
+    return isNumberedAuthor(id, family) || !writers.includes(family);
+  };
   // A new reviewer can make the author of a list known, too. Then a dropped writer leaves after all.
-  const isNeeded = (profile: ModelProfile) =>
-    written.some(
-      (entry) =>
-        isAuthorOf(entry, profile) &&
-        !models.some((other) => other !== profile && isAuthorOf(entry, other)),
-    );
-  const isDropped = (profile: ModelProfile) =>
-    AUTHOR_IDS.has(profile.id) && !writers.includes(profile.family) && !others.has(profile.id);
+  for (const profile of models.filter(isDropped)) {
+    const rest = models.filter((other) => other !== profile);
+    const isKnown = (entry: WrittenBy) => rest.some((other) => isAuthorOf(entry, other));
+    if (written.every((entry) => !isAuthorOf(entry, profile) || isKnown(entry)))
+      models.splice(models.indexOf(profile), 1);
+  }
   const next: ConfigFile = {
     ...file,
     router: { ...file.router, assignments: changed },
-    models: models.filter((profile) => !isDropped(profile) || isNeeded(profile)),
+    models,
     review: { ...file.review, writtenBy: written.length > 0 ? written : undefined },
   };
   // A later call without --writers has to read the same ones.
   const read = new Set(writersIn(next));
   const isSaid = writers.length === 0 || read.symmetricDifference(new Set(writers)).size === 0;
-  return inOrderOf(file, isSaid ? next : withWriters(next, writers));
+  return isSaid
+    ? inOrderOf(file, next)
+    : withoutOtherWriters(inOrderOf(file, withWriters(next, writers)), writers);
 }
 
 /** The same models in the order in which the file had them. The new ones follow. */
@@ -408,11 +451,12 @@ function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
 
 /** Verify only: the required roles leave, with everything that only they needed. */
 function withoutReview(file: ConfigFile): ConfigFile {
-  const required = [...(file.review?.required ?? []), ...(file.qa?.required ?? [])];
-  if (required.length === 0) return file;
+  // An agent by hand may have the usual name of a required one. Only what is required ends.
+  const first = (file.review?.required ?? []).map(({ role }) => role);
   // Without a first review there is no second one.
-  const seconds = secondRolesOf(file);
-  const roles = [...required.map(({ role }) => role), ...seconds];
+  const reviews = first.length > 0 ? [...first, ...secondRolesOf(file)] : [];
+  const roles = [...reviews, ...plannersOf(file)];
+  if (roles.length === 0) return file;
   const byHand = (file.review?.familyPolicy ?? []).some(({ role }) => !roles.includes(role));
   // A review by hand still needs to know who writes, under every policy.
   const writers = (file.models ?? []).flatMap(({ id, family }) =>
@@ -427,10 +471,7 @@ function withoutReview(file: ConfigFile): ConfigFile {
     ...bare,
     security: {
       ...file.security,
-      providerData: releasesOf(file, bare, {
-        review: [reviewRoleOf(file), ...seconds],
-        qa: plannersOf(file),
-      }),
+      providerData: releasesOf(file, bare, { review: reviews, qa: plannersOf(file) }),
     },
     review: {
       ...bare.review,
@@ -487,11 +528,13 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   };
   const units = reviewersFor(file, choice);
   const planners = choice.qa ? [choice.qa] : profilesOf(file, roles.qa);
+  // An agent by hand may have the usual name of the one that plans.
+  const hadPlans = plannersOf(file).length > 0;
   const next = withProfiles(
     file,
     new Map([
       [roles.review, { units, job: 'review' }],
-      ...(plans || file.qa
+      ...(plans || hadPlans
         ? [
             [
               roles.qa,
@@ -518,7 +561,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
       ? reviewed
       : plans
         ? withRole(reviewed, roles.qa, { role: roles.qa, policy: 'any' })
-        : file.qa
+        : hadPlans
           ? withRole(reviewed, roles.qa, null)
           : reviewed,
     required: [{ role: roles.review, paths: paths.review }],
@@ -597,7 +640,8 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   let entries = writtenByOf(file);
   const write = (role: string, { family, model }: Reviewers, units: readonly Unit[]) => {
     const author: Pick<WrittenBy, 'family' | 'model'> = model === null ? { family } : { model };
-    const ids = units.map((unit) => profileFor(models, unit, 'review', file, writers));
+    const job = { role, job: 'review' };
+    const ids = units.map((unit) => profileFor(models, unit, job, file, writers));
     const profiles = [...new Set(ids)];
     const at = entries.findIndex(
       (entry) =>
@@ -657,7 +701,8 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
     writers.every((family) => read.includes(family)) &&
     read.every((family) => writers.includes(family) || isNamed(family));
   const next = inOrderOf(file, isSaid ? kept : withWriters(kept, writers));
-  const reviewing = [review, ...secondRolesOf(next)];
+  // A call that names a second review needs its releases, whatever its policy is.
+  const reviewing = [review, ...(rows.some((row) => row.second) ? [second] : secondRolesOf(next))];
   const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
   return tidy(file, {
     ...next,

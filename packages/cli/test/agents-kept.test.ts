@@ -267,7 +267,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   const ignoring = await setUp();
   assert.match(
     ignoring.answer,
-    /Git ignores \.claude\/settings\.json, \.claude\/skills\/temrax-spec, .*, so/u,
+    /Git ignores \.claude\/settings\.json, \.claude\/skills\/temrax-spec\/SKILL\.md, .*, so/u,
   );
   assert.deepEqual(
     ignoring.inCommit,
@@ -286,7 +286,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   symlinkSync(join(folder, 'shared/agents'), join(folder, '.agents/skills'), 'junction');
   const linked = await setUp();
   // Without the quotes a shell would take the name apart.
-  assert.match(linked.answer, /git add .*"shared\/our skills\/temrax-ship"/u);
+  assert.match(linked.answer, /git add .*"shared\/our skills\/temrax-ship\/SKILL\.md"/u);
   assert.deepEqual(linked.inCommit, linked.changed);
   for (const skills of ['shared/our skills', 'shared/agents'])
     assert.ok(
@@ -318,6 +318,36 @@ const second = {
   ...{ id: 'claude-second', provider: 'anthropic', family: 'claude' },
   ...{ model: 'claude-fable-5-2', effort: 'high' },
 };
+
+test('the end of the QA plans gives an agent by hand nothing, whatever its name is', async (t) => {
+  for (const role of ['review', 'second-review', 'by-hand']) {
+    const file = { ...example(), schemaVersion: 10 };
+    file.router.assignments = [
+      { role, profiles: ['openai-review'] },
+      { role: 'qa-engineer', profiles: ['claude-second'] },
+    ];
+    file.models.push(second);
+    file.review = { familyPolicy: [{ role, policy: 'other-family' }] };
+    file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+    file.security.providerData = [
+      { provider: 'anthropic', operations: ['qa'], sides: ['base'], attachments: false },
+    ];
+    const project = makeProject(t, file);
+    assert.doesNotMatch(await apply(project, '--setup', 'verify'), /may receive/u);
+    const left = fileOf(project);
+    assert.deepEqual(left.router.assignments, [{ role, profiles: ['openai-review'] }]);
+    assert.deepEqual([left.review, left.security, left.qa], [file.review, undefined, undefined]);
+  }
+
+  // The other way round: a review turns on where an agent by hand is called like the one that plans.
+  const named = { ...example(), schemaVersion: 10, qa: { required: [] } };
+  named.router.assignments.push({ role: 'qa-engineer', profiles: ['openai-review'] });
+  named.review.familyPolicy.push({ role: 'qa-engineer', policy: 'other-family' });
+  const project = makeProject(t, named);
+  await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high');
+  assert.deepEqual(fileOf(project).router.assignments[1], named.router.assignments[1]);
+  assert.deepEqual(fileOf(project).review.familyPolicy, named.review.familyPolicy);
+});
 
 test('an agent by hand keeps what it needs, and neither more nor the review of the others', async (t) => {
   // It lacks a release of its own. That is no reason to keep the review.

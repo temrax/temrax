@@ -109,23 +109,30 @@ function noticesOf(
       },
     ];
   });
-  const isAsked = (file.review?.second?.tags?.length ?? 0) > 0;
+  const hasTags = (file.review?.second?.tags?.length ?? 0) > 0;
   const isNew = !file.router?.assignments?.some(({ role }) => role === second);
-  const twice = pairings.flatMap((pairing): Notice[] => {
-    const { agent, author, reviewer } = pairing;
-    const seconds = pairings.filter((other) => other.agent === second);
-    // A model without a line of its own has the second reviewer of its family.
-    const other =
-      seconds.find((entry) => isDeepStrictEqual(entry.author, author)) ??
-      seconds.find((entry) => entry.author.family === author.family && !entry.author.model);
-    return agent === review &&
-      (rowOf(author) || author.named) &&
-      reviewer &&
-      other?.reviewer?.model === reviewer.model
+  const [firsts, seconds] = [review, second].map((agent) =>
+    pairings.filter((pairing) => pairing.agent === agent),
+  ) as [Pairing[], Pairing[]];
+  // A model without a line of its own has the reviewer of its family.
+  const reviewerIn = (lines: readonly Pairing[], author: Author) =>
+    (
+      lines.find((line) => isDeepStrictEqual(line.author, author)) ??
+      lines.find((line) => line.author.family === author.family && !line.author.model)
+    )?.reviewer;
+  // Each of the two lists can hold a model that the other one does not name.
+  const onlySecond = seconds.filter(
+    ({ author }) => !firsts.some((line) => isDeepStrictEqual(line.author, author)),
+  );
+  const twice = [...firsts, ...onlySecond].flatMap((pairing): Notice[] => {
+    const { author } = pairing;
+    const model = reviewerIn(firsts, author)?.model;
+    const isAsked = rowOf(author) ?? rowOf({ ...author, model: null }) ?? author.named;
+    return isAsked && model && model === reviewerIn(seconds, author)?.model
       ? [
           {
             check: true,
-            text: `Both reviews of work of ${nameOf(pairing)} are by ${reviewer.model}. Name another model with --second.`,
+            text: `Both reviews of work of ${nameOf(pairing)} are by ${model}. Name another model with --second.`,
           },
         ]
       : [];
@@ -141,7 +148,7 @@ function noticesOf(
           },
         ]
       : []),
-    ...(pairings.some(({ author }) => rowOf(author)?.second) && !isAsked
+    ...(pairings.some(({ author }) => rowOf(author)?.second) && !hasTags
       ? [
           {
             check: false,

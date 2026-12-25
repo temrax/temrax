@@ -354,15 +354,20 @@ function resolveSkillsFolder(
   return { kind: 'follow', folder };
 }
 
-/** The folders that hold the skills of `temrax init`: the usual ones, or what they link to. */
-export function skillsFolders(host: Host, root: string): string[] {
-  const folderOf = (path: string, other: string) => {
-    const found = resolveSkillsFolder(host, root, path, other);
-    if (found.kind === 'follow') return [found.folder];
-    return found.kind === 'default' ? [path] : [];
-  };
-  const claude = folderOf(CLAUDE_SKILLS, AGENTS_SKILLS);
-  return [...new Set([...claude, ...folderOf(AGENTS_SKILLS, CLAUDE_SKILLS)])];
+/** Where `temrax init` writes the files of its skills: below the usual folders, or below what they link to. */
+export function skillPaths(host: Host, root: string): string[] {
+  const paths = [
+    [CLAUDE_SKILLS, AGENTS_SKILLS],
+    [AGENTS_SKILLS, CLAUDE_SKILLS],
+  ].flatMap(([own, other]) => {
+    const found = resolveSkillsFolder(host, root, own!, other!);
+    if (found.kind === 'skip' || found.kind === 'conflict') return [];
+    const folder = found.kind === 'follow' ? found.folder : own!;
+    return skillFiles
+      .filter(({ name }) => name.startsWith(`${own}/`))
+      .map(({ name }) => posix.join(folder, name.slice(own!.length + 1)));
+  });
+  return [...new Set(paths)];
 }
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
