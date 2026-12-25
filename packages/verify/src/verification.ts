@@ -73,6 +73,11 @@ export interface Verification {
   readonly execution: ExecutionRun | null;
   /** Where a blocked run stopped before its own verdict, or `null`. */
   readonly stopped: VerificationStage | null;
+  /**
+   * Whether a call of Git failed and ended the run. The result has no reason for that in its format and
+   * says `interrupted`; whoever answers a user says what happened.
+   */
+  readonly gitFailed: boolean;
 }
 
 const staleReasons: ReadonlySet<string> = new Set(['stale_plan', 'base_not_ancestor']);
@@ -317,6 +322,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   let run: ExecutionRun | null = null;
   let green: string | null = null;
   let stopped: VerificationStage | null = null;
+  let gitFailed = false;
   let outcome: Outcome;
   let cases: number | null = null;
   // What the result names before a binding exists: the checkout's head and tree, else the base.
@@ -391,7 +397,18 @@ export async function runVerification(input: VerificationInput): Promise<Verific
       admission,
       execution: run,
       stopped,
+      gitFailed,
     };
+  };
+  /** A refusal of `error` at `stage`; `reason` for every one but a failed call of Git. */
+  const refuse = (
+    error: Refusal,
+    stage: VerificationStage,
+    reason: BlockedReason,
+    bound = false,
+  ) => {
+    gitFailed = error.code === 'git_failed';
+    return block(stage, gitFailed ? 'interrupted' : reason, bound);
   };
   const block = (stage: VerificationStage, reason: BlockedReason, bound = false) => {
     stopped = stage;
@@ -405,7 +422,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     mode = base.settings.verify.effectLevel;
   } catch (error) {
     if (!isRefusal(error)) throw error;
-    return block('configuration', 'unbound_plan');
+    return refuse(error, 'configuration', 'unbound_plan');
   }
   const count = countCases(admit.basePlan, input.inventory);
   if (count.outcome === 'missing') return block('inventory', 'inventory_missing');
@@ -420,7 +437,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
       return block('admission', 'unbound_plan');
   } catch (error) {
     if (!isRefusal(error)) throw error;
-    return block('admission', 'unbound_plan');
+    return refuse(error, 'admission', 'unbound_plan');
   }
 
   const admitted = new Set(admission.steps.map((step) => step.id));
@@ -435,7 +452,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     });
   } catch (error) {
     if (!isRefusal(error)) throw error;
-    return block('execution', 'interrupted', true);
+    return refuse(error, 'execution', 'interrupted', true);
   }
   if (run.outcome === 'refused') return block('execution', executionReason(run));
   const ran = casesOf(run.obligations);
@@ -487,6 +504,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     admission,
     execution: run,
     stopped,
+    gitFailed,
   };
 }
 

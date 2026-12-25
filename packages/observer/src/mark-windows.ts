@@ -363,15 +363,7 @@ async function readAims(repository: string, input: MarkInput) {
         : before && graph && !isDescendantInGraph(graph, commit, before)
           ? graph.get(commit)
           : undefined;
-    let first: string | null = null;
-    let main = head;
-    for (let own = parentsOf(main); own; own = parentsOf(main)) {
-      // A branch without a root on main has no beginning there.
-      if (own[0] === undefined) return null;
-      first = main;
-      main = own[0];
-    }
-    return first === null ? null : { first, main };
+    return beginOf(head, parentsOf);
   };
   const landed = new Set(merges.map((merge) => merge.commit));
   /** The folder of a mark that still stands, and when commits were made in it. */
@@ -621,6 +613,28 @@ async function landedAs(
   return known.flatMap(({ merge, squash }) => (trees.get(squash) === merge.tree ? [merge] : []));
 }
 
+/** The first commit of a branch, and the state of main it was built on. */
+export interface Branch {
+  readonly first: string;
+  readonly main: string;
+}
+
+/** Where the branch that ends at `head` began. `parentsOf` answers only for commits of the branch. */
+export function beginOf(
+  head: string,
+  parentsOf: (commit: string) => readonly string[] | undefined,
+): Branch | null {
+  let first: string | null = null;
+  let main = head;
+  for (let own = parentsOf(main); own; own = parentsOf(main)) {
+    // A branch without a root on main has no beginning there.
+    if (own[0] === undefined) return null;
+    first = main;
+    main = own[0];
+  }
+  return first === null ? null : { first, main };
+}
+
 /**
  * Those of the commits that an earlier landing may have brought whose head nobody knows. A branch
  * can stand on another one that somebody merged by hand. Then the commits of the lower one are no
@@ -812,7 +826,7 @@ export async function readMarkedSessions(
   if (input.marks.length === 0) return sessions;
   const aims = await readAims(repository, input);
   const { branchOf, folderOf } = aims;
-  const branches = new Map<string, { readonly first: string; readonly main: string }>();
+  const branches = new Map<string, Branch>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const all = withRoles(own, aims);
     const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
@@ -827,22 +841,34 @@ export async function readMarkedSessions(
     const place = own.some((item) => before(item.at, mark.at)) ? null : folderOf(mark);
     sessions.set(name, { id, marks, ...(place ? { place } : {}) });
   }
+  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
+    sessions.set(name, { ...sessions.get(name)!, begun });
+  return sessions;
+}
+
+/** Before which time each of the branches cannot have existed. */
+export async function branchStarts(
+  repository: string,
+  branches: ReadonlyMap<string, Branch>,
+  merges: MarkInput['merges'],
+): Promise<ReadonlyMap<string, string>> {
   const times = await commitTimes(repository, [
     ...new Set([...branches.values()].flatMap(({ first, main }) => [first, main])),
   ]);
+  const starts = new Map<string, string>();
   for (const [name, { first, main }] of branches) {
     const { written } = times.get(first)!;
     const { placed } = times.get(main)!;
     // After a rebase main is younger than the work. Then its last landing before that work counts.
     const begun = before(written, placed)
-      ? input.merges
+      ? merges
           .map((merge) => merge.mergedAt)
           .filter((mergedAt) => !before(written, mergedAt))
           .reduce<string | undefined>((a, b) => (a === undefined ? b : later(a, b)), undefined)
       : placed;
-    if (begun !== undefined) sessions.set(name, { ...sessions.get(name)!, begun });
+    if (begun !== undefined) starts.set(name, begun);
   }
-  return sessions;
+  return starts;
 }
 
 /**

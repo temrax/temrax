@@ -608,6 +608,35 @@ test('project targets override shared defaults even when the same value appears 
   }
 });
 
+test('uncertain test metadata names the decision before asking for a TRX report', () => {
+  const csproj = (spec: string) =>
+    setup({
+      'Demo.csproj': `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>${spec}</Project>`,
+    });
+  const sdk = '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk"/></ItemGroup>';
+  const conditional = csproj(
+    sdk.replace('<PackageReference', '<PackageReference Condition="check"'),
+  );
+  assert.ok(typeof conditional === 'string');
+  assert.match(
+    conditional,
+    /conditional PackageReference.*target framework.*configuration.*property.*TRX/u,
+  );
+  const platform = csproj(
+    sdk.replace('<ItemGroup>', `<ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">`),
+  );
+  assert.ok(typeof platform === 'string');
+  assert.match(platform, /operating system.*--test-format trx/u);
+  const unknown = csproj(
+    '<PropertyGroup><IsTestProject>$(TestFlag)</IsTestProject></PropertyGroup>' + sdk,
+  );
+  assert.ok(typeof unknown === 'string');
+  assert.match(unknown, /IsTestProject.*true.*false.*--test-format trx/u);
+  const known = csproj('<PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>' + sdk);
+  assert.ok(typeof known !== 'string');
+  assert.equal(known.commands.length, 1);
+});
+
 test('a conditional test flag in shared props names its source and the affected test project', () => {
   const files = {
     'Directory.Build.props':
@@ -1291,4 +1320,393 @@ test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Win
   assert.equal(combined.length, 2);
   assert.match(combined[0]!, /MSBUILDDISABLENODEREUSE=1/u);
   assert.match(combined[1]!, /net10\.0-windows10\.0\.19041\.0.*requires Windows/u);
+});
+
+test('V1.148: .NET follows explicit CI workflow project selection and names omitted or commented-out projects in notRun', () => {
+  const mkProj = (name: string) =>
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>` +
+    `<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="xunit" /></ItemGroup></Project>`;
+  const baseFiles = {
+    'src/Tests/Runtime.Tests/Runtime.Tests.csproj': mkProj('Runtime.Tests'),
+    'src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj': mkProj('Diagnostic.Tests'),
+    'src/Tests/Script.Tests/Script.Tests.csproj': mkProj('Script.Tests'),
+    'src/Tests/App.Tests/App.Tests.csproj': mkProj('App.Tests'),
+  };
+
+  // peachpie shape: workflow runs only Runtime.Tests and Diagnostic.Tests; Script.Tests is commented out.
+  const narrowed = configured({
+    ...baseFiles,
+    '.github/workflows/dotnet.yml': [
+      'jobs:',
+      '  build:',
+      '    steps:',
+      '      - run: dotnet restore',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests --verbosity normal',
+      '      - run: dotnet test ./src/Tests/Diagnostic.Tests --verbosity normal',
+      '#     - run: dotnet test ./src/Tests/Script.Tests --verbosity normal',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    narrowed.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.deepEqual(narrowed.notRun, [
+    {
+      folder: 'src/Tests/App.Tests',
+      file: '.github/workflows/dotnet.yml',
+      reason: 'does not run "src/Tests/App.Tests/App.Tests.csproj"',
+    },
+    {
+      folder: 'src/Tests/Script.Tests',
+      file: '.github/workflows/dotnet.yml',
+      reason: 'does not run "src/Tests/Script.Tests/Script.Tests.csproj"',
+    },
+  ]);
+
+  // Codex 2 finding 1: chained `dotnet test A && dotnet test B` keeps BOTH projects, and a YAML
+  // `name: dotnet test ...` with `run: echo hello` is ignored rather than dropping other suites.
+  const chained = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests && dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    chained.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(chained.notRun?.length, 2);
+
+  const stepNameOnly = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - name: dotnet test ./src/Tests/Runtime.Tests',
+      '        run: echo hello',
+    ].join('\n'),
+  });
+  assert.equal(stepNameOnly.commands.length, 4);
+  assert.equal(stepNameOnly.notRun, undefined);
+
+  // Codex 2 follow-up: command-local env assignments (`CI=true dotnet test B`) keep B alongside A,
+  // while wrapped or conditional `dotnet test` invocations fail closed and keep all projects.
+  const envAssigned = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests',
+      '      - run: CI=true DOTNET_NOLOGO=1 dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    envAssigned.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(envAssigned.notRun?.length, 2);
+
+  // Counterparts: solution-wide, bare, dynamic, conditional/wrapped, or custom working-directory
+  // workflows keep all 4 projects instead of dropping a suite on an incomplete read.
+  for (const [label, wf] of [
+    ['solution', '      - run: dotnet test App.slnx\n'],
+    [
+      'bare alongside explicit project',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n      - run: dotnet test --no-restore\n',
+    ],
+    ['dynamic', '      - run: dotnet test $_.FullName\n'],
+    [
+      'working-directory alongside matched project',
+      '      - working-directory: tools\n        run: dotnet test ./src/Tests/Runtime.Tests\n',
+    ],
+    [
+      'shell conditional second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: if [ -d src/Tests/Diagnostic.Tests ]; then dotnet test ./src/Tests/Diagnostic.Tests; fi\n',
+    ],
+    [
+      'subshell or wrapper around second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: timeout 60 dotnet test ./src/Tests/Diagnostic.Tests\n',
+    ],
+    [
+      'shell cd inside workflow',
+      '      - run: cd tools && dotnet test ./src/Tests/Runtime.Tests\n',
+    ],
+  ] as const) {
+    const all = configured({
+      ...baseFiles,
+      '.github/workflows/ci.yml': `jobs:\n  test:\n    steps:\n${wf}`,
+    });
+    assert.equal(all.commands.length, 4, label);
+    assert.equal(all.notRun, undefined, label);
+  }
+});
+
+test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditions for the host OS and refuses every other condition', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (file) => files[file] ?? null },
+      { platform },
+    );
+  const targetsOf = (files: Files, platform: NodeJS.Platform): readonly string[] => {
+    const answer = setupOn(files, platform);
+    assert.ok(
+      typeof answer !== 'string',
+      `expected commands on ${platform}, got: ${String(answer)}`,
+    );
+    return answer.commands.map((cmd) => cmd.args![cmd.args!.indexOf('-f') + 1]!);
+  };
+
+  // bchavez/Bogus shape: PropertyGroup Condition="'$(OS)' == 'Windows_NT'" and != 'Windows_NT'.
+  const bogus: Files = {
+    'Source/Bogus.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Bogus.Tests", "Bogus.Tests\\Bogus.Tests.csproj", "{1}"\nEndProject\n',
+    'Source/Directory.Build.props':
+      '<Project><PropertyGroup><LangVersion>14.0</LangVersion></PropertyGroup></Project>',
+    'Source/Bogus.Tests/Bogus.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      `  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">`,
+      '    <TargetFrameworks>net472;net6.0;net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      `  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">`,
+      '    <TargetFrameworks>net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      '  <ItemGroup>',
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />',
+      '    <PackageReference Include="xunit" Version="2.6.3" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  assert.deepEqual(targetsOf(bogus, 'linux'), ['net9.0']);
+  assert.deepEqual(targetsOf(bogus, 'darwin'), ['net9.0']);
+  assert.deepEqual(targetsOf(bogus, 'win32'), ['net472', 'net6.0', 'net9.0']);
+
+  // Additive TargetFrameworks, reversed operand order, double quotes, and property-level Condition.
+  const additive: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      '    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>',
+      `    <TargetFrameworks Condition="'Windows_NT' == '$(OS)'">$(TargetFrameworks);net48</TargetFrameworks>`,
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  assert.deepEqual(targetsOf(additive, 'linux'), ['net8.0', 'net9.0']);
+  assert.deepEqual(targetsOf(additive, 'win32'), ['net8.0', 'net9.0', 'net48']);
+
+  // Switching singular TargetFramework on non-Windows vs plural TargetFrameworks on Windows,
+  // using double quotes inside single-quoted XML attributes.
+  const singularVsPlural: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      `  <PropertyGroup Condition='"$(OS)" == "Windows_NT"'>`,
+      '    <TargetFrameworks>net472;net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      `  <PropertyGroup Condition='"Windows_NT" != "$(OS)"'>`,
+      '    <TargetFramework>net9.0</TargetFramework>',
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  assert.deepEqual(targetsOf(singularVsPlural, 'linux'), ['net9.0']);
+  assert.deepEqual(targetsOf(singularVsPlural, 'win32'), ['net472', 'net9.0']);
+
+  // Windows-only OS block with no non-Windows branch refuses on Linux and works on Windows.
+  const windowsOnlyBranch: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      `  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">`,
+      '    <TargetFrameworks>net472;net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  const winOnlyOnLinux = setupOn(windowsOnlyBranch, 'linux');
+  assert.ok(typeof winOnlyOnLinux === 'string' && winOnlyOnLinux.includes('TargetFramework'));
+  assert.deepEqual(targetsOf(windowsOnlyBranch, 'win32'), ['net472', 'net9.0']);
+
+  // READING-635 Point 2: OS-conditional frameworks skipped for the other system are reported under notRun.
+  const winAndLinuxPair: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      `  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">`,
+      '    <TargetFrameworks>net48;net8.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      `  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">`,
+      '    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  const onLinux = setupOn(winAndLinuxPair, 'linux');
+  assert.ok(typeof onLinux !== 'string');
+  assert.deepEqual(
+    onLinux.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0'],
+  );
+  assert.deepEqual(onLinux.notRun, [
+    {
+      folder: '.',
+      file: 'Tests.csproj',
+      reason:
+        'leaves out target framework "net48" (for Windows only; this setup was made on Linux)',
+    },
+  ]);
+
+  const onWindows = setupOn(winAndLinuxPair, 'win32');
+  assert.ok(typeof onWindows !== 'string');
+  assert.deepEqual(
+    onWindows.commands.map((c) => c.args?.[3]),
+    ['net48', 'net8.0'],
+  );
+  assert.deepEqual(onWindows.notRun, [
+    {
+      folder: '.',
+      file: 'Tests.csproj',
+      reason:
+        'leaves out target framework "net9.0" (for non-Windows only; this setup was made on Windows)',
+    },
+  ]);
+
+  // Bogus and additive shapes name skipped Windows-only frameworks in notRun on Linux.
+  const bogusOnLinux = setupOn(bogus, 'linux');
+  assert.ok(typeof bogusOnLinux !== 'string');
+  assert.ok(
+    bogusOnLinux.notRun?.some(
+      (entry) =>
+        entry.file === 'Source/Bogus.Tests/Bogus.Tests.csproj' &&
+        entry.reason.includes('"net472"') &&
+        entry.reason.includes('Windows') &&
+        entry.reason.includes('Linux'),
+    ),
+    JSON.stringify(bogusOnLinux.notRun),
+  );
+  assert.ok(
+    bogusOnLinux.notRun?.some(
+      (entry) =>
+        entry.file === 'Source/Bogus.Tests/Bogus.Tests.csproj' && entry.reason.includes('"net6.0"'),
+    ),
+    JSON.stringify(bogusOnLinux.notRun),
+  );
+  const additiveOnLinux = setupOn(additive, 'linux');
+  assert.ok(typeof additiveOnLinux !== 'string');
+  assert.ok(
+    additiveOnLinux.notRun?.some((entry) => entry.reason.includes('"net48"')),
+    JSON.stringify(additiveOnLinux.notRun),
+  );
+  const additiveOnWin = setupOn(additive, 'win32');
+  assert.ok(typeof additiveOnWin !== 'string');
+  assert.equal(additiveOnWin.notRun, undefined);
+
+  // Refusal twins: every other condition MUST still be refused with its reason on both OSes.
+  const refusedConditions = [
+    `Condition="'$(Configuration)' == 'Release'"`,
+    `Condition="'$(OS)' == 'Unix'"`,
+    `Condition="'$(OS)' == 'Windows_NT' AND '$(CI)' == 'true'"`,
+    `Condition="'$(OS)' == 'Windows_NT' OR '$(CI)' == 'true'"`,
+    `Condition="$([MSBuild]::IsOSPlatform('Linux'))"`,
+    `Condition="'$(OS)' == '$(OS)'"`,
+    `Condition="$(OS) == Windows_NT"`,
+    `Condition=""`,
+  ];
+  for (const cond of refusedConditions) {
+    const twin: Files = {
+      'Tests.csproj': [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        `  <PropertyGroup ${cond}>`,
+        '    <TargetFrameworks>net9.0</TargetFrameworks>',
+        '  </PropertyGroup>',
+        '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    };
+    for (const platform of ['linux', 'win32'] as const) {
+      const refusal = setupOn(twin, platform);
+      assert.ok(
+        typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
+        `${cond} on ${platform}: ${String(refusal)}`,
+      );
+    }
+  }
+
+  // <Choose><When> stays refused even with a Windows_NT condition (with or without <Otherwise>).
+  for (const chooseTwin of [
+    {
+      'Tests.csproj': [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <Choose>',
+        `    <When Condition="'$(OS)' == 'Windows_NT'">`,
+        '      <PropertyGroup><TargetFrameworks>net472;net9.0</TargetFrameworks></PropertyGroup>',
+        '    </When>',
+        '    <Otherwise>',
+        '      <PropertyGroup><TargetFrameworks>net9.0</TargetFrameworks></PropertyGroup>',
+        '    </Otherwise>',
+        '  </Choose>',
+        '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    },
+    {
+      'Tests.csproj': [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>',
+        '  <Choose>',
+        `    <When Condition="'$(OS)' == 'Windows_NT'">`,
+        '      <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+        '    </When>',
+        '  </Choose>',
+        '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    },
+  ] satisfies readonly Files[]) {
+    for (const platform of ['linux', 'win32'] as const) {
+      const refusal = setupOn(chooseTwin, platform);
+      assert.ok(
+        typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
+        `Choose on ${platform}: ${String(refusal)}`,
+      );
+    }
+  }
+
+  // Overriding <OS> earlier in the project makes subsequent OS conditions unreadable and refused.
+  const overriddenOs: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><OS>Unix</OS></PropertyGroup>',
+      `  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">`,
+      '    <TargetFrameworks>net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  for (const platform of ['linux', 'win32'] as const) {
+    const refusal = setupOn(overriddenOs, platform);
+    assert.ok(
+      typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
+      `overridden OS on ${platform}: ${String(refusal)}`,
+    );
+  }
 });

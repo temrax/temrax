@@ -5,6 +5,7 @@ import {
   accountForRepositoryTests,
   standaloneSuiteTitles,
   type ObservedPreset,
+  type RefusedPreset,
 } from './account.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
@@ -47,6 +48,7 @@ export interface FoundProject {
   readonly folder: string;
 }
 
+const inTests = /^tests?\/[^/]*$/u;
 export interface TestsNotRun extends NotRun {
   readonly technology: string;
 }
@@ -82,8 +84,8 @@ function normalizeCommandCwd(folder: string, command: PresetCommand): PresetComm
 export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
   const meta = metadataByFound.get(projects);
   const observed: ObservedPreset[] = [];
+  const refusedPresets: RefusedPreset[] = [];
   const fallbackPaths = new Set<string>();
-  let refused = false;
   let repoRead: ((path: string) => string | null) | null = null;
 
   return projects.map(({ preset, folder }, index): FoundProject => {
@@ -99,7 +101,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
       }
       const answer = preset.commands(project);
       if (typeof answer === 'string') {
-        refused = true;
+        refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {
         for (const { folder: module, file, reason } of answer.notRun ?? []) {
           notRun.push({
@@ -117,13 +119,17 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
         });
       }
 
-      if (index === projects.length - 1 && !refused) {
+      if (
+        index === projects.length - 1 &&
+        (refusedPresets.length === 0 || observed.some((entry) => entry.commands.length > 0))
+      ) {
         const allPaths = meta?.paths ?? [...fallbackPaths].sort();
         const extra = accountForRepositoryTests({
           paths: allPaths,
           read: repoRead ?? (() => null),
           observed,
           notRun,
+          refusedPresets,
           standaloneOnly: meta?.standaloneOnly ?? false,
         });
         for (const item of extra) notRun.push(item);
@@ -165,6 +171,10 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     );
     const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
     let files = own.filter(matches);
+    if (files.length === 0 && preset.onlyInTests) {
+      const all = paths.filter(matches);
+      if (all.every((path) => inTests.test(path))) files = all;
+    }
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.

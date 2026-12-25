@@ -153,7 +153,7 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
   return {
     outcomes: model.outcomes.filter(
       (item) =>
-        recent(item.landedAt ?? item.lastUsageAt) &&
+        recent(item.landedAt ?? item.refusedAt ?? item.lastUsageAt) &&
         (result === '' || item.state === result) &&
         roleHas(item, 'implementer', implementer) &&
         roleHas(item, 'review', reviewer) &&
@@ -274,6 +274,7 @@ function figuresOf({ outcomes, unbound }) {
   const sure = measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
+    refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
     recorded: totalOf(costs(everything)),
     lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },

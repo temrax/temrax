@@ -2,10 +2,46 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { deliverProject, pythonProgram } from '../src/deliver.ts';
+import { run } from '../src/cli.ts';
+import { deliverProject, githubProgram, pythonProgram } from '../src/deliver.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup } from './support/delivery.ts';
+import { git } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+
+test('a base without a setup is sent to init and not to another fetch', async (t) => {
+  const { world, target, row, hostFor } = await setup(t);
+  git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
+  git(world.work, ['rm', '--quiet', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
+  const base = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  const stop = (at: string, message: RegExp | string) =>
+    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+      code: 'base_changed',
+      message,
+    });
+  /** The sentence of a verification against the same base. */
+  const told = async (at: string, message: RegExp): Promise<string> => {
+    const place = ['--repository', world.work, '--base', at, '--git', gitPath()];
+    assert.equal(await run(['verify', 'run', ...place], world.host), EXIT.refused);
+    assert.match(world.last().message, message);
+    return world.last().message;
+  };
+  await stop(base, await told(base, /has no temrax\.config\.json\. Run temrax init, /u));
+  // One that cannot be used is corrected there. One that is not here yet is fetched.
+  git(world.work, ['switch', '--quiet', 'bare']);
+  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
+  git(world.work, ['add', 'temrax.config.json']);
+  git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
+  const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  const cannot = /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u;
+  await stop(unusable, await told(unusable, cannot));
+  await stop('a'.repeat(40), /^Fetch the current base/u);
+});
 
 for (const mode of ['red', 'observing', 'moved'] as const) {
   test('delivery refuses ' + mode + ' without a platform update', async (t) => {
@@ -24,6 +60,43 @@ for (const mode of ['red', 'observing', 'moved'] as const) {
     assert.equal(collections, mode === 'red' ? 1 : 0);
   });
 }
+
+test('GitHub CLI is found at its usual places, and a missing one or a missing sign-in says what to do', async (t) => {
+  /** A computer on which the links at `links` lead to the files beside them. */
+  const asked: string[] = [];
+  const at = (links: Readonly<Record<string, string>>) => (paths: readonly string[]) => {
+    asked.push(...paths);
+    return paths.map((path) => links[path]).find((file) => file !== undefined);
+  };
+  const linux = { platform: 'linux' } as const;
+  const snap = { '/snap/bin/gh': '/usr/bin/snap' };
+  const brew = { '/usr/local/bin/gh': '/usr/local/Cellar/gh/2.80.0/bin/gh' };
+  assert.equal(githubProgram(linux, at(brew)), '/usr/local/Cellar/gh/2.80.0/bin/gh');
+  // Called by its real name snap would start itself and not GitHub CLI.
+  assert.equal(githubProgram(linux, at(snap)), '/snap/bin/gh');
+  assert.equal(githubProgram(linux, at({ ...snap, ...brew })), brew['/usr/local/bin/gh']);
+  for (const [platform, places] of [
+    ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
+    ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
+  ] as const) {
+    asked.length = 0;
+    assert.throws(() => githubProgram({ platform }, at({})), {
+      code: 'missing_gh',
+      message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
+    });
+    assert.equal(asked.join(', '), places);
+  }
+
+  const { target, row, hostFor } = await setup(t);
+  const signedOut: Host = {
+    ...hostFor([row]),
+    github: () => ({ run: async () => ({ exit: 4, stdout: new Uint8Array() }) }),
+  };
+  await assert.rejects(deliverProject(signedOut, target), {
+    code: 'github_unavailable',
+    message: /Run "gh auth login"\.$/u,
+  });
+});
 
 test('delivery refuses missing and checkout Python before testing or updating', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'python');

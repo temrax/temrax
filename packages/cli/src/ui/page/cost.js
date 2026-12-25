@@ -2,7 +2,8 @@
 const UNBOUND = 'work that belongs to no outcome, such as work before a change began';
 
 function keyFigures(figures, all) {
-  const { verified, priced, landed, open, allIn, direct, lost, unbound, recorded } = figures;
+  const { verified, priced, landed, open, refused, allIn, direct, lost, unbound, recorded } =
+    figures;
   const { partial, unknown: none, measured } = figures;
   const count = all.outcomes.length;
   const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
@@ -30,13 +31,13 @@ function keyFigures(figures, all) {
                       .filter(Boolean)
                       .join(' and ')} of ${count} outcomes.`,
               ),
-          unbound.valued === 0
-            ? null
-            : outside(`Not included: ${money(unbound)} USD of ${UNBOUND}.`),
-          unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
             : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
+          unbound.valued === 0
+            ? null
+            : outside(`Another ${money(unbound)} USD went into ${UNBOUND}.`),
+          unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
   hero.classList.add('ui-hero');
   restsOn(hero, verified, 'verified outcome');
@@ -89,6 +90,7 @@ function keyFigures(figures, all) {
         null,
         [
           landed > verified ? `${landed - verified} landed without a proof recorded here.` : null,
+          refused > 0 ? `${refused} refused.` : null,
           open > 0 ? `${open} still open.` : null,
         ]
           .filter(Boolean)
@@ -100,7 +102,7 @@ function keyFigures(figures, all) {
             'Spent without a verified outcome',
             lost,
             share === null ? null : `${share} of the recorded cost. `,
-            'Outcomes not verified or still open',
+            'Outcomes not verified, refused or still open',
             unbound.valued === 0 ? '.' : `, and ${money(unbound)} USD of ${UNBOUND}.`,
           ),
     ),

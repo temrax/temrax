@@ -284,14 +284,19 @@ test('setup says once that the section holds for every agent in the repository',
   assert.doesNotMatch(p.shown.join('\n'), note);
 });
 
-test('the ship command tells an agent that a delivery is silent as long as the tests run', async (t) => {
+test('both ship skills distinguish selected checks from a confirmed merge', async (t) => {
   const p = repository(t);
   assert.equal(await p.init(), EXIT.passed);
-  for (const file of ['.claude/skills/temrax-ship/SKILL.md', '.agents/skills/temrax-ship/SKILL.md'])
-    assert.match(
-      p.read(file),
-      /prints nothing until it ends\. Give the command as\nlong as the tests take/u,
-    );
+  for (const file of [
+    '.claude/skills/temrax-ship/SKILL.md',
+    '.agents/skills/temrax-ship/SKILL.md',
+  ]) {
+    const skill = p.read(file).replace(/\s+/gu, ' ');
+    assert.match(skill, /checks required for this change and can reuse matching results/u);
+    assert.match(skill, /Give the command as long as the tests take/u);
+    assert.match(skill, /Confirm that the pull request has merged before reporting delivery/u);
+    assert.doesNotMatch(skill, /checked and merged|prints nothing until/u);
+  }
 });
 
 const GEMINI_IMPORT = '@./AGENTS.md\n';
@@ -404,4 +409,74 @@ test('the page says whose sessions give model and cost, and nothing about a chan
   );
   // The same state stands beside a change that was merged by hand.
   for (const sentence of Object.values(words)) assert.doesNotMatch(sentence, /verified/iu);
+});
+
+test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cannot run yet:" and omits observation config note', async (t) => {
+  const locked = (name: string, bin: Record<string, string>) => ({
+    version: '4.1.4',
+    resolved: `https://registry.npmjs.org/${name}/-/${name}-4.1.4.tgz`,
+    integrity: `sha512-${Buffer.alloc(64, 17).toString('base64')}`,
+    bin,
+  });
+
+  // 1a. Missing locked packages: hint opens with the plain-language sentence and omits schemaVersion/collectAfterDelivery.
+  const missingPkgs = repository(t, 'missing-pkgs');
+  const typedManifest = {
+    name: 'demo',
+    scripts: { test: 'node --test' },
+    devDependencies: { typescript: '4.1.4' },
+  };
+  writeFileSync(missingPkgs.path('package.json'), JSON.stringify(typedManifest) + '\n');
+  writeFileSync(
+    missingPkgs.path('package-lock.json'),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': typedManifest,
+        'node_modules/typescript': locked('typescript', { tsc: 'bin/tsc' }),
+      },
+    }) + '\n',
+  );
+  writeFileSync(missingPkgs.path('tsconfig.json'), '{}\n');
+  mkdirSync(missingPkgs.path('test'), { recursive: true });
+  writeFileSync(missingPkgs.path('test/demo.test.js'), 'export {};\n');
+  missingPkgs.commit('Add Node + TypeScript project without node_modules');
+  assert.equal(await missingPkgs.init(), EXIT.passed, JSON.stringify(missingPkgs.answer()));
+  const pkgTerminal = missingPkgs.shown.join('\n');
+  assert.match(pkgTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
+  assert.match(pkgTerminal, /typescript.*npm ci/u);
+  assert.doesNotMatch(pkgTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(pkgTerminal, /schemaVersion|collectAfterDelivery/u);
+
+  // 1b. Missing test file also opens with the plain-language sentence.
+  const noTests = repository(t, 'no-tests');
+  writeFileSync(
+    noTests.path('package.json'),
+    JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }) + '\n',
+  );
+  noTests.commit('Add script with no test files');
+  assert.equal(await noTests.init(), EXIT.passed, JSON.stringify(noTests.answer()));
+  const blockerTerminal = noTests.shown.join('\n');
+  assert.match(blockerTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
+  assert.doesNotMatch(blockerTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(blockerTerminal, /schemaVersion|collectAfterDelivery/u);
+
+  // 2. Valid counterpart without any setup hint: no warning sentence and still no observation config note.
+  const ready = repository(t, 'ready-no-hint');
+  writeFileSync(
+    ready.path('package.json'),
+    JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }) + '\n',
+  );
+  mkdirSync(ready.path('test'), { recursive: true });
+  writeFileSync(ready.path('test/demo.test.js'), 'export {};\n');
+  ready.commit('Add runnable Node project with test file');
+  assert.equal(await ready.init(), EXIT.passed, JSON.stringify(ready.answer()));
+  const readyTerminal = ready.shown.join('\n');
+  assert.doesNotMatch(readyTerminal, /Setup wrote its files\. The tests cannot run yet:/u);
+  assert.doesNotMatch(readyTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(readyTerminal, /schemaVersion|collectAfterDelivery/u);
+  assert.match(
+    readyTerminal,
+    /Next, review the setup files with your client before committing them\./u,
+  );
 });

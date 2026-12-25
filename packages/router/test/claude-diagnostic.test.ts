@@ -15,6 +15,7 @@ import {
   ran,
   WORKDIR,
 } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { releaseFor } from './support/view.ts';
 
 const MODEL = 'example-claude-large';
@@ -73,6 +74,32 @@ const closed = (diagnostic: ProbeDiagnostic | undefined) => {
       name,
     );
 };
+
+test('without a budget the subscription runs with no limit of its own and no API call starts', async () => {
+  const arguments_ = async (billing: 'api' | 'subscription', maxBudgetUsd: number) => {
+    const h = launcher([ran(JSON.stringify(claudeStatus[billing])), ran('')]);
+    const adapter = claudeCliProvider({
+      billing,
+      executable: EXECUTABLE,
+      environment: { PATH: '/usr/bin' },
+      launch: h.launch,
+      maxBudgetUsd,
+      personalHost: personalHost(['anthropic']),
+    });
+    const credential = billing === 'api' ? new Secret(ANTHROPIC_KEY) : null;
+    const { outcome } = await adapter.attempt(request({ credential }));
+    return { outcome, calls: h.commands.map(({ args }) => args) };
+  };
+  const subscription = await arguments_('subscription', 0);
+  assert.equal(subscription.calls.length, 2);
+  assert.ok(!subscription.calls[1]!.includes('--max-budget-usd'));
+  const limited = await arguments_('subscription', 10);
+  assert.equal(limited.calls[1]![limited.calls[1]!.indexOf('--max-budget-usd') + 1], '10.000000');
+  const api = await arguments_('api', 0);
+  assert.deepEqual([api.outcome, api.calls.length], ['limit_exceeded', 0]);
+  for (const budget of [-1, Number.NaN, Infinity])
+    await assert.rejects(arguments_('subscription', budget), /claude-cli: budget/u);
+});
 
 test('diagnostic: the clean rejection and the 100/50-token credit stream differ only in usage and the statement', async () => {
   const clean = await attempt([status, ran(CLEAN, { code: 1 })]);

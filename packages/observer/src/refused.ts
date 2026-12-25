@@ -1,0 +1,150 @@
+// A change whose delivery was refused. It has not landed, and a later delivery can still land it. So what
+// belongs to it is worked out anew with each collection, and nothing of it goes into the journal.
+import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
+import { knownCommits, fullId, offMainGraph, type CommitNode } from './local-git.ts';
+import {
+  beginOf,
+  branchStarts,
+  markWindows,
+  type Branch,
+  type MarkedSession,
+  type MarkInput,
+  type PlacedMark,
+} from './mark-windows.ts';
+import { namespaceFolder, ObservationPathError, type StreamLayout } from './layout.ts';
+import { memoryFile } from './memory-file.ts';
+import { instant } from './visits.ts';
+import type { SessionPlace } from './work-windows.ts';
+
+/** A delivery that was tried: its pull request, the head it was about, and when it ended. */
+export interface Attempt {
+  readonly pullRequest: number;
+  readonly head: string;
+  readonly at: string;
+}
+
+const FILE = 'attempts.json';
+
+function isAttempt(value: unknown): value is Attempt {
+  if (typeof value !== 'object' || value === null) return false;
+  const { pullRequest, head, at } = value as Record<string, unknown>;
+  if (typeof pullRequest !== 'number' || !Number.isSafeInteger(pullRequest)) return false;
+  if (typeof head !== 'string' || !fullId.test(head)) return false;
+  return typeof at === 'string' && !Number.isNaN(Date.parse(at));
+}
+
+/**
+ * The deliveries that did not land yet. Only `temrax deliver` knows the number of such a pull request. The
+ * collection it starts notes that number with the head, and later ones find both here.
+ */
+export function attemptMemory(layout: StreamLayout) {
+  const file = (create: boolean) =>
+    memoryFile(namespaceFolder(layout, layout.streamLevels, create), FILE);
+  return {
+    read(): readonly Attempt[] {
+      let kept;
+      try {
+        kept = file(false).read() as { schemaVersion?: unknown; attempts?: unknown } | undefined;
+      } catch (error) {
+        // Nothing was collected yet.
+        if (error instanceof ObservationPathError) return [];
+        throw error;
+      }
+      const attempts = kept?.schemaVersion === 1 ? kept.attempts : [];
+      return Array.isArray(attempts) ? attempts.filter(isAttempt) : [];
+    },
+    keep(attempts: readonly Attempt[]) {
+      file(true).keep({ schemaVersion: 1, attempts });
+    },
+  };
+}
+
+/** The commits of a branch that did not land, with the pull request they are of. */
+export type OpenCommits = ReadonlyMap<string, CommitNode & { readonly pullRequest: number }>;
+
+/** The commits of each attempt that main does not hold. */
+export async function openCommits(
+  repository: string,
+  attempts: readonly Attempt[],
+  main: string,
+): Promise<OpenCommits> {
+  const pulls = new Map(attempts.map(({ pullRequest, head }) => [head, pullRequest]));
+  const branches = [];
+  for (const head of await knownCommits(repository, [...pulls.keys()]))
+    branches.push({
+      pullRequest: pulls.get(head)!,
+      graph: await offMainGraph(repository, [head], main),
+    });
+  // A branch can stand on another one, whose commits are not its own.
+  branches.sort((a, b) => a.graph.size - b.graph.size);
+  const commits = new Map<string, CommitNode & { readonly pullRequest: number }>();
+  for (const { pullRequest, graph } of branches)
+    for (const [id, node] of graph) if (!commits.has(id)) commits.set(id, { ...node, pullRequest });
+  return commits;
+}
+
+export interface RefusedInput {
+  readonly refused: readonly Attempt[];
+  readonly commits: OpenCommits;
+  readonly merges: MarkInput['merges'];
+  readonly events: readonly ObserverEvent[];
+  readonly visits: readonly SessionPlace[];
+  readonly observedAt: string;
+  readonly stream: ObservationStream;
+}
+
+/** The windows of the sessions that worked on a refused change, by the same marks as for a landed one. */
+export async function refusedWindows(
+  repository: string,
+  sessions: ReadonlyMap<string, MarkedSession>,
+  input: RefusedInput,
+): Promise<readonly string[]> {
+  const { refused, commits } = input;
+  const numberOf = ({ pullRequest, head }: PlacedMark) =>
+    pullRequest ?? commits.get(head)?.pullRequest;
+  const names = new Map<number, string>();
+  const aims = new Map(
+    refused.map(({ pullRequest, head, at }) => {
+      const marks = [...sessions.values()].flatMap((session) => session.marks);
+      // What a session said after the refusal still belongs to it.
+      const until = marks
+        .filter(({ mark }) => !mark.elsewhere && numberOf(mark) === pullRequest)
+        .reduce((end, mark) => (instant(end) < instant(mark.at) ? mark.at : end), at);
+      const delivery = String(pullRequest);
+      names.set(pullRequest, delivery);
+      const { tree } = commits.get(head)!;
+      return [
+        pullRequest,
+        { delivery, pullRequest, commit: head, base: null, tree, mergedAt: until },
+      ];
+    }),
+  );
+  const own = new Map<string, MarkedSession>();
+  const branches = new Map<string, Branch>();
+  for (const [name, session] of sessions) {
+    let works = false;
+    const marks = session.marks.map((item) => {
+      // A landing that has the work, or may have it, comes first.
+      if (item.aim || item.doubts.length > 0 || item.mark.elsewhere) return item;
+      const aim = aims.get(numberOf(item.mark) ?? 0);
+      if (!aim) return item;
+      works = true;
+      return { ...item, aim };
+    });
+    if (!works) continue;
+    const [first] = marks;
+    const isNew = first!.aim !== session.marks[0]!.aim;
+    const branch =
+      isNew && first!.runsOn
+        ? beginOf(first!.mark.head, (commit) => commits.get(commit)?.parents)
+        : null;
+    if (branch) branches.set(name, branch);
+    own.set(name, { ...session, marks });
+  }
+  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
+    own.set(name, { ...own.get(name)!, begun });
+  const wanted = new Set(names.values());
+  return markWindows(own, input).lines.filter((line) =>
+    wanted.has(JSON.parse(line).context.delivery),
+  );
+}

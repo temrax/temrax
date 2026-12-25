@@ -373,9 +373,21 @@ export async function workingTreeDifference(
 ): Promise<TreeDifference> {
   const difference = await trackedDifference(target, commit);
   if (difference === 'dirty_tree') return difference;
+  return (await untrackedAdditions(target, commit)).length === 0 ? difference : 'dirty_tree';
+}
+
+/**
+ * What lies beside the commit's tree and makes a checkout unclean: each untracked file and folder
+ * that the `.gitignore` files of the working tree do not ignore. A folder that holds nothing
+ * tracked is one entry ending in `/`, also an empty one, which `git status` does not show.
+ */
+export async function untrackedAdditions(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
   const index = commitIndex(target, commit);
   try {
-    return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
+    return await index.untrackedFiles(true);
   } finally {
     await index.close();
   }
@@ -522,9 +534,11 @@ export async function hasGitlink(target: GitRepository, commit: string): Promise
   return listing.split('\0').some((entry) => entry.startsWith('160000 '));
 }
 
-// Keys of the repository's own configuration that start no program and move no path; everything
-// else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
-// signing, editors, pagers, credential helpers, submodule commands, ...) refuses.
+// Keys of the repository's own configuration that start no program, move no path and change nothing
+// that Temrax reads, looked up in Git's documentation and source and compared with the calls made
+// here; everything else (filters, diff and merge drivers, includes, `core.worktree`, attribute and
+// exclude files, signing programs, editors, pagers, credential helpers, submodule commands, ...)
+// refuses.
 const inertKeys: ReadonlySet<string> = new Set([
   'core.repositoryformatversion',
   'core.bare',
@@ -548,6 +562,29 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Both are overridden on every call.
   'core.hookspath',
   'core.fsmonitor',
+  // Only `git pull` reads these. Temrax never pulls. `pull.twohead` and `pull.octopus` name a merge
+  // strategy, which Git starts as a program, so they refuse.
+  'pull.rebase',
+  'pull.ff',
+  // A fetch of Temrax names each ref. Git prunes below those alone, and it ends before that when the
+  // remote does not have one of them.
+  'fetch.prune',
+  'fetch.prunetags',
+  // They act on conflicts in a working tree. Temrax merges with `git merge-tree`, which has none.
+  'rerere.enabled',
+  'rerere.autoupdate',
+  // Only `git push` acts on these. No package runs it, and `scripts/pinned-gate.ts` overrules them.
+  'push.default',
+  'push.autosetupremote',
+  'push.followtags',
+  // Only `git commit` reads these. All that this list guards writes with `git commit-tree`, which does
+  // not. The commit of a worker's changes is no part of it: that follows the user's own settings.
+  'commit.gpgsign',
+  'commit.template',
+  'commit.verbose',
+  // Git's own upkeep, as the section `gc`. Each fetch of Temrax switches it off.
+  'maintenance.auto',
+  'maintenance.strategy',
 ]);
 const inertSections: ReadonlySet<string> = new Set([
   'branch',
@@ -556,6 +593,8 @@ const inertSections: ReadonlySet<string> = new Set([
   'extensions',
   'init',
   'gc',
+  // Only the windows of `git gui` and `gitk` read it. The programs they start stand under `guitool`.
+  'gui',
   'temrax',
 ]);
 
@@ -579,7 +618,9 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
     const section = key.split('.')[0]!.toLowerCase();
-    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section)) keys.add(key);
+    // An address in a key can hold a sign-in. The keys are only shown, so it is left out.
+    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section))
+      keys.add(key.replace(/\/\/[^/]*@/gu, '//***@'));
   }
   return [...keys].sort();
 }

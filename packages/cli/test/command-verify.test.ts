@@ -1,12 +1,11 @@
 // `temrax verify run` for a project with its own test commands (`docs/design/test-commands.md`):
-// what makes a change green, red or blocked, what the base decides alone, and what is refused
-// before anything runs. Each refusal stands beside its valid counterpart.
+// what makes a change green, red or blocked. Output keeping is in command-verify-output.test.ts and
+// command-verify-fs.test.ts; retries, modules and wrappers in command-verify-rules.test.ts and
+// command-verify-wrapper.test.ts; refusals in command-verify-refusals.test.ts.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import type { TestCommandConfig } from '@temrax/schema/config';
-import type { Host } from '../src/host.ts';
+import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   command,
@@ -14,16 +13,12 @@ import {
   configuration,
   FAILED,
   PASSED,
-  suite,
-  type Files,
   type ToolPlan,
 } from './support/test-command.ts';
-import { makeHost } from './support/world.ts';
 
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 const GREEN = plan({ write: { 'target/a.xml': PASSED } });
 const own = configuration([command()]);
-const WINDOWS = process.platform === 'win32';
 
 test('green needs exit code 0 and a passed case; a failed case or exit code is red', async (t) => {
   const green = await commandWorld(t, GREEN, own).verify();
@@ -35,261 +30,45 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     { name: 'tests', exit: 0, failed: [], flaky: [], problems: [], stillRunning: [] },
   ]);
 
-  const rows: [ToolPlan, string, object][] = [
-    [{ write: { 'target/a.xml': FAILED } }, 'red_evidence', { failed: ['keeps'], exit: 0 }],
-    [{ write: { 'target/a.xml': PASSED }, exit: 1 }, 'red_evidence', { failed: [], exit: 1 }],
-    [{}, 'no_results', { problems: ['No report at "target/*.xml".'], exit: 0 }],
+  const { redTestOfCommand, silentCommand, noReport, untracked } = cures;
+  const rows: [ToolPlan, string, object, string][] = [
+    [
+      { write: { 'target/a.xml': PASSED, 'target/b.xml': FAILED } },
+      'red_evidence',
+      { failed: ['keeps'], exit: 0 },
+      redTestOfCommand,
+    ],
+    [
+      { write: { 'target/a.xml': PASSED }, exit: 1 },
+      'red_evidence',
+      { failed: [], exit: 1 },
+      silentCommand,
+    ],
+    [{}, 'no_results', { problems: ['No report at "target/*.xml".'], exit: 0 }, noReport],
+    // A file that is neither committed nor ignored: the next run would refuse the checkout for it.
+    [
+      { write: { 'target/a.xml': PASSED, 'generated.txt': 'by the build' } },
+      'stale_plan',
+      { failed: [], problems: [], exit: 0 },
+      untracked(['generated.txt']),
+    ],
   ];
   await Promise.all(
-    rows.map(async ([tool, reason, answer]) => {
+    rows.map(async ([tool, reason, answer, hint]) => {
       const { exit, line } = await commandWorld(t, plan(tool), own).verify();
       assert.equal(exit, EXIT.domainBlocked);
       assert.equal(line.reason, reason);
+      assert.equal(line.hint, hint);
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
+      // The run has removed its copies. Only the report with the failed test is kept, as it was written.
+      const { reports } = line.commands[0];
+      if (hint !== redTestOfCommand) assert.equal(reports, undefined);
+      else
+        assert.deepEqual(
+          reports.map((file: string) => readFileSync(file, 'utf8')),
+          [FAILED],
+        );
     }),
   );
-});
-
-test('a case that passed only in a second try of the tool is green and named', async (t) => {
-  const report = suite('<testcase classname="Net" name="loads"><flakyFailure/></testcase>');
-  const world = commandWorld(t, plan({ write: { 'target/a.xml': report } }), own);
-  const { exit, line } = await world.verify();
-  assert.equal(exit, EXIT.passed, JSON.stringify(line));
-  assert.deepEqual(line.commands[0].flaky, ['Net loads']);
-});
-
-test('a red command beside a green one is red, wherever the change lies', async (t) => {
-  const commands = ['api', 'web'].map((name) =>
-    command({ name, cwd: name, args: ['../tool.mjs', 'plan.json', '{reports}'] }),
-  );
-  const files = (api: string, web: string): Files => ({
-    'api/plan.json': JSON.stringify({ write: { 'target/a.xml': api } }),
-    'web/plan.json': JSON.stringify({ write: { 'target/a.xml': web } }),
-  });
-  const change = { 'api/value.txt': 'changed\n' };
-  const [api, web, green] = await Promise.all(
-    [files(FAILED, PASSED), files(PASSED, FAILED), files(PASSED, PASSED)].map((own) =>
-      commandWorld(t, own, configuration(commands), change).verify(),
-    ),
-  );
-  for (const [name, { line }] of [
-    ['api', api!],
-    ['web', web!],
-  ] as const) {
-    assert.equal(line.reason, 'red_evidence');
-    assert.equal(line.green, null);
-    // The first red command ends the run, so the green one may not have started.
-    const answers = new Map(line.commands.map((entry: any) => [entry.name, entry.failed]));
-    assert.deepEqual(answers.get(name), ['keeps']);
-  }
-  assert.equal(green!.line.outcome, 'passed', JSON.stringify(green!.line));
-});
-
-test('a module without a report is named with the way to take it out', async (t) => {
-  const marks = '{module}/src/*.java';
-  const run = (modules: string[]) =>
-    commandWorld(
-      t,
-      {
-        ...plan({ write: { 'services/a/target/TEST-a.xml': PASSED } }),
-        'services/a/src/A.java': '',
-        'services/legacy/src/B.java': '',
-      },
-      configuration([command({ reports: [{ files: '{module}/target/TEST-*.xml', modules }] })]),
-    ).verify();
-  const [missing, without] = await Promise.all([run([marks]), run([marks, '!services/legacy'])]);
-  assert.equal(missing!.line.reason, 'no_results', JSON.stringify(missing!.line));
-  assert.equal(missing!.line.green, null);
-  const [problem] = missing!.line.commands[0].problems;
-  assert.match(problem, /"services\/legacy" has no report.*add "!services\/legacy"/u);
-  assert.equal(without!.exit, EXIT.passed, JSON.stringify(without!.line));
-});
-
-test('the base decides the command and the variables that judge a change', async (t) => {
-  const witness = (root: string) => join(root, 'witness.txt');
-  const start = (environment?: string[]) => {
-    const world = commandWorld(t, GREEN, configuration([command()], environment));
-    return world;
-  };
-  // The change names another command that is always green, and a variable the base does not name.
-  const base = configuration([command({ args: ['tool.mjs', 'judge.json', '{reports}'] })]);
-  const changed = configuration(
-    [command({ args: ['tool.mjs', 'always.json', '{reports}'] })],
-    ['JAVA_HOME'],
-  );
-  const probe = start();
-  const file = witness(probe.root);
-  const judge = { write: { 'target/a.xml': FAILED }, witness: file };
-  const world = commandWorld(t, { 'judge.json': JSON.stringify(judge) }, base, {
-    'temrax.config.json': JSON.stringify(changed),
-    'always.json': JSON.stringify({ write: { 'target/a.xml': PASSED }, witness: file }),
-  });
-  const { line } = await world.verify({ JAVA_HOME: '/invented/java' });
-  assert.equal(line.reason, 'red_evidence', JSON.stringify(line));
-  const runs = () =>
-    readFileSync(file, 'utf8')
-      .trim()
-      .split('\n')
-      .map((row) => JSON.parse(row));
-  assert.ok(runs().every(([name, java]) => name === 'judge.json' && java === null));
-
-  // The twin: the base names the variable, so the command sees exactly its value.
-  writeFileSync(file, '');
-  const named = commandWorld(
-    t,
-    plan({ write: { 'target/a.xml': PASSED }, witness: file }),
-    configuration([command()], ['JAVA_HOME']),
-  );
-  assert.equal((await named.verify({ JAVA_HOME: '/invented/java' })).exit, EXIT.passed);
-  assert.deepEqual(runs(), [['plan.json', '/invented/java']]);
-});
-
-const MVNW: Files = {
-  mvnw: '#!/bin/sh\nexec node "$(dirname "$0")/tool.mjs" "$@"\n',
-  'mvnw.cmd': '@node "%~dp0tool.mjs" %*\r\n',
-};
-const wrapped = configuration([
-  command({ tool: './mvnw', wrapper: ['mvnw', 'mvnw.cmd', '.mvn/wrapper/'], args: ['plan.json'] }),
-]);
-
-test('a wrapper script changes only in a pull request of its own', async (t) => {
-  const files = { ...GREEN, ...MVNW, '.mvn/wrapper/maven-wrapper.properties': 'a=b\n' };
-  const { 'plan.json': _, ...scripts } = files;
-  const changed = Object.fromEntries(
-    Object.entries(scripts).map(([name, text]) => [name, text.replace(/\r?\n$/u, ' $&')]),
-  );
-  // Each file of the wrapper alone is enough to hold a mixed change back.
-  await Promise.all(
-    Object.entries(changed).map(async ([name, text]) => {
-      const world = commandWorld(t, files, wrapped, { [name]: text, 'src/value.txt': 'changed\n' });
-      const mixed = await world.verify();
-      assert.equal(mixed.exit, EXIT.domainBlocked);
-      assert.equal(mixed.line.reason, 'wrapper_changed');
-      assert.deepEqual(mixed.line.detail.wrapper, [name]);
-      assert.match(mixed.line.detail.hint, /other changes first/u);
-      assert.equal(existsSync(join(world.repository, 'target')), false);
-    }),
-  );
-
-  const only = commandWorld(t, { ...files, 'src/value.txt': 'changed\n' }, wrapped, changed);
-  const { exit, line } = await only.verify();
-  assert.equal(exit, EXIT.passed, JSON.stringify(line));
-});
-
-test(
-  'a wrapper without its executable bit is refused with the cure',
-  { skip: WINDOWS ? 'Windows has no executable bit' : false },
-  async (t) => {
-    const world = commandWorld(t, { ...GREEN, ...MVNW }, wrapped);
-    chmodSync(join(world.repository, 'mvnw'), 0o644);
-    const { line } = await world.verify();
-    assert.equal(line.reason, 'tool_not_executable');
-    assert.equal(line.detail.hint, 'git update-index --chmod=+x mvnw');
-  },
-);
-
-test('a plan that cannot run says why before anything starts', async (t) => {
-  const none = { schemaVersion: 10, evidence: { stack: { adapter: 'command' } } };
-  const rows: [string, unknown, object, Files?][] = [
-    ['commands_unsupported', none, { adapter: 'command' }],
-    [
-      'commands_unsupported',
-      { schemaVersion: 10, evidence: { stack: { adapter: 'node', commands: [command()] } } },
-      { adapter: 'node' },
-    ],
-    ['format_unknown', configuration([command({ format: 'other' })]), { format: 'other' }],
-    ['folder_missing', configuration([command({ cwd: 'absent' })]), { folder: 'absent' }],
-    [
-      'tool_missing',
-      configuration([command({ tool: 'invented-tool' })]),
-      { tool: 'invented-tool' },
-    ],
-    [
-      'report_tracked',
-      configuration([command({ reports: [{ files: 'reports/*.xml' }] })]),
-      { path: 'reports/a.xml' },
-      { 'reports/a.xml': PASSED },
-    ],
-    ['configuration_refused', configuration([command()], ['NPM_TOKEN']), {}],
-  ];
-  await Promise.all(
-    rows.map(async ([reason, config, detail, files]) => {
-      const world = commandWorld(t, { ...GREEN, ...files }, config);
-      const { exit, line } = await world.verify();
-      assert.equal(line.reason ?? line.refusal, reason, JSON.stringify(line));
-      assert.equal(exit, line.reason ? EXIT.domainBlocked : EXIT.refused);
-      assert.partialDeepStrictEqual(line.detail ?? {}, detail);
-      assert.equal(existsSync(join(world.repository, 'target')), false);
-    }),
-  );
-});
-
-test('a program from the checkout or from installed packages is never the tool', async (t) => {
-  const files = { ...GREEN, 'bin/build': '#!/bin/sh\n', 'bin/build.cmd': '@exit 0\r\n' };
-  const world = commandWorld(t, files, configuration([command({ tool: 'build' })]));
-  const packages = join(world.root, 'node_modules', '.bin');
-  mkdirSync(packages, { recursive: true });
-  for (const name of ['build', 'build.cmd'])
-    writeFileSync(join(packages, name), files[('bin/' + name) as keyof typeof files]!, {
-      mode: 0o755,
-    });
-  chmodSync(join(world.repository, 'bin/build'), 0o755);
-  const PATH = [join(world.repository, 'bin'), 'bin', packages, process.env.PATH].join(delimiter);
-  const { line } = await world.verify({ PATH });
-  assert.equal(line.reason, 'tool_missing', JSON.stringify(line));
-});
-
-test(
-  'an argument the command interpreter would change is refused for a script',
-  { skip: WINDOWS ? false : 'only Windows starts scripts through an interpreter' },
-  async (t) => {
-    const reports: TestCommandConfig['reports'] = [{ files: 'target/*.xml' }];
-    const config = (last: string) =>
-      configuration([
-        command({
-          tool: './mvnw',
-          wrapper: ['mvnw', 'mvnw.cmd'],
-          args: ['plan.json', last],
-          reports,
-        }),
-      ]);
-    const files = { ...GREEN, ...MVNW };
-    const [unsafe, ending, safe] = await Promise.all(
-      ['a%PATH%', 'a\\', 'a b (c)'].map((last) => commandWorld(t, files, config(last)).verify()),
-    );
-    assert.equal(unsafe!.line.reason, 'argument_unsafe');
-    assert.equal(ending!.line.reason, 'argument_unsafe');
-    assert.equal(safe!.exit, EXIT.passed, JSON.stringify(safe!.line));
-  },
-);
-
-test('a process that outlives its command is named while the step waits for it', async (t) => {
-  // On macOS nobody can tell whose a process is that has left its group.
-  if (process.platform === 'darwin') return t.skip('macOS does not name such a process');
-  const file = join(makeHost(t).root, 'left.txt');
-  const world = commandWorld(
-    t,
-    plan({ write: { 'target/a.xml': PASSED }, leave: file }),
-    configuration([command()]),
-  );
-  const shown: string[] = [];
-  const left = () => Number(readFileSync(file, 'utf8'));
-  const output: Host['output'] = (stream, bytes) => {
-    const text = Buffer.from(bytes).toString();
-    if (stream !== 'stderr' || !text.includes('has ended')) return;
-    shown.push(text);
-    assert.equal(world.lines.length, 0, 'the result came before the process had ended');
-    // Only the process this test started; the step ends with it.
-    process.kill(left());
-  };
-  const { exit, line } = await world.verify({}, { output });
-  assert.equal(exit, EXIT.passed, JSON.stringify(line));
-  assert.equal(shown.length, 1);
-  assert.match(
-    shown[0]!,
-    new RegExp(`"tests" has ended, but .*node.* \\(process ${left()}\\)`, 'u'),
-  );
-  const named = line.commands[0].stillRunning.find(({ pid }: { pid: number }) => pid === left());
-  assert.match(named.name, /^node/u);
 });

@@ -134,20 +134,45 @@ jobs:
           retention-days: 30
 
   suite:
-    name: suite (${{ matrix.line }})
+    # The suite runs in parts at the same time on each Node line. Every part deals the test files
+    # of its checkout the same way and runs its own share, so the parts together run each file
+    # once (the suite command of scripts/release.ts). A job that needs `suite` waits for all.
+    # The command checks the part it is given as it reads its arguments: a part that does not
+    # exist, such as 0/4 or 5/4, is refused with the usage line before anything is unpacked or run.
+    name: suite (${{ matrix.line }}, part ${{ matrix.part }} of 4)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - line: '24.12'
             node: 24.12.0
+            part: 1
+          - line: '24.12'
+            node: 24.12.0
+            part: 2
+          - line: '24.12'
+            node: 24.12.0
+            part: 3
+          - line: '24.12'
+            node: 24.12.0
+            part: 4
           - line: '26'
             node: 26.13.1
+            part: 1
+          - line: '26'
+            node: 26.13.1
+            part: 2
+          - line: '26'
+            node: 26.13.1
+            part: 3
+          - line: '26'
+            node: 26.13.1
+            part: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,7 +197,9 @@ jobs:
         run: echo "$MANIFEST  $RUNNER_TEMP/release/release.json" | sha256sum --check --strict
       - name: Run the suite against the packed packages
         shell: bash
-        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
+        env:
+          SUITE_PART: ${{ matrix.part }}
+        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"
 
   # A clean install of the packed tarballs on Windows starts the keeper for one supervised job, and
   # without the platform package the same check refuses (scripts/release-install.ts). The checkout
