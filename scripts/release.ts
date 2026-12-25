@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  globSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +25,7 @@ import {
 import { buildPackage, type BuildRecord } from './build-package.ts';
 import type { BuiltPackages } from './built-package-hooks.ts';
 import { install as installRuntime, runtimeProblems } from './keeper-runtime.ts';
+import { TIMES_FILE, UNKNOWN_MS, readTimes } from './ci/test-parts.ts';
 import { checkWorkflows } from './release-workflows.ts';
 import { linuxFiles, linuxProblems, zigCompiler } from './linux-keeper.ts';
 import { buildDarwinKeepers } from './macos-keeper.ts';
@@ -35,7 +37,9 @@ import { darwinKeepers } from '../packages/supervisor/src/darwin/pins.ts';
 //   publish --from <dir> [--dry-run]
 //                                 check every tarball against release.json and the registry, then
 //                                 npm publish each one the registry does not hold yet
-//   suite --from <dir>            run the shipped packages' tests against the packed tarballs
+//   suite --from <dir> --part <k>/<n>
+//                                 run part k of n of the shipped packages' tests against the
+//                                 packed tarballs; the n parts together run every test file once
 //   check-tag <tag>               refuse a tag that must not publish the workspace as it stands
 //   check-candidate <tag>         refuse a release-candidate tag whose final tag would be refused
 //   check-workflows               check the release and CI workflows against the release rules
@@ -911,7 +915,117 @@ export function publish(from: string, dryRun: boolean, newNamesOnly = false): vo
   }
 }
 
-export function suite(from: string): void {
+/** A part of the suite: `<k>/<n>` with 1 <= k <= n <= 16. */
+export function parsePart(text: string): { part: number; of: number } {
+  const match = /^([1-9][0-9]?)\/([1-9][0-9]?)$/.exec(text);
+  const part = Number(match?.[1]);
+  const of = Number(match?.[2]);
+  if (match === null || part > of || of > 16) throw new Error(`${text} is not a part <k>/<n>`);
+  return { part, of };
+}
+
+/**
+ * Deals the test files into `of` parts by their measured times: longest first, each to the part
+ * that is lightest so far, ties to the lower part and the earlier name. Every job of a run reads
+ * the same checkout and the same times, so all of them deal alike; each file is in exactly one
+ * part. A file without a time counts as UNKNOWN_MS.
+ */
+export function suiteParts(
+  files: readonly string[],
+  of: number,
+  times: Readonly<Record<string, number>>,
+): string[][] {
+  const unique = [...new Set(files)].sort();
+  const weight = (file: string) => (Object.hasOwn(times, file) ? times[file]! : UNKNOWN_MS);
+  const order = [...unique].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : 1));
+  const parts: string[][] = Array.from({ length: of }, () => []);
+  const sums = parts.map(() => 0);
+  for (const file of order) {
+    let lightest = 0;
+    for (let at = 1; at < of; at++) if (sums[at]! < sums[lightest]!) lightest = at;
+    parts[lightest]!.push(file);
+    sums[lightest]! += weight(file);
+  }
+  return parts.map((part) => part.sort());
+}
+
+/** Why the parts are not the test files, each exactly once, or undefined when they are. */
+export function suitePartsProblem(
+  parts: readonly (readonly string[])[],
+  files: readonly string[],
+): string | undefined {
+  const expected = new Set(files);
+  const partOf = new Map<string, number>();
+  for (const [at, part] of parts.entries())
+    for (const file of part) {
+      const earlier = partOf.get(file);
+      if (earlier !== undefined) return `${file} is in parts ${earlier} and ${at + 1}`;
+      if (!expected.has(file)) return `${file} in part ${at + 1} is not a test file of the suite`;
+      partOf.set(file, at + 1);
+    }
+  for (const file of [...expected].sort()) if (!partOf.has(file)) return `${file} is in no part`;
+  const empty = parts.findIndex((part) => part.length === 0);
+  if (empty !== -1) return `part ${empty + 1} holds no test file`;
+  return undefined;
+}
+
+/**
+ * The files one part of the suite runs: the test files of the given package folders below
+ * `workspaceRoot`, dealt into `of` parts by the measured times there, and the part asked for.
+ * Throws when the parts do not hold every file exactly once.
+ */
+export function suitePartFiles(
+  workspaceRoot: string,
+  folders: readonly string[],
+  part: number,
+  of: number,
+): { readonly own: string[]; readonly files: string[]; readonly parts: string[][] } {
+  const patterns = folders.map((folder) => `packages/${folder}/test/**/*.test.ts`);
+  const files = globSync(patterns, { cwd: workspaceRoot })
+    .map((file) => file.replaceAll('\\', '/'))
+    .sort();
+  let times: string | undefined;
+  try {
+    times = readFileSync(join(workspaceRoot, TIMES_FILE.linux), 'utf8');
+  } catch {
+    times = undefined;
+  }
+  const parts = suiteParts(files, of, readTimes(times) ?? {});
+  const problem = suitePartsProblem(parts, files);
+  if (problem !== undefined)
+    throw new Error(`The suite cannot be dealt into ${of} parts: ${problem}`);
+  return { own: parts[part - 1]!, files, parts };
+}
+
+/**
+ * The shipped packages a part must have loaded from their packed files and did not. A package is
+ * held where its own tests run; every part must pass, so every package with tests is held once. A
+ * package without tests of its own is held in the first part. `loaded` names the modules the test
+ * processes resolved to packed files, each as `<folder>/<path>`.
+ */
+export function unloadedPackages(
+  packages: readonly { readonly name: string; readonly folder: string }[],
+  files: readonly string[],
+  own: readonly string[],
+  part: number,
+  loaded: Iterable<string>,
+): { readonly held: number; readonly missing: string[] } {
+  const modules = [...loaded];
+  const below = (list: readonly string[], folder: string) =>
+    list.some((file) => file.startsWith(`packages/${folder}/test/`));
+  const held = packages.filter((entry) =>
+    below(files, entry.folder) ? below(own, entry.folder) : part === 1,
+  );
+  return {
+    held: held.length,
+    missing: held
+      .filter((entry) => !modules.some((module) => module.startsWith(entry.folder + '/')))
+      .map((entry) => entry.name),
+  };
+}
+
+export function suite(from: string, partText: string): void {
+  const { part, of } = parsePart(partText);
   const manifest = readRelease(from);
   const consumer = mkdtempSync(join(tmpdir(), 'temrax-built-'));
   try {
@@ -929,8 +1043,17 @@ export function suite(from: string): void {
     // A platform package ships no module and has no tests of its own: the pack step checked its
     // files against the pins, and the Windows install proof starts its keeper.
     const modular = manifest.packages.filter((entry) => !PLATFORM_PINS.has(entry.name));
-    const patterns = modular.map((entry) => `packages/${entry.folder}/test/**/*.test.ts`);
-    execFileSync(process.execPath, ['--import', hooks, '--test', ...patterns], {
+    const { own, files, parts } = suitePartFiles(
+      root,
+      modular.map((entry) => entry.folder),
+      part,
+      of,
+    );
+    process.stdout.write(
+      `suite part ${part} of ${of}: ${own.length} of ${files.length} test files; the parts hold ` +
+        `${parts.map((each) => each.length).join(' + ')} files, each file once\n`,
+    );
+    execFileSync(process.execPath, ['--import', hooks, '--test', ...own], {
       cwd: root,
       env,
       stdio: 'inherit',
@@ -938,12 +1061,13 @@ export function suite(from: string): void {
     const loads = readFileSync(built.log, 'utf8').split('\n').filter(Boolean);
     const processes = new Set(loads.map((line) => line.split(' ')[0]));
     const modules = new Set(loads.map((line) => line.slice(line.indexOf(' ') + 1)));
-    for (const entry of modular)
-      if (![...modules].some((module) => module.startsWith(entry.folder + '/')))
-        throw new Error(`No module of the packed ${entry.name} was loaded by the suite`);
+    const { held, missing } = unloadedPackages(modular, files, own, part, modules);
+    if (missing.length > 0)
+      throw new Error(`No module of the packed ${missing.join(', ')} was loaded by the suite`);
     process.stdout.write(
-      `suite on Node ${process.versions.node}: ${modules.size} source modules of ${modular.length} ` +
-        `packages resolved to their packed files in ${processes.size} test processes\n`,
+      `suite part ${part} of ${of} on Node ${process.versions.node}: ${modules.size} source modules ` +
+        `of ${held} of ${modular.length} packages resolved to their packed files in ` +
+        `${processes.size} test processes\n`,
     );
   } finally {
     rmSync(consumer, { recursive: true, force: true });
@@ -993,12 +1117,13 @@ interface Invocation {
   readonly argument: string;
   readonly dryRun: boolean;
   readonly newNamesOnly: boolean;
+  readonly part: string;
 }
 
 const USAGE: Readonly<Record<string, string>> = {
   pack: '--out <dir>',
   publish: '--from <dir> [--dry-run] [--new-names-only]',
-  suite: '--from <dir>',
+  suite: '--from <dir> --part <k>/<n>',
   digests: '--from <dir>',
   'check-tag': '<tag>',
   'check-candidate': '<tag>',
@@ -1027,12 +1152,23 @@ export function parseArguments(args: readonly string[]): Invocation {
   let argument = '';
   let dryRun = false;
   let newNamesOnly = false;
+  let part = '';
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index] as string;
     if (directoryFlag !== undefined && arg === directoryFlag && directory === '') {
       const value = rest[++index];
       if (value === undefined || value.startsWith('-') || value === '') return refuse();
       directory = value;
+    } else if (verb === 'suite' && arg === '--part' && part === '') {
+      const value = rest[++index];
+      if (value === undefined) return refuse();
+      // Only a part that exists: `0/4` and `5/4` are refused here, not when the tests would start.
+      try {
+        parsePart(value);
+      } catch {
+        return refuse();
+      }
+      part = value;
     } else if (verb === 'publish' && arg === '--dry-run' && !dryRun) dryRun = true;
     else if (verb === 'publish' && arg === '--new-names-only' && !newNamesOnly) newNamesOnly = true;
     else if (usage.startsWith('<') && !arg.startsWith('-') && argument === '') argument = arg;
@@ -1040,14 +1176,15 @@ export function parseArguments(args: readonly string[]): Invocation {
   }
   if (
     (directoryFlag !== undefined && directory === '') ||
-    (usage.startsWith('<') && argument === '')
+    (usage.startsWith('<') && argument === '') ||
+    (verb === 'suite' && part === '')
   )
     return refuse();
-  return { verb, directory, argument, dryRun, newNamesOnly };
+  return { verb, directory, argument, dryRun, newNamesOnly, part };
 }
 
 async function main(args: readonly string[]): Promise<void> {
-  const { verb, directory, argument, dryRun, newNamesOnly } = parseArguments(args);
+  const { verb, directory, argument, dryRun, newNamesOnly, part } = parseArguments(args);
   switch (verb) {
     case 'pack':
       await pack(resolve(directory));
@@ -1056,7 +1193,7 @@ async function main(args: readonly string[]): Promise<void> {
       publish(resolve(directory), dryRun, newNamesOnly);
       return;
     case 'suite':
-      suite(resolve(directory));
+      suite(resolve(directory), part);
       return;
     case 'digests':
       for (const line of digestLines(readRelease(resolve(directory))))
