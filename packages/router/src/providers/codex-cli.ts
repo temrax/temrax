@@ -19,7 +19,14 @@ import type {
   ReadConfinementSpec,
   ToolCall,
 } from '../types.ts';
-import { childEnvironment, field, jsonLines, reviewEnvironment, text } from './process.ts';
+import {
+  childEnvironment,
+  field,
+  jsonLines,
+  namesTemporary,
+  reviewEnvironment,
+  text,
+} from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 import { VOID_DETAIL, voidAttempt } from './void-attempt.ts';
 
@@ -478,10 +485,10 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         detail: error.reason,
       });
     }
-    // A client in WSL gets no variable of the host and names no folder of the user.
+    // A client in WSL gets no folder of the host.
     const env =
       binding.location === 'wsl'
-        ? childEnvironment(options.environment)
+        ? childEnvironment(options.environment, namesTemporary)
         : reviewEnvironment(options.environment, hostCheckout);
     const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({

@@ -265,7 +265,7 @@ test('the way to a first review keeps the QA plans, and another name of the agen
   // That command makes the same call possible.
   await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
   await written(project, 'review', ...ANTHROPIC, '--by', 'openai');
-  assert.equal(fileOf(project).qa.required.length, 1);
+  assert.deepEqual(fileOf(project).qa, file.qa);
 
   const named = JSON.parse(JSON.stringify(file).replaceAll('"role":"review"', '"role":"check"'));
   assert.deepEqual(named.review.required, [{ ...required[0], role: 'check' }]);

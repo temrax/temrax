@@ -49,6 +49,7 @@ const AUTHOR_SETS: Readonly<Record<string, readonly DeclaredAuthor[]>> = {
   'one author, another model of the family': [author('alpha', 'alpha-2')],
   'one author of a model without a profile': [author('alpha', 'alpha-9')],
   'a model that differs in case only': [author('alpha', 'Alpha-1')],
+  'a model whose name only begins like it': [author('alpha', 'alpha-10')],
   'a model named like another family': [author('alpha', 'beta')],
   'a model named like a property of every object': [author('alpha', 'constructor')],
   'one author of the family few entries name': [gamma1],

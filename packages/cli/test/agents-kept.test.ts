@@ -50,6 +50,28 @@ test('what a project withholds from a provider is withheld from the next one, an
   );
 });
 
+test('a new release takes every pattern along that the project withholds from anybody', async (t) => {
+  const file = example();
+  const [openai] = file.security.providerData;
+  file.security.providerData = [
+    { ...openai, exclude: ['secrets/**'] },
+    { ...openai, provider: 'anthropic', exclude: ['customers/**', 'secrets/**'] },
+  ];
+  // An agent by hand keeps the second one.
+  file.models.push(second);
+  file.router.assignments.push({ role: 'by-hand', profiles: ['claude-second'] });
+  file.review.familyPolicy.push({ role: 'by-hand', policy: 'any' });
+  const project = makeProject(t, file);
+  await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:xhigh,gemini-4-neon:high');
+  const { providerData } = fileOf(project).security;
+  const google = providerData.find(({ provider }: { provider: string }) => provider === 'google');
+  assert.deepEqual(google.exclude.toSorted(), ['customers/**', 'secrets/**']);
+  // One release ends while another one still withholds the same.
+  const text = await apply(project, ...review, '--reviewers', 'gemini-4-neon:high');
+  assert.match(text, /\n {2}OpenAI no longer receives project data\.\n/u);
+  assert.doesNotMatch(text, /What was withheld/u);
+});
+
 test('a helper in a client is no writer, so a repeated setup brings no new provider', async (t) => {
   const helper = { agent: 'helper', client: 'codex', profiles: ['openai-small'] };
   const small = { id: 'openai-small', provider: 'openai', family: 'gpt', model: 'gpt-6.3-astra' };
@@ -179,6 +201,41 @@ test('every layout of a file stays as its author wrote it', async (t) => {
   resolveConfig({ project: textOf(project) });
 });
 
+test('the lines of a section that a setup has no part in keep their bytes in every layout', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  for (const [what, tab, eol, end] of [
+    ['LF and two blanks', '  ', '\n', '\n'],
+    ['CRLF', '  ', '\r\n', '\r\n'],
+    ['tabs', '\t', '\n', '\n'],
+    ['four blanks', '    ', '\n', '\n'],
+    ['no line end at the end', '  ', '\n', ''],
+  ] as const) {
+    const worker = { id: 'worker', provider: 'openai', family: 'gpt', model: 'gpt-6.3-astra' };
+    const own = [
+      `${tab}"execution": {`,
+      `${tab}${tab}"slots": { "load": 3,   "lanes": 1 }`,
+      `${tab}},`,
+      `${tab}"work": { "roles": ["work-codex", "work-codex-xhigh"] },`,
+      `${tab}"operation": {"mode":"single-user"},`,
+    ].map((line) => line + eol);
+    const text = [
+      `{${eol}${tab}"schemaVersion": 7,${eol}`,
+      ...own,
+      `${tab}"models": [${JSON.stringify({ ...worker, effort: 'high' })}],${eol}`,
+      `${tab}"router": {${eol}${tab}${tab}"assignments": [${eol}`,
+      ...['work-codex', 'work-codex-xhigh'].map(
+        (role, index) =>
+          `${tab.repeat(3)}{ "role": "${role}", "profiles": ["worker"] }${index ? '' : ','}${eol}`,
+      ),
+      `${tab}${tab}]${eol}${tab}}${eol}}${end}`,
+    ].join('');
+    writeFileSync(place(project), text);
+    await apply(project, ...review, '--writers', 'claude');
+    assert.ok(textOf(project).includes(own.join('')), `${what}: ${textOf(project)}`);
+    assert.equal(textOf(project).endsWith('}' + end), true, what);
+  }
+});
+
 test('a file that changes while the command works keeps the change', async (t) => {
   const project = makeProject(t, example());
   const { host, folder } = project;
@@ -200,7 +257,7 @@ test('a file that changes while the command works keeps the change', async (t) =
   const options = ['agents', 'apply', '--repository', folder, '--setup', 'verify'];
   assert.equal(await run(options, racing), EXIT.refused);
   assert.equal(JSON.parse(lines.at(-1)!).refusal, 'config_changed');
-  assert.deepEqual(fileOf(project), JSON.parse(JSON.stringify(other)));
+  assert.equal(textOf(project), JSON.stringify(other, null, 2) + '\n');
 });
 
 test('the number that temrax agents shows is the one --expect takes', async (t) => {
@@ -208,6 +265,8 @@ test('the number that temrax agents shows is the one --expect takes', async (t) 
   const [, shown] = /In the working folder \(([0-9a-f]{12})\): the same\./u.exec(
     (await project.show()).text,
   )!;
+  const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
+  assert.equal(workingFolder.fingerprint, shown);
   await apply(project, '--setup', 'verify', '--expect', shown!);
   // The file is another one now.
   const { refusal } = await refused(project, ...review, '--writers', 'claude', '--expect', shown!);

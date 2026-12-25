@@ -330,7 +330,7 @@ const codex = (
       CODEX_API_KEY: 'inherited',
       TEMRAX_EXAMPLE_OPENAI_KEY: 'inherited',
       KEEP: '1',
-      ...(location === 'native' ? USER : {}),
+      ...USER,
     },
     launch: h.launch,
     modelEvidence: async (thread) => {

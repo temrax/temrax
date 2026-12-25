@@ -49,6 +49,17 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
       [],
     );
     assert.equal(matrix.pairings.length, setup === 'verify' ? 0 : 3);
+    // Read from the file alone: each writer has a reviewer of another family in the list.
+    const { models = [], router } = fileOf(project);
+    const [list] = router.assignments ?? [];
+    for (const writer of Object.keys(reviewers))
+      assert.ok(
+        models.some(
+          ({ id, family }: { id: string; family: string }) =>
+            list.role === 'review' && list.profiles.includes(id) && family !== writer,
+        ),
+        writer,
+      );
     for (const { agent, author, reviewer, fallback, code } of matrix.pairings) {
       assert.deepEqual([reviewer?.id, fallback?.id, code], chosenBy(config, agent, author));
       const expected: Readonly<Record<string, string>> = reviewers;
@@ -252,7 +263,8 @@ test('a review over an API key gets a budget, since without one it would never s
   assert.doesNotMatch(await apply(project, ...setup), /USD/u);
   assert.equal(fileOf(project).router.maxBudgetUsd, undefined);
   project.write({ ...verifyOnly, router: { maxBudgetUsd: 3 } });
-  await apply(project, ...setup, '--pay', 'api');
+  const spent = await apply(project, ...setup, '--pay', 'api');
+  assert.match(spent, /Check: Each job over an API key may cost up to 3 USD\./u);
   assert.equal(fileOf(project).router.maxBudgetUsd, 3);
   assert.deepEqual(fileOf(project).credentials.names, [
     { provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },

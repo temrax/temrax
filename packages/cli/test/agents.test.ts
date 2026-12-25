@@ -56,6 +56,11 @@ function reviewedBy(profiles: readonly string[], familyMode = 'cross-family') {
 }
 
 test('the reviewer shown for each author is the one review run would choose', () => {
+  const whole = reviewedBy(['openai-review', 'astra', 'google-review', 'carbon', 'claude-second']);
+  whole.models.push(
+    { ...whole.models[0], id: 'astra', model: 'gpt-6.3-astra' },
+    { ...gemini, id: 'carbon', model: 'gemini-4-carbon' },
+  );
   // By the family rule alone: for work of Claude, OpenAI and Google the reviewer and the next one of
   // the same vendor.
   const files = [
@@ -77,6 +82,7 @@ test('the reviewer shown for each author is the one review run would choose', ()
       ],
     ],
     [reviewedBy(['claude-author', 'claude-second'], 'single-family')],
+    [whole, ['openai-review', 'astra'], ['google-review', 'carbon'], ['openai-review', 'astra']],
   ] as const;
   for (const [file, ...expected] of files) {
     const config = resolveConfig({ project: JSON.stringify(file) });
@@ -392,7 +398,7 @@ test('the first word of a name that says something decides its place', () => {
   file.router.assignments = names.map((role) => ({ role, profiles: ['openai-review'] }));
   file.review.familyPolicy = [];
   delete file.review.required;
-  file.agents = ['note-taker', 'define-author', 'architect'].map((agent) => ({
+  file.agents = ['note-taker', 'define-author', 'architect', 'helper-review'].map((agent) => ({
     ...{ agent, client: 'codex', profiles: ['openai-review'] },
   }));
   assert.deepEqual(
@@ -403,6 +409,7 @@ test('the first word of a name that says something decides its place', () => {
       'harness-architect',
       'qa-engineer',
       'co-author',
+      'helper-review',
       'second-review',
       'security',
       'image-checker',
@@ -442,6 +449,12 @@ test('the table shows each client beside Temrax, and a file without such agents 
   const { matrix: stated, ...decided } = inEffect.matrix;
   const { matrix: routed, ...plain } = workingFolder.matrix;
   assert.deepEqual(decided, plain);
+  const { agents: _, ...unsaid } = file;
+  const settings = (value: object) => resolveConfig({ project: JSON.stringify(value) });
+  assert.deepEqual(
+    { ...settings(file), agents: undefined },
+    { ...settings(unsaid), agents: undefined },
+  );
   for (const name of ['agents', 'pairings', 'shares', 'limits', 'hints'])
     assert.ok(Object.hasOwn(plain, name), name);
   assert.deepEqual(
@@ -553,10 +566,10 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     join(project.home, '.temrax', 'keys.env'),
     'TEMRAX_EXAMPLE_TWO=invented-file-value-never-real\n',
   );
-  const status = () =>
-    execFileSync(gitPath(), ['-C', project.folder, 'status', '--porcelain', '--ignored'], {
-      encoding: 'utf8',
-    });
+  const git = (...args: string[]) =>
+    execFileSync(gitPath(), ['-C', project.folder, ...args], { encoding: 'utf8' });
+  const status = () => git('status', '--porcelain', '--ignored');
+  const refs = git('for-each-ref');
   // It starts Git and no client, also when it finds one.
   const clients = join(project.root, 'clients');
   mkdirSync(clients);
@@ -585,4 +598,5 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
   assert.deepEqual(computer.keys, { TEMRAX_EXAMPLE_ONE: 'set', TEMRAX_EXAMPLE_TWO: 'unknown' });
   assert.deepEqual(computer.clients, { claude: true, codex: true, agy: true });
   assert.equal(status(), '');
+  assert.equal(git('for-each-ref'), refs);
 });

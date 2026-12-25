@@ -148,6 +148,7 @@ test('the section stays ours whatever a formatter did to its blank lines', async
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
+  assert.equal(previousProcedures.length, 6);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);

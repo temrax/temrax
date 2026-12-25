@@ -158,7 +158,7 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
     { role: 'second-review', family: 'gemini', profiles: then },
   ];
   hand.router.assignments = [
-    { role: 'review', profiles: ['astra', 'opus'] },
+    { role: 'review', profiles: rest },
     { role: 'second-review', profiles: ['opus', 'astra', 'carbon'] },
   ];
   const chosen = () => [
@@ -169,6 +169,16 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   const byCommand = chosen();
   project.write(hand);
   assert.deepEqual(chosen(), byCommand);
+  // Works by more than one, against the general list Opus, Fable, Neon.
+  const opus = ['claude', 'claude-opus-5-5'] as const;
+  const both = ['claude', 'claude-fable-5-2'] as const;
+  assert.deepEqual(reviewersOf(project, [opus, sol]), [NEON]);
+  assert.deepEqual(reviewersOf(project, [opus, [...astra, 'co-author']]), [NEON]);
+  assert.deepEqual(reviewersOf(project, [opus, both]), [ASTRA, NEON]);
+  // A chosen list with nobody left does not fall back to the general one.
+  hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: ['neon'] };
+  project.write(hand);
+  assert.equal(reviewersOf(project, [neon]), 'no_eligible_profile');
 
   // A setup keeps every line of both lists, over a key with its name, too.
   project.write(file);
@@ -321,7 +331,7 @@ test('what cannot be a reviewer or an author is refused, and the file stays', as
     // The first work would be fine. Neither is written.
     [
       ...['no_eligible_profile', ...anthropic, '--by', 'google'],
-      ...['--written-by', 'openai', '--by', 'openai'],
+      ...['--written-by', 'openai', '--by', 'openai', '--written-by', 'google', '--by', 'openai'],
     ],
     ['config_changed', ...anthropic, '--by', 'openai', '--expect', '0123456789ab'],
   ] as [string, ...string[]][]) {
@@ -398,6 +408,23 @@ test('a list of its own is checked like every other, and its dead end names the 
     ],
   );
 
+  // The key itself is a matter of this computer, so the reviewer stays and a hint says it.
+  const named = structuredClone(byKey);
+  named.credentials.names.push({ provider: 'google', name: 'TEMRAX_GOOGLE_API_KEY' });
+  assert.deepEqual(codesOf(named)[1], ['gpt', null]);
+  const withoutKey = { ...READY, keys: { TEMRAX_GOOGLE_API_KEY: 'not_set' } } as const;
+  assert.ok(
+    describe(named, withoutKey).hints.some(
+      ({ level, code, cause }) =>
+        level === 'warning' && code === 'key_missing' && cause.includes('TEMRAX_GOOGLE_API_KEY'),
+    ),
+  );
+  // Without a release nothing is sent.
+  const unreleased = structuredClone(file);
+  unreleased.security.providerData = unreleased.security.providerData.filter(
+    ({ provider }: { provider: string }) => provider !== 'google',
+  );
+  assert.deepEqual(codesOf(unreleased)[1], ['gpt', 'provider_data_unreleased']);
   // A provider that Temrax does not have.
   const unknown = structuredClone(file);
   const [listed] = unknown.review.writtenBy[0].profiles;

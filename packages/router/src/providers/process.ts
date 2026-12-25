@@ -43,6 +43,9 @@ export function childEnvironment(
   return env;
 }
 
+/** The variables that name a folder for temporary files, in any letters. */
+export const namesTemporary = (name: string): boolean => /^(?:TEMP|TMP|TMPDIR)$/iu.test(name);
+
 // The environment of a client that reviews: with the empty folder of this attempt for temporary files
 // in place of the user's own, which a client may open to its model.
 export function reviewEnvironment(
@@ -51,7 +54,7 @@ export function reviewEnvironment(
   drop: (name: string) => boolean = () => false,
 ): Record<string, string> {
   const folder = temporaryFolder(checkout);
-  const own = childEnvironment(base, (name) => /^(?:TEMP|TMP|TMPDIR)$/iu.test(name) || drop(name));
+  const own = childEnvironment(base, (name) => namesTemporary(name) || drop(name));
   return { ...own, TEMP: folder, TMP: folder, TMPDIR: folder };
 }
 
