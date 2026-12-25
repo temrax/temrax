@@ -57,7 +57,7 @@ with a null outcome and a null diagnostic.
 The probe source changed, so `PROBE_CRITERIA_VERSION` is 2: a remembered qualification of version 1
 is probed once more after the next pin.
 
-## `temrax doctor --probe-profiles --claude-billing api`
+## `temrax doctor --probe-profiles --claude-model <model> --claude-effort <effort> --claude-billing api`
 
 The probe-only path: the Claude probe runs once on API billing and nothing follows it, since
 `doctor` has no bound request. The key name comes from the configuration of `--config-dir`; the key
