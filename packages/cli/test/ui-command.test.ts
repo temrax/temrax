@@ -34,6 +34,7 @@ import { observationDefaults } from '@temrax/core/observation';
 import { canaries } from '../../observer/test/support/canaries.ts';
 import { intervention } from '../../observer/test/support/world.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
+import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 import { inspect } from '../../supervisor/test/support/work-root.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
@@ -358,6 +359,29 @@ function pathOnly(t: TestContext, root: string) {
   return restore;
 }
 
+test('the observer prefers the installed Git to another search path entry', (t) => {
+  const usual =
+    process.platform === 'win32'
+      ? ['ucrt64\\bin', 'mingw64\\bin', 'cmd'].map((folder) =>
+          join('C:\\Program Files\\Git', folder, 'git.exe'),
+        )
+      : ['/usr/bin/git'];
+  const installed = usual.find((file) => existsSync(file));
+  if (!installed) return t.skip('no standard Git');
+  const world = makeWorld(t);
+  const folder = fresh(world, 'project');
+  const outside = join(world.root, 'outside');
+  symlinkSync(dirname(testGit), outside, 'junction');
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = outside;
+    assert.equal(observerProgram(folder, 'git'), installed);
+  } finally {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
+  }
+});
+
 test('observe and ui select Git outside the checkout from absolute PATH entries', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'project');
@@ -368,25 +392,13 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
   // The records of a store are read in one go, by a call of its own.
   store(folder, 'decisions', ['{}\n']);
   const tools = join(world.root, 'tools');
-  const alias = join(world.root, 'alias');
   symlinkSync(dirname(testGit), tools, 'junction');
-  symlinkSync(folder, alias, 'junction');
   const windows = process.platform === 'win32';
   const gitName = windows ? 'git.exe' : 'git';
   const ghName = windows ? 'gh.exe' : 'gh';
-  const marker = join(folder, 'started');
-  for (const file of [gitName, ghName]) {
-    const path = join(folder, file);
-    if (windows) copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), path);
-    else writeFileSync(path, '#!/bin/sh\necho called > started\nexit 1\n', { mode: 0o755 });
-  }
+  const excluded = excludedPrograms(folder, [gitName, ghName]);
   pathOnly(t, world.root);
-  const installed = join(world.root, 'node_modules', '.bin');
-  mkdirSync(installed, { recursive: true });
-  const linked = join(world.root, 'package-alias');
-  symlinkSync(installed, linked, 'junction');
-  for (const file of [gitName, ghName]) copyFileSync(join(folder, file), join(installed, file));
-  process.env.PATH = ['', '.', 'project', folder, alias, installed, linked].join(delimiter);
+  process.env.PATH = excluded.entries.join(delimiter);
   assert.equal(observerProgram(folder, 'git'), undefined);
   assert.equal(observerProgram(folder, 'gh'), undefined);
   assert.equal(
@@ -424,7 +436,7 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
     await run(['observe', '--repository', folder, '--main', MAIN], world.host),
     EXIT.passed,
   );
-  assert.equal(existsSync(marker), false);
+  excluded.untouched();
   const programs = children.map((child) => child.spawnfile);
   assert.ok(programs.includes(join(tools, gitName)));
   for (const program of programs) {
@@ -689,14 +701,12 @@ test('a browser is started only where the user can see it, and no shell reads th
   const share = `\\\\wsl.localhost\\Toy${posix.replaceAll('/', '\\')}`;
   const system = { SystemRoot: 'C:\\Windows' };
   const tools = join(world.root, 'desktop');
-  const packages = join(world.root, 'node_modules', '.bin');
   const project = join(world.root, 'project');
-  for (const dir of [project, packages, tools]) {
-    mkdirSync(dir, { recursive: true });
-    for (const name of ['xdg-open', 'tasklist.exe', 'explorer.exe'])
-      writeFileSync(join(dir, name), '', { mode: 0o755 });
-  }
-  const PATH = [project, packages, tools].join(delimiter);
+  const names = ['xdg-open', 'tasklist.exe', 'explorer.exe'];
+  const excluded = excludedPrograms(project, names);
+  mkdirSync(tools);
+  for (const name of names) writeFileSync(join(tools, name), '', { mode: 0o755 });
+  const PATH = [...excluded.entries, tools].join(delimiter);
   const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy', PATH };
   for (const [platform, environment, file, program, expected] of [
     ['win32', system, windows, 'C:\\Windows\\explorer.exe', windows],
@@ -727,12 +737,12 @@ test('a browser is started only where the user can see it, and no shell reads th
         project,
       );
     assert.deepEqual(start(), [program, [expected]]);
-    if (platform === 'linux')
-      assert.equal(start({ PATH: [project, packages].join(delimiter) }), null);
+    if (platform === 'linux') assert.equal(start({ PATH: excluded.entries.join(delimiter) }), null);
     // The screen of a remote shell is not the one the user looks at.
     assert.equal(start({ SSH_CONNECTION: 'toy' }), null, platform);
   }
   assert.equal(browserFor(posix, 'linux', {}), null);
+  excluded.untouched();
   // A service on Windows, and a job of macOS that nobody at the screen started.
   const services = '"tasklist.exe","4711","Services","0","9 K"';
   const inWsl = (answer: string) =>
@@ -790,7 +800,7 @@ test('Explorer can hand off an existing page with exit code one, but a start err
   const page = join(root, 'test & page #1.html');
   const project = join(root, 'checkout');
   mkdirSync(project);
-  for (const file of ['tasklist.exe', 'explorer.exe'])
+  for (const file of ['tasklist.exe', 'explorer.exe', 'xdg-open'])
     writeFileSync(join(root, file), '', { mode: 0o755 });
   const desktop = (program: string) =>
     program === '/usr/bin/wslpath'
@@ -799,6 +809,7 @@ test('Explorer can hand off an existing page with exit code one, but a start err
   for (const [platform, environment] of [
     ['win32', { SystemRoot: 'D:\\System Root', PATH: root }],
     ['linux', { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: 'yes', PATH: root }],
+    ['linux', { DISPLAY: ':0', PATH: root }],
   ] as const) {
     const starts: unknown[] = [];
     const open = (result: number | Error | 'throw') =>
@@ -815,6 +826,12 @@ test('Explorer can hand off an existing page with exit code one, but a start err
     assert.equal(await open(1), false);
     assert.deepEqual(starts, []);
     writeFileSync(page, '');
+    if ('DISPLAY' in environment) {
+      assert.equal(await open(1), false);
+      assert.deepEqual(starts, [[join(root, 'xdg-open'), [page], false]]);
+      unlinkSync(page);
+      continue;
+    }
     assert.equal(await open(1), true);
     assert.equal(await open(0), true);
     assert.equal(await open(3), false);
@@ -861,14 +878,7 @@ test(
     for (const path of [home, programs]) mkdirSync(path);
     // Nothing else is on the search path, so no browser of this computer can start.
     symlinkSync(testGit, join(programs, 'git'));
-    const packages = join(world.root, 'node_modules', '.bin');
-    mkdirSync(packages, { recursive: true });
-    for (const dir of [folder, packages]) {
-      writeFileSync(join(dir, 'xdg-open'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
-      writeFileSync(join(dir, 'xdg-mime'), '#!/bin/sh\necho other_browser.desktop\n', {
-        mode: 0o755,
-      });
-    }
+    const excluded = excludedPrograms(folder, ['xdg-open', 'xdg-mime']);
     const program = (name: string, script: string) => {
       writeFileSync(join(programs, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       chmodSync(join(programs, name), 0o755);
@@ -879,7 +889,7 @@ test(
       const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
       const child = spawn(process.execPath, [main, 'ui'], {
         cwd: folder,
-        env: { HOME: home, DISPLAY: ':0', PATH: [folder, packages, programs].join(delimiter) },
+        env: { HOME: home, DISPLAY: ':0', PATH: [...excluded.entries, programs].join(delimiter) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -887,6 +897,7 @@ test(
       child.stderr.resume();
       const [exit] = await once(child, 'exit');
       assert.equal(exit, EXIT.passed);
+      excluded.untouched();
       return JSON.parse(output);
     };
     // A browser that stays open and talks. It ends when the test says so, and after a minute anyway.

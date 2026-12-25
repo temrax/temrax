@@ -42,7 +42,9 @@ test(
             guarded ??= process.env.NoDefaultCurrentDirectoryInExePath === '1';
           return next(specifier, context);
         } });
-        process.on('exit', () => { if (!guarded) process.exitCode = 99 });
+        process.on('exit', () => {
+          if (!guarded || process.env.NoDefaultCurrentDirectoryInExePath !== '1') process.exitCode = 99;
+        });
       `;
     for (const args of [['--version'], ['observe', 'hook', '--client', 'claude-code']]) {
       const result = spawnSync(

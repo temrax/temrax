@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installedGit, usualGitPlaces } from '../src/git-program.ts';
+import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 
 const GIT_SOURCE = new URL('../src/git.ts', import.meta.url).href;
 
@@ -67,8 +68,9 @@ test('a nonstandard Git must come from outside the worktree and package folders'
   const cwd = join(checkout, 'nested');
   mkdirSync(cwd, { recursive: true });
   mkdirSync(join(checkout, '.git'));
-  mkdirSync(join(root, 'node_modules'));
-  const bins = [join(checkout, 'bin'), join(root, 'node_modules', '.bin')];
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const excluded = excludedPrograms(checkout, [name], cwd);
+  const bins = [join(checkout, 'bin'), join(root, 'node_modules', 'linked')];
   for (const bin of bins) symlinkSync(dirname(git), bin, 'junction');
   const store = join(checkout, 'store');
   execFileSync(git, ['init', '--quiet', '--bare', '--template=', '--initial-branch=main', store], {
@@ -88,15 +90,17 @@ test('a nonstandard Git must come from outside the worktree and package folders'
     await read();
     assert.deepEqual(starts.splice(0).map(child => child.spawnfile), [${JSON.stringify(git)}]);
     gitInstallation.find = () => null;
-    process.env.PATH = ${JSON.stringify(['', '.', '../bin', ...bins].join(delimiter))};
+    process.env.PATH = ${JSON.stringify([...excluded.entries, '../bin', ...bins].join(delimiter))};
     await assert.rejects(read(), /Git was not found/);
     assert.deepEqual(starts, []);
-    process.env.PATH += ${JSON.stringify(delimiter + dirname(git))};
+    process.env.PATH += ${JSON.stringify(delimiter + outside)};
     const result = await read();
-    assert.deepEqual(starts.map(child => child.spawnfile), [${JSON.stringify(git)}]);
+    assert.equal(result.code, 0);
+    assert.deepEqual(starts.map(child => child.spawnfile), [${JSON.stringify(join(outside, name))}]);
     console.log(result.output.trim());`,
   );
   assert.equal(answer.trim(), 'refs/heads/main');
+  excluded.untouched();
 });
 
 /** A folder with a harmless Windows program under the name of Git, as a current folder would hold it. */
