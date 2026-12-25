@@ -146,8 +146,8 @@ temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/s
 The result then lists the `commands`. A refusal from any technology stops setup before writing
 files; when an earlier setup keeps its root adapter alongside another covered technology,
 `notCovered` names that technology. `notRun` names tests that the project's own build leaves out,
-with the reason. See [project test commands](../../docs/design/test-commands.md)
-for the other options and the rules.
+with the reason. See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
+for `--test-folder`, `--test-format`, `--test-environment` and the rules.
 
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
@@ -171,7 +171,7 @@ stops setup with `init_unwritten`, the file and the code of the file system; wha
 stays, and the next run completes it.
 
 The section in `AGENTS.md` holds for every agent that works in the repository, also for a
-colleague's. [Remove Temrax from a project](../../docs/delivery/remove.md) lists what setup and the
+colleague's. [Remove Temrax from a project](https://github.com/temrax/temrax/blob/main/docs/delivery/remove.md) lists what setup and the
 later commands leave, and how to take it out again.
 
 ## `temrax deliver`
@@ -185,7 +185,7 @@ both verification and the gate.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
-files, must be unchanged since that run ended. Several [project test commands](../../docs/design/test-commands.md)
+files, must be unchanged since that run ended. Several [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
 may each write ignored files if every command starts with the files its predecessor left
 and passes on its first attempt. For other plans only the first step may change its inputs.
 A match skips test listing and execution. Otherwise verification runs afresh.
@@ -220,7 +220,7 @@ allow `qa` and the base side in that provider's release. Install the native clie
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
 and plan or failure cause. A missing state or failed job blocks delivery. Run the command
-again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
+again after resolving the cause. See [plan validity](https://github.com/temrax/temrax/blob/main/docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
 blocked, so the cost and time of every run count at the change they were for.
 
@@ -311,7 +311,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    network, and a fixed deny list of credential files as a best effort (Temrax's key file, the job's
    Codex login and the user's own when it is another file, the home's Claude login; one whose own
    entry is missing is left out and recorded in `deny.leftOut`, one that is a link to a missing
-   target blocks the job as `deny.missing`). Claim 5 does not hold for
+   target blocks the job as `deny.missing`). Strict read confinement does not hold for
    such a job.
    The Claude CLI is probed per job under either profile.
 
@@ -393,7 +393,7 @@ temrax route --operation work --repository <dir> --base <commit> --worktree <dir
 Choose the native client assigned by the first profile on the base. The project must
 release candidate work to the provider and the host must allow its personal subscription.
 Use a linked branch under `codex/` or `antigravity/` respectively. Review the
-[work admission and read limits](../../docs/design/work-path.md#antigravity) first.
+[work admission and read limits](https://github.com/temrax/temrax/blob/main/docs/design/work-path.md#antigravity) first.
 The router commits eligible changes through the project hooks. A continuation uses
 a new job and the previous conversation. The subscription charge stays unknown.
 
@@ -513,7 +513,7 @@ For one user, `temrax deliver` checks required reviews. Use `temrax review run` 
 review role only if delivery reports `assignment_missing`. Then retry delivery.
 
 The review of one role on one pull request
-([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
+([design note](https://github.com/temrax/temrax/blob/main/docs/design/review-command.md)). `--repository` is the bare repository of the
 local VCS adapter (`vcs-local`): it holds the pull request, its commits and the records. Base and
 head are the pull request's now; the configuration is the base commit's, never an installation
 folder or the candidate. A base configuration before version 5 has no review section and exits 3
@@ -567,7 +567,7 @@ base and be eligible for the declared authors. Otherwise the command refuses wit
 profile runs, with at most one fallback from its provider.
 
 For an explicit verification order, pass `--contract <file>` to both review subcommands.
-Otherwise the order covers the repository. The [review key](../../docs/design/verdict-record.md#validity)
+Otherwise the order covers the repository. The [review key](https://github.com/temrax/temrax/blob/main/docs/design/verdict-record.md#validity)
 preserves a verdict across unrelated base changes, replays and empty commits. A supplied
 profile must match the one that produced the answer, including after a fallback.
 Review combines the stored authors for that work with any supplied declaration and checks
@@ -625,7 +625,7 @@ temrax gate queue-plan --remote <https URL or full path> --repository-name <owne
             [--parts] [--pin-tag <pin-n>] --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
-The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
+The merge path of single-user mode ([design note](https://github.com/temrax/temrax/blob/main/docs/design/gate-command.md)).
 `--repository` is the bare repository of the local VCS adapter, which holds the pull request, its
 commits and every record. The single-user queue uses repository scope without `--contract`.
 Team submissions require a contract head, and every changed path must fall inside its scope.
@@ -638,7 +638,7 @@ A failed, incomplete or observing run blocks submission. If your tests need inst
 tools, run `temrax verify run` in the prepared checkout and pass its green digest instead.
 Team mode and the local adapter still require `--green`.
 
-With `--vcs github` ([design note](../../docs/design/vcs-github.md)) the pull request is read from
+With `--vcs github` ([design note](https://github.com/temrax/temrax/blob/main/docs/design/vcs-github.md)) the pull request is read from
 GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and `--repository` is
 a local repository of the project that holds its commits and every record. The gate judges the merge
 commit of the tip of the base branch and the head, computed there and never pushed, in a worktree it
@@ -655,7 +655,7 @@ of a required gate (`mergeGovernance.gate.effectLevel`) that is still current, b
 head and tree the decision names. An observing gate records `would-merge` or `would-block` and never
 merges. There is no option that skips a check, and no command `merge`.
 
-`gate records` checks the [published stores](../../docs/design/published-records.md) before
+`gate records` checks the [published stores](https://github.com/temrax/temrax/blob/main/docs/design/published-records.md) before
 enqueue. Both commit options take full IDs. In single-user mode omit `--contract` for the default
 head. The answer has `choice: null` and the command writes no choice. A team supplies the
 authorized contract, which the command binds to the head in `refs/temrax/choices`. A missing or
@@ -666,7 +666,7 @@ Partitioned plans (`--parts`) identify the tool by its full `--pin-commit`. The 
 format also requires `--pin-tag`. A label cannot substitute for a commit.
 
 `gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
-1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").
+1b options job G ([design note](https://github.com/temrax/temrax/blob/main/docs/design/queue-gate.md), "Trust boundaries of G and V").
 P plans at `--group` from a read-only worktree without executing the candidate. The protected base
 sets the mode. A single-user plan includes every selected group. A team plan needs a matching
 architect confirmation for `--head` and may exclude only eligible groups. P creates `--out` with
@@ -798,7 +798,7 @@ temrax host mark-personal --subscription <provider ids>
 temrax host unmark
 ```
 
-Subscription routes stay personal (REQ-SEC-006): the router allows a subscription only on a host the
+Subscription routes stay personal: the router allows a subscription only on a host the
 operator marked as personal, for the providers the mark names, and never in a CI run. Without the
 mark `subscription-only` jobs are refused (`subscription_not_personal`, exit 2, no call), `api-first`
 jobs never switch to the subscription, and `doctor` runs no subscription probe; a server therefore
@@ -917,7 +917,7 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
 `verify` composes `@temrax/verify`; the design note is
-[verify-command.md](../../docs/design/verify-command.md). `--repository` is the candidate checkout,
+[verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). `--repository` is the candidate checkout,
 its `HEAD` the candidate and `--base` the expected base commit. Single-user `plan`, `approve`
 and `run` default to repository scope. Teams supply `--contract` as a regular UTF-8 file
 of at most 64 KiB. The record reader rejects an unreadable or invalid contract
@@ -934,7 +934,7 @@ installed package is the one the plan names; the answer names how each bound (`l
 obligation whose tool did not bind blocks (`runner_unqualified`). The bound launchers are no part of
 the environment profile the plan binds.
 
-**Team confirmation (REQ-VERIFY-024).** Only teams use `confirm` and `confirmation`.
+**Team confirmation.** Only teams use `confirm` and `confirmation`.
 The architect runs `confirm` against the records repository that holds the base and `--head`.
 
 - It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
@@ -967,13 +967,13 @@ where it stopped, how each project tool of the plan bound to the launcher V's in
 (`launchers`: `bound`, `missing`, `version_mismatch`, `integrity_mismatch`, `bin_mismatch`,
 `unreadable`; row M7.6n).
 
-Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
+Every rule comes from `temrax.config.json` at the base, read through Git: the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
 level, the store, the approval ref and the slot settings. The candidate's own
 configuration plays no part, and a candidate that changes it together with product code is refused
 at admission (`mixed_change`). Required check kinds of an adapter that has no build and static parts (any but `node`) stop
 the plan (`checks_unsupported`), so do
-[test commands](../../docs/design/test-commands.md#refusals-before-anything-runs) that cannot run, and so do conflicting facts the adapter gives for one step that
+[test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md#refusals-before-anything-runs) that cannot run, and so do conflicting facts the adapter gives for one step that
 several groups name (`steps_conflicting`); doctor blocks on both too. A version-2 contract head
 must be its package's authorized contract in the contract store the base's version-5
 configuration names, judged with its approvers, before any adapter runs; else the plan stops
@@ -1013,7 +1013,7 @@ A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.
 
-**Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
+**Recheck:** checks whether the green
 record `--green` applies to the checkout's `HEAD`. An empty commit or replay with the recorded
 tree can count. For a merge onto `--base`, the other parent must have the recorded tree and
 the merge must preserve the verified changes. The original head stays on the record. Recheck opens no
@@ -1028,7 +1028,7 @@ SIGINT and SIGTERM abort a pending wait or ask the slot API to cancel the active
 A cancelled verification exits unsuccessfully and supplies no green digest.
 Capacity remains reserved until the end is confirmed.
 
-**Aggregate run** (REQ-VERIFY-014, REQ-VERIFY-015 single-user part): `aggregate` is `run` over the
+**Aggregate run:** `aggregate` is `run` over the
 window from `--base` to `HEAD` between `startAggregate` and `finishAggregate` of the marker store at
 the base's `git.markerRef`. It starts only on the owner's assignment of exactly that window:
 `--assign-candidate` must be `HEAD` and `--base` the marker's last green commit (or, before the
@@ -1042,7 +1042,7 @@ merges since it up to `HEAD`, whether `collection.recommendAfter` recommends a r
 starts one) and the running run. `aggregate-release` is the operator's release of the running
 marker of `--run` (exit 1 `not_running` or `marker_moved` otherwise); the last green commit stays.
 
-**CI shard** (REQ-VCS-008): `--ci-shard` is the shard job of a run dispatched through
+**CI shard:** `--ci-shard` is the shard job of a run dispatched through
 `@temrax/ci-github-actions`, as its workflow template runs it. It reads the `ci-dispatch` record from
 `TEMRAX_CI_REQUEST` with the record reader, the shard index from `TEMRAX_CI_SHARD` (it must name a
 shard of the record) and the job's `GITHUB_WORKSPACE`, `GITHUB_SHA`, `GITHUB_REPOSITORY` and
@@ -1111,13 +1111,13 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
 
 The sentence goes to standard error. Standard output holds one JSON line for programs (below).
 
-`observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
+`observe` stands alone: it needs no router, no key, no network and no procedure
 package. It reads this host's telemetry of one repository and the repository's own Git records,
 appends them to the journal of one stream and writes that stream's report. `--codex-home`,
 `--project-folder`, `--router-results`, `--router-job-records`, `--verify-results` and `--expect`
 are list options and may be given more than once; every other option once.
 
-**The host names the store and the sources** (REQ-OBS-016), so a call on such a host names no
+**The host names the store and the sources**, so a call on such a host names no
 folder: `TEMRAX_OBS_REPOSITORY` the repository, and the variables of the declared namespace's
 prefix (`TEMRAX_OBS_<NAMESPACE>_`, for example `TEMRAX_OBS_OBSERVATION_`) the rest: `ROOT`,
 `CLAUDE_PROJECTS`, and the lists `CODEX_HOMES`, `PROJECT_FOLDERS`, `ROUTER_RESULTS`,
@@ -1172,7 +1172,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      Claude project folder is searched when its name is a worktree's or begins with a project
      folder's. A record of a removed worktree is stored without a place: no window binds it until a
      decision record or a later window does, and its usage counts as unattributed, never lost. The
-     store keeps every record it once read after the client deletes it (REQ-OBS-020);
+     store keeps every record it once read after the client deletes it;
    - a recorded folder is compared as text only, by the platform's own path rules: absolute,
      normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
      backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
@@ -1223,7 +1223,7 @@ collector's status), `emitted` (inbox outcomes, and in `known` the events that t
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
 stored, a result or job record waiting for its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
-`measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
+`measurementLine`: the delivery's line from the report (figures, states and
 identifiers only, `null` for a delivery the report does not hold). Without the option no line is
 produced. Exit 0 when the collector
 collected and the report was written; 1 when the collector did not collect (busy, broken journal),
