@@ -630,7 +630,7 @@ async function causeView(
       ? (red.failures ?? [])
           .map(({ details }) => details)
           .filter((file): file is string => file !== undefined)
-      : cure === cures.redTestOfCommand
+      : cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand
         ? (answer.commands ?? []).flatMap(({ failed, output, reports }) =>
             failed.length === 0
               ? []

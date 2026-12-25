@@ -116,6 +116,7 @@ export const cures = {
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
+  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. ${AGAIN}`,
   redTestOfCommandEnvironment:
     'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
@@ -169,7 +170,10 @@ export function runCure(
         return failures.some(({ details }) => details !== undefined)
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
-      if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      if (commands.some(({ failed }) => failed.length > 0))
+        return commands.some(({ failed, output }) => failed.length > 0 && output !== undefined)
+          ? cures.redTestOfCommand
+          : cures.redTestOfSilentCommand;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;

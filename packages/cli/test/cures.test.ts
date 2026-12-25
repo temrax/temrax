@@ -44,7 +44,19 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       /^The step typecheck failed .* Run the same tool/u,
       [typecheck],
     ],
-    ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
+    [
+      'red_evidence',
+      [],
+      [command([]), command(['adds'], '/state/output')],
+      /its name stands under "failed", and the file under "output"/u,
+    ],
+    // When a failing command prints nothing to stdout/stderr, do not point to an absent "output" field.
+    [
+      'red_evidence',
+      [],
+      [{ ...command([], '/state/output'), exit: 0 }, command(['adds'])],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\./u,
+    ],
     ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
     // What a green neighbour printed says nothing about the red one.
@@ -174,6 +186,12 @@ test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separa
     'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
   );
   assert.doesNotMatch(cures.redTest, /variable|evidence\.stack/iu);
+  assert.doesNotMatch(cures.redTestOfSilentCommand, /"output"/u);
+  assert.equal(runCure('red_evidence', [], [command(['adds'])]), cures.redTestOfSilentCommand);
+  assert.equal(
+    runCure('red_evidence', [], [command(['adds'], '/state/output')]),
+    cures.redTestOfCommand,
+  );
   assert.match(cures.redTestEnvironment, /--test-environment/u);
   assert.match(cures.redTestOfCommandEnvironment, /evidence\.stack\.environment/u);
 
