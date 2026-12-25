@@ -736,23 +736,89 @@ test('V1.159: Rust isolates workspace members with --manifest-path, skips nightl
   assert.ok(rayonLike.commands.every((command) => !command.args?.includes('--workspace')));
   assert.ok(rayonLike.commands.every((command) => !command.args?.includes('-p')));
 
-  // Workspace with root + non-root default-members AND a nightly sibling excludes the nightly crate for root.
+  // Workspace with root + non-root default-members AND nightly siblings (both tested and untested) excludes all nightly crates for root.
   const rootWithNightlyAndDefaults = setup({
-    'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["member", "demo"]\ndefault-members = ["member"]\n`,
+    'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["member", "demo", "nightly-lib"]\ndefault-members = ["member"]\n`,
     'src/lib.rs': '#[test] fn root_ok() {}',
     'member/Cargo.toml': pkg('member'),
     'member/src/lib.rs': '#[test] fn member_ok() {}',
     'demo/Cargo.toml': pkg('demo'),
     'demo/src/main.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn bench_smoke() {}\n',
+    'nightly-lib/Cargo.toml': pkg('nightly-lib'),
+    'nightly-lib/src/lib.rs': '#![feature(portable_simd)]\npub fn helper() {}\n',
   });
   if (typeof rootWithNightlyAndDefaults === 'string') assert.fail(rootWithNightlyAndDefaults);
   assert.deepEqual(
     rootWithNightlyAndDefaults.commands.map((command) => command.args?.slice(9)),
     [
-      ['--workspace', '--exclude', 'demo', '-E', 'package(=root-crate)'],
+      [
+        '--workspace',
+        '--exclude',
+        'demo',
+        '--exclude',
+        'nightly-lib',
+        '-E',
+        'package(=root-crate)',
+      ],
       ['--manifest-path', 'member/Cargo.toml'],
     ],
   );
+  assert.deepEqual(rootWithNightlyAndDefaults.withoutTests, ['nightly-lib']);
+  assert.ok(rootWithNightlyAndDefaults.commands.every((command) => !command.args?.includes('-p')));
+
+  // A one-character default-members glob (`"?"`) matches subfolders like `x`, not literal root `.`.
+  const globDefault = setup({
+    'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["x"]\ndefault-members = ["?"]\n`,
+    'src/lib.rs': '#[test] fn root_ok() {}',
+    'x/Cargo.toml': pkg('x'),
+    'x/src/lib.rs': '#[test] fn x_ok() {}',
+  });
+  if (typeof globDefault === 'string') assert.fail(globDefault);
+  assert.deepEqual(
+    globDefault.commands.map((command) => command.args?.slice(9)),
+    [
+      ['--workspace', '-E', 'package(=root-crate)'],
+      ['--manifest-path', 'x/Cargo.toml'],
+    ],
+  );
+  for (const rootDefault of ['"."', '"./"']) {
+    const literalRoot = setup({
+      'Cargo.toml': `${pkg('root-crate')}[workspace]\nmembers = ["x"]\ndefault-members = [${rootDefault}]\n`,
+      'src/lib.rs': '#[test] fn root_ok() {}',
+      'x/Cargo.toml': pkg('x'),
+      'x/src/lib.rs': '#[test] fn x_ok() {}',
+    });
+    if (typeof literalRoot === 'string') assert.fail(literalRoot);
+    assert.deepEqual(
+      literalRoot.commands.map((command) => command.args?.slice(9)),
+      [
+        ['--manifest-path', 'Cargo.toml'],
+        ['--manifest-path', 'x/Cargo.toml'],
+      ],
+    );
+  }
+
+  // At 26 nightly siblings, root stays within the 64-arg cap without `-p`; at 27 it refuses rather than restoring `-p`.
+  const makeManyNightly = (count: number) => {
+    const entries: Record<string, string> = {
+      'Cargo.toml': `${pkg('serde_json')}[workspace]\nmembers = ["extra", "n*"]\ndefault-members = ["extra"]\n`,
+      'src/lib.rs': '#[test] fn root_ok() {}',
+      'extra/Cargo.toml': pkg('extra'),
+      'extra/src/lib.rs': '#[test] fn extra_ok() {}',
+    };
+    for (let i = 0; i < count; i++) {
+      entries[`n${i}/Cargo.toml`] = pkg(`n${i}`);
+      entries[`n${i}/src/lib.rs`] = '#![feature(portable_simd)]\n#[test] fn simd() {}\n';
+    }
+    return setup(entries);
+  };
+  const atLimit = makeManyNightly(26);
+  if (typeof atLimit === 'string') assert.fail(atLimit);
+  assert.equal(atLimit.commands[0]!.args!.length, 64);
+  assert.ok(atLimit.commands.every((command) => !command.args?.includes('-p')));
+  const overLimit = makeManyNightly(27);
+  assert.equal(typeof overLimit, 'string');
+  assert.match(String(overLimit), /Cargo\.toml.*argument limit.*default-members/u);
   assert.ok(rootWithNightlyAndDefaults.commands.every((command) => !command.args?.includes('-p')));
   assert.deepEqual(rayonLike.notRun, [
     {
