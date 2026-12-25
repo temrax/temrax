@@ -107,7 +107,39 @@ test('classifyGhResult separates all four GitHub rate-limit forms from 401, plai
     { failure: 'rate_limit' },
   );
 
-  // Valid controls: plain 403 permission error is NOT rate_limit and NOT auth; 401 is auth; network is network; normal 200 is {}.
+  // Exact UTC rounding boundaries: exact minute stays, +1s rounds up, hour & midnight roll over.
+  for (const [resetIso, expectedIso] of [
+    ['2030-06-15T12:34:00Z', '2030-06-15T12:34:00Z'],
+    ['2030-06-15T12:34:01Z', '2030-06-15T12:35:00Z'],
+    ['2030-06-15T12:59:01Z', '2030-06-15T13:00:00Z'],
+    ['2030-06-15T23:59:01Z', '2030-06-16T00:00:00Z'],
+  ] as const) {
+    const epoch = String(Date.parse(resetIso) / 1000);
+    assert.deepEqual(
+      classifyGhResult(
+        1,
+        enc(JSON.stringify({ message: 'API rate limit exceeded.' })),
+        enc('gh: API rate limit exceeded (HTTP 403)\n'),
+        Date.parse('2030-06-15T12:30:00Z'),
+        `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${epoch}`,
+      ),
+      { failure: 'rate_limit', retryAfter: expectedIso },
+      resetIso,
+    );
+  }
+
+  // Valid controls: plain 403 permission error is NOT rate_limit and NOT auth; 401 is auth;
+  // network is network; normal 200 (even with remaining: 0 or "RATE_LIMITED" in data) is {}.
+  assert.deepEqual(
+    classifyGhResult(
+      0,
+      enc(JSON.stringify({ data: { title: 'RATE_LIMITED' } })),
+      new Uint8Array(),
+      NOW,
+      `HTTP/2 200\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${RESET_1300}`,
+    ),
+    {},
+  );
   assert.deepEqual(
     classifyGhResult(
       1,
@@ -171,6 +203,11 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
       '} else if (mode === "bigBody") {',
       '  if (inc) process.stdout.write("HTTP/2 200\\r\\nx-ratelimit-remaining: 10\\r\\n\\r\\n");',
       '  process.stdout.write("x".repeat(500));',
+      '} else if (mode === "noisyRateLimit") {',
+      `  if (inc) process.stdout.write("HTTP/2 403\\r\\nx-secret-header: CANARY-SECRET\\r\\nx-ratelimit-remaining: 0\\r\\nx-ratelimit-reset: ${RESET_1300}\\r\\n\\r\\n");`,
+      '  process.stdout.write(JSON.stringify({ message: "API rate limit exceeded" }));',
+      '  process.stderr.write("gh: API rate limit exceeded (HTTP 403) CANARY-STDERR\\n" + "E".repeat(1_200_000));',
+      '  process.exitCode = 1;',
       '}',
     ].join('\n'),
   );
@@ -198,6 +235,14 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
   assert.equal(gql.exit, 0);
   assert.equal(gql.failure, 'rate_limit');
   assert.equal(gql.retryAfter, '2026-12-25T13:00:00Z');
+
+  // Oversized stderr noise (>1 MiB) beside a rate limit settles cleanly without leaking or hanging.
+  const noisy = await runMode('noisyRateLimit').run(['api', 'graphql', '--include'], null, 256);
+  assert.equal(noisy.exit, 1);
+  assert.equal(noisy.failure, 'rate_limit');
+  assert.equal(noisy.retryAfter, '2026-12-25T13:00:00Z');
+  assert.equal(new TextDecoder().decode(noisy.stdout).includes('CANARY-SECRET'), false);
+  assert.equal('stderr' in noisy, false);
 
   // Refusals: oversized headers or oversized body settle as no answer (exit: null).
   assert.equal(

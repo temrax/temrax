@@ -51,6 +51,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
               'GET',
               '/user',
               '--silent',
+              '--include',
             ]);
             return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
           }

@@ -465,19 +465,29 @@ test('lost and not landed', async (t) => {
     assert.equal(github.advances().length, 1, label);
   }
 
-  // Clear GraphQL refusals (both `data.updateRefs: null` + `errors` and errors-only without `data`)
-  // stay update_unconfirmed without confirmation reads even if the branch matches.
-  for (const [label, body] of [
+  // Clear GraphQL refusals (both exit 1 and exit 0, with `data.updateRefs: null` + `errors` or
+  // errors-only without `data`) stay update_unconfirmed without confirmation reads even if the branch matches.
+  for (const [label, exit, body] of [
     [
-      'errors with null updateRefs',
+      'exit 1 errors with null updateRefs',
+      1,
       '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Ref update failed"}]}',
     ],
-    ['errors only without data', '{"errors":[{"type":"FORBIDDEN","message":"Ref update denied"}]}'],
+    [
+      'exit 0 errors with null updateRefs',
+      0,
+      '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Ref update failed"}]}',
+    ],
+    [
+      'exit 1 errors only without data',
+      1,
+      '{"errors":[{"type":"FORBIDDEN","message":"Ref update denied"}]}',
+    ],
   ] as const) {
     let refusalReads = 0;
     const refusedGithub = platform({
       read: () => assert.fail('unexpected queue read'),
-      advance: () => ({ exit: 1, stdout: body }),
+      advance: () => ({ exit, stdout: body }),
       landing: (n) => {
         if (n === 1) return ok(JSON.stringify(landingAnswer(base, head)));
         refusalReads++;
@@ -499,4 +509,43 @@ test('lost and not landed', async (t) => {
     assert.equal(refusedGithub.advances().length, 1, label);
     assert.equal(refusalReads, 0, label);
   }
+});
+
+test('lost and landed on diverged server-merge confirms exact potentialMergeCommit without repeating write', async (t) => {
+  const { git, local, base, head, merged } = records(t);
+  const commit = git(['commit-tree', merged, '-p', base, '-p', head, '-m', 'server merge']);
+  const proof = {
+    oid: commit,
+    tree: { oid: git(['rev-parse', commit + '^{tree}']) },
+    parents: {
+      totalCount: 2,
+      nodes: git(['show', '-s', '--format=%P', commit])
+        .split(' ')
+        .map((oid) => ({ oid })),
+    },
+  };
+  let observations = 0;
+  const github = platform({
+    read: () => assert.fail('unexpected queue read'),
+    advance: () => ({ exit: 1, stdout: '<html>502 Bad Gateway</html>' }),
+    landing: (n) => {
+      const answer = landingAnswer(base, head, observations >= 1);
+      if (n === 1) {
+        Object.assign(answer.data.repository.pullRequest, { potentialMergeCommit: proof });
+        return ok(JSON.stringify(answer));
+      }
+      observations++;
+      answer.data.repository.defaultBranchRef.target.oid = commit;
+      if (observations >= 2) answer.data.repository.pullRequest.mergeCommit = { oid: commit };
+      return ok(JSON.stringify(answer));
+    },
+  });
+  const vcs = adapter(github.runner, local, undefined, { pause: async () => {} });
+  const result = await vcs.fastForward!({ id: 7, base, head, tree: merged });
+  assert.deepEqual(result, {
+    outcome: 'merged',
+    pull: { version: 1, id: 7, state: 'merged', base, head },
+  });
+  assert.equal(github.advances().length, 1);
+  assert.equal(observations, 2);
 });

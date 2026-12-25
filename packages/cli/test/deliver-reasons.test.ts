@@ -205,24 +205,30 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
   });
   assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
 
-  // Second delivery without a terminal (programmatic caller): quiet stderr, reused green count still shown first.
-  const silentStderr: string[] = [];
-  const silentHost = {
-    ...hostFor([row]),
-    terminal: () => null,
-    output: (channel: string, bytes: Uint8Array) => {
-      if (channel === 'stderr') silentStderr.push(String(bytes));
-    },
-  };
-  assert.equal(await deliverProject(silentHost, target), EXIT.passed, JSON.stringify(world.last()));
-  const second = world.last();
-  assert.equal(Object.keys(second)[0], 'message');
-  assert.equal(second.message, first.message);
-  assert.deepEqual(second.report, {
-    status: 'repeated',
-    where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
-  });
-  assert.deepEqual(silentStderr, []);
+  // Second delivery without a terminal (`terminal: () => null` and `terminal: undefined`): quiet stderr.
+  for (const terminal of [() => null, undefined] as const) {
+    const silentStderr: string[] = [];
+    const silentHost = {
+      ...hostFor([row]),
+      ...(terminal === undefined ? { terminal: undefined } : { terminal }),
+      output: (channel: string, bytes: Uint8Array) => {
+        if (channel === 'stderr') silentStderr.push(String(bytes));
+      },
+    };
+    assert.equal(
+      await deliverProject(silentHost, target),
+      EXIT.passed,
+      JSON.stringify(world.last()),
+    );
+    const second = world.last();
+    assert.equal(Object.keys(second)[0], 'message');
+    assert.equal(second.message, first.message);
+    assert.deepEqual(second.report, {
+      status: 'repeated',
+      where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
+    });
+    assert.deepEqual(silentStderr, []);
+  }
 
   // 2. Red delivery with an env-dependent failure includes environmentHint in its own field; plain failure omits it.
   const envWorld = await setup(t, 'red');
@@ -243,4 +249,69 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
   const envStopped = envWorld.world.last();
   assert.equal(envStopped.hint, cures.redTest);
   assert.equal(envStopped.environmentHint, cures.redTestEnvironment);
+  assert.doesNotMatch(JSON.stringify(envStopped), /is merged into/u);
+});
+
+test('V1.127 Part A Row 9: combined two-case non-main delivery puts plural message first on fresh and reused green runs with one interactive notice', async (t) => {
+  const { world, target, row, hostFor } = await setup(t, 'pass', 'develop');
+  writeFileSync(
+    join(world.work, 'test', 'a.test.mjs'),
+    [
+      "import test from 'node:test';",
+      "test('first passing case', () => {});",
+      "test('second passing case', () => {});",
+    ].join('\n') + '\n',
+  );
+  git(world.work, ['add', '--all']);
+  git(world.work, ['commit', '--quiet', '--message', 'Add two passing cases']);
+  row.head = git(world.work, ['rev-parse', 'HEAD']).trim();
+  const nextTarget = { ...target, head: row.head };
+
+  const terminalLines: string[] = [];
+  const interactiveHost = {
+    ...hostFor([row]),
+    terminal: () => ({
+      show: (text: string) => terminalLines.push(text),
+      ask: async () => assert.fail('deliver never prompts'),
+    }),
+  };
+  assert.equal(
+    await deliverProject(interactiveHost, nextTarget),
+    EXIT.passed,
+    JSON.stringify(world.last()),
+  );
+  const fresh = world.last();
+  assert.equal(Object.keys(fresh)[0], 'message');
+  assert.equal(
+    fresh.message,
+    `All 2 tests passed on commit ${row.head.slice(0, 7)}. Pull request #${row.number} is merged into develop.`,
+  );
+  assert.deepEqual(fresh.report, {
+    status: 'reported',
+    where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
+  });
+  assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
+
+  // Reused green delivery without a terminal preserves the exact first-field plural non-main message quietly.
+  const silentStderr: string[] = [];
+  const quietHost = {
+    ...hostFor([row]),
+    terminal: () => null,
+    output: (channel: string, bytes: Uint8Array) => {
+      if (channel === 'stderr') silentStderr.push(String(bytes));
+    },
+  };
+  assert.equal(
+    await deliverProject(quietHost, nextTarget),
+    EXIT.passed,
+    JSON.stringify(world.last()),
+  );
+  const reused = world.last();
+  assert.equal(Object.keys(reused)[0], 'message');
+  assert.equal(reused.message, fresh.message);
+  assert.deepEqual(reused.report, {
+    status: 'repeated',
+    where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
+  });
+  assert.deepEqual(silentStderr, []);
 });

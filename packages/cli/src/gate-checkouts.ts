@@ -68,6 +68,7 @@ export function forgetMaker(folder: string): void {
 function makerOf(folder: string, probe: Makers): 'ended' | 'living' | 'unknown' {
   if (probe === null) return 'unknown';
   try {
+    if (!lstatSync(folder + MAKER).isFile()) return 'unknown';
     const note: unknown = JSON.parse(readFileSync(folder + MAKER, 'utf8'));
     if (typeof note !== 'object' || note === null) return 'unknown';
     // Exactly the two fields the writer writes; a record with anything more is another form.
@@ -111,7 +112,7 @@ export function removeDeadCheckouts(parent: string, probe: Makers, now: number =
       const entry = lstatSync(folder);
       const maker = makerOf(folder, probe);
       if (maker === 'living') continue;
-      if (maker === 'unknown' && now - entry.mtimeMs < DEAD_AFTER_MS) continue;
+      if (maker === 'unknown' && now - entry.mtimeMs <= DEAD_AFTER_MS) continue;
       if (entry.isSymbolicLink()) {
         // A link to a folder is a file to some systems and a folder to others.
         try {

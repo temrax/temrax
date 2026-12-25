@@ -72,7 +72,14 @@ import {
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
 import { ciChoice } from './ci.ts';
-import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
+import { cures } from './cures.ts';
+import {
+  VCS_DOCTOR_OPTIONS,
+  VCS_SETTINGS_CHECK,
+  ciCheck,
+  platformChecks,
+  vcsDoctorRequest,
+} from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { verifyJobDirectories } from './checkout-owner.ts';
@@ -1041,8 +1048,22 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       ? (base?.read?.config ?? null)
       : (installed ?? readProjectConfig(projectDir));
     const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
+    const rateLimited = checks.find(
+      (entry) => entry.id === VCS_SETTINGS_CHECK && entry.reason === 'rate_limited',
+    );
+    const rateLimitStep =
+      rateLimited === undefined
+        ? []
+        : [
+            cures.rateLimited(
+              typeof rateLimited.detail['retryAfter'] === 'string'
+                ? rateLimited.detail['retryAfter']
+                : undefined,
+            ),
+          ];
     const operatorSteps = [
       ...steps,
+      ...rateLimitStep,
       ...missingCommandTools.map(
         ({ command, tool }) =>
           `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,

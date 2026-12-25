@@ -390,10 +390,14 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
 function extractFailureText(text: string, truncated: boolean): string | null {
   const trimmed = text.trimStart();
   if (trimmed.startsWith('<')) {
+    if (truncated) {
+      return /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
+        ? ''
+        : null;
+    }
     const xml = extractXmlFailures(trimmed);
     if (xml !== null) return xml;
-    return truncated ||
-      /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
+    return /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
       ? ''
       : null;
   }
@@ -445,7 +449,15 @@ export function failuresMayNeedEnvironment(files: readonly string[]): boolean {
  */
 export function commandFailuresMayNeedEnvironment(commands: readonly CommandAnswer[]): boolean {
   for (const entry of commands) {
-    if (entry.failed.length === 0) continue;
+    if (entry.failed.length === 0) {
+      if (
+        entry.exit !== 0 &&
+        entry.output !== undefined &&
+        failuresMayNeedEnvironment([entry.output])
+      )
+        return true;
+      continue;
+    }
     let sawReportDetails = false;
     for (const report of entry.reports ?? []) {
       const read = readBoundedFile(report);

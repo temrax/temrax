@@ -1,7 +1,7 @@
 // V1.154 tests: failed closed-PR lookup must not advise opening a second PR, and GitHub rate limits
 // across deliver, gate, and doctor report kept work/verification + retry time without blaming sign-in.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { ghCommand, type GhRunner } from '@temrax/core';
@@ -13,11 +13,13 @@ import {
   READ_QUERY,
 } from '../../vcs-github/src/answers.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
+import { run } from '../src/cli.ts';
 import { checkoutPull, deliverProject } from '../src/deliver.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { greenDigests, setup } from './support/delivery.ts';
+import { makeWorld } from './support/world.ts';
 
 const NOW = Date.parse('2026-12-25T12:22:00Z');
 const RESET_1300 = String(Date.parse('2026-12-25T13:00:00Z') / 1000);
@@ -373,99 +375,189 @@ test('V1.154 (b): rate limit on gate read keeps saved green verification for ret
   assert.equal(readFileSync(startsFile, 'utf8'), startsAfterFirst);
 });
 
-test('V1.154 (b): rate limit during post-write confirmation stops after 1 read without repeating updateRefs', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
-  const branch = landingAnswer(row.base, row.head).data.repository.defaultBranchRef;
-  const primaryStub = makeStandIn(world.world.file, 'confirm-403.mjs', RATE_SPECS.primary403!.spec);
+test('V1.154 (b): rate limit during post-write confirmation stops after 1 read without repeating updateRefs (acked and lost write)', async (t) => {
+  for (const writeLost of [false, true] as const) {
+    const { world, target, row, hostFor } = await setup(t);
+    const branch = landingAnswer(row.base, row.head).data.repository.defaultBranchRef;
+    const primaryStub = makeStandIn(
+      world.world.file,
+      `confirm-403-${writeLost ? 'lost' : 'acked'}.mjs`,
+      RATE_SPECS.primary403!.spec,
+    );
 
-  let writes = 0;
-  let confirmReads = 0;
-  const baseHost = hostFor([row]);
-  const host: Host = {
-    ...baseHost,
-    github: (program) => ({
-      run: async (args, input, limit) => {
-        const query = args.find((arg) => arg.startsWith('query='))?.slice(6);
-        if (query === PERSONAL_QUERY) {
-          return {
-            exit: 0,
-            stdout: Buffer.from(
-              JSON.stringify({
-                data: {
-                  repository: {
-                    viewerPermission: 'WRITE',
-                    mergeQueue: null,
-                    defaultBranchRef: branch,
+    let writes = 0;
+    let confirmReads = 0;
+    const baseHost = hostFor([row]);
+    const host: Host = {
+      ...baseHost,
+      github: (program) => ({
+        run: async (args, input, limit) => {
+          const query = args.find((arg) => arg.startsWith('query='))?.slice(6);
+          if (query === PERSONAL_QUERY) {
+            return {
+              exit: 0,
+              stdout: Buffer.from(
+                JSON.stringify({
+                  data: {
+                    repository: {
+                      viewerPermission: 'WRITE',
+                      mergeQueue: null,
+                      defaultBranchRef: branch,
+                    },
                   },
-                },
-              }),
-            ),
-          };
-        }
-        if (query === ADVANCE_MUTATION) {
-          writes++;
+                }),
+              ),
+            };
+          }
+          if (query === ADVANCE_MUTATION) {
+            writes++;
+            if (writeLost) return { exit: null, stdout: new Uint8Array() };
+            return baseHost.github!(program).run(args, input, limit);
+          }
+          if (writes > 0 && query && query !== DEFAULT_BRANCH_QUERY) {
+            confirmReads++;
+            return primaryStub.run(args, input, limit);
+          }
           return baseHost.github!(program).run(args, input, limit);
-        }
-        if (writes > 0 && query && query !== DEFAULT_BRANCH_QUERY) {
-          confirmReads++;
-          return primaryStub.run(args, input, limit);
-        }
-        return baseHost.github!(program).run(args, input, limit);
-      },
-    }),
-  };
+        },
+      }),
+    };
 
-  await assert.rejects(deliverProject(host, target), (error: unknown) => {
-    assert.ok(error instanceof CliRefusal);
-    assert.equal(error.code, 'vcs_unavailable');
-    assertRateMessage(error.message, /from 13:00 UTC/u);
-    assert.match(error.message, /confirmation/u);
-    assert.match(error.message, /inspect the pull request/u);
-    return true;
-  });
-  assert.equal(writes, 1, 'updateRefs must never be repeated');
-  assert.equal(confirmReads, 1, 'confirmation polling must stop immediately on rate limit');
+    await assert.rejects(
+      deliverProject(host, target),
+      (error: unknown) => {
+        assert.ok(error instanceof CliRefusal);
+        assert.equal(error.code, 'vcs_unavailable');
+        assertRateMessage(error.message, /from 13:00 UTC/u);
+        assert.match(error.message, /confirmation/u);
+        assert.match(error.message, /inspect the pull request/u);
+        return true;
+      },
+      writeLost ? 'lost write' : 'acked write',
+    );
+    assert.equal(writes, 1, 'updateRefs must never be repeated');
+    assert.equal(confirmReads, 1, 'confirmation polling must stop immediately on rate limit');
+  }
 });
 
-test('V1.154 (b): doctor /user rate limit reports rate_limited instead of gh_sign_in_required', async () => {
+test('V1.154 (b): doctor reports rate-limit message in operatorSteps via real ghCommand on /user, personal target, and queue settings', async (t) => {
+  const world = makeWorld(t);
+  const configDir = join(world.root, 'cfg');
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, 'temrax.config.json'), JSON.stringify({ schemaVersion: 7 }));
+  const teamConfigDir = join(world.root, 'team-cfg');
+  mkdirSync(teamConfigDir, { recursive: true });
+  writeFileSync(
+    join(teamConfigDir, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 7,
+      operation: { mode: 'team' },
+      delivery: {
+        stages: [
+          {
+            component: 'queue-gate',
+            stage: 'required',
+            date: '2026-12-01',
+            evidence: 'docs/check.md',
+            decision: 'Require queue gate',
+          },
+        ],
+      },
+      mergeGovernance: { approvers: ['toy-owner'] },
+    }),
+  );
+
+  const primaryStub = makeStandIn(world.file, 'doc-primary-403.mjs', RATE_SPECS.primary403!.spec);
+  const secondaryStub = makeStandIn(
+    world.file,
+    'doc-secondary-no-time.mjs',
+    RATE_SPECS.secondaryNoRetryAfter!.spec,
+  );
+  const okUserStub = makeStandIn(world.file, 'doc-user-ok.mjs', {
+    status: 200,
+    headers: { 'x-ratelimit-remaining': '4999' },
+    body: { login: 'toy' },
+    stderr: '',
+    exit: 0,
+  });
+  const authFailStub = makeStandIn(world.file, 'doc-user-401.mjs', {
+    status: 401,
+    headers: {},
+    body: { message: 'Bad credentials', status: '401' },
+    stderr: 'gh: Bad credentials (HTTP 401)\n',
+    exit: 1,
+  });
+
+  const runDoctor = async (dir: string, runner: GhRunner) => {
+    const exit = await run(
+      [
+        'doctor',
+        '--config-dir',
+        dir,
+        '--vcs',
+        'github',
+        '--gh',
+        GH,
+        '--repository-name',
+        'temrax/temrax',
+      ],
+      { ...world.host, github: () => runner },
+    );
+    return { exit, report: JSON.parse(world.lines.at(-1)!) };
+  };
+
+  // (3a) /user rate-limited with retry time -> blocked rate_limited + operatorSteps message, never sign-in.
+  const userPrimary = await runDoctor(configDir, primaryStub);
+  assert.equal(userPrimary.exit, EXIT.domainBlocked);
+  const userCheck = userPrimary.report.checks.find(
+    (entry: { id: string }) => entry.id === VCS_SETTINGS_CHECK,
+  );
+  assert.deepEqual(userCheck, {
+    id: VCS_SETTINGS_CHECK,
+    status: 'blocked',
+    reason: 'rate_limited',
+    detail: { retryAfter: '2026-12-25T13:00:00Z' },
+  });
+  assertRateMessage(userPrimary.report.operatorSteps.join('\n'), /from 13:00 UTC/u);
+
+  // (3a-ii) /user rate-limited without retry time -> omits "from HH:MM UTC", uses "at least a minute".
+  const userNoTime = await runDoctor(configDir, secondaryStub);
+  assert.equal(userNoTime.exit, EXIT.domainBlocked);
+  assertRateMessage(userNoTime.report.operatorSteps.join('\n'), /at least a minute/u);
+  assert.doesNotMatch(userNoTime.report.operatorSteps.join('\n'), /from \d{2}:\d{2} UTC/u);
+
+  // (3b) readPersonalTarget rate-limited (after /user succeeds).
+  const personalLimited: GhRunner = {
+    run: (args, input, limit) =>
+      args.includes('/user')
+        ? okUserStub.run(args, input, limit)
+        : primaryStub.run(args, input, limit),
+  };
+  const personal = await runDoctor(configDir, personalLimited);
+  assert.equal(personal.exit, EXIT.domainBlocked);
+  assert.equal(
+    personal.report.checks.find((entry: { id: string }) => entry.id === VCS_SETTINGS_CHECK)?.reason,
+    'rate_limited',
+  );
+  assertRateMessage(personal.report.operatorSteps.join('\n'), /from 13:00 UTC/u);
+
+  // (3c) readQueueSettings REST GET rate-limited via --include headers (team mode).
+  const queueLimited = await runDoctor(teamConfigDir, primaryStub);
+  assert.equal(queueLimited.exit, EXIT.domainBlocked);
+  const queueCheck = queueLimited.report.checks.find(
+    (entry: { id: string }) => entry.id === VCS_SETTINGS_CHECK,
+  );
+  assert.equal(queueCheck?.reason, 'rate_limited');
+  assert.equal(queueCheck?.detail?.retryAfter, '2026-12-25T13:00:00Z');
+  assertRateMessage(queueLimited.report.operatorSteps.join('\n'), /from 13:00 UTC/u);
+
+  // Valid twin: real 401 auth failure on /user still reports gh_sign_in_required with gh auth login.
   const single = resolveConfig({ project: '{"schemaVersion":7}' });
-  const github = { gh: GH, repository: 'temrax/temrax' };
-
-  const limitedHost = {
-    platform: process.platform,
-    github: () => ({
-      run: async () => ({
-        exit: 1,
-        stdout: new Uint8Array(),
-        failure: 'rate_limit' as const,
-        retryAfter: '2026-12-25T13:00:00Z',
-      }),
-    }),
-  } as unknown as Host;
-
-  const limitedChecks = await platformChecks(limitedHost, github, [single]);
-  assert.deepEqual(limitedChecks, [
-    {
-      id: VCS_SETTINGS_CHECK,
-      status: 'blocked',
-      reason: 'rate_limited',
-      detail: { retryAfter: '2026-12-25T13:00:00Z' },
-    },
-  ]);
-
-  // Valid twin: real unauthenticated /user failure still reports gh_sign_in_required.
-  const signedOutHost = {
-    platform: process.platform,
-    github: () => ({
-      run: async () => ({
-        exit: 4,
-        stdout: new Uint8Array(),
-        failure: 'auth' as const,
-      }),
-    }),
-  } as unknown as Host;
-
-  const signedOutChecks = await platformChecks(signedOutHost, github, [single]);
+  const signedOutChecks = await platformChecks(
+    { ...world.host, github: () => authFailStub },
+    { gh: GH, repository: 'temrax/temrax' },
+    [single],
+  );
   assert.deepEqual(signedOutChecks, [
     {
       id: VCS_SETTINGS_CHECK,

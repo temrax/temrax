@@ -43,6 +43,21 @@ test('a decided delivery starts one collection in the background and does not de
   assert.equal(await deliverProject(failing, target), EXIT.passed);
   const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
   assert.deepEqual([outcome, green], ['merged', line.green]);
+
+  // Non-main default branch passes --main refs/remotes/origin/<bound>.
+  const trunk = await setup(t, 'pass', 'trunk');
+  accountHome(t, trunk.world.host.home);
+  const trunkStarted: string[] = [];
+  const trunkHost: Host = {
+    ...trunk.hostFor([trunk.row]),
+    background: (argv) => {
+      trunkStarted.push(argv.join(' '));
+    },
+  };
+  assert.equal(await deliverProject(trunkHost, trunk.target), EXIT.passed);
+  assert.deepEqual(trunkStarted, [
+    `observe --repository ${trunk.world.work} --fetch --main refs/remotes/origin/trunk --github-repository ${NAME} --github-pull-request ${trunk.row.number} --git ${trunk.target.repo.git} --gh ${trunk.target.gh}`,
+  ]);
 });
 
 test('the name of the calling session never changes a delivery', async (t) => {

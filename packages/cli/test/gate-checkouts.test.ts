@@ -104,8 +104,19 @@ test('where no note proves anything the day decides, to the minute', (t) => {
   const more = JSON.stringify({ ...ENDED, version: 2 });
   checkout(parent, 'merge-young4', DEAD_AFTER_MS - MINUTE, more);
   checkout(parent, 'merge-old006', DEAD_AFTER_MS + MINUTE, more);
+  // Exact 1-day boundary stays untouched (only strictly over a day removes); 1 ms past removes.
+  checkout(parent, 'merge-exact1', DEAD_AFTER_MS);
+  checkout(parent, 'merge-over01', DEAD_AFTER_MS + 1);
+  // A symlinked maker note is ignored so it cannot spoof an ended process at a young age.
+  const outsideEnded = join(parent, '..', 'ended-note.json');
+  writeFileSync(outsideEnded, JSON.stringify(ENDED));
+  const symCheckout = checkout(parent, 'merge-symlnk', MINUTE);
+  symlinkSync(outsideEnded, symCheckout + '.maker');
   removeDeadCheckouts(parent, probe, NOW);
   assert.deepEqual(readdirSync(parent), [
+    'merge-exact1',
+    'merge-symlnk',
+    'merge-symlnk.maker',
     'merge-young1',
     'merge-young2',
     'merge-young2.maker',
@@ -177,16 +188,24 @@ test('a new checkout is made after the dead ones are gone, under the name of its
 test('what is no checkout of Git stays, old as it is', (t) => {
   const parent = parentOf(t);
   const old = 3 * DEAD_AFTER_MS;
-  // A folder without Git's pointer, one whose pointer is a folder, and a plain file.
+  // A folder without Git's pointer, one whose pointer is a folder, one with non-gitdir text, and a plain file.
   mkdirSync(join(parent, 'merge-plain1'));
   writeFileSync(join(parent, 'merge-plain1', 'notes.txt'), 'somebody wrote this\n');
   aged(join(parent, 'merge-plain1'), old);
   mkdirSync(join(parent, 'merge-clone1', '.git'), { recursive: true });
   aged(join(parent, 'merge-clone1'), old);
+  mkdirSync(join(parent, 'merge-fake01'));
+  writeFileSync(join(parent, 'merge-fake01', '.git'), 'not a worktree pointer\n');
+  aged(join(parent, 'merge-fake01'), old);
   writeFileSync(join(parent, 'merge-file01'), 'a file\n');
   aged(join(parent, 'merge-file01'), old);
   removeDeadCheckouts(parent, probe, NOW);
-  assert.deepEqual(readdirSync(parent), ['merge-clone1', 'merge-file01', 'merge-plain1']);
+  assert.deepEqual(readdirSync(parent), [
+    'merge-clone1',
+    'merge-fake01',
+    'merge-file01',
+    'merge-plain1',
+  ]);
   assert.ok(existsSync(join(parent, 'merge-plain1', 'notes.txt')));
 });
 

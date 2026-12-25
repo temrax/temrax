@@ -129,7 +129,7 @@ class Unreadable extends Error {}
 // the shared reader accepts (no duplicated or reserved keys, exact numbers).
 async function get(runner: GitHubRunner, host: string, path: string): Promise<unknown> {
   const answer = await runner.run(
-    ['api', '--hostname', host, '-X', 'GET', path],
+    ['api', '--hostname', host, '-X', 'GET', '--include', path],
     null,
     ANSWER_LIMIT,
   );

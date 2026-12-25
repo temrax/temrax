@@ -142,11 +142,12 @@ export async function platformChecks(
   try {
     const runner = host.github?.(request.gh) ?? ghCommand({ program: request.gh });
     if (!team) {
-      // A public repository read alone does not establish sign-in. Discard the response at source.
+      // A public repository read alone does not establish sign-in. Keep `--silent` so the user
+      // response body is discarded at source, and `--include` so rate-limit headers are classified.
       const auth = await runner.run(
-        ['api', '--hostname', 'github.com', '-X', 'GET', '/user', '--silent'],
+        ['api', '--hostname', 'github.com', '-X', 'GET', '/user', '--silent', '--include'],
         null,
-        0,
+        4096,
       );
       if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
       const authDiagnosis = classifyGhResult(auth.exit, auth.stdout);

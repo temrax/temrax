@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import {
   readPrivateJournalEntry,
@@ -88,6 +88,10 @@ test('observe binds the local account, shares only measurements and leaves singl
   assert.deepEqual(snapshot(), before);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), fact);
   assert.equal(await run(args, world.host), EXIT.passed);
+  for (const field of ['report', 'reportJson', 'teamReport', 'teamReportJson'] as const) {
+    assert.ok(isAbsolute(output()[field]), `${field}: ${output()[field]}`);
+    assert.ok(existsSync(output()[field]), `${field}: ${output()[field]}`);
+  }
   const companion = report();
   assert.equal(companion.people.length, 1);
   assert.equal(companion.people[0]!.account, 'First');

@@ -438,4 +438,29 @@ test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to fai
     ]),
     false,
   );
+
+  // Truncated JUnit XML (>64 MiB or cut off mid-tag) never scans or triggers environmentHint.
+  const truncatedXmlShort = join(dir, 'truncated-short.xml');
+  writeFileSync(
+    truncatedXmlShort,
+    '<testsuite><testcase name="a"><failure>DATABASE_URL is not set',
+  );
+  assert.equal(failuresMayNeedEnvironment([truncatedXmlShort]), false);
+  const over64MiB = join(dir, 'over-64mib.xml');
+  const xmlHead =
+    '<testsuite><testcase name="a"><failure>DATABASE_URL is not set</failure></testcase><!-- ';
+  const xmlTail = ' --></testsuite>';
+  const pad = Buffer.alloc(64 * 1024 * 1024 + 1 - xmlHead.length - xmlTail.length, 0x20);
+  writeFileSync(over64MiB, Buffer.concat([Buffer.from(xmlHead), pad, Buffer.from(xmlTail)]));
+  assert.equal(failuresMayNeedEnvironment([over64MiB]), false);
+
+  // Failing command with no failed structured cases (`failed: []`, `exit: 1`) checks its output;
+  // passing command (`exit: 0`) with identical output stays false.
+  const crashOutput = join(dir, 'crash.log');
+  writeFileSync(crashOutput, 'Fatal: DATABASE_URL is not set\n');
+  assert.equal(commandFailuresMayNeedEnvironment([command([], crashOutput)]), true);
+  assert.equal(
+    commandFailuresMayNeedEnvironment([{ ...command([], crashOutput), exit: 0 }]),
+    false,
+  );
 });

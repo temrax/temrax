@@ -150,9 +150,11 @@ export function fakeGh(answers: ReadonlyMap<string, Answer>) {
   const runner: GitHubRunner = {
     async run(args) {
       calls.push(args);
-      const [api, hostFlag, host, method, verb, path] = args;
+      const [api, hostFlag, host, method, verb, maybeInclude, maybePath] = args;
+      const withInclude = args.length === 7 && maybeInclude === '--include';
+      const path = withInclude ? maybePath : maybeInclude;
       if (
-        args.length !== 6 ||
+        !(args.length === 6 || withInclude) ||
         api !== 'api' ||
         hostFlag !== '--hostname' ||
         host !== 'github.com' ||
