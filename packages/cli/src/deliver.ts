@@ -567,6 +567,7 @@ async function decide(
   const merged = await mergeCommit(repo, pull.base, head).catch((error: unknown) => {
     throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
   });
+  let moved: readonly string[] = [];
   if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
@@ -583,12 +584,19 @@ async function decide(
       return EXIT.domainBlocked;
     }
     const authored = new Set(await changedPaths(repo, base, head));
-    const moved = await changedPaths(repo, base, pull.base);
+    moved = await changedPaths(repo, base, pull.base);
     if (moved.some((path) => authored.has(path)))
       throw new CliRefusal(
         'base_changed',
         `Include overlapping changes from ${pull.main} before delivery.`,
       );
+  }
+  const python =
+    configuration.settings.stack.adapter === 'python'
+      ? pythonProgram(host, repo.repository)
+      : undefined;
+  await checkLanding(host, target, base, python);
+  if (base !== pull.base && !('conflict' in merged)) {
     const impact = await baseImpactBeforeVerify(
       host,
       repo,
@@ -609,11 +617,6 @@ async function decide(
       `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "temrax deliver" again.`,
     );
   }
-  const python =
-    configuration.settings.stack.adapter === 'python'
-      ? pythonProgram(host, repo.repository)
-      : undefined;
-  await checkLanding(host, target, base, python);
   configured(configuration.config, pull.number, pull.main);
   host.terminal?.()?.show(cures.deliveryStartNotice);
   // Verify against the branch point. Only the gate can accept the actual merge

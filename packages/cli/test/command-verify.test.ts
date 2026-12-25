@@ -61,13 +61,13 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     { name: 'tests', exit: 0, failed: [], flaky: [], problems: [], stillRunning: [] },
   ]);
 
-  const { redTestOfCommand, silentCommand, noReport, untracked } = cures;
+  const { redTestOfSilentCommand, silentCommand, noReport, untracked } = cures;
   const rows: [ToolPlan, string, object, string][] = [
     [
       { write: { 'target/a.xml': PASSED, 'target/b.xml': FAILED } },
       'red_evidence',
       { failed: ['keeps'], exit: 0 },
-      redTestOfCommand,
+      redTestOfSilentCommand,
     ],
     [
       { write: { 'target/a.xml': PASSED }, exit: 1 },
@@ -94,7 +94,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.partialDeepStrictEqual(line.commands[0], answer);
       // The run has removed its copies. Only the report with the failed test is kept, as it was written.
       const { reports } = line.commands[0];
-      if (hint !== redTestOfCommand) assert.equal(reports, undefined);
+      if (hint !== redTestOfSilentCommand) assert.equal(reports, undefined);
       else
         assert.deepEqual(
           reports.map((file: string) => readFileSync(file, 'utf8')),
@@ -264,7 +264,13 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
   assert.ok(free!.kept.every((entry) => entry !== undefined));
   assert.deepEqual(blocked!.kept, [undefined, undefined]);
   assert.deepEqual([silent!.kept[0], silent!.kept[1].length], [undefined, 1]);
-  for (const { told } of [blocked!, silent!]) assert.deepEqual(told, free!.told);
+  assert.equal(free!.told.hint, cures.redTestOfCommand);
+  for (const { told } of [blocked!, silent!]) {
+    assert.equal(told.hint, cures.redTestOfSilentCommand);
+    const { hint: _expectedHint, ...expectedRest } = free!.told;
+    const { hint: _actualHint, ...actualRest } = told;
+    assert.deepEqual(actualRest, expectedRest);
+  }
   assert.deepEqual([free!.told.reason, free!.told.answer.failed], ['red_evidence', ['keeps']]);
 });
 
