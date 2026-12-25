@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, cpSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import { admitPlan, type Admission } from '../src/index.ts';
+import { admitPlan, type Admission, untrustedConfigurationKeys } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { DOUBTFUL, HARMLESS } from './support/git-settings.ts';
 import { temporaryFolder } from './support/world.ts';
@@ -94,6 +94,22 @@ test('an ordinary setting of a project passes, and its doubtful neighbour is nam
   ]);
   for (const [key, value] of HARMLESS) world.toy.run('config', key, value);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('a remote named as an address is refused with any variable, and shown without the sign-in in it', async (t) => {
+  const { toy } = await toyWorld(t);
+  const signIn = 'user:' + 'invented-token' + '@example.invalid';
+  for (const [name, shown] of [
+    [`https://${signIn}/a/b.git`, 'https://***@example.invalid/a/b.git'],
+    [`${signIn}:a/b.git`, '***@example.invalid:a/b.git'],
+    ['git@example.invalid:a/b.git', 'git@example.invalid:a/b.git'],
+    ['https://example.invalid/a/b.git', 'https://example.invalid/a/b.git'],
+  ] as const)
+    for (const variable of ['uploadpack', 'url', 'example']) {
+      toy.run('config', `remote.${name}.${variable}`, 'x');
+      assert.deepEqual(await untrustedConfigurationKeys(toy), [`remote.${shown}.${variable}`]);
+      toy.run('config', '--unset', `remote.${name}.${variable}`);
+    }
 });
 
 test('a candidate with a submodule is refused; nothing inside it is read', async (t) => {

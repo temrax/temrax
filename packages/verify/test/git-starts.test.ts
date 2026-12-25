@@ -3,8 +3,8 @@
 // these counts are product cost; the same checks still run at the same moments (execution tests
 // and the claim 3 and 18 oracles).
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   canonicalText,
@@ -15,6 +15,7 @@ import {
   readStoredRecord,
   recordDigest,
 } from '../src/index.ts';
+import { workingTreeDifference } from '../src/git.ts';
 import { approvalOf, toyWorld } from './support/approved.ts';
 import { earlierRuns } from './support/earlier-runs.ts';
 import { executionWorld } from './support/execution.ts';
@@ -88,6 +89,23 @@ test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24
   for (const index of indexes) assert.equal(existsSync(dirname(index)), false);
 });
 
+test('the check of a clean working tree starts these Git commands and no other', async (t) => {
+  const { toy } = await toyWorld(t);
+  const head = toy.run('rev-parse', 'HEAD');
+  // Then with a folder that a rule of the commit ignores whole.
+  for (const isIgnoredFolder of [false, true]) {
+    if (isIgnoredFolder) toy.write({ 'toy-build-output/deep/notes.txt': 'x\n' });
+    const { result, starts } = await countGitStarts(toy.git, () =>
+      workingTreeDifference(toy, head),
+    );
+    assert.equal(result, null);
+    assert.deepEqual(
+      subcommands(starts).sort(),
+      ['diff-index', 'ls-tree', 'hash-object', 'read-tree', 'ls-files'].sort(),
+    );
+  }
+});
+
 test('a record read starts 4 Git processes; the ref name is checked once per store (was 7)', async (t) => {
   const world = await toyWorld(t);
   const digest = recordDigest(approvalOf(world.scaffold));
@@ -145,4 +163,101 @@ test('a marker read starts 3 Git processes after the first (was 7)', async (t) =
     'ls-tree',
     'cat-file',
   ]);
+});
+
+test('tree check with 1 and 50 tracked links starts identical Git sequences and zero hash-object --stdin', async (t) => {
+  const hasStdinHash = (starts: readonly GitStart[]) =>
+    starts.some(
+      (start) =>
+        start.args[0] === 'hash-object' &&
+        start.args.includes('--stdin') &&
+        !start.args.includes('--stdin-paths'),
+    );
+  /** No start names a link, its target or its object, neither as an argument nor on its input. */
+  const carriesNoLink = (starts: readonly GitStart[], blob: string) =>
+    starts.every(({ args, asked }) =>
+      [...args, ...asked].every(
+        (word) => !['link-', 'target.txt', blob].some((part) => word.includes(part)),
+      ),
+    );
+
+  // Stubs under core.symlinks=false on every platform.
+  {
+    const world = await toyWorld(t);
+    world.toy.run('config', 'core.symlinks', 'false');
+    const blob = world.toy.feed('target.txt', 'hash-object', '-w', '--stdin');
+    const measure = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const name = `stubs/link-${i}.txt`;
+        world.toy.run('update-index', '--add', '--cacheinfo', `120000,${blob},${name}`);
+        world.toy.write({ [name]: 'target.txt' });
+      }
+      world.toy.run(
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '--allow-empty',
+        '-m',
+        `Stubs ${count}`,
+      );
+      const head = world.toy.run('rev-parse', 'HEAD');
+      const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
+      assert.equal(run.result, null);
+      assert.equal(hasStdinHash(run.starts), false);
+      assert.ok(carriesNoLink(run.starts, blob));
+      return subcommands(run.starts).sort();
+    };
+    const none = await measure(0);
+    const one = await measure(1);
+    const fifty = await measure(50);
+    assert.ok(one.includes('ls-tree'), one.join());
+    assert.deepEqual(fifty, one);
+    // One question more, whether links lie as plain files here.
+    assert.deepEqual(one, [...none, 'config'].sort());
+  }
+
+  // Real symbolic links wherever the host can make them, as every runner of CI can.
+  {
+    const world = await toyWorld(t);
+    try {
+      symlinkSync('target.txt', join(dirname(world.toy.repository), 'probe'), 'file');
+    } catch {
+      assert.ok(!process.env.CI, 'the runner of CI can make links');
+      t.diagnostic('without the half with real links: this host refuses to make one');
+      return;
+    }
+    world.toy.run('config', 'core.symlinks', 'true');
+    const blob = world.toy.feed('target.txt', 'hash-object', '--stdin');
+    let created = 0;
+    const measure = async (count: number) => {
+      for (let i = created; i < count; i++) {
+        const rel = `real-links/link-${i}.txt`;
+        mkdirSync(join(world.toy.repository, 'real-links'), { recursive: true });
+        symlinkSync('target.txt', join(world.toy.repository, rel), 'file');
+        world.toy.run('add', rel);
+      }
+      created = count;
+      world.toy.run(
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '--allow-empty',
+        '-m',
+        `Real ${count}`,
+      );
+      const head = world.toy.run('rev-parse', 'HEAD');
+      const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
+      assert.equal(run.result, null);
+      assert.equal(hasStdinHash(run.starts), false);
+      assert.ok(carriesNoLink(run.starts, blob));
+      return subcommands(run.starts).sort();
+    };
+    const none = await measure(0);
+    const one = await measure(1);
+    const fifty = await measure(50);
+    assert.deepEqual(one, none);
+    assert.deepEqual(fifty, one);
+  }
 });

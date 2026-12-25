@@ -59,6 +59,7 @@ import {
   commitIndex,
   isTreeIntact,
   isWorkingTreeClean,
+  openedName,
   resolveCommit,
   trackedEntries,
   untrackedEntries,
@@ -366,12 +367,12 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
 
 /**
  * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth, the name
- * compared without regard to case or Unicode form (a case-insensitive file system opens `.GITIGNORE`
- * as the folder's `.gitignore`). A folder too large to walk counts as holding one (fail closed).
+ * compared as `openedName` reads it (a case-insensitive file system opens `.GITIGNORE` as the folder's
+ * `.gitignore`). A folder too large to walk counts as holding one (fail closed).
  */
 function holdsIgnoreFile(checkout: string, entry: string): boolean {
   const name = entry.replace(/\/$/u, '');
-  if (!entry.endsWith('/')) return folded(name.split('/').at(-1)!) === '.gitignore';
+  if (!entry.endsWith('/')) return openedName(name.split('/').at(-1)!) === '.gitignore';
   let budget = 100000;
   const walk = (folder: string): boolean => {
     let names: string[];
@@ -382,7 +383,7 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
     }
     for (const child of names) {
       if ((budget -= 1) < 0) return true;
-      if (folded(child) === '.gitignore') return true;
+      if (openedName(child) === '.gitignore') return true;
       const path = join(folder, child);
       try {
         const status = lstatSync(path);
@@ -394,6 +395,16 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
     return false;
   };
   return walk(local(checkout, name));
+}
+
+/** The digest of an untracked ignore file, `null` for any other entry and for one that cannot be read. */
+function ignoreFileDigest(checkout: string, entry: string): string | null {
+  if (entry.endsWith('/') || openedName(entry.split('/').at(-1)!) !== '.gitignore') return null;
+  try {
+    return sha256(readFileSync(local(checkout, entry)));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -683,7 +694,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     reports: input.obligations.flatMap((entry) =>
       entry.report === null ? [] : [trimmed(entry.report.path)],
     ),
-    baseline: new Set(),
+    baseline: new Map(),
     locked: [],
     releases: [],
     stop: false,
@@ -767,8 +778,11 @@ interface RunContext {
   readonly written: Set<string>;
   /** The report paths of every obligation of the run. */
   readonly reports: readonly string[];
-  /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
-  baseline: ReadonlySet<string>;
+  /**
+   * Every untracked entry at the start, without ignore rules, wholly untracked folders as one, each with
+   * the digest of its bytes when it is an ignore file.
+   */
+  baseline: ReadonlyMap<string, string | null>;
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
@@ -825,7 +839,12 @@ async function boundState(
     if (!(await isWorkingTreeClean(checkout, binding.head))) return 'tree_changed';
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
-    context.baseline = new Set(await untrackedEntries(checkout, binding.head));
+    context.baseline = new Map(
+      (await untrackedEntries(checkout, binding.head)).map((entry) => [
+        entry,
+        ignoreFileDigest(checkout.repository, entry),
+      ]),
+    );
     return null;
   }
   if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
@@ -839,13 +858,16 @@ async function boundState(
   // file is foreign wherever it lies, a declared output or report included, since its rules reach
   // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
   // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
-  // untracked entries it does not ignore): its own ignore file hides nothing more.
+  // untracked entries it does not ignore): its own ignore file hides nothing more. A folder that was
+  // there at the start was clean then, so one that is listed now has got something, an ignore file
+  // of its own included. An ignore file that was there and now says something else is a new one.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
   for (const entry of at.entries) {
-    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
-    if (!entry.endsWith('/')) return 'tree_changed';
-    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+    const isForeign = entry.endsWith('/')
+      ? shown.has(entry) || files.some((path) => path.startsWith(entry))
+      : context.baseline.get(entry) !== ignoreFileDigest(checkout.repository, entry);
+    if (isForeign && holdsIgnoreFile(checkout.repository, entry)) return 'tree_changed';
   }
   return null;
 }
