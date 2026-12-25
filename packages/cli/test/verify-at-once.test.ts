@@ -62,12 +62,20 @@ function project(t: TestContext) {
   };
   git(main, ['init', '--quiet', '--initial-branch=main']);
   const base = commit(main, 'Start');
-  const worktree = (name: string, files: Readonly<Record<string, string>> = {}) => {
-    const folder = join(root, name);
-    git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
+  const change = (folder: string, name: string, files: Readonly<Record<string, string>> = {}) => {
     writeFileSync(join(folder, `${name}.txt`), name);
     for (const [path, text] of Object.entries(files)) writeFileSync(join(folder, path), text);
     return { folder, head: commit(folder, `Change ${name}`) };
+  };
+  const worktree = (name: string, files: Readonly<Record<string, string>> = {}) => {
+    const folder = join(root, name);
+    git(main, ['worktree', 'add', '--quiet', '-b', name, folder, base]);
+    return change(folder, name, files);
+  };
+  const clone = (name: string) => {
+    const folder = join(root, name);
+    git(main, ['clone', '--quiet', main, folder]);
+    return change(folder, name);
   };
   const witness = () =>
     existsSync(join(root, 'witness'))
@@ -88,7 +96,7 @@ function project(t: TestContext) {
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
   return {
-    ...{ host, root, home, worktree, witness, until, argv, verify, verifyOn },
+    ...{ host, root, home, worktree, clone, witness, until, argv, verify, verifyOn },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -110,20 +118,21 @@ const told = ({ exit, answer }: { readonly exit: number; readonly answer: any })
   return { exit, outcome, reason, stopped, counts, failed };
 };
 
-test('two worktrees of one repository verify at the same moment, each with its own result', async (t) => {
+test('two worktrees and a clone verify at the same moment, each with its own result', async (t) => {
   const p = project(t);
-  const [left, right] = [p.worktree('left'), p.worktree('right', RED)];
-  const both = Promise.all([p.verify(left.folder), p.verify(right.folder)]);
-  // Both tests have begun before either may end.
-  await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
+  const places = [p.worktree('left'), p.worktree('right', RED), p.clone('copy')];
+  const all = Promise.all(places.map(({ folder }) => p.verify(folder)));
+  // All tests have begun before one may end.
+  const names = ['left', 'right', 'copy'];
+  await p.until(() => names.every((name) => p.begun(name)), 'all tests begin');
   p.letGo();
-  const results = await both;
-  const [green, red] = results.map(told);
-  assert.partialDeepStrictEqual(green, { exit: EXIT.passed, outcome: 'passed', failed: [] });
-  assert.partialDeepStrictEqual(red, { reason: 'red_evidence', failed: [['red']] });
+  const results = (await all).map(told);
+  const passed = { exit: EXIT.passed, outcome: 'passed', failed: [] };
+  const red = { reason: 'red_evidence', failed: [['red']] };
+  assert.partialDeepStrictEqual(results, [passed, red, passed]);
   // Alone each of them says the same.
-  assert.deepEqual(told(await p.verify(left.folder)), green);
-  assert.deepEqual(told(await p.verify(right.folder)), red);
+  for (const [at, { folder }] of places.entries())
+    assert.deepEqual(told(await p.verify(folder)), results[at]);
   // Nothing piles up: only the record of the owners stays.
   assert.deepEqual(p.jobs(), ['owners']);
 });

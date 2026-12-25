@@ -119,6 +119,8 @@ test('a green run lands at the gate until this worktree has a newer failure', as
 
 test('a failure of another worktree in the same tree stops the delivery', async (t) => {
   const w = await world(t);
+  // Another commit with the same files.
+  git(w.other, ['commit', '--allow-empty', '--quiet', '--message', 'Nothing']);
   const fail = join(w.root, 'fail');
   const { exit, answer, landed } = await w.deliver(async () => {
     writeFileSync(fail, '');

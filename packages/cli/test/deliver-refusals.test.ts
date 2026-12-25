@@ -81,6 +81,9 @@ test('a protected main without a merge queue is named before the tests, with wha
       }),
     };
   };
+  // Main has moved since the branch began.
+  row.base = world.commitOn(row.base, { 'docs/other.md': 'Independent note.\n' }, 'Independent');
+  git(world.work, ['checkout', '--quiet', row.branch]);
   const early = { ...github(closed, open), execution: () => assert.fail('started a test') };
   let message = '';
   await assert.rejects(deliverProject(early, target), (error: CliRefusal) => {
@@ -91,9 +94,11 @@ test('a protected main without a merge queue is named before the tests, with wha
   // The command it gives does what it says.
   const [, repository, base] =
     /temrax verify run --repository "(.+)" --base ([0-9a-f]{40})$/u.exec(message) ?? [];
+  assert.equal(base, world.base);
   const verify = ['verify', 'run', '--repository', repository!, '--base', base!];
   assert.equal(await run(verify, world.host), EXIT.passed);
   assert.equal(world.last().outcome, 'passed');
+  row.base = world.base;
 
   // A Python project is verified with the interpreter that the delivery would take.
   const environment = { ...world.host.environment, TEMRAX_PYTHON: process.execPath };

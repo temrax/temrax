@@ -800,6 +800,7 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(await run(['init'], client), EXIT.refused);
     const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
     assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    assert.ok(!lines.join('\n').includes('secret'));
     git(repo, ['config', '--unset', signIn]);
 
     // 5. Branch other than default (names both git switch and git pull)

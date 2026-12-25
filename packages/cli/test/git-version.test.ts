@@ -63,6 +63,8 @@ test('a version is too old before the one that brought the command', () => {
     assert.equal(tooOld(answer, [2, 41]), old, answer);
   assert.equal(tooOld('git version 2.37.9', [2, 38]), '2.37.9');
   assert.equal(tooOld('git version 2.38.0', [2, 38]), null);
+  // A number and no text: 9 is less than 38.
+  assert.equal(tooOld('git version 2.9.5', [2, 38]), '2.9.5');
   // A failure of a Git that is new enough has another cause.
   assert.match(gitCure(gitPath()), /^Git ended with an error\. Run "git fsck"/u);
 });

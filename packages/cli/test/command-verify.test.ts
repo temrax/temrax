@@ -120,6 +120,8 @@ test('a run without a change against the base says so and starts nothing', async
   const witness = join(makeHost(t).root, 'runs');
   const world = commandWorld(t, plan({ write: { 'target/a.xml': PASSED }, witness }), own);
   git(world.repository, ['checkout', '--quiet', world.base]);
+  const state = join(world.home, '.temrax', 'state');
+  const greenRecords = () => (existsSync(state) ? holding(state, '"kind":"green-record"') : []);
   const refused = async () => {
     const { exit, line } = await world.verify();
     assert.equal(exit, EXIT.domainBlocked);
@@ -129,6 +131,7 @@ test('a run without a change against the base says so and starts nothing', async
     );
     assert.equal(line.green ?? null, null);
     assert.equal(existsSync(witness), false);
+    assert.deepEqual(greenRecords(), []);
   };
   await refused();
   // An empty commit is another commit with the same files.
@@ -138,6 +141,7 @@ test('a run without a change against the base says so and starts nothing', async
   const changed = await world.verify();
   assert.equal(changed.exit, EXIT.passed, JSON.stringify(changed.line));
   assert.equal(existsSync(witness), true);
+  assert.ok(greenRecords().length > 0);
 });
 
 test('only a command that did not pass leaves its output, in one private file', async (t) => {
@@ -145,7 +149,7 @@ test('only a command that did not pass leaves its output, in one private file', 
   const COMPLAINT = 'The build has failed.\n';
   const run = async (tool: ToolPlan) => {
     const world = commandWorld(t, plan({ print: PRINTED, complain: COMPLAINT, ...tool }), own);
-    const { line } = await world.verify();
+    const { exit, line } = await world.verify();
     const { output } = line.commands[0];
     const state = join(world.home, '.temrax', 'state');
     // Nothing else of the private state holds it, neither a record nor a journal.
@@ -157,18 +161,18 @@ test('only a command that did not pass leaves its output, in one private file', 
     assert.deepEqual(holding(world.repository, COMPLAINT.trim()), [
       join(world.repository, 'plan.json'),
     ]);
-    return { line, output, state };
+    return { exit, line, output, state };
   };
   const [build, silent, green] = await Promise.all([
     run({ exit: 1 }),
     run({}),
     run({ write: { 'target/a.xml': PASSED } }),
   ]);
-  for (const [{ line, output, state }, reason, hint] of [
+  for (const [{ exit, line, output, state }, reason, hint] of [
     [build, 'red_evidence', cures.redCommand],
     [silent, 'no_results', cures.noReport],
   ] as const) {
-    assert.equal(line.reason, reason, JSON.stringify(line));
+    assert.deepEqual([exit, line.reason], [EXIT.domainBlocked, reason], JSON.stringify(line));
     assert.equal(line.hint, hint);
     assert.equal(basename(output), 'output-tests.log');
     assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
@@ -219,21 +223,20 @@ test('a red report on standard output is kept as it was written, and the log has
 
 test('a run whose output cannot be kept ends like one whose output is kept', async (t) => {
   const tool = plan({ print: 'an error', exit: 1, write: { 'target/a.xml': FAILED } });
-  const end = async (blocked: boolean) => {
+  const end = async (...blocked: string[]) => {
     const world = commandWorld(t, tool, own);
     const verifying = join(world.home, '.temrax', 'state', 'verify');
     const execution = (slot: string): Execution => {
       const real = world.host.execution(slot);
-      if (!blocked || basename(slot) !== 'adapter') return real;
+      if (blocked.length === 0 || basename(slot) !== 'adapter') return real;
       return async (request) => {
         // The report is read after the command ended and before anything of it is kept.
         if (JSON.parse(request.input).operation !== 'evidence') return real(request);
         const [journal] = readdirSync(join(verifying, 'journal'));
         const [run] = readdirSync(join(verifying, 'journal', journal!));
         const folder = join(verifying, 'results', createHash('sha256').update(run!).digest('hex'));
-        // Folders stand where the two files have to be.
-        for (const name of ['output-tests.log', 'report-tests-1.xml'])
-          mkdirSync(join(folder, name), { recursive: true });
+        // Folders stand where these files have to be.
+        for (const name of blocked) mkdirSync(join(folder, name), { recursive: true });
         return real(request);
       };
     };
@@ -242,10 +245,15 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
     const { outcome, stopped, reason, hint } = line;
     return { kept: [output, reports], told: { exit, outcome, stopped, reason, hint, answer } };
   };
-  const [free, blocked] = await Promise.all([end(false), end(true)]);
+  const [free, blocked, silent] = await Promise.all([
+    end(),
+    end('output-tests.log', 'report-tests-1.xml'),
+    end('output-tests.log'),
+  ]);
   assert.ok(free!.kept.every((entry) => entry !== undefined));
   assert.deepEqual(blocked!.kept, [undefined, undefined]);
-  assert.deepEqual(blocked!.told, free!.told);
+  assert.deepEqual([silent!.kept[0], silent!.kept[1].length], [undefined, 1]);
+  for (const { told } of [blocked!, silent!]) assert.deepEqual(told, free!.told);
   assert.deepEqual([free!.told.reason, free!.told.answer.failed], ['red_evidence', ['keeps']]);
 });
 
@@ -576,6 +584,9 @@ test('a base without a usable setup says what is missing and where to change it'
   const unknown = JSON.parse(lines.at(-1)!);
   assert.equal(unknown.refusal, 'base_unresolved');
   assert.match(unknown.message, /no commit with the ID given to --base\. Fetch the base and pass/u);
+  assert.equal(await run([...plan.slice(0, -1), 'a'.repeat(40)], host), EXIT.domainBlocked);
+  const nowhere = JSON.parse(lines.at(-1)!);
+  assert.deepEqual([nowhere.reason, nowhere.detail.hint], [unknown.refusal, unknown.message]);
 });
 
 test('a plan that cannot run says why before anything starts', async (t) => {

@@ -34,7 +34,10 @@ test('a role call ends its prompt with the form of a state and not with that of 
   p.api.answer = 'State: finished\n\nNothing is missing.';
   assert.equal(await run(p.args('run', ['--operation', 'role']), p.host), EXIT.passed);
   const sent = p.api.body.replaceAll('\\n', '\n');
-  assert.ok(sent.indexOf(STATE_FORMAT.trim()) > sent.indexOf('## Review scope'), sent);
+  const [before, after, ...more] = sent.split(STATE_FORMAT.trim());
+  assert.ok(before!.includes('## Review scope') && more.length === 0, sent);
+  // The text ends there.
+  assert.match(after!, /^\s*"/u);
   assert.ok(!sent.includes('VERDICT: REQUEST_CHANGES'));
 });
 

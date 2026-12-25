@@ -30,7 +30,7 @@ test('the command entry points to the module that names it', async () => {
 test('an older Node.js hears which one Temrax needs, and the manifest names the same', async () => {
   const manifest = JSON.parse(await readFile(manifestUrl, 'utf8'));
   assert.equal(manifest.engines.node, `>=${NEEDED_NODE}`);
-  for (const version of ['18.20.8', '20.20.0', '22.24.0', '24.11.1'])
+  for (const version of ['18.20.8', '20.20.0', '22.24.0', '24.9.0', '24.11.1'])
     assert.match(
       olderNode(version) ?? '',
       new RegExp(
