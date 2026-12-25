@@ -7,7 +7,9 @@ import { parseOptions } from '../src/options.ts';
 import { CliRefusal } from '../src/outcome.ts';
 import { CLIENT_OPTIONS, gitExecutable } from '../src/settings.ts';
 
-const REAL = 'C:\\Program Files\\Git\\mingw64\\bin\\git.exe';
+// Where Git for Windows keeps the real program since 2.56, and where it kept it before.
+const REAL = 'C:\\Program Files\\Git\\ucrt64\\bin\\git.exe';
+const EARLIER = 'C:\\Program Files\\Git\\mingw64\\bin\\git.exe';
 const LAUNCHER = 'C:\\Program Files\\Git\\cmd\\git.exe';
 const LINUX = '/usr/bin/git';
 const windows = { platform: 'win32' as const };
@@ -33,13 +35,19 @@ test('Windows takes the real executable when both files exist', () => {
   assert.deepEqual(check.asked, [REAL]);
 });
 
+test('Windows takes the real executable of an earlier Git before the launcher', () => {
+  const check = files(EARLIER, LAUNCHER);
+  assert.equal(gitExecutable(windows, none, check.exists), EARLIER);
+  assert.deepEqual(check.asked, [REAL, EARLIER]);
+});
+
 test('Windows takes the launcher when only the launcher exists', () => {
   const check = files(LAUNCHER);
   assert.equal(gitExecutable(windows, none, check.exists), LAUNCHER);
-  assert.deepEqual(check.asked, [REAL, LAUNCHER]);
+  assert.deepEqual(check.asked, [REAL, EARLIER, LAUNCHER]);
 });
 
-test('Windows refuses and names both places when neither exists', () => {
+test('Windows refuses and names every place when none exists', () => {
   const check = files();
   assert.throws(
     () => gitExecutable(windows, none, check.exists),
@@ -48,9 +56,10 @@ test('Windows refuses and names both places when neither exists', () => {
       error.code === 'missing_option' &&
       error.message.includes('--git') &&
       error.message.includes(REAL) &&
+      error.message.includes(EARLIER) &&
       error.message.includes(LAUNCHER),
   );
-  assert.deepEqual(check.asked, [REAL, LAUNCHER]);
+  assert.deepEqual(check.asked, [REAL, EARLIER, LAUNCHER]);
 });
 
 test('--git is taken as given, even a launcher, and no usual place is checked', () => {
