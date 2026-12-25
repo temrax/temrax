@@ -75,9 +75,10 @@ The collector reads the marks of each session in time:
   branch below its own, when it then commits on top of that one in the same folder. When main had taken the lower
   branch by then, the lower change keeps that part and says that it is not certain. A second mark on the same commit of
   its own divides nothing again.
-- Where a session stood on a commit of somebody else, or on one whose change had landed by then, the change it makes
-  next says that it is not certain. What it read on somebody else's landed branch counts for that next change. What it read on an
-  open one waits for that landing, and what it did in the folder of its own landed change belongs to no change.
+- **A borrowed start.** A session can mark a commit off the first parents of main that its folder did not make, such as a
+  fetched head, the branch of a colleague or the branch below its own, or one whose change had landed by then. Nobody can say for which
+  change it reads there. So that change and every one the session reaches afterwards, in any folder, says that its record is not
+  complete, whatever lands later. A fresh worktree at the tip of main is the ordinary start and gives no such sign.
 - When main moved while the session was reading, the rule for the first mark holds, and the change says that a part of its work may be
   missing. The change says so, too, when the commit that the session began on carries the name of the same person and was
   made since the session began: it can be its own work from another folder.

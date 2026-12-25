@@ -441,11 +441,15 @@ async function readAims(repository: string, input: MarkInput) {
    */
   const doubtsOf = (mark: PlacedMark, aim: Aim): readonly string[] => {
     if (mark.elsewhere || mark.pullRequest != null || aim === 'past') return [];
-    // The commit belongs to the pull request, but another head of it landed.
-    if (aim)
-      return perhaps.some(({ merge }) => merge === aim) && !explained.has(aim)
-        ? [aim.delivery]
-        : [];
+    if (aim) {
+      // The commit belongs to the pull request, but another head of it landed.
+      const older = perhaps.some(({ merge }) => merge === aim) && !explained.has(aim);
+      // A record names the head for another pull request, too. Then nothing tells the two apart.
+      const { head } = landings.get(mark.head) ?? mark;
+      const shared = recorded.get(head)?.some((item) => item.pullRequest !== aim.pullRequest);
+      const rivals = shared ? recordedFor(head).map(({ merge }) => merge.delivery) : [];
+      return older || shared ? [...new Set([aim.delivery, ...rivals])] : [];
+    }
     const commits = [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])];
     const groups = commits.flatMap((commit) => [
       doubtful.has(commit) ? [...landings.get(commit)!.merges, ...mayHaveBrought(commit)] : [],
@@ -558,12 +562,15 @@ async function readAims(repository: string, input: MarkInput) {
   const onlyAlike = ({ head }: PlacedMark) =>
     landings.has(head) ? [] : (alike.get(head) ?? []).map(({ delivery }) => delivery);
   /**
-   * Whether the session stood on a commit of somebody else, or on one whose change had landed by then. The work
-   * before can still be for its next change.
+   * Whether a session stands on a commit off the first parents of main that its folder did not make, or whose
+   * change had landed by then. Then nobody can say for which change it reads from there on.
    */
-  const borrowed = (mark: PlacedMark) =>
-    !mark.elsewhere && mark.pullRequest == null && (madeOf(mark) === false || wasOver(mark));
-  const signs = { doubtsOf, perhapsOwn, wentOn, onlyAlike, borrowed };
+  const borrows = (mark: PlacedMark) =>
+    !mark.elsewhere &&
+    mark.pullRequest == null &&
+    !(line.size === 0 ? onMain : line).has(mark.head) &&
+    (madeOf(mark) === false || wasOver(mark));
+  const signs = { doubtsOf, perhapsOwn, wentOn, onlyAlike, borrows };
   return { aimOf, branchOf, folderOf, beganOn, dividedAt, ...signs };
 }
 
@@ -754,8 +761,6 @@ interface TimedMark {
   readonly following?: string | undefined;
   /** Those of them that an earlier collection can have given the work to, by nothing but equal files. */
   readonly against?: readonly string[];
-  /** When it marked where it only began, since its last work. */
-  readonly began?: readonly string[];
   readonly aim: Merge | null;
   /** The role of the work before this mark, and of the work after it. */
   readonly role: string;
@@ -767,30 +772,29 @@ interface TimedMark {
 // A session keeps the role it named until it names another one. Its work before the first name was
 // in that role, unless a command of its own shows that it was writing a change by then.
 function withRoles(marks: readonly PlacedMark[], aims: Awaited<ReturnType<typeof readAims>>) {
-  const { aimOf, beganOn, dividedAt, doubtsOf, perhapsOwn, wentOn, onlyAlike, borrowed } = aims;
+  const { aimOf, beganOn, dividedAt, doubtsOf, perhapsOwn, wentOn, onlyAlike, borrows } = aims;
   let current: string | undefined;
   /** Where the session began since its last work, and the change of that commit. */
-  let began: { readonly mark: PlacedMark; readonly aim: Aim; readonly unsure: boolean }[] = [];
+  let began: { readonly mark: PlacedMark; readonly aim: Aim }[] = [];
+  /** Whether it had a borrowed start before. Every change it reaches from then on says so. */
+  let borrowed = false;
   const sorted = marks.toSorted((a, b) => (before(a.at, b.at) ? -1 : 1));
   return sorted.map((mark) => {
     const role = current ?? mark.role ?? UNNAMED;
     current = mark.role ?? role;
     const runsOn = mark.pullRequest == null;
     const own = aimOf(mark);
+    borrowed ||= borrows(mark);
     const only = own !== 'past' && beganOn(mark, sorted);
-    // No landing has the commit, so the next change gets what was read there and says that it is not certain.
     const aim = only === true || (only === 'perhaps' && own === null) ? 'past' : own;
     const doubts = new Set(doubtsOf(mark, aim));
     if (aim === 'past') {
-      const unsure = only === 'perhaps';
-      if (own !== 'past' && (unsure || !dividedAt(mark))) began.push({ mark, aim: own, unsure });
+      if (own !== 'past' && !dividedAt(mark)) began.push({ mark, aim: own });
     } else {
-      const other = began.some(
-        (from) => from.unsure || (from.aim !== aim && perhapsOwn(from.mark, mark.head)),
-      );
-      if (aim && (other || only === 'perhaps')) doubts.add(aim.delivery);
+      const other = began.some((from) => from.aim !== aim && perhapsOwn(from.mark, mark.head));
+      if (aim && (borrowed || other)) doubts.add(aim.delivery);
       if (aim === null && doubts.size === 0) wentOn(mark).forEach((name) => doubts.add(name));
-      began = aim === null && borrowed(mark) ? [{ mark, aim, unsure: true }] : [];
+      began = [];
     }
     const against = aim === null ? onlyAlike(mark).filter((name) => doubts.has(name)) : [];
     return { mark, at: mark.at, aim, doubts: [...doubts], against, role, next: current, runsOn };
@@ -811,14 +815,9 @@ export async function readMarkedSessions(
   const branches = new Map<string, { readonly first: string; readonly main: string }>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const all = withRoles(own, aims);
-    const marks: TimedMark[] = [];
-    let began: string[] = [];
-    for (const [index, { aim, ...item }] of all.entries())
-      if (aim === 'past') began.push(item.at);
-      else {
-        marks.push({ ...item, aim, following: all[index + 1]?.at, began });
-        began = [];
-      }
+    const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
+      aim === 'past' ? [] : [{ ...item, aim, following: all[index + 1]?.at }],
+    );
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
     const { mark, aim, runsOn } = marks[0]!;
@@ -982,32 +981,28 @@ export function markWindows(
     };
     for (const [
       index,
-      { mark, at, aim, doubts: own, role, next, runsOn, following, began, against },
+      { mark, at, aim, doubts: own, role, next, runsOn, following, against },
     ] of marks.entries()) {
       // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
       // neither, so both say that it may be missing.
-      const placedAt = (when: string) => [...(placed.get(`${name} ${when}`) ?? [])];
-      const kept = (began ?? []).flatMap(placedAt);
-      const earlier = new Set([...placedAt(at), ...kept]);
+      const earlier = placed.get(`${name} ${at}`) ?? new Set<string>();
       const other = aim ? [...earlier].filter((delivery) => delivery !== aim.delivery) : [];
-      const both = aim ? (other.length > 0 ? [aim.delivery, ...other] : []) : kept;
+      const both = aim && other.length > 0 ? [aim.delivery, ...other] : [];
       const open = [...new Set([...own, ...(index === 0 ? unread : []), ...both])];
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
       const worked = usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
-      const last = began?.at(-1);
-      const read = kept.length > 0 && last && usages.get(name)?.some((when) => !before(last, when));
       // What another change has got by then is missing nowhere. A change that has it can still turn out uncertain.
-      const raised = open.filter(
-        (delivery) =>
-          (read && both.includes(delivery)) ||
-          (worked &&
-            (earlier.size === 0 ||
+      const raised = !worked
+        ? []
+        : open.filter(
+            (delivery) =>
+              earlier.size === 0 ||
               both.includes(delivery) ||
               against?.includes(delivery) ||
-              delivery === aim?.delivery)),
-      );
+              delivery === aim?.delivery,
+          );
       for (const delivery of raised)
         doubts.push({
           ...{ schemaVersion: 1, kind: 'gap', eventId: idOf(delivery), occurredAt: null },

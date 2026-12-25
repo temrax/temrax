@@ -1562,7 +1562,8 @@ for (const gone of [false, true])
     says(session(1), { '10:00': 1, '10:03': 2 });
     const shown = await report();
     assert.deepEqual(costsOf(shown), { 21: [priceOf(1 + 2), 0], none: 0 });
-    assert.deepEqual(doubted(shown), []);
+    // It began on a commit that its folder did not make, so the change says so.
+    assert.deepEqual(doubted(shown), ['21']);
   });
 
 test('a session that begins its next change before the last one landed divides its work there', async (t) => {
@@ -1603,7 +1604,7 @@ test('what a session reads on a branch of its own below the next one is for the 
   assert.deepEqual(costsOf(shown), {
     ...{ 20: [priceOf(1), 0], 21: [priceOf(2 + 4), 0], none: 0 },
   });
-  assert.deepEqual(doubted(shown), []);
+  assert.deepEqual(doubted(shown), ['21']);
 });
 
 test('a second mark on a commit of its own that main took does not divide a session again', async (t) => {
@@ -1646,7 +1647,7 @@ test('a change says so when the next one was built on it only after main had it'
   assert.deepEqual(costsOf(shown), {
     ...{ 20: [priceOf(1 + 4), 0], 21: [priceOf(2), 0], none: 0 },
   });
-  assert.deepEqual(doubted(shown), ['20']);
+  assert.deepEqual(doubted(shown).toSorted(), ['20', '21']);
 });
 
 test('both changes say so when it shows only later that a session began on the lower one', async (t) => {
@@ -1674,7 +1675,7 @@ test('both changes say so when it shows only later that a session began on the l
   says(session(1), { '10:00': 1 });
   // Until the session goes on, it can have looked at the lower change.
   const early = await report();
-  assert.deepEqual([costsOf(early), doubted(early)], [{ 20: [priceOf(1), 0], none: 0 }, []]);
+  assert.deepEqual([costsOf(early), doubted(early)], [{ 20: [priceOf(1), 0], none: 0 }, ['20']]);
   squash(writes('others', '10:04', 'others.txt', 'Others'), at('10:04'), 40);
   const onto = git(repository, null, 'rev-parse', `${first}^`);
   commit(upper, at('10:05'), 'upper.txt', 'Change upper');
@@ -1833,24 +1834,6 @@ test('the next change says so when a session marked its own landed change once m
   assert.deepEqual(doubted(shown), ['37']);
 });
 
-test('a change that got what a session read says so as soon as that session goes on elsewhere', async (t) => {
-  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
-  const lower = change('lower', at('09:50'), main());
-  const upper = join(dirname(repository), 'upper');
-  git(repository, at('09:58'), 'worktree', 'add', '--quiet', '-b', 'upper', upper, 'lower');
-  await mark(upper, '10:02', session(1));
-  fetched(20, lower);
-  squash(lower, at('10:03'), 20);
-  says(session(1), { '10:00': 1 });
-  const early = await report();
-  assert.deepEqual([costsOf(early), doubted(early)], [{ 20: [priceOf(1), 0], none: 0 }, []]);
-  // Its own change is open, so the lower one keeps the work in the journal.
-  commit(upper, at('10:05'), 'upper.txt', 'Change upper');
-  await mark(upper, '10:06', session(1));
-  const shown = await report();
-  assert.deepEqual([costsOf(shown), doubted(shown)], [{ 20: [priceOf(1), 0], none: 0 }, ['20']]);
-});
-
 test('a session that looks at two branches of somebody else counts for each of them', async (t) => {
   const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
   const lower = change('lower', at('09:50'), main());
@@ -1907,22 +1890,37 @@ test('the mark of a commit hook shows whose commit it is, also when the folder i
   assert.deepEqual(doubted(shown), []);
 });
 
-test('the next change says so when a session looked at an open change of somebody else before', async (t) => {
-  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
-  change('theirs', at('09:50'), main());
-  const reading = join(dirname(repository), 'reading');
-  git(repository, at('09:58'), 'worktree', 'add', '--quiet', '--detach', reading, 'theirs');
-  await mark(reading, '10:02', session(1));
-  const next = change('next', at('10:03'), main());
-  await mark(next, '10:05', session(1));
-  fetched(37, next);
-  squash(next, at('10:07'), 37);
-  says(session(1), { '10:01': 1, '10:04': 2 });
-  const shown = await report();
-  // The work before that mark waits for the landing of the other change.
-  assert.deepEqual(costsOf(shown), { 37: [priceOf(2), 0], none: priceOf(1) });
-  assert.deepEqual(doubted(shown), ['37']);
-});
+for (const [what, lands] of [
+  ['stays open', null],
+  ['lands two minutes after it', '10:09'],
+] as const)
+  test(`a change says that its beginning is borrowed when the branch its session read on ${what}`, async (t) => {
+    const { repository, at, main, session, says, change, mark, squash, fetched, report } =
+      byHand(t);
+    const theirs = change('theirs', at('09:50'), main());
+    fetched(21, theirs);
+    const reading = join(dirname(repository), 'reading');
+    git(repository, at('09:58'), 'worktree', 'add', '--quiet', '--detach', reading, 'theirs');
+    await mark(reading, '10:02', session(1));
+    const next = change('next', at('10:03'), main());
+    await mark(next, '10:05', session(1));
+    fetched(37, next);
+    squash(next, at('10:07'), 37);
+    if (lands) squash(theirs, at(lands), 21);
+    // Whatever the session reaches after that says so as well.
+    const last = change('last', at('10:10'), main());
+    await mark(last, '10:12', session(1));
+    fetched(38, last);
+    squash(last, at('10:13'), 38);
+    says(session(1), { '10:01': 1, '10:04': 2, '10:11': 4 });
+    const shown = await report();
+    // Nobody can say for which of them it read.
+    assert.deepEqual(costsOf(shown), {
+      ...(lands ? { 21: [priceOf(1), 0] } : {}),
+      ...{ 37: [priceOf(2), 0], 38: [priceOf(4), 0], none: lands ? 0 : priceOf(1) },
+    });
+    assert.deepEqual(doubted(shown).toSorted(), [...(lands ? ['21'] : []), '37', '38']);
+  });
 
 test('a session is not taken for another one that made a commit in the same folder', async (t) => {
   const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
