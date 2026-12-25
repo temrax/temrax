@@ -37,4 +37,4 @@ a clean install of the tarballs starts the keeper ([releasing](../../docs/delive
 
 ## Size
 
-The CPython 3.15.2 archive is 13.7 MB. The package keeps 33 unchanged files (17,075,955 bytes) after leaving out OpenSSL and SQLite.
+The CPython 3.15.3 archive is 13.7 MB. The package keeps 33 unchanged files (17,052,637 bytes) after leaving out OpenSSL and SQLite.

@@ -179,6 +179,10 @@ test('only named archive omissions are allowed and none enters the package', asy
   const target = join(folder, 'runtime');
   const result = await install({ target, pin: selected, fetcher: serving(bytes) });
   assert.equal(result.files, files.length);
+  assert.equal(
+    result.bytes,
+    files.reduce((sum, file) => sum + file.content.length, 0),
+  );
   assert.deepEqual(readdirSync(target).sort(), files.map((f) => f.name).sort());
   const fetcher = serving(bytes);
   for (const f of files) assert.deepEqual(readFileSync(join(target, f.name)), f.content);
@@ -193,6 +197,8 @@ test('only named archive omissions are allowed and none enters the package', asy
   const unexpectedFile = join(target, extra[0]!.name);
   writeFileSync(unexpectedFile, extra[0]!.content);
   await assert.rejects(install({ target, pin: selected, fetcher }), /unexpected _ssl\.pyd/u);
+  assert.deepEqual(readdirSync(target).sort(), [...files.map((f) => f.name), '_ssl.pyd'].sort());
+  for (const f of files) assert.deepEqual(readFileSync(join(target, f.name)), f.content);
   assert.deepEqual(readFileSync(unexpectedFile), extra[0]!.content);
   assert.deepEqual(fetcher.calls, []);
 });
@@ -310,10 +316,10 @@ test('the repository pins name the embeddable runtime and the committed keeper s
     'libssl-3.dll',
     'sqlite3.dll',
   ]);
-  // From the original 39-file manifest, deleting only the six named entries.
+  // Computed independently from the published 3.15.3 archive, omitting only the six names above.
   assert.equal(
     sha256(Buffer.from(JSON.stringify(KEEPER_RUNTIME.files))),
-    'cdb9c3bc59fca56f6195dec1e7bda426ddb13dae691aca4b9f6f4f02ba7ea359',
+    'b3c4ca198a1e8c05f5b43789d7e45d2e540bd52c9eacdd027cc4cd42d7edc5b2',
   );
   assert.deepEqual(names, [...new Set(names)].sort(), 'sorted, each name once');
   for (const file of KEEPER_RUNTIME.files) {
@@ -321,17 +327,24 @@ test('the repository pins name the embeddable runtime and the committed keeper s
     assert.match(file.sha256, /^[0-9a-f]{64}$/u);
     assert.ok(Number.isSafeInteger(file.size) && file.size > 0);
   }
-  for (const needed of ['python.exe', 'python315.dll', 'python315.zip', 'python315._pth'])
+  for (const needed of [
+    'python.exe',
+    'python315.dll',
+    'python315.zip',
+    'python315._pth',
+    'LICENSE.txt',
+    'python.cat',
+  ])
     assert.ok(names.includes(needed), needed);
   for (const needed of ['_ctypes.pyd', 'libffi-8.dll', 'vcruntime140.dll'])
     assert.ok(names.includes(needed), needed);
   const { version, archive: published } = KEEPER_RUNTIME;
   assert.equal(published.name, `python-${version}-embed-amd64.zip`);
   assert.equal(published.url, `https://www.python.org/ftp/python/${version}/${published.name}`);
-  assert.equal(version, '3.15.2');
+  assert.equal(version, '3.15.3');
   assert.equal(
     published.sha256,
-    'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
+    '7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50',
   );
   const script = readFileSync(join(root, 'packages/keeper-win32-x64', KEEPER_SCRIPT.name));
   assert.equal(sha256(script), KEEPER_SCRIPT.sha256, 'the keeper pin follows keeper.py');
