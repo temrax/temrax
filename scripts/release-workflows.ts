@@ -263,17 +263,20 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
     if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
       problems.push(`job ${job.name} must not use containers or services`);
     if (job.name === 'suite') {
-      // The whole dealing, line for line and in this order: nothing else may stand in the matrix.
+      // The whole dealing, line for line and in this order. The strategy block ends where the job's
+      // next key begins, and every line of it is counted: a key beside `include` would join
+      // entries into one job, and a second strategy would replace the first.
       const expected = suitePartLines();
       const strategy = job.lines.indexOf('    strategy:');
+      const end = job.lines.findIndex((line, at) => at > strategy && !/^ {5}/.test(line));
       const dealt = [
         ...job.lines.filter((line) => /^ {4}name:/.test(line)),
-        ...(strategy === -1 ? [] : job.lines.slice(strategy, strategy + expected.length - 1)),
+        ...(strategy === -1 ? [] : job.lines.slice(strategy, end === -1 ? undefined : end)),
       ];
-      const next = job.lines[strategy + expected.length - 1];
       if (
         JSON.stringify(dealt) !== JSON.stringify(expected) ||
-        (next !== undefined && /^ {10}/.test(next)) ||
+        job.lines.filter((line) => /^ *(?:strategy|matrix|include|exclude):/.test(line)).length !==
+          3 ||
         job.lines.filter((line) => line === '          SUITE_PART: ${{ matrix.part }}').length !==
           1 ||
         job.lines.filter((line) => /SUITE_PART:|matrix\.part/.test(line)).length !== 2
