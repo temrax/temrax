@@ -209,6 +209,11 @@ export const teamPreset = Object.freeze({
   }),
 } as const);
 
+/** The required workflow is a project decision. */
+export function teamCheck(config: EffectiveConfig) {
+  return 'teamCheck' in config ? config.teamCheck : undefined;
+}
+
 /** The operation section of version 5; versions 1 to 4 run as `single-user`. */
 export function operationSettings(config: EffectiveConfig): OperationSettings {
   return fromVersion5(config) ? config.operation : operationDefaults;
