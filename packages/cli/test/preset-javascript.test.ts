@@ -2470,7 +2470,7 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
     assert.equal(lRes.exit, EXIT.refused, label);
     assert.match(
       String(lRes.answer.message),
-      /`test` is a launcher of your own\. Name the command that runs the tests and writes a report\./u,
+      /`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports \(adding a JUnit XML report option first if it does not write one\)\./u,
       label,
     );
     assert.doesNotMatch(String(lRes.answer.message), /\bjest\b/iu, label);
@@ -5909,4 +5909,367 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
       `missing ${scriptName}: ${JSON.stringify(difyShape.notRun)}`,
     );
   }
+});
+
+test('V1.145: refusal lines extract real unit scripts, avoid broken examples, and explain own launchers', () => {
+  // 1. Visible clean unit script reached from root test chain prints exact repo-derived line:
+  //    vuejs/vue shape (pnpm 8, test:unit inside mixed chain).
+  const vueShape = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@8.9.2',
+      scripts: {
+        test: 'npm run ts-check && npm run test:types && npm run test:unit && npm run test:e2e',
+        'ts-check': 'tsc --noEmit',
+        'test:types': 'rimraf temp && tsc -p ./types/tsconfig.json',
+        'test:unit': 'vitest run test/unit',
+        'test:e2e': 'vitest run test/e2e',
+      },
+      devDependencies: { vitest: '1.6.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof vueShape, 'string');
+  assert.match(
+    String(vueShape),
+    /--test-command "pnpm --silent run test:unit --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"\. This runs only "test:unit"; "ts-check", "test:types", and "test:e2e" are not part of it\./u,
+  );
+  assert.doesNotMatch(String(vueShape), /npx --no-install/u);
+
+  //    twbs/bootstrap shape (npm-run-all -> js-test -> js-test-unit with Vitest Playwright browser mode).
+  const bootstrapShape = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm-run-all lint dist js-test',
+        lint: 'eslint .',
+        dist: 'rolldown',
+        'js-test': 'npm-run-all --parallel js-test-unit js-test-integration',
+        'js-test-unit': 'vitest run --config js/tests/vitest.config.mts --coverage',
+        'js-test-integration': 'rolldown --config js/tests/integration.mjs',
+      },
+      devDependencies: { vitest: '4.0.0', '@vitest/browser-playwright': '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'js/tests/vitest.config.mts':
+      "import { playwright } from '@vitest/browser-playwright';\nexport default { test: { browser: { enabled: true, provider: playwright() } } };\n",
+  });
+  assert.equal(typeof bootstrapShape, 'string');
+  assert.match(
+    String(bootstrapShape),
+    /--test-command "npm --silent run js-test-unit -- --reporter=junit --outputFile=\{reports\}\/vitest-js-test-unit\.xml" --test-reports "\{reports\}\/vitest-js-test-unit\.xml" --test-environment PLAYWRIGHT_BROWSERS_PATH\. This runs only "js-test-unit"; "lint", "dist", and "js-test-integration" are not part of it\./u,
+  );
+
+  //    immerjs/immer regression shape (leading direct vitest run before build/flow).
+  const immerShape = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run && yarn test:build && yarn test:flow',
+        'test:build': 'yarn build && vitest run',
+        'test:flow': 'flow',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'yarn.lock': YARN_CLASSIC_LOCK,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof immerShape, 'string');
+  assert.match(
+    String(immerShape),
+    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\. This runs only the first step of "test"; "test:build" and "test:flow" are not part of it\./u,
+  );
+
+  //    Omitted build/generation links (both script hops and raw commands) are explicitly named.
+  const buildAndSuites = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run build && npm run test:unit && npm run test:e2e',
+        build: 'tsc -b',
+        'test:unit': 'vitest run',
+        'test:e2e': 'vitest run test/e2e',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof buildAndSuites, 'string');
+  assert.match(
+    String(buildAndSuites),
+    /This runs only "test:unit"; "build" and "test:e2e" are not part of it\./u,
+  );
+
+  const rawBuildBeforeUnit = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'tsc -b && npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof rawBuildBeforeUnit, 'string');
+  assert.match(
+    String(rawBuildBeforeUnit),
+    /This runs only "test:unit"; "tsc -b" and "node scripts\/e2e\.js" are not part of it\./u,
+  );
+
+  //    Never print a script line when env values stand in front along the path from `test`.
+  for (const [label, scripts] of [
+    [
+      'cross-env in chain before unit script',
+      {
+        test: 'cross-env SUITE=fast npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'inline env var before unit script',
+      {
+        test: 'NODE_ENV=test npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'chained wrapped hop with npm',
+      {
+        test: 'npm run test:node',
+        'test:node': 'cross-env TEST_SCOPE=node npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'env var in front of npm-run-all',
+      {
+        test: 'NODE_ENV=test npm-run-all test:unit test:e2e',
+        'test:unit': 'vitest run',
+        'test:e2e': 'node scripts/e2e.js',
+      },
+    ],
+  ] as const) {
+    const wrappedRes = planPure({
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { vitest: '3.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'vitest.config.ts': 'export default {};\n',
+    });
+    assert.equal(typeof wrappedRes, 'string', label);
+    assert.doesNotMatch(String(wrappedRes), /--test-command "/u, label);
+    assert.match(String(wrappedRes), /--test-command and --test-reports\./u, label);
+  }
+
+  //    Vitest browser mode with a non-Playwright provider (webdriverio) notes the browser requirement,
+  //    while disabled browser mode beside enabled coverage does not trigger Playwright or a browser note.
+  const wdioBrowser = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'export default { test: { browser: { enabled: true, provider: "webdriverio" } } };\n',
+  });
+  assert.equal(typeof wdioBrowser, 'string');
+  assert.match(String(wdioBrowser), /--test-command "npm --silent run test:unit/u);
+  assert.doesNotMatch(String(wdioBrowser), /PLAYWRIGHT_BROWSERS_PATH/u);
+  assert.match(
+    String(wdioBrowser),
+    /browser mode with another provider, so that browser must be installed\./u,
+  );
+
+  const disabledBrowserWithCoverage = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'export default { test: { browser: { enabled: false, provider: "playwright" }, coverage: { enabled: true } } };\n',
+  });
+  assert.equal(typeof disabledBrowserWithCoverage, 'string');
+  assert.match(String(disabledBrowserWithCoverage), /--test-command "npm --silent run test:unit/u);
+  assert.doesNotMatch(
+    String(disabledBrowserWithCoverage),
+    /PLAYWRIGHT_BROWSERS_PATH|browser mode/u,
+  );
+
+  // 2. Never fabricate broken npx lines on Yarn PnP, member-only monorepos (n8n), or live server wrappers (shadcn-ui).
+  const yarnPnp = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'yarn@4.5.0',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '2.0.0' },
+    }),
+    'yarn.lock': '__metadata:\n  version: 8\n',
+  });
+  assert.equal(typeof yarnPnp, 'string');
+  assert.match(String(yarnPnp), /Plug'n'Play/u);
+  assert.doesNotMatch(String(yarnPnp), /--test-command "/u);
+
+  const n8nShape = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      packageManager: 'pnpm@10.0.0',
+      scripts: { test: 'turbo run test' },
+      devDependencies: { turbo: '2.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'vitest.workspace.ts': 'export default ["packages/*"];\n',
+    'packages/utils/package.json': JSON.stringify({
+      name: '@n8n/utils',
+      scripts: { test: 'custom-runner' },
+      devDependencies: { vitest: '2.0.0' },
+    }),
+  });
+  assert.equal(typeof n8nShape, 'string');
+  assert.doesNotMatch(String(n8nShape), /npx --no-install/u);
+  assert.match(String(n8nShape), /--test-command and --test-reports\./u);
+
+  const turboWithRootVitest = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      packageManager: 'pnpm@10.0.0',
+      scripts: { test: 'turbo run test' },
+      devDependencies: { turbo: '2.0.0', vitest: '2.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/utils/package.json': JSON.stringify({
+      name: '@mono/utils',
+      scripts: { test: 'custom-runner' },
+    }),
+  });
+  assert.equal(typeof turboWithRootVitest, 'string');
+  assert.doesNotMatch(String(turboWithRootVitest), /npx --no-install/u);
+  assert.match(String(turboWithRootVitest), /--test-command and --test-reports\./u);
+
+  const shadcnShape = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      packageManager: 'pnpm@10.0.0',
+      scripts: {
+        test: 'pnpm --filter=v4 registry:build && start-server-and-test v4:dev http://localhost:4000 test:dev',
+        'test:dev': 'turbo run test --force --only',
+      },
+      devDependencies: { turbo: '2.0.0', vitest: '2.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+    'vitest.config.ts': 'export default {};\n',
+    'apps/v4/package.json': JSON.stringify({
+      name: 'v4',
+      scripts: { 'registry:build': 'pnpm build' },
+    }),
+  });
+  assert.equal(typeof shadcnShape, 'string');
+  assert.doesNotMatch(String(shadcnShape), /npx --no-install/u);
+  assert.match(String(shadcnShape), /--test-command and --test-reports\./u);
+
+  // 3. Own launchers (react, archify, uptime-kuma, paperclip, vscode shapes) get the 1-sentence
+  //    own-launcher refusal naming JUnit XML, never a broken npx line and never mentioning jest;
+  //    a build script followed by a real unit runner is NOT misclassified as an own launcher.
+  for (const [label, files] of [
+    [
+      'react shape with member jest config',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          scripts: { test: 'node ./scripts/jest/jest-cli.js' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+        'yarn.lock': YARN_CLASSIC_LOCK,
+        'packages/hooks/package.json': JSON.stringify({ name: 'hooks' }),
+        'packages/hooks/jest.config.js': 'module.exports = {};\n',
+      },
+    ],
+    [
+      'uptime-kuma shape with node --run custom backend + playwright',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'node --run test-backend && node --run test-e2e',
+            'test-backend': 'cross-env TEST_BACKEND=1 node extra/run-backend-tests.mjs',
+            'test-e2e': 'playwright test',
+          },
+          devDependencies: { '@playwright/test': '1.50.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+    [
+      'paperclip shape with preflight + custom node vitest wrapper',
+      {
+        'package.json': JSON.stringify({
+          packageManager: 'pnpm@9.15.4',
+          scripts: {
+            test: 'pnpm run test:run',
+            'test:run': 'pnpm run preflight && node scripts/run-vitest-stable.mjs',
+            preflight: 'node scripts/preflight.mjs',
+          },
+          devDependencies: { vitest: '3.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'vitest.config.ts': 'export default {};\n',
+      },
+    ],
+    [
+      'vscode shape with node -e refusal and member mocharc',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          scripts: {
+            test: 'node -e "console.error(\'Run ./scripts/test.sh\'); process.exit(1)"',
+          },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'pnpm-workspace.yaml': 'packages:\n  - extensions/*\n',
+        'extensions/ext/package.json': JSON.stringify({ name: 'ext' }),
+        'extensions/ext/.mocharc.js': 'module.exports = { reporter: "spec" };\n',
+      },
+    ],
+    [
+      'custom launcher that already passes junit options',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'node scripts/test.js --reporter junit --output reports/junit.xml',
+          },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+  ] as const) {
+    const ans = planPure(files);
+    assert.equal(typeof ans, 'string', label);
+    assert.match(
+      String(ans),
+      /`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports/u,
+      label,
+    );
+    assert.doesNotMatch(String(ans), /writes no JUnit XML report/u, label);
+    assert.doesNotMatch(String(ans), /--test-command "/u, label);
+    assert.doesNotMatch(String(ans), /\bjest\b/iu, label);
+  }
+
+  const buildBeforeRunner = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'node scripts/build.js && vitest --watch' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof buildBeforeRunner, 'string');
+  assert.doesNotMatch(String(buildBeforeRunner), /launcher of your own/u);
 });
