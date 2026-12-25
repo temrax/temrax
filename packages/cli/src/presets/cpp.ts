@@ -466,7 +466,9 @@ function chooseBuild(
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
   if (needsConan(paths, read, own))
     return (
-      'This project gets its libraries from Conan. Run `conan install` first, then ' +
+      'This project gets its libraries from Conan. From the folder with the recipe, run `conan install . -s build_type=Release`. ' +
+      'If the toolchain file is generated locally, commit a test script that installs the dependencies before running CTest in each clean checkout. ' +
+      'If the file is already available there, run ' +
       `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
@@ -560,7 +562,11 @@ interface OtherBuild {
 const scriptLine = (folder: string, reports: string) =>
   `Then run \`temrax init --test-command './test.sh ${folder}' --test-reports '${reports}'\`.`;
 
-const MESON_ADVICE = `Commit a script such as test.sh that calls meson setup and then meson test -C, both for the folder it is given. ${scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml')}`;
+const MESON_ADVICE =
+  'On Linux or macOS, commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +
+  'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"` and replace ./test.sh with ./test.cmd in the command below. ' +
+  'Install the development libraries requested by Meson and include any setup options needed to enable the tests. ' +
+  scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml');
 const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;
 const GYP_ADVICE =
   'Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports.';
