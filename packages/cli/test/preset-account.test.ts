@@ -181,10 +181,15 @@ test('Tier 1 deduplicates against preset-owned Cypress, Playwright, and Elixir e
     'src/sum.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
     'tests/smoke.sh': '#!/bin/sh\necho ok\n',
   });
-  const cypressEntries = jsCypress.notRun.filter((e) =>
-    /cypress/iu.test(`${e.technology} ${e.reason}`),
+  assert.equal(
+    jsCypress.notRun.filter((e) => e.technology === 'Cypress').length,
+    0,
+    JSON.stringify(jsCypress.notRun),
   );
-  assert.equal(cypressEntries.length, 1, JSON.stringify(jsCypress.notRun));
+  assert.ok(
+    jsCypress.notRun.some((e) => e.technology === 'JavaScript' && /cypress/iu.test(e.reason)),
+    JSON.stringify(jsCypress.notRun),
+  );
   assert.ok(
     jsCypress.notRun.some((e) => e.folder === 'tests' && e.file === 'tests/smoke.sh'),
     JSON.stringify(jsCypress.notRun),
