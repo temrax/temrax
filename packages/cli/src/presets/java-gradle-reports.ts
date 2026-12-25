@@ -190,10 +190,9 @@ function maskSubBlocks(text: string, blockName: RegExp): string {
 function readAssignedExpr(text: string, afterProperty: number): string | null {
   let i = afterProperty;
   while (i < text.length && /[ \t]/u.test(text[i]!)) i += 1;
-  if (text[i] === '.') {
-    const setMatch = /^\.\s*set\s*\(/u.exec(text.slice(i));
-    if (!setMatch) return null;
-    const balanced = readBalanced(text, i + setMatch[0].length - 1, '(', ')');
+  const setFromHere = /^\s*\.\s*set\s*\(/u.exec(text.slice(i));
+  if (setFromHere) {
+    const balanced = readBalanced(text, i + setFromHere[0].length - 1, '(', ')');
     return balanced ? balanced.body.trim() : null;
   }
   if (text[i] !== '=') return null;
@@ -358,26 +357,70 @@ function applyTaskBlockSettings(
   };
 
   // Mask out `html { ... }` and `testLogging { ... }` so unrelated blocks never affect `junitXml`.
-  const cleaned = maskSubBlocks(body, /\b(?:html|testLogging)\s*\{/gu);
-  for (const reportsBlock of findBlocks(cleaned, /\breports\s*\{/gu)) {
-    const reportsCleaned = maskSubBlocks(reportsBlock.body, /\bhtml\s*\{/gu);
-    for (const xmlBlock of findBlocks(reportsCleaned, /\b(?:junitXml|xml)\s*\{/gu)) {
-      applyXmlBody(xmlBlock.body);
-    }
-    applyDotted(maskSubBlocks(reportsCleaned, /\b(?:junitXml|xml)\s*\{/gu));
+  const cleaned = maskSubBlocks(
+    body,
+    /\b(?:(?:reports\s*\.\s*)?html|testLogging)\s*(?:\.\s*apply\s*)?\{/gu,
+  );
+  const xmlBlockPattern = /\b(?:reports\s*\.\s*)?(?:junitXml|xml)\s*(?:\.\s*apply\s*)?\{/gu;
+  for (const xmlBlock of findBlocks(cleaned, xmlBlockPattern)) {
+    applyXmlBody(xmlBlock.body);
   }
-  const withoutReports = maskSubBlocks(cleaned, /\breports\s*\{/gu);
-  applyDotted(withoutReports);
+  applyDotted(maskSubBlocks(cleaned, xmlBlockPattern));
+}
+
+/**
+ * Reads the argument span of a Groovy/Kotlin `dependsOn` or `finalizedBy` call, supporting
+ * multi-line parenthesized arguments (`dependsOn(\n 'testNG'\n)`) and comma-continued lines.
+ */
+function readCallArgs(text: string, afterKeyword: number): string {
+  let i = afterKeyword;
+  while (i < text.length && /[ \t]/u.test(text[i]!)) i += 1;
+  if (text[i] === '(') {
+    const balanced = readBalanced(text, i, '(', ')');
+    return balanced ? `(${balanced.body})` : text.slice(i);
+  }
+  const start = i;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < text.length && text[i] !== quote && text[i] !== '\n') {
+        i += text[i] === '\\' ? 2 : 1;
+      }
+      if (text[i] === quote) i += 1;
+      continue;
+    }
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    } else if (parenDepth === 0 && bracketDepth === 0) {
+      if (ch === ';' || ch === '{' || ch === '}') break;
+      if (ch === '\n') {
+        const before = text.slice(start, i).trimEnd();
+        if (!before.endsWith(',')) break;
+      }
+    }
+    i += 1;
+  }
+  return text.slice(start, i);
 }
 
 /** True when `scope` declares `dependsOn` or `finalizedBy` referencing any task in `targets`. */
 function bodyTriggersTask(body: string, targets: ReadonlySet<string>): boolean {
-  for (const match of body.matchAll(/\b(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu)) {
-    const rhs = match[1]!;
+  for (const match of body.matchAll(/\b(?:dependsOn|finalizedBy)\b/gu)) {
+    const rhs = readCallArgs(body, match.index! + match[0].length);
     for (const name of targets) {
       const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
       const ref = new RegExp(
-        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|(?:^|[\\s(,=])${escaped}(?=[\\s),]|$))`,
+        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|\\btasks\\.named(?:<[^>]*>)?\\s*\\(\\s*["']${escaped}["']\\s*\\)|(?:^|[\\s(,=+\\[])${escaped}(?=[\\s),\\]]|$))`,
         'u',
       );
       if (ref.test(rhs)) return true;
@@ -386,20 +429,24 @@ function bodyTriggersTask(body: string, targets: ReadonlySet<string>): boolean {
   return false;
 }
 
-/** Collects extra `Test` task names that `check` (or `test.finalizedBy`) triggers in `text`. */
+/** Collects extra `Test` task names that `check` or `test` triggers in `text`. */
 function tasksWiredToCheck(text: string, candidateTasks: ReadonlySet<string>): ReadonlySet<string> {
   const wired = new Set<string>();
   if (candidateTasks.size === 0) return wired;
 
   const checkRefs = (rhs: string) => {
-    if (/\btasks\.withType\s*(?:<\s*Test\s*>|\(\s*Test(?:::class(?:\.java)?)?\s*\))/u.test(rhs)) {
+    if (
+      /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))/u.test(
+        rhs,
+      )
+    ) {
       for (const name of candidateTasks) wired.add(name);
       return;
     }
     for (const name of candidateTasks) {
       const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
       const ref = new RegExp(
-        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|\\btasks\\.named(?:<[^>]*>)?\\s*\\(\\s*["']${escaped}["']\\s*\\)|(?:^|[\\s(,=])${escaped}(?=[\\s),]|$))`,
+        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|\\btasks\\.named(?:<[^>]*>)?\\s*\\(\\s*["']${escaped}["']\\s*\\)|(?:^|[\\s(,=+\\[])${escaped}(?=[\\s),\\]]|$))`,
         'u',
       );
       if (ref.test(rhs)) wired.add(name);
@@ -407,29 +454,16 @@ function tasksWiredToCheck(text: string, candidateTasks: ReadonlySet<string>): R
   };
 
   for (const match of text.matchAll(
-    /\b(?:check|tasks\.check|tasks\.named\s*\(\s*["']check["']\s*\))\s*\.\s*(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu,
+    /\b(?:check|tasks\.check|tasks\.named(?:<[^>]*>)?\s*\(\s*["']check["']\s*\)|test|tasks\.test|tasks\.named(?:<[^>]*>)?\s*\(\s*["']test["']\s*\))\s*\.\s*(?:dependsOn|finalizedBy)\b/gu,
   )) {
-    checkRefs(match[1]!);
-  }
-  for (const match of text.matchAll(
-    /\b(?:test|tasks\.test|tasks\.named\s*\(\s*["']test["']\s*\))\s*\.\s*finalizedBy\b([^\n;{}]*)/gu,
-  )) {
-    checkRefs(match[1]!);
+    checkRefs(readCallArgs(text, match.index! + match[0].length));
   }
   for (const block of findBlocks(
     text,
-    /\b(?:tasks\.)?(?:check|named(?:<[^>]*>)?\s*\(\s*["']check["']\s*\)|getByName\s*\(\s*["']check["']\s*\))(?:\s*\.\s*configure)?\s*\{/gu,
+    /\b(?:tasks\.)?(?:check|test|named(?:<[^>]*>)?\s*\(\s*["'](?:check|test)["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)|getByName(?:<[^>]*>)?\s*\(\s*["'](?:check|test)["']\s*\))(?:\s*\.\s*configure)?\s*\{/gu,
   )) {
-    for (const match of block.body.matchAll(/\b(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu)) {
-      checkRefs(match[1]!);
-    }
-  }
-  for (const block of findBlocks(
-    text,
-    /\b(?:tasks\.)?(?:test|named(?:<[^>]*>)?\s*\(\s*["']test["']\s*\)|getByName\s*\(\s*["']test["']\s*\))(?:\s*\.\s*configure)?\s*\{/gu,
-  )) {
-    for (const match of block.body.matchAll(/\bfinalizedBy\b([^\n;{}]*)/gu)) {
-      checkRefs(match[1]!);
+    for (const match of block.body.matchAll(/\b(?:dependsOn|finalizedBy)\b/gu)) {
+      checkRefs(readCallArgs(block.body, match.index! + match[0].length));
     }
   }
   return wired;
@@ -533,10 +567,10 @@ function inspectModuleBuild(
     const inShared = (pos: number) =>
       shared || sharedRanges.some(([start, end]) => pos >= start && pos < end);
 
-    // 1. `tasks.withType(Test)` / `withType<Test>()` (also inside `tasks { ... }`).
+    // 1. `tasks.withType(Test)` / `tasks.withType<Test>().configureEach` (also inside `tasks { ... }`).
     for (const block of findBlocks(
       text,
-      /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*configureEach)?\s*\{/gu,
+      /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*(?:configureEach|all))?\s*\{/gu,
     )) {
       withTypeConfig.file = file;
       applyTaskBlockSettings(block.body, withTypeConfig, null);
@@ -544,8 +578,8 @@ function inspectModuleBuild(
 
     // 2. Declared `Test` tasks (Groovy + Kotlin DSL, with or without `tasks.` inside `tasks { }`).
     const taskDecls: readonly RegExp[] = [
-      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)\s*\{/gu,
-      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)\s*\{/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)(?:\s*\.\s*configure)?\s*\{/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)(?:\s*\.\s*configure)?\s*\{/gu,
       /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s+by\s+(?:tasks\.)?(?:registering|creating)\s*\(\s*Test(?:::class(?:\.java)?)?\s*\)\s*\{/gu,
       /\btask\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*type\s*:\s*Test\s*\)\s*\{/gu,
       /\btask\s*\(\s*["']([^"']+)["']\s*,\s*type\s*:\s*Test\s*\)\s*\{/gu,
@@ -559,8 +593,8 @@ function inspectModuleBuild(
     }
     // Also detect body-less declarations (`val testNG = tasks.register<Test>("testNG")`) configured later.
     for (const barePattern of [
-      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)(?!\s*\{)/gu,
-      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)(?!\s*\{)/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)(?!\s*(?:\.\s*configure\s*)?\{)/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)(?!\s*(?:\.\s*configure\s*)?\{)/gu,
     ]) {
       for (const match of text.matchAll(barePattern)) {
         ensure(match[1]!, file, inShared(match.index!));
@@ -569,8 +603,8 @@ function inspectModuleBuild(
 
     // 3. Built-in `test` configuration blocks.
     const testConfigs: readonly RegExp[] = [
-      /(?:^|[\n;{])\s*(?:tasks\.)?test\s*\{/gu,
-      /\b(?:tasks\.)?(?:named|getByName)\s*(?:<\s*Test\s*>)?\s*\(\s*["']test["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)\s*\{/gu,
+      /(?:^|[\n;{])\s*(?:tasks\.)?test(?:\s*\.\s*configure)?\s*\{/gu,
+      /\b(?:tasks\.)?(?:named|getByName)\s*(?:<\s*Test\s*>)?\s*\(\s*["']test["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)(?:\s*\.\s*configure)?\s*\{/gu,
     ];
     for (const pattern of testConfigs) {
       for (const block of findBlocks(text, pattern)) {
@@ -598,21 +632,37 @@ function inspectModuleBuild(
       for (const block of findBlocks(
         text,
         new RegExp(
-          `(?:\\b(?:tasks\\.)?(?:named|getByName)\\s*(?:<\\s*Test\\s*>)?\\s*\\(\\s*["']${escaped}["'](?:\\s*,\\s*Test(?:::class(?:\\.java)?)?)?\\s*\\)|\\b${escaped}\\s*\\.\\s*configure)\\s*\\{`,
+          `(?:\\b(?:tasks\\.)?(?:named|getByName)\\s*(?:<\\s*Test\\s*>)?\\s*\\(\\s*["']${escaped}["'](?:\\s*,\\s*Test(?:::class(?:\\.java)?)?)?\\s*\\)(?:\\s*\\.\\s*configure)?|\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*configure)\\s*\\{`,
           'gu',
         ),
       )) {
         applyTaskBlockSettings(block.body, entry, name);
         if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
       }
+      // Top-level `task.reports { ... }` and `task.reports.junitXml { ... }`.
+      for (const block of findBlocks(
+        text,
+        new RegExp(`\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*reports\\s*\\{`, 'gu'),
+      )) {
+        applyTaskBlockSettings(`reports {${block.body}}`, entry, name);
+      }
+      for (const block of findBlocks(
+        text,
+        new RegExp(
+          `\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*reports\\s*\\.\\s*(?:junitXml|xml)\\s*(?:\\.\\s*apply\\s*)?\\{`,
+          'gu',
+        ),
+      )) {
+        applyTaskBlockSettings(`reports.junitXml {${block.body}}`, entry, name);
+      }
       // Check task's own declaration body for `dependsOn`/`finalizedBy` referencing another Test task.
       for (const declPattern of [
         new RegExp(
-          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*\\(\\s*["']${escaped}["']\\s*,\\s*Test(?:::class(?:\\.java)?)?\\s*\\)\\s*\\{`,
+          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*\\(\\s*["']${escaped}["']\\s*,\\s*Test(?:::class(?:\\.java)?)?\\s*\\)(?:\\s*\\.\\s*configure)?\\s*\\{`,
           'gu',
         ),
         new RegExp(
-          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*<\\s*Test\\s*>\\s*\\(\\s*["']${escaped}["']\\s*\\)\\s*\\{`,
+          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*<\\s*Test\\s*>\\s*\\(\\s*["']${escaped}["']\\s*\\)(?:\\s*\\.\\s*configure)?\\s*\\{`,
           'gu',
         ),
         new RegExp(
@@ -625,14 +675,12 @@ function inspectModuleBuild(
           if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
         }
       }
-      // Top-level dotted calls like `testNG.dependsOn(test)` or `testNG.reports.junitXml.required = false`.
+      // Top-level dotted calls like `testNG.dependsOn(\n test\n)` or `testNG.reports.junitXml.required = false`.
       for (const match of text.matchAll(
-        new RegExp(
-          `\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*(?:dependsOn|finalizedBy)\\b([^\\n;{}]*)`,
-          'gu',
-        ),
+        new RegExp(`\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*(?:dependsOn|finalizedBy)\\b`, 'gu'),
       )) {
-        if (bodyTriggersTask(`dependsOn ${match[1]!}`, otherTasks)) entry.dependsOnTest = true;
+        const rhs = readCallArgs(text, match.index! + match[0].length);
+        if (bodyTriggersTask(`dependsOn ${rhs}`, otherTasks)) entry.dependsOnTest = true;
       }
       for (const match of text.matchAll(
         new RegExp(

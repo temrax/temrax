@@ -962,6 +962,7 @@ test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins 
     [
       'explicit separate folder and disabled html',
       [
+        'test { reports.html { required = false } }',
         "tasks.register('testNG', Test) {",
         '  reports {',
         '    html.required = false',
@@ -1033,6 +1034,26 @@ test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins 
         '  }',
         '  check { dependsOn("testNG") }',
         '}',
+      ].join('\n'),
+    ],
+    [
+      'multi-line check.dependsOn and test.dependsOn wiring',
+      [
+        "tasks.register('testNG', Test) {",
+        '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+        '}',
+        'check.dependsOn(',
+        "  'testNG'",
+        ')',
+      ].join('\n'),
+    ],
+    [
+      'test.dependsOn wiring into check via test task',
+      [
+        "tasks.register('testNG', Test) {",
+        '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+        '}',
+        "test.dependsOn('testNG')",
       ].join('\n'),
     ],
   ] as const) {
@@ -1161,6 +1182,48 @@ test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins 
         'src/test/java/ATest.java': '@Test void ok() {}',
       },
       /both write JUnit XML reports to "build\/test-results\/test" and cannot be split safely/u,
+    ],
+    [
+      'colliding task multi-line dependsOn(test) (cannot isolate)',
+      {
+        'build.gradle': [
+          "tasks.register('testNG', Test) {",
+          '  dependsOn(',
+          "    'test'",
+          '  )',
+          '  reports.junitXml.outputLocation = file("$buildDir/test-results/test")',
+          '}',
+          "check.dependsOn('testNG')",
+        ].join('\n'),
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /both write JUnit XML reports to "build\/test-results\/test" and cannot be split safely/u,
+    ],
+    [
+      'Kotlin tasks.withType<Test>().configureEach disabling junitXml',
+      {
+        'build.gradle.kts':
+          'plugins { java }\ntasks.withType<Test>().configureEach { reports.junitXml.required.set(false) }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'Kotlin tasks.named<Test>("test").configure disabling junitXml',
+      {
+        'build.gradle.kts':
+          'plugins { java }\ntasks.named<Test>("test").configure { reports.junitXml.required.set(false) }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
+    ],
+    [
+      'Groovy test { reports.junitXml { required = false } }',
+      {
+        'build.gradle': 'plugins { id "java" }\ntest { reports.junitXml { required = false } }',
+        'src/test/java/ATest.java': '@Test void ok() {}',
+      },
+      /disables JUnit XML reports/u,
     ],
     [
       'colliding task inside subprojects block',
