@@ -266,6 +266,7 @@ export async function offMainGraph(
 /**
  * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
  * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ * Every commit stands before its parents, whatever their clocks say.
  */
 export async function rangeGraph(
   repository: string,
@@ -275,6 +276,7 @@ export async function rangeGraph(
   checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
   const args = [
     'rev-list',
+    '--topo-order',
     '--parents',
     tip,
     ...(exclude.length > 0 ? ['--not', ...exclude] : []),
