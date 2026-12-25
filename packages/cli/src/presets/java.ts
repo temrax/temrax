@@ -5,7 +5,7 @@
 import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
-import { gradleNotRun, mavenAnalysis } from './java-not-run.ts';
+import { gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
@@ -161,13 +161,8 @@ function testsOf(project: PresetProject, tool: BuildTool) {
   const isUnit = (path: string) => isUnitTest(project, tool, path);
   const found = project.paths.some(isUnit);
   if (tool === gradle) {
-    const buildNotRun = gradleNotRun(project);
-    const unaskedIncluded = new Set(
-      buildNotRun
-        .filter((entry) => entry.reason.includes('includeBuild'))
-        .map((entry) => entry.folder),
-    );
-    const settings = gradleModuleCoverage(project, isUnit, unaskedIncluded);
+    const { notRun: buildNotRun, unaskedIncludedBuilds } = gradleNotRunAnalysis(project);
+    const settings = gradleModuleCoverage(project, isUnit, unaskedIncludedBuilds);
     return {
       notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
       excludedModules: settings.excludedModules,

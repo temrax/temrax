@@ -61,7 +61,6 @@ import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
-  ADAPTER_NO_ANSWER,
   configurationCheck,
   VERIFY_DOCTOR_OPTIONS,
   verifyChecks,
@@ -72,7 +71,9 @@ import { ciChoice } from './ci.ts';
 import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { verifyJobDirectories } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
 import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -87,7 +88,8 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
+import { gitAdvice } from './git-version.ts';
+import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -287,8 +289,28 @@ const storeName = () => {
   }
 };
 
+const administratorAdvice =
+  'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
+
+// Only a slot in this probe's fresh directory qualifies. An existing store or state
+// directory can fail the same check for unrelated ownership or write grants.
+export function explainNewSlot(
+  steps: string[],
+  slot: string,
+  failure: HelperFailureRecord | null,
+  elevation: ReturnType<typeof processElevation>,
+) {
+  if (
+    elevation === 'elevated' &&
+    failure?.cause.call === 'owner-check' &&
+    failure.cause.detail === 'not owned by the user alone, or writable by others: ' + slot &&
+    !steps.includes(administratorAdvice)
+  )
+    steps.unshift(administratorAdvice);
+}
+
 /** Setup needs the real launcher, without running the optional reviewer and client probes. */
-export async function checkLauncher(host: Host) {
+export async function checkLauncher(host: Host, steps: string[] = []) {
   let work: Work | undefined;
   try {
     work = disposableWork(host);
@@ -302,6 +324,8 @@ export async function checkLauncher(host: Host) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
+    if (work && host.platform === 'win32' && error instanceof HelperFailure)
+      explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
   } finally {
     if (work && !work.retained) rmSync(work.folder, { recursive: true, force: true });
@@ -312,7 +336,12 @@ export async function checkLauncher(host: Host) {
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
 // application-control state is context, never the cause.
-async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Check> {
+async function helperCheck(
+  host: Host,
+  work: Work,
+  steps: string[],
+  elevation: ReturnType<typeof processElevation>,
+): Promise<Check> {
   const folder = work.slot('helper');
   const store = exerciseHelper();
   let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
@@ -357,10 +386,8 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  const diagnosis = helperDiagnosis(
-    failures,
-    host.platform === 'win32' ? processElevation() : 'unknown',
-  );
+  const diagnosis = helperDiagnosis(failures, elevation);
+  explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
@@ -607,7 +634,6 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
   const installed = await installationConfig(host, options);
@@ -633,6 +659,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const root = join(places.state, 'tmp');
     if (error instanceof HelperFailure) steps.push(helperStep(error.record));
     else if (
+      host.platform === 'win32' &&
+      process.arch === 'arm64' &&
+      error instanceof Error &&
+      error.message === 'unsupported-windows-slot'
+    )
+      steps.push(
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
+    else if (
       error instanceof Error &&
       ['redirected-work-folder', 'redirected-slot'].includes(error.message)
     )
@@ -647,7 +682,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   }
   try {
     // The supervisor's helper, then the native launcher through it.
-    checks.push(await helperCheck(host, work, steps));
+    const elevation = host.platform === 'win32' ? processElevation() : 'unknown';
+    checks.push(await helperCheck(host, work, steps, elevation));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -657,19 +693,23 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(nativeCheck);
     const failure = nativeCheck.detail.helper as HelperFailureRecord | undefined;
     if (failure?.cause.call === 'owner-check') {
+      explainNewSlot(steps, work.slot('launcher'), failure, elevation);
       const step = helperStep(failure);
       if (!steps.includes(step)) steps.push(step);
     }
     const nativePassed = nativeCheck.status === 'passed';
 
-    if (git !== undefined) {
-      const path = hostPath(host, git, '--git');
+    const gitPath = gitToCheck(host, options);
+    if (gitPath !== null)
       checks.push(
         nativePassed
-          ? await versionCheck('git', native('git'), path, work.folder, env)
+          ? gitVersionCheck(
+              await versionCheck('git', native('git'), gitPath, work.folder, env),
+              gitPath,
+              steps,
+            )
           : check('git', 'not_run', 'launcher_unqualified'),
       );
-    }
 
     // Clients on their launchers.
     if (settings.claude !== undefined)
@@ -720,6 +760,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(
         jobsCheck(id, nativeJobReport(jobDirectory, host, work.snapshot(id)), steps, host.platform),
       );
+    checks.push(verifyJobsCheck(host, places.state, work, steps));
     if (settings.wsl !== undefined) {
       if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
       else {
@@ -741,14 +782,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
     if (verifyRequest !== null) {
-      const verified = await verifyChecks(
-        host,
-        verifyRequest,
-        nativePassed,
-        (name) => host.execution(work.slot(name)),
-        steps,
-        base,
-      );
+      const verified = await verifyChecks(host, verifyRequest, nativePassed, steps, base);
       checks.push(...verified.checks);
     }
 
@@ -906,10 +940,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
       (entry) =>
-        (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
-        entry.reason === INSPECTION_UNCONFIRMED ||
-        // An adapter answer whose end was not confirmed: its job directory may hold a live process.
-        entry.reason === ADAPTER_NO_ANSWER,
+        // The jobs of a verification and of the CLI do not lie in the disposable folders.
+        (!/^(?:jobs|verify)\./u.test(entry.id) && entry.reason === 'end_unconfirmed') ||
+        entry.reason === INSPECTION_UNCONFIRMED,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(
@@ -988,6 +1021,24 @@ async function versionCheck(
     : check(id, 'passed', null, { executable, version });
 }
 
+/** The Git the other commands would take: the given one, or the one at its usual place if any. */
+function gitToCheck(host: Host, options: ParsedOptions): string | null {
+  try {
+    return gitExecutable(host, options);
+  } catch (error) {
+    if (options.value('--git') === undefined) return null;
+    throw error;
+  }
+}
+
+/** The same check, blocked when no delivery can land with the version it observed. */
+function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
+  const advice = gitAdvice(String(observed.detail['version'] ?? ''), git);
+  if (advice === null) return observed;
+  steps.push(advice.text);
+  return advice.blocks ? { ...observed, status: 'blocked', reason: 'git_too_old' } : observed;
+}
+
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {
   try {
     return inspectJobDirectory(jobDirectory, host.platform, snapshot);
@@ -1050,6 +1101,34 @@ function jobsCheck(
       `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
     );
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
+function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
+  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
+    .map(({ jobDirectory, records }, index) => ({
+      ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+      jobDirectory,
+    }))
+    // A verification that ended meanwhile removed its folder.
+    .filter(({ jobDirectory }) => existsSync(jobDirectory));
+  const left = reports.filter((report) => {
+    const { status, reason } = jobDirectoryVerdict(report);
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
+  });
+  const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
+  if (first !== undefined)
+    return {
+      ...first,
+      detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
+    };
+  const inspected = { jobDirectories: reports.length };
+  return host.platform === 'win32' && reports.length > 0
+    ? check('jobs.verify', 'not_run', 'windows_recovers_on_start', inspected)
+    : check('jobs.verify', 'passed', null, inspected);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.
