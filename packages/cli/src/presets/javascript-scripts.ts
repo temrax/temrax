@@ -534,16 +534,35 @@ const MOCHA_VALUE_FLAG =
 
 function parseMochaSpecInfo(args: readonly string[]) {
   const positionals: string[] = [];
+  const extensions: string[] = [];
+  const loaders: string[] = [];
   let hasNarrowingFilter = false;
   let hasSpecOrFileFlag = false;
   let recursive = false;
   let config: string | null = null;
+  let ui: string | null = null;
+  let pkg: string | null = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg.startsWith('-')) {
       const [flag, inline] = splitFlag(arg);
       if (flag === '--recursive') recursive = true;
       if (flag === '--config') config = inline ?? args[index + 1] ?? null;
+      if (flag === '--extension') {
+        const val = inline ?? args[index + 1];
+        if (val) {
+          for (const ext of val.split(',')) {
+            const clean = ext.trim().replace(/^\./u, '').toLowerCase();
+            if (clean) extensions.push(clean);
+          }
+        }
+      }
+      if (/^-(?:r|-require|-import|-loader)$/u.test(flag)) {
+        const val = inline ?? args[index + 1];
+        if (val) loaders.push(`${flag === '-r' ? '--require' : flag}=${val}`);
+      }
+      if (flag === '-u' || flag === '--ui') ui = inline ?? args[index + 1] ?? null;
+      if (flag === '--package') pkg = inline ?? args[index + 1] ?? null;
       if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore)$/u.test(flag)) {
         hasNarrowingFilter = true;
       }
@@ -555,14 +574,25 @@ function parseMochaSpecInfo(args: readonly string[]) {
     }
     positionals.push(arg.replace(/^\.\//u, '').replace(/\/+$/u, ''));
   }
-  return { positionals, hasNarrowingFilter, hasSpecOrFileFlag, recursive, config };
+  return {
+    positionals,
+    extensions: [...new Set(extensions)].sort(),
+    loaders: [...new Set(loaders)].sort(),
+    ui,
+    pkg,
+    hasNarrowingFilter,
+    hasSpecOrFileFlag,
+    recursive,
+    config,
+  };
 }
 
 /**
  * Whether an already-planned Mocha command runs every test file that a candidate Mocha command runs.
  * Exact normalized-argument matches always count; otherwise an unfiltered existing command covers a
- * candidate on the same config when every candidate spec path is included in the existing spec paths
- * (including when the candidate narrows the run with `--grep`, `--fgrep`, `--invert`, or `--exclude`).
+ * candidate on the same config, extensions, and loaders when every candidate spec path is included
+ * in the existing spec paths (including when the candidate narrows with `--grep`, `--fgrep`,
+ * `--invert`, or `--exclude`).
  */
 export function mochaCovers(
   existingArgs: readonly string[],
@@ -579,6 +609,9 @@ export function mochaCovers(
   const existCfg = exist.config ?? existingConfig ?? null;
   if (cand.config !== null && cand.config !== existCfg) return false;
   if (cand.config === null && exist.config !== null) return false;
+  if (exist.extensions.join('\0') !== cand.extensions.join('\0')) return false;
+  if (cand.loaders.some((loader) => !exist.loaders.includes(loader))) return false;
+  if (exist.ui !== cand.ui || exist.pkg !== cand.pkg) return false;
   if (exist.positionals.length === 0 && cand.positionals.length === 0) {
     return cand.hasNarrowingFilter;
   }

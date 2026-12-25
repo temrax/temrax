@@ -686,8 +686,6 @@ export function readJestCompiledRoots(
 }
 
 const STANDARD_COMPILED_DIR = /^(?:out|dist|lib|build|compiled|\.build|cjs|esm)$/u;
-const BUILD_SCRIPT_MENTION =
-  /\b(?:tsc|tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|compile|build)\b/iu;
 
 function literalPrefixOfPattern(pattern: string): string | null {
   const clean = pattern.trim().replaceAll('\\', '/').replace(/^\.\//u, '');
@@ -704,6 +702,41 @@ function literalPrefixOfPattern(pattern: string): string | null {
   return literal.join('/');
 }
 
+function commandLinkRunsBuild(
+  rawLink: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth: number,
+): boolean {
+  if (depth > 3) return false;
+  const link = rawLink.trim();
+  if (!link) return false;
+  // `tsc --noEmit` and `tsc --emitDeclarationOnly` never emit runnable JS files.
+  if (/\b(?:tsc|vue-tsc)\b/u.test(link)) {
+    const noEmit = /(?:^|\s)--noEmit(?:\s|$|=true\b)/u.test(link);
+    const declOnly = /(?:^|\s)--emitDeclarationOnly(?:\s|$|=true\b)/u.test(link);
+    if (!noEmit && !declOnly) return true;
+  }
+  if (
+    /\b(?:tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|vite\s+build|next\s+build)\b/u.test(
+      link,
+    )
+  ) {
+    return true;
+  }
+  for (const m of link.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)/gu)) {
+    const target = m[1]!;
+    if (target !== selfKey && scriptRunsBuild(target, scripts, depth + 1)) return true;
+  }
+  for (const m of link.matchAll(/\b(?:npm-run-all2?|run-[sp])\s+([^\n&|;]+)/gu)) {
+    for (const token of m[1]!.trim().split(/\s+/u)) {
+      if (token.startsWith('-') || token === selfKey) continue;
+      if (Object.hasOwn(scripts, token) && scriptRunsBuild(token, scripts, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
 function scriptRunsBuild(
   key: string,
   scripts: Readonly<Record<string, string>>,
@@ -712,24 +745,9 @@ function scriptRunsBuild(
   if (depth > 3) return false;
   const val = scripts[key];
   if (!val) return false;
-  if (
-    /\b(?:tsc|tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|vite\s+build|next\s+build)\b/u.test(
-      val,
-    )
-  ) {
-    return true;
-  }
-  for (const m of val.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)/gu)) {
-    const target = m[1]!;
-    if (target !== key && scriptRunsBuild(target, scripts, depth + 1)) return true;
-  }
-  for (const m of val.matchAll(/\b(?:npm-run-all2?|run-[sp])\s+([^\n&|;]+)/gu)) {
-    for (const token of m[1]!.trim().split(/\s+/u)) {
-      if (token.startsWith('-') || token === key) continue;
-      if (Object.hasOwn(scripts, token) && scriptRunsBuild(token, scripts, depth + 1)) return true;
-    }
-  }
-  return false;
+  return val
+    .split(/\s*(?:&&|;)\s*/u)
+    .some((link) => commandLinkRunsBuild(link, key, scripts, depth));
 }
 
 function scriptBuildsBeforeRunner(
@@ -742,7 +760,9 @@ function scriptBuildsBeforeRunner(
   const raw = scripts[scriptKey];
   if (!raw || !raw.includes('&&')) return false;
   const beforeLast = raw.slice(0, raw.lastIndexOf('&&'));
-  return BUILD_SCRIPT_MENTION.test(beforeLast);
+  return beforeLast
+    .split(/\s*(?:&&|;)\s*/u)
+    .some((link) => commandLinkRunsBuild(link, scriptKey, scripts, 0));
 }
 
 function pickProjectBuildCommand(
@@ -879,20 +899,27 @@ export function findUnbuiltCompiledTarget(
     if (!prefix) continue;
     const firstSeg = prefix.split('/')[0]!;
     const matchesTsOutDir =
-      tsConfig !== null &&
-      (prefix === tsConfig.outDir ||
-        prefix.startsWith(`${tsConfig.outDir}/`) ||
-        firstSeg === tsConfig.outDir.split('/')[0]);
+      tsConfig !== null && (prefix === tsConfig.outDir || prefix.startsWith(`${tsConfig.outDir}/`));
     const matchesStandardDir = STANDARD_COMPILED_DIR.test(firstSeg);
     if (!matchesTsOutDir && !matchesStandardDir) continue;
 
-    const compiledRootRel = matchesTsOutDir && tsConfig ? tsConfig.outDir : firstSeg;
+    const compiledRootRel = matchesTsOutDir && tsConfig ? tsConfig.outDir : prefix;
     const compiledFull = normalizeScopeSubpath(target.scope, compiledRootRel);
     if (!compiledFull) continue;
-    const hasTrackedJs = paths.some(
-      (p) => (p === compiledFull || p.startsWith(`${compiledFull}/`)) && /\.[cm]?jsx?$/u.test(p),
-    );
-    if (hasTrackedJs) continue;
+    const cleanPattern = pattern.trim().replaceAll('\\', '/').replace(/^\.\//u, '');
+    const isGlobPattern = /[*?[\]{}]/u.test(cleanPattern);
+    const patternRx = isGlobPattern ? globToRegExp(cleanPattern) : null;
+    const hasTrackedMatch = paths.some((p) => {
+      if (target.scope !== '.' && !p.startsWith(scopePrefix)) return false;
+      const rel = target.scope === '.' ? p : p.slice(scopePrefix.length);
+      if (patternRx) return patternRx.test(rel);
+      return (
+        (rel === cleanPattern || rel.startsWith(`${cleanPattern}/`)) &&
+        /\.[cm]?jsx?$/u.test(rel) &&
+        JS_TEST_FILE.test(rel)
+      );
+    });
+    if (hasTrackedMatch) continue;
 
     return {
       scope: target.scope,

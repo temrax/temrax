@@ -139,6 +139,67 @@ test('fast-glob shape: unbuilt compiled out/ refuses printing compile and test c
   );
   const inlineRes = await inlineBuild.runInit();
   assert.equal(inlineRes.exit, EXIT.passed, JSON.stringify(inlineRes.answer));
+
+  // 5. Codex 2 edge cases: `tsc --noEmit` (hook or inline) emits nothing and must still refuse;
+  //    a lone untracked-spec helper `out/tools/helper.js` must still refuse; tracking `out/a.spec.js` passes;
+  //    unrelated `outDir: build/types` must NOT refuse tracked `build/tests/**/*.spec.js`.
+  for (const [label, extra] of [
+    ['pretest tsc --noEmit', { pretest: 'tsc --noEmit' }],
+    ['inline tsc --noEmit && mocha', { test: 'tsc --noEmit && mocha "out/**/*.spec.js" -s 0' }],
+  ] as const) {
+    const noEmitFiles = fastGlobFiles(extra);
+    const ans = jsCommands({
+      paths: Object.keys(noEmitFiles),
+      read: (p) => noEmitFiles[p] ?? null,
+    });
+    assert.equal(typeof ans, 'string', `${label}: expected refusal, got ${JSON.stringify(ans)}`);
+    assert.match(ans as string, /run compiled files in "out"/u, label);
+  }
+
+  const helperOnlyFiles: Files = {
+    ...fastGlobFiles(),
+    'out/tools/helper.js': 'export const ok = true;\n',
+  };
+  const helperOnlyAns = jsCommands({
+    paths: Object.keys(helperOnlyFiles),
+    read: (p) => helperOnlyFiles[p] ?? null,
+  });
+  assert.equal(typeof helperOnlyAns, 'string', 'lone out/tools/helper.js must still refuse');
+
+  const trackedSpecFiles: Files = {
+    ...fastGlobFiles(),
+    'out/a.spec.js': 'describe("a", () => {});\n',
+    'out/a.e2e.js': 'describe("e2e", () => {});\n',
+  };
+  const trackedSpecAns = jsCommands({
+    paths: Object.keys(trackedSpecFiles),
+    read: (p) => trackedSpecFiles[p] ?? null,
+  });
+  assert.notEqual(
+    typeof trackedSpecAns,
+    'string',
+    `tracked out/*.spec.js should pass: ${String(trackedSpecAns)}`,
+  );
+
+  const siblingBuildDirFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: { compile: 'tsc', test: 'mocha "build/tests/**/*.spec.js"' },
+      devDependencies: { mocha: '12.0.0', typescript: '6.0.3' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tsconfig.json': JSON.stringify({ compilerOptions: { rootDir: 'src', outDir: 'build/types' } }),
+    'src/index.ts': 'export const x = 1;\n',
+    'build/tests/a.spec.js': 'describe("a", () => {});\n',
+  };
+  const siblingAns = jsCommands({
+    paths: Object.keys(siblingBuildDirFiles),
+    read: (p) => siblingBuildDirFiles[p] ?? null,
+  });
+  assert.notEqual(
+    typeof siblingAns,
+    'string',
+    `tracked build/tests/a.spec.js beside outDir build/types must pass: ${String(siblingAns)}`,
+  );
 });
 
 test('chevrotain shape: workspace members running compiled lib/ via .mocharc.cjs refuse without build hook and pass with precoverage', async (t) => {
@@ -332,6 +393,61 @@ test('mochaCovers: unfiltered Mocha covers --grep/--fgrep/--invert/--exclude sub
     false,
   );
   assert.equal(mochaCovers(['out/**/*.e2e.js'], undefined, ['--spec', 'out/other.e2e.js']), false);
+  // Codex 2 edge case: different `--extension` is NOT a subset; matching `--extension` plus `--grep` IS.
+  assert.equal(
+    mochaCovers(['--extension', 'js'], undefined, ['--extension', 'cjs', '--grep', 'slow']),
+    false,
+  );
+  assert.equal(
+    mochaCovers(['--extension', 'js'], undefined, ['--extension', 'js', '--grep', 'slow']),
+    true,
+  );
+
+  // Full preset check: different `--extension` keeps both commands; matching `--extension` folds.
+  const diffExtFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha --extension js',
+        'test:other': 'mocha --extension cjs --grep slow',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/a.js': 'it("a", () => {});\n',
+    'test/b.cjs': 'it("slow", () => {});\n',
+  };
+  const diffExtAns = jsCommands({
+    paths: Object.keys(diffExtFiles),
+    read: (p) => diffExtFiles[p] ?? null,
+  });
+  assert.notEqual(typeof diffExtAns, 'string', String(diffExtAns));
+  assert.equal(
+    (diffExtAns as Exclude<typeof diffExtAns, string>).commands.length,
+    2,
+    'different --extension with --grep must keep both commands',
+  );
+
+  const sameExtFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha --extension js',
+        'test:other': 'mocha --extension js --grep slow',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/a.js': 'it("a", () => {});\n',
+  };
+  const sameExtAns = jsCommands({
+    paths: Object.keys(sameExtFiles),
+    read: (p) => sameExtFiles[p] ?? null,
+  });
+  assert.notEqual(typeof sameExtAns, 'string', String(sameExtAns));
+  assert.equal(
+    (sameExtAns as Exclude<typeof sameExtAns, string>).commands.length,
+    1,
+    'matching --extension with --grep should fold',
+  );
 
   // Alphabetically earlier --grep script is still planned after its unfiltered sibling and deduplicated.
   const orderedFiles: Files = {
