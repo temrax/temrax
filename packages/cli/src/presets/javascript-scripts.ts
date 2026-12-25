@@ -534,7 +534,8 @@ const MOCHA_VALUE_FLAG =
 
 function parseMochaSpecInfo(args: readonly string[]) {
   const positionals: string[] = [];
-  let hasFilterOrSpecFlag = false;
+  let hasNarrowingFilter = false;
+  let hasSpecOrFileFlag = false;
   let recursive = false;
   let config: string | null = null;
   for (let index = 0; index < args.length; index += 1) {
@@ -543,21 +544,25 @@ function parseMochaSpecInfo(args: readonly string[]) {
       const [flag, inline] = splitFlag(arg);
       if (flag === '--recursive') recursive = true;
       if (flag === '--config') config = inline ?? args[index + 1] ?? null;
-      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore|-spec|-file)$/u.test(flag)) {
-        hasFilterOrSpecFlag = true;
+      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore)$/u.test(flag)) {
+        hasNarrowingFilter = true;
+      }
+      if (/^--(?:spec|file)$/u.test(flag)) {
+        hasSpecOrFileFlag = true;
       }
       if (inline === undefined && MOCHA_VALUE_FLAG.test(flag)) index += 1;
       continue;
     }
     positionals.push(arg.replace(/^\.\//u, '').replace(/\/+$/u, ''));
   }
-  return { positionals, hasFilterOrSpecFlag, recursive, config };
+  return { positionals, hasNarrowingFilter, hasSpecOrFileFlag, recursive, config };
 }
 
 /**
  * Whether an already-planned Mocha command runs every test file that a candidate Mocha command runs.
- * Exact normalized-argument matches always count; otherwise only when both pass explicit spec paths,
- * neither filters/reconfigures differently, and every candidate path is among the existing paths.
+ * Exact normalized-argument matches always count; otherwise an unfiltered existing command covers a
+ * candidate on the same config when every candidate spec path is included in the existing spec paths
+ * (including when the candidate narrows the run with `--grep`, `--fgrep`, `--invert`, or `--exclude`).
  */
 export function mochaCovers(
   existingArgs: readonly string[],
@@ -569,11 +574,14 @@ export function mochaCovers(
   if (existNorm === candNorm) return true;
   const exist = parseMochaSpecInfo(existingArgs);
   const cand = parseMochaSpecInfo(candidateArgs);
-  if (exist.hasFilterOrSpecFlag || cand.hasFilterOrSpecFlag) return false;
+  if (exist.hasNarrowingFilter || exist.hasSpecOrFileFlag || cand.hasSpecOrFileFlag) return false;
   if (cand.recursive && !exist.recursive) return false;
   const existCfg = exist.config ?? existingConfig ?? null;
   if (cand.config !== null && cand.config !== existCfg) return false;
   if (cand.config === null && exist.config !== null) return false;
+  if (exist.positionals.length === 0 && cand.positionals.length === 0) {
+    return cand.hasNarrowingFilter;
+  }
   if (exist.positionals.length === 0 || cand.positionals.length === 0) return false;
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
@@ -1481,8 +1489,8 @@ function applyLifecycleHooks(
     for (const { hookKey, hookValue } of hooks) {
       const allowed =
         single.runner === 'playwright'
-          ? isPureScriptText(hookKey, hookValue, scripts, depth + 1, localVisited)
-          : isPrepScriptText(hookKey, hookValue, scripts, depth + 1, localVisited);
+          ? isPureScriptText(hookKey, hookValue, scripts, 0, localVisited)
+          : isPrepScriptText(hookKey, hookValue, scripts, 0, localVisited);
       if (!allowed) {
         return refuse(
           `Script "${key}" in ${manifestPath(scope)} has lifecycle hook "${hookKey}" ("${hookValue}"), which cannot run safely alongside the reported test command.`,

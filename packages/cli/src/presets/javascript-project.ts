@@ -454,6 +454,468 @@ function stripJsonComments(text: string): string {
   return out;
 }
 
+function stripJsonTrailingCommas(text: string): string {
+  return text.replace(/,\s*([}\]])/gu, '$1');
+}
+
+function readJsoncRecord(
+  read: PresetProject['read'],
+  path: string,
+): Record<string, unknown> | null {
+  const raw = read(path);
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(stripJsonTrailingCommas(stripJsonComments(raw)));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeScopeSubpath(scope: string, rel: string): string | null {
+  const clean = rel.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (!clean || clean === '.' || clean.startsWith('/') || /^[A-Za-z]:/u.test(clean)) return null;
+  const joined = scope === '.' ? posix.normalize(clean) : posix.normalize(`${scope}/${clean}`);
+  if (joined === '.' || joined === '..' || joined.startsWith('../') || joined.startsWith('/')) {
+    return null;
+  }
+  return joined;
+}
+
+/**
+ * Reads `compilerOptions.outDir` (and optional `rootDir`) from `<scope>/tsconfig.json`, following
+ * relative `"extends"` chains up to 3 hops. Returns paths normalized relative to `scope`.
+ */
+export function readTsConfigOutDir(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+): { readonly outDir: string; readonly rootDir: string | null } | null {
+  let currentPath: string | null = scope === '.' ? 'tsconfig.json' : `${scope}/tsconfig.json`;
+  let outDir: string | null = null;
+  let rootDir: string | null = null;
+  const visited = new Set<string>();
+
+  for (let hop = 0; hop < 4 && currentPath && !visited.has(currentPath); hop += 1) {
+    visited.add(currentPath);
+    if (!paths.includes(currentPath)) break;
+    const obj = readJsoncRecord(read, currentPath);
+    if (!obj) break;
+    const opts = isRecord(obj['compilerOptions']) ? obj['compilerOptions'] : null;
+    if (opts) {
+      if (outDir === null && typeof opts['outDir'] === 'string' && opts['outDir'].trim()) {
+        outDir = opts['outDir']
+          .trim()
+          .replaceAll('\\', '/')
+          .replace(/^\.\//u, '')
+          .replace(/\/+$/u, '');
+      }
+      if (rootDir === null && typeof opts['rootDir'] === 'string' && opts['rootDir'].trim()) {
+        rootDir = opts['rootDir']
+          .trim()
+          .replaceAll('\\', '/')
+          .replace(/^\.\//u, '')
+          .replace(/\/+$/u, '');
+      }
+    }
+    const ext = typeof obj['extends'] === 'string' ? obj['extends'].trim() : null;
+    if (!ext || !ext.startsWith('.')) break;
+    const dir = posix.dirname(currentPath);
+    let next = posix.normalize(dir === '.' ? ext : `${dir}/${ext}`);
+    if (!next.endsWith('.json') && paths.includes(`${next}.json`)) next = `${next}.json`;
+    currentPath = next;
+  }
+
+  if (!outDir || outDir === '.' || outDir.startsWith('..') || outDir.startsWith('/')) return null;
+  return { outDir, rootDir };
+}
+
+function findMochaConfigPath(
+  paths: readonly string[],
+  scope: string,
+  explicitConfig: string | null,
+): string | null {
+  if (explicitConfig) {
+    return scope === '.' ? explicitConfig : posix.normalize(`${scope}/${explicitConfig}`);
+  }
+  let dir = scope;
+  while (true) {
+    const local = findConfigFile(paths, dir, MOCHA_CONFIG);
+    if (local) return dir === '.' ? local : posix.normalize(`${dir}/${local}`);
+    if (dir === '.' || dir === '/') break;
+    const parent = posix.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/** Extracts static `spec` patterns from `.mocharc.*` or `package.json#mocha`. */
+export function readMochaSpecs(
+  read: PresetProject['read'],
+  paths: readonly string[],
+  scope: string,
+  manifest: Manifest | null,
+  explicitConfig: string | null,
+): string[] {
+  const fromValue = (value: unknown): string[] => {
+    if (typeof value === 'string' && value.trim()) return [value.trim()];
+    if (Array.isArray(value)) {
+      return value.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0,
+      );
+    }
+    return [];
+  };
+  const fullPath = findMochaConfigPath(paths, scope, explicitConfig);
+  if (fullPath) {
+    const text = read(fullPath);
+    if (text !== null) {
+      if (/\.jsonc?$/iu.test(fullPath)) {
+        const parsed = readJsoncRecord(read, fullPath);
+        if (parsed) {
+          const found = fromValue(parsed['spec']);
+          if (found.length > 0) return found;
+        }
+      } else if (/\.ya?ml$/iu.test(fullPath)) {
+        const specs: string[] = [];
+        let inSpec = false;
+        for (const rawLine of text.split(/\r?\n/u)) {
+          const line = rawLine.replace(/\s+#.*$/u, '').trimEnd();
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          if (inSpec) {
+            const item = /^-\s+(.+)$/u.exec(trimmed);
+            if (item) {
+              const val = item[1]!.trim().replace(/^(['"])(.*)\1$/u, '$2');
+              if (val) specs.push(val);
+              continue;
+            }
+            inSpec = false;
+          }
+          const match = /^['"]?spec['"]?\s*:\s*(.*)$/u.exec(trimmed);
+          if (match) {
+            const rhs = match[1]!.trim();
+            if (!rhs) {
+              inSpec = true;
+            } else {
+              const val = rhs.replace(/^(['"])(.*)\1$/u, '$2');
+              if (val) specs.push(val);
+            }
+          }
+        }
+        if (specs.length > 0) return specs;
+      } else {
+        const stripped = stripJsComments(text);
+        const arrayMatch = /(?:^|[{,\s])['"]?spec['"]?\s*:\s*\[([^\]]*)\]/mu.exec(stripped);
+        if (arrayMatch) {
+          const items: string[] = [];
+          for (const str of arrayMatch[1]!.matchAll(/(['"])([^'"]+)\1/gu)) {
+            items.push(str[2]!);
+          }
+          if (items.length > 0) return items;
+        }
+        const strMatch = /(?:^|[{,\s])['"]?spec['"]?\s*:\s*(['"])([^'"]+)\1/mu.exec(stripped);
+        if (strMatch) return [strMatch[2]!];
+      }
+    }
+  }
+  const pkgMocha = manifest?.['mocha'];
+  if (isRecord(pkgMocha)) return fromValue(pkgMocha['spec']);
+  return [];
+}
+
+/** Extracts static compiled path patterns (`roots`, `rootDir`, `testMatch`) from Jest config. */
+export function readJestCompiledRoots(
+  read: PresetProject['read'],
+  paths: readonly string[],
+  scope: string,
+  manifest: Manifest | null,
+  explicitConfig: string | null,
+): string[] {
+  const cleanRoot = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^<rootDir>\//u, '')
+      .replace(/^\.\//u, '');
+  const extractFromObj = (obj: Record<string, unknown>): string[] => {
+    const out: string[] = [];
+    if (typeof obj['rootDir'] === 'string' && obj['rootDir'].trim()) {
+      out.push(cleanRoot(obj['rootDir']));
+    }
+    for (const key of ['roots', 'testMatch']) {
+      const val = obj[key];
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === 'string' && item.trim()) out.push(cleanRoot(item));
+        }
+      }
+    }
+    return out;
+  };
+  const cfgName = explicitConfig ?? findConfigFile(paths, scope, JEST_CONFIG);
+  if (cfgName) {
+    const fullPath = scope === '.' ? cfgName : posix.normalize(`${scope}/${cfgName}`);
+    const text = read(fullPath);
+    if (text !== null) {
+      if (/\.json$/iu.test(fullPath)) {
+        const parsed = readJsoncRecord(read, fullPath);
+        if (parsed) return extractFromObj(parsed);
+      } else {
+        const stripped = stripJsComments(text);
+        const out: string[] = [];
+        const rootDir = /(?:^|[{,\s])['"]?rootDir['"]?\s*:\s*(['"])([^'"]+)\1/mu.exec(stripped);
+        if (rootDir) out.push(cleanRoot(rootDir[2]!));
+        for (const key of ['roots', 'testMatch']) {
+          const arr = new RegExp(
+            `(?:^|[{,\\s])['"]?${key}['"]?\\s*:\\s*\\[([^\\]]*)\\]`,
+            'mu',
+          ).exec(stripped);
+          if (arr) {
+            for (const m of arr[1]!.matchAll(/(['"])([^'"]+)\1/gu)) {
+              out.push(cleanRoot(m[2]!));
+            }
+          }
+        }
+        return out;
+      }
+    }
+  }
+  if (isRecord(manifest?.['jest'])) return extractFromObj(manifest['jest']);
+  return [];
+}
+
+const STANDARD_COMPILED_DIR = /^(?:out|dist|lib|build|compiled|\.build|cjs|esm)$/u;
+const BUILD_SCRIPT_MENTION =
+  /\b(?:tsc|tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|compile|build)\b/iu;
+
+function literalPrefixOfPattern(pattern: string): string | null {
+  const clean = pattern.trim().replaceAll('\\', '/').replace(/^\.\//u, '');
+  if (!clean || clean.startsWith('/') || clean.startsWith('..') || clean.startsWith('!')) {
+    return null;
+  }
+  const segments = clean.split('/');
+  const literal: string[] = [];
+  for (const seg of segments) {
+    if (!seg || /[*?[\]{}()@+]/u.test(seg)) break;
+    literal.push(seg);
+  }
+  if (literal.length === 0) return null;
+  return literal.join('/');
+}
+
+function scriptRunsBuild(
+  key: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 3) return false;
+  const val = scripts[key];
+  if (!val) return false;
+  if (
+    /\b(?:tsc|tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|vite\s+build|next\s+build)\b/u.test(
+      val,
+    )
+  ) {
+    return true;
+  }
+  for (const m of val.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)/gu)) {
+    const target = m[1]!;
+    if (target !== key && scriptRunsBuild(target, scripts, depth + 1)) return true;
+  }
+  for (const m of val.matchAll(/\b(?:npm-run-all2?|run-[sp])\s+([^\n&|;]+)/gu)) {
+    for (const token of m[1]!.trim().split(/\s+/u)) {
+      if (token.startsWith('-') || token === key) continue;
+      if (Object.hasOwn(scripts, token) && scriptRunsBuild(token, scripts, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function scriptBuildsBeforeRunner(
+  scriptKey: string | undefined,
+  scripts: Readonly<Record<string, string>>,
+): boolean {
+  if (!scriptKey) return false;
+  const preKey = `pre${scriptKey}`;
+  if (Object.hasOwn(scripts, preKey) && scriptRunsBuild(preKey, scripts)) return true;
+  const raw = scripts[scriptKey];
+  if (!raw || !raw.includes('&&')) return false;
+  const beforeLast = raw.slice(0, raw.lastIndexOf('&&'));
+  return BUILD_SCRIPT_MENTION.test(beforeLast);
+}
+
+function pickProjectBuildCommand(
+  pm: PackageManager,
+  scopeScripts: Readonly<Record<string, string>>,
+  rootScripts: Readonly<Record<string, string>>,
+  hasTsConfig: boolean,
+): string {
+  const pmRun = (scriptName: string) =>
+    pm === 'yarn1' || pm === 'yarn4' ? `yarn ${scriptName}` : `${pm} run ${scriptName}`;
+  const isCleanBuildScript = (name: string, scripts: Readonly<Record<string, string>>) => {
+    const val = scripts[name];
+    if (!val) return false;
+    if (RUNNER_MENTION.test(val) || /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/u.test(val)) {
+      return false;
+    }
+    return scriptRunsBuild(name, scripts);
+  };
+  const preferred = ['compile', 'build:compile', '_build:compile', 'build:ts', 'build'];
+  for (const name of preferred) {
+    if (isCleanBuildScript(name, rootScripts)) return pmRun(name);
+  }
+  for (const name of preferred) {
+    if (isCleanBuildScript(name, scopeScripts)) return pmRun(name);
+  }
+  return hasTsConfig ? 'npx tsc' : pmRun('build');
+}
+
+export interface UnbuiltCompiledTargetInfo {
+  readonly scope: string;
+  readonly compiledDir: string;
+  readonly pattern: string;
+  readonly scriptKey: string | undefined;
+  readonly buildCommand: string;
+}
+
+/**
+ * Detects when a Mocha, Node (`node --test`), or Jest target points at an untracked compiled
+ * output folder (such as `out/`, `lib/`, `dist/`, or `tsconfig.json`'s `outDir`) with no build
+ * step in `pre<script>` or before the runner.
+ */
+export function findUnbuiltCompiledTarget(
+  target: PlannedTarget,
+  pm: PackageManager,
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+  nodePositionals: readonly string[],
+  scopeAlreadyBuilt: ReadonlySet<string>,
+): UnbuiltCompiledTargetInfo | null {
+  if (target.runner !== 'mocha' && target.runner !== 'node' && target.runner !== 'jest') {
+    return null;
+  }
+  const manifest = target.scope === '.' ? root : (memberMap.get(target.scope)?.manifest ?? null);
+  const scripts = scriptsOf(manifest);
+  const rootScripts = scriptsOf(root);
+  const directFallback = target.runner === 'node' && Boolean(target.nodePositional);
+
+  if (!directFallback && scriptBuildsBeforeRunner(target.scriptKey, scripts)) {
+    return null;
+  }
+  if (scopeAlreadyBuilt.has(target.scope)) return null;
+
+  const patterns: string[] = [];
+  const args = target.args ?? [];
+  if (target.runner === 'mocha') {
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i]!;
+      if (token.startsWith('-')) {
+        const [flag, inline] = splitFlag(token);
+        if (flag === '--spec') {
+          const val = inline ?? args[++i];
+          if (val) patterns.push(val);
+        } else if (
+          inline === undefined &&
+          /^-(?:r|-require|R|-reporter|O|-reporter-options?|t|-timeout|s|-slow|g|-grep|f|-fgrep|u|-ui|j|-jobs|-config|-file|-extension|-node-option|-retries|-globals|-ignore|-exclude|-loader|-import|-package)$/u.test(
+            flag,
+          )
+        ) {
+          i += 1;
+        }
+        continue;
+      }
+      patterns.push(token);
+    }
+    if (patterns.length === 0) {
+      patterns.push(...readMochaSpecs(read, paths, target.scope, manifest, configArgFrom(args)));
+    }
+  } else if (target.runner === 'node') {
+    patterns.push(...nodePositionals);
+  } else if (target.runner === 'jest') {
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i]!;
+      if (token.startsWith('-')) {
+        const [flag, inline] = splitFlag(token);
+        if (
+          inline === undefined &&
+          /^-(?:c|-config|t|-testNamePattern|-testPathPattern|-testPathIgnorePatterns|-testRegex|-projects?|-selectProjects|-reporter|-outputFile|-rootDir|-roots|-maxWorkers|w)$/u.test(
+            flag,
+          )
+        ) {
+          i += 1;
+        }
+        continue;
+      }
+      patterns.push(token);
+    }
+    if (patterns.length === 0) {
+      patterns.push(
+        ...readJestCompiledRoots(read, paths, target.scope, manifest, configArgFrom(args)),
+      );
+    }
+  }
+  if (patterns.length === 0) return null;
+
+  const tsConfig = readTsConfigOutDir(paths, read, target.scope);
+  const scopePrefix = target.scope === '.' ? '' : `${target.scope}/`;
+  const hasTsFiles =
+    tsConfig !== null ||
+    paths.some(
+      (p) =>
+        p.startsWith(scopePrefix) &&
+        !IGNORED_DIR.test(posix.dirname(p)) &&
+        /\.[cm]?tsx?$/u.test(p) &&
+        !/\.d\.[cm]?ts$/u.test(p),
+    );
+  if (!hasTsFiles) return null;
+
+  for (const pattern of patterns) {
+    // Skip patterns explicitly targeting TypeScript source files (e.g. `./scripts/desktop/lib/*.test.ts`).
+    if (/\.[cm]?tsx?$/u.test(pattern)) continue;
+    const prefix = literalPrefixOfPattern(pattern);
+    if (!prefix) continue;
+    const firstSeg = prefix.split('/')[0]!;
+    const matchesTsOutDir =
+      tsConfig !== null &&
+      (prefix === tsConfig.outDir ||
+        prefix.startsWith(`${tsConfig.outDir}/`) ||
+        firstSeg === tsConfig.outDir.split('/')[0]);
+    const matchesStandardDir = STANDARD_COMPILED_DIR.test(firstSeg);
+    if (!matchesTsOutDir && !matchesStandardDir) continue;
+
+    const compiledRootRel = matchesTsOutDir && tsConfig ? tsConfig.outDir : firstSeg;
+    const compiledFull = normalizeScopeSubpath(target.scope, compiledRootRel);
+    if (!compiledFull) continue;
+    const hasTrackedJs = paths.some(
+      (p) => (p === compiledFull || p.startsWith(`${compiledFull}/`)) && /\.[cm]?jsx?$/u.test(p),
+    );
+    if (hasTrackedJs) continue;
+
+    return {
+      scope: target.scope,
+      compiledDir: compiledFull,
+      pattern,
+      scriptKey: target.scriptKey,
+      buildCommand: pickProjectBuildCommand(pm, scripts, rootScripts, tsConfig !== null),
+    };
+  }
+  return null;
+}
+
+/** Whether a planned target already runs a build step before its runner in `scope`. */
+export function targetBuildsScope(
+  target: PlannedTarget,
+  root: Manifest | null,
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+): boolean {
+  if (target.runner === 'node' && Boolean(target.nodePositional)) return false;
+  const manifest = target.scope === '.' ? root : (memberMap.get(target.scope)?.manifest ?? null);
+  return scriptBuildsBeforeRunner(target.scriptKey, scriptsOf(manifest));
+}
+
 function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {
   if (config['extends'] !== undefined) {
     return refuse(

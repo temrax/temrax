@@ -23,6 +23,7 @@ import {
   detectNestedRunner,
   findConfigFile,
   findJsTestFile,
+  findUnbuiltCompiledTarget,
   fitRefusalAdvice,
   folderExample,
   globToRegExp,
@@ -38,6 +39,7 @@ import {
   scriptsOf,
   splitFlag,
   stripJsComments,
+  targetBuildsScope,
   vitestBrowserProvider,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
@@ -568,16 +570,22 @@ function scanExtraScripts(
       .map((member) => [member.folder, member.manifest] as [string, Manifest]),
   ];
 
-  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts so
-  // test:*-only packages (with no "test" script) discover unit tests before evaluating e2e/dts.
-  const secondaryPriority = (key: string) =>
-    /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key) ? 1 : 0;
+  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts, and unfiltered
+  // scripts before `--grep`/`--fgrep` subsets, so broad suites are planned before narrowed ones.
+  const secondaryPriority = (key: string, value: string) => {
+    const group = /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
+      ? 2
+      : 0;
+    const narrowed = /(?:^|\s)(?:--grep|--fgrep|-g|-f)(?:=|\s)/u.test(value) ? 1 : 0;
+    return group + narrowed;
+  };
 
   for (const [scope, manifest] of scopes) {
     const scripts = scriptsOf(manifest);
     const orderedKeys = Object.keys(scripts).sort(
       (one, two) =>
-        secondaryPriority(one) - secondaryPriority(two) || (one < two ? -1 : one > two ? 1 : 0),
+        secondaryPriority(one, scripts[one] ?? '') - secondaryPriority(two, scripts[two] ?? '') ||
+        (one < two ? -1 : one > two ? 1 : 0),
     );
     // Count how many test:* scripts resolve per runner in packages with no root "test" script.
     // Where main already ran the whole suite with a config-only command (Jest/Vitest), keep
@@ -2180,6 +2188,64 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       configArgFrom(target.args ?? []),
     );
     if (problem) return problem;
+  }
+
+  // Refuse Mocha, Node, or Jest targets pointing at untracked compiled output (`out/`, `lib/`,
+  // `dist/`, or `tsconfig.json` `outDir`) when no `pre<script>` or inline build step runs first.
+  const builtScopes = new Set<string>();
+  for (const target of planned) {
+    if (targetBuildsScope(target, root, memberMap)) {
+      builtScopes.add(target.scope);
+      continue;
+    }
+    const unbuilt = findUnbuiltCompiledTarget(
+      target,
+      pm,
+      paths,
+      read,
+      root,
+      memberMap,
+      target.runner === 'node' ? nodePositionalArgs(target.args ?? []) : [],
+      builtScopes,
+    );
+    if (!unbuilt) continue;
+    const scriptLabel = unbuilt.scriptKey ?? 'test';
+    const preHookLabel = `pre${scriptLabel}`;
+    const emittedTarget = emitTarget(
+      target,
+      pm,
+      disablePnpmVersionManage,
+      target.scope === '.' ? undefined : memberMap.get(target.scope),
+      rootDeps,
+      has('pnpm-workspace.yaml'),
+      new Set(),
+      false,
+      0,
+    );
+    const testCmdAdvice =
+      typeof emittedTarget !== 'string'
+        ? (() => {
+            const fmtArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
+            const line = [emittedTarget.tool, ...(emittedTarget.args ?? [])].map(fmtArg).join(' ');
+            const fmtPart =
+              emittedTarget.format === 'junit-xml' ? '' : ` --test-format ${emittedTarget.format}`;
+            const repPart =
+              emittedTarget.reports === 'stdout'
+                ? ' --test-reports stdout'
+                : ` --test-reports "${emittedTarget.reports[0]!.files}"`;
+            const folderPart =
+              emittedTarget.cwd && emittedTarget.cwd !== '.'
+                ? ` --test-folder ${emittedTarget.cwd}`
+                : '';
+            return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
+          })()
+        : '--test-command "<command>" --test-reports "<path>"';
+    return (
+      `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+      `which are not tracked in Git and have no build step in "${scriptLabel}" or "${preHookLabel}", so a fresh checkout fails before running tests. ` +
+      `Run "${unbuilt.buildCommand}" in "${preHookLabel}" (or before the runner in "${scriptLabel}") and run "temrax init" again, ` +
+      `or wrap "${unbuilt.buildCommand}" and the test command in a script and pass ${testCmdAdvice}.`
+    );
   }
 
   const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
