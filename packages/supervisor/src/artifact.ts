@@ -63,6 +63,12 @@ export interface HelperBuilder {
    */
   readonly files?: readonly string[];
   /**
+   * The helper comes ready from the installation and is only copied and checked here. A check that
+   * fails is then not kept in the store: something outside may have refused it for the moment (a
+   * rule of the company, a scanner), and the next start of Temrax tries again.
+   */
+  readonly prebuilt?: boolean;
+  /**
    * The version digests the installed release authorises; a version with any other digest never
    * runs, a job's recorded one included. Without it, every version this store published may run.
    */
@@ -73,6 +79,9 @@ const digest = (value: string | Buffer) => createHash('sha256').update(value).di
 
 const KEY_FORMAT = 'temrax-helper/1';
 const versionName = /^[0-9a-f]{64}$/;
+/** A build folder is `build-` and the six characters `mkdtemp` adds. */
+const BUILD_PREFIX = 'build-';
+const BUILD_FOLDER = /^build-[A-Za-z0-9]{6}$/;
 const SUM = 'sha256';
 const REFERENCES = 'refs';
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -182,7 +191,8 @@ function readVersion(
  * new one built into a temporary folder, run once, and published by renaming that folder to its
  * key. Of concurrent provisions one rename wins and every caller gets that version. A failed build
  * is recorded beside the versions and answers every later provision of that key; it is never
- * rebuilt behind the caller's back.
+ * rebuilt behind the caller's back. A prebuilt helper keeps no such record: its failed check answers
+ * the later provisions of this process only.
  */
 export function provisionHelper(
   builder: HelperBuilder,
@@ -212,13 +222,22 @@ export function provisionRefusal(error: unknown): HelperFailure {
   return classifyHelper(callCause('provision', store, {}, message), Date.now());
 }
 
+// The failed checks of prebuilt helpers in this process, by the place a kept failure would have.
+const failedHere = new Map<string, HelperFailure>();
+
 function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
-  // A recorded failed build answers first, even beside a version a concurrent build published.
   const failed = join(variant, 'failed-' + key);
-  if (exists(failed)) {
+  if (builder.prebuilt) {
+    // One try for each start of Temrax: a failure of this process answers its later provisions.
+    const earlier = failedHere.get(failed);
+    if (earlier !== undefined) throw earlier;
+    // What an earlier version of Temrax kept there holds nobody back any more.
+    removeQuietly(failed);
+  } else if (exists(failed)) {
+    // A recorded failed build answers first, even beside a version a concurrent build published.
     const record = firstCause(failed);
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
@@ -226,7 +245,7 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
   if (found === undefined && restoreRetired(variant, key))
     found = readVersion(version, key, builder);
   if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
-  const temporary = mkdtempSync(join(variant, 'build-'));
+  const temporary = mkdtempSync(join(variant, BUILD_PREFIX));
   let outcome: PublishOutcome;
   try {
     // The build folder becomes the version folder: the user owns it, as the store's check requires.
@@ -239,8 +258,10 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
     builder.verify(file);
     outcome = publishVersion(temporary, version, host);
   } catch (error) {
-    if (error instanceof HelperFailure) recordFailedBuild(temporary, failed, error);
+    if (error instanceof HelperFailure && !builder.prebuilt)
+      recordFailedBuild(temporary, failed, error);
     else removeQuietly(temporary);
+    if (error instanceof HelperFailure && builder.prebuilt) failedHere.set(failed, error);
     throw error;
   }
   const published = outcome === 'published';
@@ -262,13 +283,15 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
 // The refusal of a provision that published nothing, as the cause's detail begins.
 const PUBLISH_FAILED = 'helper-publish-failed';
 
-// A rename Windows kept refusing names the folder and what a person can do, in the same line.
+/**
+ * The detail of a refusal after a rename that Windows kept refusing: the cause, the folder and
+ * what a person can do, in one line that begins with the refusal's own word.
+ */
+export const heldDetail = (refusal: string, folder: string) =>
+  `${refusal}: another program, probably a virus scanner, holds the new files in ${folder}; start again`;
+
 const unpublished = (heldIn: string | null): never => {
-  throw new Error(
-    heldIn === null
-      ? PUBLISH_FAILED
-      : `${PUBLISH_FAILED}: another program, probably a virus scanner, holds the new files in ${heldIn}; start again`,
-  );
+  throw new Error(heldIn === null ? PUBLISH_FAILED : heldDetail(PUBLISH_FAILED, heldIn));
 };
 
 /** What publishing a version asks of the host; a test plants a refused rename and a clock here. */
@@ -283,7 +306,8 @@ export interface PublishHost {
 }
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
-const publishHost: PublishHost = {
+/** The host itself: the real rename, a blocking pause and a clock that only moves forward. */
+export const publishHost: PublishHost = {
   platform: process.platform,
   rename: renameSync,
   pause: (milliseconds) => void Atomics.wait(sleeper, 0, 0, milliseconds),
@@ -298,13 +322,17 @@ export const PUBLISH_PAUSE_MS = 100;
 // `published`: this build is the version. `taken`: the name was refused, and what stands there
 // now (another provision's version, or nothing) is the answer. `held`: Windows refused the rename
 // for the whole wait while no version stood there.
-type PublishOutcome = 'published' | 'taken' | 'held';
+export type PublishOutcome = 'published' | 'taken' | 'held';
 
 // Windows refuses to rename a folder while any program has one of its files open, and a virus
 // scanner opens every new program for a moment. The refusal looks like the one for a name another
 // provision took, so each round first looks for that version; only on Windows, and only while
-// there is none, the rename is tried again.
-function publishVersion(temporary: string, version: string, host: PublishHost): PublishOutcome {
+// there is none, the rename is tried again. A job's reservation is put in place the same way.
+export function publishVersion(
+  temporary: string,
+  version: string,
+  host: PublishHost,
+): PublishOutcome {
   const waiting = host.platform === 'win32';
   const refusals = waiting ? ['EPERM', 'EACCES', 'EBUSY'] : ['EPERM', 'EACCES'];
   const giveUpAt = host.now() + PUBLISH_WAIT_MS;
@@ -665,6 +693,12 @@ export function pruneHelpers(
     }
   };
   for (const name of readdirSync(variant)) {
+    // A build folder that could not be removed while another program held its files: never a
+    // version and never run. A young one may be a build that is still going on.
+    if (BUILD_FOLDER.test(name)) {
+      if (!young(name)) removeQuietly(join(variant, name));
+      continue;
+    }
     const retiredKey = /^retired-([0-9a-f]{64})-/.exec(name)?.[1];
     const key = versionName.test(name) ? name : retiredKey;
     if (key === undefined || key === current || before.has(key) || young(name)) continue;

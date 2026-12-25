@@ -52,6 +52,7 @@ function installedBytes() {
 export const darwinBuilder: HelperBuilder = {
   variant: 'darwin-' + arch,
   executable: 'keeper',
+  prebuilt: true,
   authorised: pin ? [pin] : [],
   identity() {
     installedBytes();
