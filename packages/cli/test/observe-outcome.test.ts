@@ -1375,16 +1375,42 @@ test('a fetch asks no other remote for a missing object', async (t) => {
     git(local, null, 'config', key!, value!);
   const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
   rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
+});
+
+test('the fetch itself asks no other remote, where plain Git starts the program that it names', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const origin = join(world.root, 'origin');
+  git(repository, null, 'clone', '--quiet', repository, origin);
+  // Git sends only what changed in a long file and needs its earlier text to build the new one.
+  const text = 'A line.\n'.repeat(400);
+  commit(origin, '2030-01-02T03:59:00Z', 'long.txt', text);
+  const local = join(world.root, 'local');
+  git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
+  commit(origin, '2030-01-02T04:00:00Z', 'long.txt', `${text}Next.`);
+  // A partial clone whose other remote names a program of its own.
+  const ran = join(world.root, 'ran');
+  const program = put(join(world.root, 'program'), `#!/bin/sh\necho ran > "${ran}"\n`);
+  chmodSync(program, 0o755);
+  for (const [key, value] of [
+    ['core.repositoryFormatVersion', '1'],
+    ['extensions.partialClone', 'other'],
+    ['remote.other.promisor', 'true'],
+    ['remote.other.url', origin],
+    ['remote.other.uploadpack', program.replaceAll('\\', '/')],
+  ])
+    git(local, null, 'config', key!, value!);
+  const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
+  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
   // Git by itself starts it for the missing text, so the file would show it.
   spawnSync(gitPath(), ['-C', local, 'fetch', '--quiet', 'origin'], { stdio: 'ignore' });
   assert.ok(existsSync(ran));
   rmSync(ran);
-  // The check of the configuration stands before the fetch, and the fetch holds without it.
-  const programs = { git: gitPath(), gh: undefined };
-  for (const fetched of [fetchMain, fetchBranch]) {
-    await fetched(local, main, programs, null);
-    assert.ok(!existsSync(ran), fetched.name);
-  }
+  // `fetchMain` refuses before it fetches, because the configuration names a program.
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
 });
 
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {

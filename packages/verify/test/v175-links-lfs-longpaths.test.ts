@@ -611,8 +611,8 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
     input: 'target.txt',
     encoding: 'utf8',
   }).trim();
-  const folder = execFileSync(git, ['-C', repo, 'hash-object', '-w', '--stdin'], {
-    input: 'pkg/brew',
+  const unicode = execFileSync(git, ['-C', repo, 'hash-object', '-w', '--stdin'], {
+    input: 'docs/über/café.md',
     encoding: 'utf8',
   }).trim();
   execFileSync(git, [
@@ -625,7 +625,7 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
     '--cacheinfo',
     `120000,${plain},plain.txt`,
     '--cacheinfo',
-    `120000,${folder},folder`,
+    `120000,${unicode},unicode`,
   ]);
   execFileSync(git, [
     '-C',
@@ -644,13 +644,13 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
   const head = execFileSync(git, ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(join(repo, 'link.txt'), '../shared/café.txt');
   writeFileSync(join(repo, 'plain.txt'), 'target.txt');
-  writeFileSync(join(repo, 'folder'), 'pkg/brew');
+  writeFileSync(join(repo, 'unicode'), 'docs/über/café.md');
   assert.equal(await workingTreeDifference({ repository: repo, git }, head), null);
   // One byte each.
   for (const [name, changed, target] of [
     ['plain.txt', 'target.txT', 'target.txt'],
-    ['folder', 'pkg/brev', 'pkg/brew'],
-    ['link.txt', '../shared/cafe.txt', '../shared/café.txt'],
+    ['unicode', 'docs/über/café.mD', 'docs/über/café.md'],
+    ['link.txt', '../shared/café.txT', '../shared/café.txt'],
   ] as const) {
     writeFileSync(join(repo, name), changed);
     assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree', name);
@@ -661,8 +661,8 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
   execFileSync(git, ['-C', repo, 'config', 'core.symlinks', 'true']);
   unlinkSync(join(repo, 'plain.txt'));
   symlinkSync('target.txt', join(repo, 'plain.txt'));
-  unlinkSync(join(repo, 'folder'));
-  symlinkSync('pkg/brew', join(repo, 'folder'));
+  unlinkSync(join(repo, 'unicode'));
+  symlinkSync('docs/über/café.md', join(repo, 'unicode'));
   for (const [target, expected] of [
     ['../shared/café.txt', null],
     ['../shared/other.txt', 'dirty_tree'],
@@ -692,6 +692,7 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
   writeFileSync(cfgPath, origCfg);
 
   // K2: Eleven unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the eleven keys in order.
+  // The six other `lfs` variables stand in the manual of Git LFS, git-lfs-config(5).
   const combinedUnsafe: readonly (readonly [string, string])[] = [
     ['filter.lfs.clean', 'git-lfs clean -- %f'],
     ['filter.lfs.process', 'git-lfs filter-process'],
@@ -920,7 +921,7 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
     );
     // Not the first one in the list, so that the answer is the first in time.
     gates[1]!.reject(first);
-    await new Promise((resolve) => setImmediate(resolve));
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
     assert.equal(settled, false);
     assert.equal(active, 2);
     gates[0]!.reject(new Error('second-boom'));
@@ -929,7 +930,8 @@ test('runBounded enforces concurrency limit deterministically and drains cleanly
     // What was still waiting did not start.
     assert.equal(gates.length, 3);
     assert.equal(active, 0);
-    await new Promise((resolve) => setImmediate(resolve));
+    // Node reports what nobody handled before it takes the next answer of the file system.
+    await fsPromises.stat(import.meta.filename);
     assert.deepEqual(unhandled, []);
   } finally {
     process.off('unhandledRejection', onUnhandled);
@@ -1011,12 +1013,14 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
     rmSync(fifo);
     assert.equal(await isTreeIntact(world.toy, head), true);
+    assert.equal(await workingTreeDifference(world.toy, head), null);
   } else {
     renameSync(lastFileA, lastRenamedA);
     assert.equal(await isTreeIntact(world.toy, head), false);
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
     renameSync(lastRenamedA, lastFileA);
     assert.equal(await isTreeIntact(world.toy, head), true);
+    assert.equal(await workingTreeDifference(world.toy, head), null);
   }
 
   // Only the last tracked link changed.

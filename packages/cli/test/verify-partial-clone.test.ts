@@ -98,6 +98,7 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
   assert.equal(runRefused, EXIT.refused);
   const runLine = world.line();
   assert.equal(runLine.refusal, 'unsafe_git_configuration');
-  assert.ok(runLine.message.includes('remote.origin.uploadpack'), runLine.message);
+  // That key and no other.
+  assert.match(runLine.message, /reads: "remote\.origin\.uploadpack"\. Remove/u);
   assert.equal(existsSync(canary), false, 'uploadpack must never execute');
 });

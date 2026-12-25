@@ -33,7 +33,7 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
       assert.deepEqual(await call(), expected, name);
     }
     input.name('ECONNRESET');
-    await assert.rejects(call, { code: 'ECONNRESET' });
+    await assert.rejects(call, { code: 'ECONNRESET', message: 'invented' });
   }
   await input.ended();
 });

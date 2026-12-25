@@ -84,16 +84,10 @@ async function greenWorld(context: TestContext) {
 const storeRecord = (store: EvidenceStore, record: GreenRecord) =>
   store.put(Buffer.from(canonicalText(record), 'utf8'));
 
-test('the recheck holds without execution: no move, or a move without test impact', async (t) => {
-  const { world, green, input, moveBase, started } = await greenWorld(t);
-  const still = recheckAdapter();
-  const unchanged = await recheck(input({ adapter: still.adapter }));
-  assert.equal(unchanged.outcome, 'holds');
-  assert.deepEqual(unchanged.outcome === 'holds' && unchanged.moved, []);
-  assert.deepEqual(still.calls, [], 'without a move the adapter is not asked');
-  // The key that Git for Windows writes on a clone changes nothing. Its neighbours still refuse.
+test('a green record still holds with the key that Git LFS writes, and with no neighbour of it', async (t) => {
+  const { world, input } = await greenWorld(t);
   const { toy } = world.world;
-  toy.run('config', 'lfs.repositoryformatversion', '0');
+  toy.run('config', 'LFS.RepositoryFormatVersion', '0');
   assert.equal((await recheck(input())).outcome, 'holds');
   for (const [key, value] of [
     ['lfs.url', 'https://example.invalid/lfs'],
@@ -108,7 +102,20 @@ test('the recheck holds without execution: no move, or a move without test impac
     toy.run('config', '--unset', key);
   }
   assert.equal((await recheck(input())).outcome, 'holds');
-  toy.run('config', '--remove-section', 'lfs');
+  // And in the configuration of the worktree alone.
+  toy.run('config', '--unset', 'lfs.repositoryformatversion');
+  toy.run('config', 'extensions.worktreeConfig', 'true');
+  toy.run('config', '--worktree', 'lfs.repositoryformatversion', '0');
+  assert.equal((await recheck(input())).outcome, 'holds');
+});
+
+test('the recheck holds without execution: no move, or a move without test impact', async (t) => {
+  const { world, green, input, moveBase, started } = await greenWorld(t);
+  const still = recheckAdapter();
+  const unchanged = await recheck(input({ adapter: still.adapter }));
+  assert.equal(unchanged.outcome, 'holds');
+  assert.deepEqual(unchanged.outcome === 'holds' && unchanged.moved, []);
+  assert.deepEqual(still.calls, [], 'without a move the adapter is not asked');
 
   const docs = moveBase({ 'docs/other.md': '# Other\n\nMore documentation.\n' });
   const asked = recheckAdapter();

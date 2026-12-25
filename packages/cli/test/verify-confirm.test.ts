@@ -491,7 +491,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       process.env.GIT_CONFIG_GLOBAL = isSystem ? empty : user;
 
       const what = `${setting} ${more} ${isSystem ? 'system' : 'user'}`;
-      writeFileSync(exception, `[core]\n\tsymlinks = ${other[setting]}\n`);
+      writeFileSync(exception, `[core]\n\tsymlinks = ${other[setting]}\n\tlongpaths = false\n`);
       writeFileSync(user, `[core]\n\tsymlinks = ${setting}\n\tlongpaths = true\n${more}`);
       const read = execFileSync(gitPath(), ['-C', world.repository, 'config', 'core.symlinks'], {
         encoding: 'utf8',

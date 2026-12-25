@@ -40,6 +40,9 @@ function makeSubmoduleWorld(t: TestContext) {
   };
 }
 
+// As Git and a plain ascending sort order them.
+const FOLDERS = ['alpha', 'libs/deep/inner', 'two words', 'zeta-sub'];
+
 function addGitlink(repository: string, targetCommit: string, subPath: string, message: string) {
   git(repository, ['update-index', '--add', '--cacheinfo', `160000,${targetCommit},${subPath}`]);
   mkdirSync(join(repository, ...subPath.split('/')), { recursive: true });
@@ -50,7 +53,8 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   const { world, host, adapterCalls, executions, resetCalls } = makeSubmoduleWorld(t);
   // S1: gitlinks added in unsorted order without .gitmodules.
   addGitlink(world.repository, world.base, 'zeta-sub', 'Add zeta submodule');
-  addGitlink(world.repository, world.base, 'libs/inner sub', 'Add nested space submodule');
+  addGitlink(world.repository, world.base, 'libs/deep/inner', 'Add nested submodule');
+  addGitlink(world.repository, world.base, 'two words', 'Add submodule with a blank');
   addGitlink(world.repository, world.base, 'alpha', 'Add alpha submodule');
 
   // S1 (verify plan) and S3 (verify run without --approval).
@@ -64,7 +68,7 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
     assert.equal(answer.outcome, 'blocked', op);
     assert.equal(answer.stage, 'plan', op);
     assert.equal(answer.reason, 'unsupported_submodule', op);
-    assert.deepEqual(answer.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub'], op);
+    assert.deepEqual(answer.detail.submodules, FOLDERS, op);
     assert.equal(typeof answer.detail.hint, 'string', op);
     assert.ok(answer.detail.hint.length > 0, op);
   }
@@ -89,7 +93,8 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   assert.doesNotMatch(JSON.stringify(runAnswer), /unsupported_submodule/u);
   git(world.repository, ['config', '--unset', 'core.pager']);
 
-  // The same answer again, and with a `.gitmodules` that names the three in another order.
+  // The same answer again, then with a `.gitmodules` that names one of the four, then all four in
+  // another order.
   const refusesAll = async (what: string) => {
     for (const op of ['plan', 'run'] as const) {
       resetCalls();
@@ -100,19 +105,28 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
         [again.outcome, again.stage, again.reason],
         ['blocked', 'plan', 'unsupported_submodule'],
       );
-      assert.deepEqual(again.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub'], what);
+      assert.deepEqual(again.detail.submodules, FOLDERS, what);
       assert.equal(executions(), 0, `${op} ${what}`);
     }
   };
   await refusesAll('without the key');
-  const sections = ['zeta-sub', 'libs/inner sub', 'alpha'].map(
-    (path) => `[submodule "${path}"]\n\tpath = ${path}\n\turl = https://example.invalid/sub.git\n`,
-  );
-  writeFileSync(join(world.repository, '.gitmodules'), sections.join(''));
-  git(world.repository, ['add', '.gitmodules']);
-  const quiet = ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Name them'];
-  git(world.repository, quiet);
-  await refusesAll('with .gitmodules');
+  for (const names of [['libs/deep/inner'], [...FOLDERS].reverse()]) {
+    const sections = names.map(
+      (path) =>
+        `[submodule "${path}"]\n\tpath = ${path}\n\turl = https://example.invalid/sub.git\n`,
+    );
+    writeFileSync(join(world.repository, '.gitmodules'), sections.join(''));
+    git(world.repository, ['add', '.gitmodules']);
+    const quiet = ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Name them'];
+    git(world.repository, quiet);
+    await refusesAll(`with ${names.length} in .gitmodules`);
+    git(world.repository, ['config', 'core.pager', 'cat']);
+    assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
+    const unsafe = world.line();
+    assert.equal(unsafe.reason, 'unsafe_git_configuration');
+    assert.deepEqual(unsafe.detail.keys, ['core.pager']);
+    git(world.repository, ['config', '--unset', 'core.pager']);
+  }
 });
 
 test('verify plan refuses a gitlink when .gitmodules is also present without starting the adapter (S2)', async (t) => {

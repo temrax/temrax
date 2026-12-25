@@ -92,15 +92,18 @@ test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24
 test('the check of a clean working tree starts these Git commands and no other', async (t) => {
   const { toy } = await toyWorld(t);
   const head = toy.run('rev-parse', 'HEAD');
-  const { result, starts } = await countGitStarts(toy.git, () => workingTreeDifference(toy, head));
-  assert.equal(result, null);
-  assert.deepEqual(subcommands(starts), [
-    'diff-index',
-    'ls-tree',
-    'hash-object',
-    'read-tree',
-    'ls-files',
-  ]);
+  // Then with a folder that a rule of the commit ignores whole.
+  for (const isIgnoredFolder of [false, true]) {
+    if (isIgnoredFolder) toy.write({ 'toy-build-output/deep/notes.txt': 'x\n' });
+    const { result, starts } = await countGitStarts(toy.git, () =>
+      workingTreeDifference(toy, head),
+    );
+    assert.equal(result, null);
+    assert.deepEqual(
+      subcommands(starts).sort(),
+      ['diff-index', 'ls-tree', 'hash-object', 'read-tree', 'ls-files'].sort(),
+    );
+  }
 });
 
 test('a record read starts 4 Git processes; the ref name is checked once per store (was 7)', async (t) => {
@@ -170,6 +173,13 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
         start.args.includes('--stdin') &&
         !start.args.includes('--stdin-paths'),
     );
+  /** No start names a link, its target or its object, neither as an argument nor on its input. */
+  const carriesNoLink = (starts: readonly GitStart[], blob: string) =>
+    starts.every(({ args, asked }) =>
+      [...args, ...asked].every(
+        (word) => !['link-', 'target.txt', blob].some((part) => word.includes(part)),
+      ),
+    );
 
   // Stubs under core.symlinks=false on every platform.
   {
@@ -195,8 +205,8 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
       const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
       assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
-      assert.ok(run.starts.every((start) => !start.asked.includes('target.txt')));
-      return subcommands(run.starts);
+      assert.ok(carriesNoLink(run.starts, blob));
+      return subcommands(run.starts).sort();
     };
     const none = await measure(0);
     const one = await measure(1);
@@ -204,18 +214,27 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
     assert.ok(one.includes('ls-tree'), one.join());
     assert.deepEqual(fifty, one);
     // One question more, whether links lie as plain files here.
-    assert.deepEqual([...one].sort(), [...none, 'config'].sort());
+    assert.deepEqual(one, [...none, 'config'].sort());
   }
 
-  // Real symbolic links additionally on POSIX.
-  if (process.platform !== 'win32') {
+  // Real symbolic links wherever the host can make them, as every runner of CI can.
+  {
     const world = await toyWorld(t);
+    try {
+      symlinkSync('target.txt', join(dirname(world.toy.repository), 'probe'), 'file');
+    } catch {
+      assert.ok(!process.env.CI, 'the runner of CI can make links');
+      t.diagnostic('without the half with real links: this host refuses to make one');
+      return;
+    }
+    world.toy.run('config', 'core.symlinks', 'true');
+    const blob = world.toy.feed('target.txt', 'hash-object', '--stdin');
     let created = 0;
     const measure = async (count: number) => {
       for (let i = created; i < count; i++) {
         const rel = `real-links/link-${i}.txt`;
         mkdirSync(join(world.toy.repository, 'real-links'), { recursive: true });
-        symlinkSync('target.txt', join(world.toy.repository, rel));
+        symlinkSync('target.txt', join(world.toy.repository, rel), 'file');
         world.toy.run('add', rel);
       }
       created = count;
@@ -232,8 +251,8 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
       const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
       assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
-      assert.ok(run.starts.every((start) => !start.asked.includes('target.txt')));
-      return subcommands(run.starts);
+      assert.ok(carriesNoLink(run.starts, blob));
+      return subcommands(run.starts).sort();
     };
     const none = await measure(0);
     const one = await measure(1);
