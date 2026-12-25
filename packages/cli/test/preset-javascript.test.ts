@@ -6459,6 +6459,26 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   );
   assert.doesNotMatch(String(eightBitRes.answer.message), /npx --no-install mocha/u);
 
+  const buildGatedWithVitest = project(t, {
+    'package.json': JSON.stringify({
+      name: 'build-gated-vitest-shape',
+      scripts: {
+        test: 'npm run tsbuild && npm run test-dist',
+        tsbuild: 'tsc --build tsconfig.json',
+        'test-dist': 'NODE_PATH=$(pwd) vitest run',
+      },
+      devDependencies: { vitest: '3.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const buildVitestRes = await buildGatedWithVitest.init();
+  assert.equal(buildVitestRes.exit, EXIT.refused);
+  assert.match(
+    String(buildVitestRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(buildVitestRes.answer.message), /npx --no-install vitest/u);
+
   // 4. Valid counterpart A: root Mocha project with top-level `test/*.js` (or `.mocharc.json`
   //    declaring `spec` without explicit CLI target args) still prints bare Mocha.
   const validMocha = project(t, {
