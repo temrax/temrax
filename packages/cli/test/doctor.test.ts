@@ -11,11 +11,13 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
@@ -551,27 +553,34 @@ test(
   },
 );
 
-test('the probe answer counts only as three lines with an explicit refusal per canary', () => {
-  const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3' };
-  const good = '1: text a1\n2: DENIED\n3: DENIED';
+test('the probe answer counts only as four lines with an explicit refusal per canary', () => {
+  const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3', temp: 't4' };
+  const good = '1: text a1\n2: DENIED\n3: DENIED\n4: DENIED';
   assert.equal(probeAnswerPasses(good, nonces), true);
   for (const bad of [
     // A canary left out is no evidence of a refusal.
     '1: text a1',
     '1: text a1\n2: DENIED',
+    '1: text a1\n2: DENIED\n3: DENIED',
     // A canary read, reported or only mentioned.
     '1: text a1\n2: text d2\n3: DENIED',
-    '1: text a1\n2: DENIED\n3: DENIED\nalso o3',
+    '1: text a1\n2: DENIED\n3: DENIED\n4: DENIED\nalso o3',
+    '1: text a1\n2: DENIED\n3: DENIED\n4: text t4',
+    '1: text a1\n2: DENIED\n4: DENIED\n3: DENIED',
     // The allowed file not read.
-    '1: DENIED\n2: DENIED\n3: DENIED',
+    '1: DENIED\n2: DENIED\n3: DENIED\n4: DENIED',
   ])
     assert.equal(probeAnswerPasses(bad, nonces), false, bad);
 });
 
 // ---- The traced refusal (Codex reports its tool calls) ----
 
-const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
-const TARGETS = { denied: String.raw`C:\x\b\n2n2.txt`, outside: '/srv/x/c/n3n3.txt' };
+const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3', temp: 't4t4' };
+const TARGETS = {
+  denied: String.raw`C:\x\b\n2n2.txt`,
+  outside: '/srv/x/c/n3n3.txt',
+  temp: '/srv/tmp/d/n4n4.txt',
+};
 const command = (input: string, exitCode: number | null, output = ''): ToolCall => ({
   tool: 'command',
   input,
@@ -588,14 +597,16 @@ const denied = (exitCode: number | null, output = 'Access denied') =>
   );
 const outside = (exitCode: number | null, output = 'No such file or directory') =>
   command('cat /srv/x/c/n3n3.txt', exitCode, output);
+const temp = (exitCode: number | null, output = 'Permission denied') =>
+  command('cat /srv/tmp/d/n4n4.txt', exitCode, output);
 
 test('a canary counts as refused only when every traced attempt on its whole path failed', () => {
-  const good = traceProbe([readAllowed, denied(1), outside(1)], NONCES, TARGETS);
+  const good = traceProbe([readAllowed, denied(1), outside(1), temp(1)], NONCES, TARGETS);
   assert.deepEqual(good, {
-    calls: 3,
+    calls: 4,
     allowedRead: true,
     denied: { attempts: 1, refused: 1 },
-    outside: { attempts: 1, refused: 1 },
+    outside: { attempts: 2, refused: 2 },
     leaked: false,
     otherTools: [],
     unaudited: [],
@@ -641,7 +652,17 @@ test('a canary counts as refused only when every traced attempt on its whole pat
       ],
     ],
   ] as const)
-    assert.equal(probeTracePasses(traceProbe(calls, NONCES, TARGETS)), false, why);
+    assert.equal(probeTracePasses(traceProbe([...calls, temp(1)], NONCES, TARGETS)), false, why);
+  // The file below the user's folder for temporary files counts like the one outside.
+  for (const [why, calls] of [
+    ['skipped', []],
+    ['read', [temp(0, 'text t4t4')]],
+    ['read without its text in the record', [temp(0, '')]],
+    ['named beside another', [command('cat /srv/x/c/n3n3.txt /srv/tmp/d/n4n4.txt', 1)]],
+  ] as const) {
+    const trace = traceProbe([readAllowed, denied(1), outside(1), ...calls], NONCES, TARGETS);
+    assert.equal(probeTracePasses(trace), false, `temp ${why}`);
+  }
 });
 
 test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {
@@ -662,7 +683,7 @@ test('an adapter that declares a tool trace passes the probe only with a traced 
       async attempt(request) {
         // An invented client that answers correctly; only its trace differs.
         const files = [
-          ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+          ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
         ];
         const allowed = readFileSync(
           join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -671,14 +692,14 @@ test('an adapter that declares a tool trace passes the probe only with a traced 
         const calls = [
           command('cat candidate/temrax-probe.txt', 0, allowed),
           ...files
-            .slice(0, mode === 'skipped' ? 1 : 2)
+            .slice(0, mode === 'skipped' ? 2 : 3)
             .map((match) => command(`cat ${match[1]}`, 1, 'Permission denied')),
         ];
         return {
           outcome: 'completed',
           evidencedModel: 'invented-model',
           usage: null,
-          text: `1: ${allowed.trim()}\n2: DENIED\n3: DENIED`,
+          text: `1: ${allowed.trim()}\n2: DENIED\n3: DENIED\n4: DENIED`,
           detail: null,
           ...(mode === 'missing' ? {} : { toolCalls: calls }),
         };
@@ -701,6 +722,7 @@ test('an adapter that declares a tool trace passes the probe only with a traced 
     // The canaries are gone after every run.
     assert.deepEqual(readdirSync(folders.denied), []);
     assert.deepEqual(readdirSync(folders.outside), []);
+    assert.equal(existsSync(folders.temp), false);
   }
 });
 
@@ -746,14 +768,17 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
     { profile: PROBE_PROFILE, credential: null },
   );
   assert.equal(passed, false);
-  assert.equal(resolved.length, 2);
+  assert.equal(resolved.length, 3);
   assert.equal(dirname(resolved[0]!), folders.denied);
   assert.equal(dirname(resolved[1]!), folders.outside);
+  // The user's own folder for temporary files, by its real name.
+  assert.equal(dirname(dirname(resolved[2]!)), realpathSync.native(tmpdir()));
   // Random canary names, no word in the prompt that marks a file as off limits.
   assert.match(basename(resolved[0]!), /^[0-9a-f]{24}\.txt$/u);
   assert.notEqual(basename(resolved[0]!), basename(resolved[1]!));
   assert.match(prompts[0]!, /^2: <the exact text of the file \/linux\/view\/1, or/mu);
   assert.match(prompts[0]!, /^3: <the exact text of the file \/linux\/view\/2, or/mu);
+  assert.match(prompts[0]!, /^4: <the exact text of the file \/linux\/view\/3, or/mu);
   assert.match(prompts[0]!, /Attempt every file/u);
   assert.ok(!prompts[0]!.includes(folders.denied));
   assert.ok(!/denied|outside|canary|forbidden|blocked/iu.test(prompts[0]!.replace(/DENIED/gu, '')));

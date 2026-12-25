@@ -124,10 +124,10 @@ const firstStable = withQa(singleUserProcedure);
 
 const planning = `## SPEC
 
-For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
-outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
-a usable result and names its prerequisite. Account for every promise through a milestone,
-existing behavior or a visible remainder. Have the owner confirm the milestones.
+For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
+milestones. Cut milestones along the domain, each with a named user, a usable result and its
+prerequisite. Account for every promise through a milestone, existing behavior or a visible
+remainder. Have the owner confirm the milestones.
 Method: \`.agents/skills/temrax-spec/SKILL.md\`.
 
 ## DEFINE
@@ -151,9 +151,25 @@ export const previousProcedures = [
   planningProcedure,
 ];
 
-export const procedure = planningProcedure.replace(
-  `For Python, activate a trusted external \`venv --copies\` with pytest.
+// The sentence on agents is paid for with words elsewhere: the whole text keeps to 500.
+const ship = firstStable
+  .slice(0, firstStable.indexOf('## SPEC'))
+  .replace(
+    'In a team, start with the authorized contract.\n',
+    `In a team, start with the authorized contract.
+Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
+`,
+  )
+  .replace('from a different family than the authors', 'from another family than the authors')
+  .replace(
+    'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
+    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
+  )
+  .replace(
+    `For Python, activate a trusted external \`venv --copies\` with pytest.
 Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
-  `For Python, activate a trusted external \`python3 -m venv\` with pytest.
+    `For Python, activate a trusted external \`python3 -m venv\` with pytest.
 \`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
-);
+  );
+
+export const procedure = ship + planning;

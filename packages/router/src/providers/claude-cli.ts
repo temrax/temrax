@@ -15,7 +15,7 @@ import type {
   ProviderAdapter,
 } from '../types.ts';
 import { claudeRules } from '../view/read-profile.ts';
-import { childEnvironment, field, jsonLines, text } from './process.ts';
+import { field, jsonLines, reviewEnvironment, text } from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 
 export const CLAUDE_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -454,8 +454,9 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
         report('authentication_failed', { detail: 'credential does not match the billing' }),
         'not_run',
       );
-    const env = childEnvironment(
+    const env = reviewEnvironment(
       base,
+      checkout,
       (name) => HOST_SESSION.test(name) || CACHE_DISABLE.test(name),
     );
     if (request.credential) env.ANTHROPIC_API_KEY = request.credential.reveal();

@@ -1,0 +1,368 @@
+// The matrix as text for a terminal. Model and effort stand right behind the agent as one word, in
+// the form `temrax agents` reads them too: `<model>:<effort>`.
+import type { ExitCode } from '../outcome.ts';
+import { authorLabel, labelOf, PROVIDERS } from './computer.ts';
+import type { Computer } from './computer.ts';
+import { minutesOf } from './hints.ts';
+import type {
+  Access,
+  Choice,
+  Hint,
+  MatrixRow,
+  Pairing,
+  AgentEntry,
+  AgentMatrix,
+  Setup,
+  Starter,
+} from './matrix.ts';
+
+/** One of the two configurations, as far as it could be read. */
+export type Reading =
+  | { readonly state: 'read'; readonly fingerprint: string; readonly matrix: AgentMatrix }
+  | {
+      /** `missing`: there is no file yet; `refused`: the reader of Temrax does not accept it. */
+      readonly state: 'missing' | 'refused' | 'unknown';
+      readonly code: string;
+      readonly cause: string;
+      readonly next: string;
+    };
+
+export interface AgentsReport {
+  readonly command: 'agents';
+  readonly exit: ExitCode;
+  /** The main branch as last fetched. `branch` is `null` when Git has no record of it. */
+  readonly inEffect: { readonly branch: string | null; readonly commit: string | null } & Reading;
+  /** `differs` compares the files, `agentsDiffer` what they mean here. */
+  readonly workingFolder: Reading & {
+    readonly differs: boolean | null;
+    readonly agentsDiffer: boolean | null;
+  };
+  readonly computer: Computer;
+}
+
+/**
+ * The same with every control character in a name replaced. The file of a foreign branch could draw
+ * lines of its own with them.
+ */
+const plain = <T>(value: T): T =>
+  JSON.parse(JSON.stringify(value), (_, item: unknown) =>
+    typeof item === 'string' ? item.replace(/\p{Cc}/gu, '?') : item,
+  ) as T;
+
+const unitOf = ({ model, effort }: Setup) => `${model}:${effort}`;
+
+function table(rows: readonly (readonly string[])[]): string[] {
+  const widths = rows[0]!.map((_, column) =>
+    Math.max(...rows.map((row) => (row[column] ?? '').length)),
+  );
+  return rows.map(
+    (row) =>
+      '  ' +
+      row
+        .map((cell, column) => cell.padEnd(widths[column]!))
+        .join('  ')
+        .trimEnd(),
+  );
+}
+
+const STARTERS: readonly (readonly [Starter, string])[] = [
+  ['claude-code', 'Claude Code'],
+  ['codex', 'Codex'],
+  ['antigravity', 'Antigravity'],
+  ['temrax', 'Smart API Router'],
+];
+const CALLER = 'model of the caller';
+
+const choicesOf = (choice: Choice | undefined): readonly string[] =>
+  choice === undefined
+    ? []
+    : [...(choice.callerModel ? [CALLER] : []), ...choice.profiles.map(unitOf)];
+
+/** The whole matrix, a column for each starter. With `all` every further choice has its own line. */
+function matrixTable(rows: readonly MatrixRow[], all: boolean): string[] {
+  const starters = STARTERS.filter(([starter]) => rows.some(({ set }) => set[starter]));
+  const cells = rows.map(({ agent, set }) => ({
+    agent,
+    choices: starters.map(([starter]) => choicesOf(set[starter])),
+  }));
+  const shortened = !all && cells.some(({ choices }) => choices.some(({ length }) => length > 1));
+  const lines = cells.flatMap(({ agent, choices }) =>
+    all
+      ? Array.from({ length: Math.max(...choices.map(({ length }) => length)) }, (_, line) => [
+          line === 0 ? agent : '',
+          ...choices.map((list) => list[line] ?? (line === 0 ? '-' : '')),
+        ])
+      : [
+          [
+            agent,
+            ...choices.map(([first = '-', ...more]) =>
+              more.length === 0 ? first : `${first} (+${more.length})`,
+            ),
+          ],
+        ],
+  );
+  return [
+    ...table([['Agent', ...starters.map(([, name]) => name)], ...lines]),
+    ...(shortened ? ['  (+1) and so on: further choices in their order. --all lists them.'] : []),
+    '  What stands under a client is what this project wants there. Temrax neither starts nor checks it.',
+  ];
+}
+
+const SETUPS = {
+  verify: 'Verify only. Tests and the merge gate decide. No model reviews a change.',
+  review: 'Review before merge.',
+  qa: 'QA plan before work starts. No model reviews a change.',
+  'review-and-qa': 'Review before merge, and a QA plan before work starts.',
+} as const;
+
+const scopeOf = ({ required, risks, duty }: AgentEntry) => {
+  if (duty === 'work') return ', when you start it';
+  if (required === null && risks.length > 0) return ` changes tagged ${risks.join(', ')}`;
+  if (required === null) return ', not required';
+  if (required === 'repository') return ' every change';
+  return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
+};
+const DUTIES = { review: 'reviews', qa: 'plans tests for', work: 'writes' } as const;
+
+function readyText({ ready, code }: Access): string {
+  if (code !== null) return `not ready (${code})`;
+  return ready === null ? 'key unknown' : 'ready';
+}
+const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
+
+/** An agent has one general list, and one more for each author with reviewers of its own. */
+const listName = ({ agent, writtenBy }: AgentEntry) =>
+  writtenBy === null ? agent : `${agent} (work of ${writtenBy.model ?? authorLabel(writtenBy)})`;
+
+/** One line for each agent with the model tried first, or with `all` one line for each model. */
+function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
+  const later = Map.groupBy(
+    agents.filter(({ place }) => place > 1),
+    listName,
+  );
+  const shown = all ? agents : agents.filter(({ place }) => place === 1);
+  const [head, ...lines] = table([
+    ['Agent', 'Model:effort', 'What it does', 'Provider', 'Paid by', 'On this computer'],
+    ...shown.map((entry) => [
+      all && later.has(listName(entry)) ? `${listName(entry)} ${entry.place}` : listName(entry),
+      unitOf(entry),
+      DUTIES[entry.duty] + scopeOf(entry),
+      labelOf(entry.provider),
+      entry.access.payments.map((payment) => PAYMENTS[payment]).join(', then '),
+      readyText(entry.access),
+    ]),
+  ]);
+  return [
+    head!,
+    ...lines.flatMap((line, index) => {
+      const others = all ? [] : (later.get(listName(shown[index]!)) ?? []);
+      return others.length === 0
+        ? [line]
+        : [line, `    ${others.length} more in this order: ${others.map(unitOf).join(', ')}`];
+    }),
+    ...(agents.some(({ access }) => access.payments.length > 1)
+      ? [
+          '  The subscription takes over when the credit of the key is used up, not when the key is missing.',
+        ]
+      : []),
+  ];
+}
+
+function pairingsTable(pairings: readonly Pairing[]): string[] {
+  const whole = new Set(pairings.flatMap(({ author }) => (author.model ? [] : author.family)));
+  // A model with reviewers of its own stands below its vendor.
+  const writerOf = ({ author }: Pairing) => {
+    if (author.model === null) return authorLabel(author);
+    return whole.has(author.family)
+      ? `  only ${author.model}`
+      : `${authorLabel(author)}: ${author.model}`;
+  };
+  const several = new Set(pairings.map(({ agent }) => agent)).size > 1;
+  return table([
+    ['Work written by', 'Reviewed by', 'If unavailable', ...(several ? ['Agent'] : [])],
+    ...pairings.map((pairing) => {
+      const { agent, reviewer, fallback, code } = pairing;
+      return [
+        writerOf(pairing),
+        code === null ? unitOf(reviewer!) : `nobody (${code})`,
+        code === null && fallback ? unitOf(fallback) : '-',
+        ...(several ? [agent] : []),
+      ];
+    }),
+  ]);
+}
+
+const sharesTable = (matrix: AgentMatrix) =>
+  table([
+    ['Provider', 'May receive for', 'Files', 'Attachments'],
+    ...matrix.shares.map(({ provider, operations, sides, attachments, withheld }) => [
+      labelOf(provider),
+      operations.join(', '),
+      sides.join(' and ') + (withheld.length > 0 ? `, without ${withheld.join(', ')}` : ''),
+      attachments ? 'yes' : 'no',
+    ]),
+  ]);
+
+const LEVELS = { blocking: 'STOPS', warning: 'Check', info: 'Note' } as const;
+const hintLines = ({ level, code, cause, next }: Hint) => [
+  `  ${LEVELS[level]}: ${cause}${code === null ? '' : ` (${code})`}`,
+  `    Next: ${next}`,
+];
+
+/** The budget counts only what an API key pays, so a file without such an agent does not show it. */
+function limitsLine({ limits, agents }: AgentMatrix): string {
+  const { maxBudgetUsd, budgetPolicy, timeoutMs } = limits;
+  const budget = agents.some(({ access }) => access.payments[0] === 'api')
+    ? `, and over an API key ${maxBudgetUsd} USD, then ${budgetPolicy === 'warn' ? 'a warning' : 'it stops'}`
+    : '';
+  return `  Each job: at most ${minutesOf(timeoutMs)}${budget}.`;
+}
+
+function matrixLines(matrix: AgentMatrix, all = false): string[] {
+  const { agents, pairings, shares, hints } = matrix;
+  const byClient = matrix.matrix.some(({ set }) => Object.keys(set).some((at) => at !== 'temrax'));
+  return [
+    `  ${SETUPS[matrix.setup]}`,
+    ...(byClient ? ['', ...matrixTable(matrix.matrix, all)] : []),
+    ...(pairings.length > 0 ? ['', '  Cross-model review', ...pairingsTable(pairings)] : []),
+    ...(agents.length > 0 ? ['', ...agentsTable(agents, all), limitsLine(matrix)] : []),
+    ...(shares.length > 0 ? ['', ...sharesTable(matrix)] : []),
+    ...(hints.length > 0 ? ['', ...hints.flatMap(hintLines)] : []),
+  ];
+}
+
+const readingLines = (reading: Reading, all: boolean) =>
+  reading.state === 'read'
+    ? matrixLines(reading.matrix, all)
+    : [`  ${reading.cause} (${reading.code})`, `    Next: ${reading.next}`];
+
+function computerLines({ clients, subscriptions, ci, keys }: Computer): string[] {
+  const names = Object.entries(keys);
+  const words = { set: 'set', not_set: 'not set', unknown: 'unknown' } as const;
+  return [
+    `  Clients: ${Object.values(PROVIDERS)
+      .map(({ client, program }) => `${client} ${clients[program] ? 'found' : 'not found'}`)
+      .join(', ')}. Whether you are signed in is not checked.`,
+    `  Your subscriptions allowed here: ${ci ? 'none, this is a CI run' : subscriptions.map(labelOf).join(', ') || 'none'}`,
+    ...(names.length > 0
+      ? [`  Keys: ${names.map(([name, state]) => `${name} ${words[state]}`).join(', ')}`]
+      : []),
+    ...(names.some(([, state]) => state === 'unknown')
+      ? ['  Unknown: not in the shell. ~/.temrax/keys.env exists, but only a job opens it.']
+      : []),
+  ];
+}
+
+export interface Notice {
+  /** Marked for the reader: a protection ends, or a provider receives more. */
+  readonly check: boolean;
+  readonly text: string;
+}
+
+export interface Applied {
+  /** Every difference in the file, from `changesOf`. */
+  readonly changes: readonly string[];
+  readonly notices: readonly Notice[];
+  readonly matrix: AgentMatrix;
+  readonly fingerprint: string;
+  /** The main branch, or `null` when Git has no record of it. */
+  readonly main: string | null;
+  readonly inEffect: boolean;
+  /** The name of a new branch that is still free. */
+  readonly branch: string;
+  /** Whether the main branch asks for a review of a change of this file. */
+  readonly isReviewed: boolean;
+  /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
+  readonly setupFiles: readonly string[] | null;
+}
+
+// The commands work in PowerShell and in a POSIX shell alike. A commit names its files, so what somebody
+// has staged beside them stays out.
+const delivery = (branch: string) => [
+  `git switch -c ${branch}`,
+  'git add temrax.config.json',
+  'git commit -m "Set who reviews changes" temrax.config.json',
+  `git push -u origin ${branch}`,
+  'gh pr create --fill',
+  'temrax deliver',
+];
+
+const quoted = (path: string) => (/^[\w./*@+-]+$/u.test(path) ? path : `"${path}"`);
+// The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
+const setup = (files: readonly string[]) => [
+  `git add ${files.map(quoted).join(' ')}`,
+  `git commit -m "Set up Temrax" ${files.map(quoted).join(' ')}`,
+  'git push',
+];
+
+function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Applied): string[] {
+  const place = main ?? 'the main branch';
+  if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
+  return [
+    setupFiles
+      ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
+      : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
+    ...(setupFiles ? setup(setupFiles) : delivery(branch)).map((line) => `  ${line}`),
+    ...(isReviewed && !setupFiles
+      ? [
+          `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,
+        ]
+      : []),
+  ];
+}
+
+const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
+
+export function appliedText(raw: Applied): string {
+  const applied = plain(raw);
+  const { changes, notices, matrix, fingerprint } = applied;
+  if (changes.length === 0)
+    return [
+      'temrax.config.json has this setup already. Nothing was written.',
+      ...notices.map(noticeLine),
+      '',
+      ...matrixLines(matrix),
+      '',
+      ...deliveryLines(applied),
+    ].join('\n');
+  return [
+    `Written: temrax.config.json (${fingerprint})`,
+    ...notices.map(noticeLine),
+    '',
+    'Changed in the file:',
+    ...changes.map((line) => `  ${line}`),
+    '',
+    'In the working folder now:',
+    ...matrixLines(matrix),
+    '',
+    ...deliveryLines(applied),
+  ].join('\n');
+}
+
+export function agentsText(report: AgentsReport, all: boolean): string {
+  const { inEffect, workingFolder, computer } = plain(report);
+  const { branch, commit } = inEffect;
+  const place =
+    branch === null
+      ? 'on the main branch'
+      : `on ${branch} (${commit?.slice(0, 12)}, as last fetched)`;
+  const fingerprint = workingFolder.state === 'read' ? ` (${workingFolder.fingerprint})` : '';
+  const folder =
+    workingFolder.agentsDiffer === false
+      ? [
+          `In the working folder${fingerprint}: ${workingFolder.differs ? 'the file differs, the agents are the same' : 'the same'}.`,
+        ]
+      : [
+          `In the working folder, not in effect${fingerprint}:`,
+          ...readingLines(workingFolder, all),
+        ];
+  return [
+    `In effect ${place}:`,
+    ...readingLines(inEffect, all),
+    '',
+    ...folder,
+    '',
+    'This computer:',
+    ...computerLines(computer),
+  ].join('\n');
+}

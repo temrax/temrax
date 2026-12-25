@@ -353,6 +353,10 @@ function resolveSkillsFolder(
   return { kind: 'follow', folder };
 }
 
+export function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
+  return resolveSkillsFolder(host, root, '.claude/skills', '.agents/skills');
+}
+
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
 function prepareSettings(root: string, eol: LineEnding = '\n') {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
@@ -387,7 +391,7 @@ export function instructionFile(
   return linked && lstatSync(join(root, other), { throwIfNoEntry: false })?.isFile() ? other : name;
 }
 
-function onPath(host: Host, name: string) {
+export function onPath(host: Host, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
