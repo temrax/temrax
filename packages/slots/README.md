@@ -26,4 +26,6 @@ try {
 - `hold.release()`: releases leased resources and frees the hold once the active run has ended.
 - `cancel(acquisition)`, `reap()`, `status()` and operator release: inspect active slots, cancel a running job or clean up after a terminated holder (`temrax slot status --state-dir <name>`).
 
+How it works inside: [`docs/packages/slots.md`](https://github.com/temrax/temrax/blob/main/docs/packages/slots.md).
+
 Documentation: [Slot contracts](https://github.com/temrax/temrax/blob/main/docs/design/slot-contracts.md) · [Job lifecycle](https://github.com/temrax/temrax/blob/main/docs/architecture/adr/0007-job-lifecycle-and-supervision.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

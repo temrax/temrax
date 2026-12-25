@@ -11,4 +11,6 @@ Cross-platform process-tree supervisor for [`temrax`](https://www.npmjs.com/pack
 - **Windows x64 (`@temrax/supervisor/windows`):** uses the optional platform package `@temrax/keeper-win32-x64` (`keeper.py` on the pinned CPython embeddable runtime) with Windows Job Objects.
 - **Host entry (`@temrax/supervisor/host`):** selects the active platform's supervisor (`start`, `inspect`, `cancel`, `reap`, `recover`) and exposes OS process-identity probes (`identityProbe`).
 
+How it works inside: [`docs/packages/supervisor.md`](https://github.com/temrax/temrax/blob/main/docs/packages/supervisor.md).
+
 Documentation: [Linux/WSL job containment](https://github.com/temrax/temrax/blob/main/docs/delivery/posix-job-containment.md) · [Windows job containment](https://github.com/temrax/temrax/blob/main/docs/delivery/windows-job-containment.md) · [macOS process notes](https://github.com/temrax/temrax/blob/main/docs/delivery/macos-process-proof.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

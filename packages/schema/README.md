@@ -19,4 +19,6 @@ Versioned JSON schemas and strict parsers for [`temrax`](https://www.npmjs.com/p
 
 `@temrax/schema/observer-event` exports `parseObserverEvent` and `parseJournalEntry` for local observation events and journal lines, enforcing schema versions, UTC timestamps, pseudonymized session IDs and strict secret/path filters ([observation contracts](https://github.com/temrax/temrax/blob/main/docs/design/observation-contracts.md#observer-event-version-2)).
 
+How it works inside: [`docs/packages/schema.md`](https://github.com/temrax/temrax/blob/main/docs/packages/schema.md).
+
 Documentation: [Compatibility & published records](https://github.com/temrax/temrax/blob/main/docs/delivery/compatibility.md) · [Limits and budgets](https://github.com/temrax/temrax/blob/main/packages/router/README.md#limits-and-budgets) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

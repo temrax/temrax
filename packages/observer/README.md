@@ -22,4 +22,6 @@ temrax observe
 
 Use `temrax observe --report-version 3` (or `--report-version 2`) when an older consumer expects an earlier report schema version.
 
+How it works inside: [`docs/packages/observer.md`](https://github.com/temrax/temrax/blob/main/docs/packages/observer.md).
+
 Documentation: [Observation contracts](https://github.com/temrax/temrax/blob/main/docs/design/observation-contracts.md) · [Process comparisons](https://github.com/temrax/temrax/blob/main/docs/design/process-comparisons.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

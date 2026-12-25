@@ -15,4 +15,6 @@ Shared core library for [`temrax`](https://www.npmjs.com/package/temrax). **Inst
 - `@temrax/core/vcs`: pull-request, review-report and merge-queue VCS interface ([VCS contracts](https://github.com/temrax/temrax/blob/main/docs/design/vcs-contracts.md)).
 - `@temrax/core/project-files` & `@temrax/core/workspaces`: checkout path containment, package binary resolution and literal workspace readers ([stack runners](https://github.com/temrax/temrax/blob/main/docs/design/stack-runners.md)).
 
+How it works inside: [`docs/packages/core.md`](https://github.com/temrax/temrax/blob/main/docs/packages/core.md).
+
 Documentation: [Core design](https://github.com/temrax/temrax/blob/main/docs/design/core-p1.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

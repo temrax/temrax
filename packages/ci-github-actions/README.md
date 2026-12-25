@@ -25,4 +25,6 @@ const collection = await ci.collect(record, evidenceStore);
 - `artifactEvidenceStore(folder)` / `writeShardResult(folder, text)`: writes shard evidence and `manifest.json` inside a CI job (`npx --no-install temrax verify --ci-shard --ci-out temrax-ci-artifact`).
 - `renderWorkflow({ runner, shards, node, services? })`: generates the workflow YAML template for sharded verification runs.
 
+How it works inside: [`docs/packages/ci-github-actions.md`](https://github.com/temrax/temrax/blob/main/docs/packages/ci-github-actions.md).
+
 Documentation: [GitHub Actions CI design](https://github.com/temrax/temrax/blob/main/docs/design/ci-github-actions.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

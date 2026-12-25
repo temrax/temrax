@@ -13,4 +13,6 @@ Node.js and TypeScript stack adapter for [`temrax`](https://www.npmjs.com/packag
 
 Planning reads the committed lockfile without installing dependencies. When tests run, Temrax verifies that the installed tool matches the lockfile before executing commands through the supervisor.
 
+How it works inside: [`docs/packages/stack-node.md`](https://github.com/temrax/temrax/blob/main/docs/packages/stack-node.md).
+
 Documentation: [Node stack design](https://github.com/temrax/temrax/blob/main/docs/design/stack-node.md) · [JavaScript & TypeScript setup](https://github.com/temrax/temrax/blob/main/docs/technologies/javascript.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

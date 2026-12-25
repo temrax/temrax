@@ -14,4 +14,6 @@ A Git checkout includes `keeper.py` without the downloaded runtime files. Run th
 node scripts/keeper-runtime.ts install [--cache <absolute folder>]
 ```
 
+How it works inside: [`docs/packages/keeper-win32-x64.md`](https://github.com/temrax/temrax/blob/main/docs/packages/keeper-win32-x64.md).
+
 Documentation: [Windows job containment](https://github.com/temrax/temrax/blob/main/docs/delivery/windows-job-containment.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

@@ -10,4 +10,6 @@ Verification planning, execution, reuse and record stores for [`temrax`](https:/
 - **Execution and reuse (`executePlan`, `runVerification`, `recheck`):** runs checks in clean checkouts outside the working tree, verifies that every listed case ran, records canonical green records, and rechecks existing green records without re-running tests when inputs are unchanged.
 - **Approvals, markers and team runs:** reads and writes canonical verification, approval, contract and marker records under `refs/temrax/` (`gitGovernanceStore`, `startAggregate`, `finishAggregate`).
 
+How it works inside: [`docs/packages/verify.md`](https://github.com/temrax/temrax/blob/main/docs/packages/verify.md).
+
 Documentation: [Verify contracts](https://github.com/temrax/temrax/blob/main/docs/design/verify-contracts.md) · [Verify command](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.

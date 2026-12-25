@@ -10,4 +10,6 @@ Merge-gate decision logic for [`temrax`](https://www.npmjs.com/package/temrax). 
 - `judgeDelivery(input, config)`: evaluates verification results, review verdicts and acceptances against the required set, returning the decision (`merge` or `block`), disclosures and structured reason codes.
 - `reasonCodes`: lists every structured reason code a gate decision can report.
 
+How it works inside: [`docs/packages/gate.md`](https://github.com/temrax/temrax/blob/main/docs/packages/gate.md).
+
 Documentation: [Merge gate design](https://github.com/temrax/temrax/blob/main/docs/design/gate.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.
