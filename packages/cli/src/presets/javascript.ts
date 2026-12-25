@@ -1449,38 +1449,142 @@ function inspectRawMochaScript(rawTest: string | undefined): {
   return { runsMocha, dropsSelection: false };
 }
 
-function mochaRecordSelectsTests(
-  record: Manifest,
+function normalizeMochaExtensions(raw: unknown): string[] | null {
+  if (typeof raw === 'string') {
+    const items = raw
+      .split(',')
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  if (Array.isArray(raw)) {
+    const items = raw
+      .filter((item): item is string => typeof item === 'string')
+      .flatMap((item) => item.split(','))
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  return null;
+}
+
+function normalizeMochaSpecs(raw: unknown): string[] {
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    return clean ? [clean] : [];
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function parseYamlStringList(
+  lines: readonly string[],
+  startIndex: number,
+  inline: string,
+): string[] {
+  const trimmed = inline.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/^(['"])(.*)\1$/u, '$2')
+          .trim(),
+      )
+      .filter(Boolean);
+  }
+  if (trimmed.length > 0) {
+    const unquoted = trimmed.replace(/^(['"])(.*)\1$/u, '$2').trim();
+    return unquoted ? [unquoted] : [];
+  }
+  const items: string[] = [];
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const clean = lines[j]!.replace(/\s+#.*$/u, '');
+    if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
+    const itemMatch = /^\s+-\s+(.+)$/u.exec(clean);
+    if (!itemMatch) break;
+    const value = itemMatch[1]!
+      .trim()
+      .replace(/^(['"])(.*)\1$/u, '$2')
+      .trim();
+    if (value) items.push(value);
+  }
+  return items;
+}
+
+function parseJsStringOrArrayProp(source: string, key: string): string[] | null {
+  const arrayMatch = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`, 'u').exec(source);
+  if (arrayMatch) {
+    const items: string[] = [];
+    for (const match of arrayMatch[1]!.matchAll(/(['"`])([^'"`\r\n]+)\1/gu)) {
+      const value = match[2]!.trim();
+      if (value) items.push(value);
+    }
+    return items;
+  }
+  const scalarMatch = new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\r\\n]+)\\1`, 'u').exec(source);
+  if (scalarMatch) {
+    const value = scalarMatch[2]!.trim();
+    return value ? [value] : [];
+  }
+  return null;
+}
+
+function expandSimpleBraces(pattern: string, depth = 0): string[] {
+  if (depth > 2) return [pattern];
+  const match = /^(.*)\{([^{}]+)\}(.*)$/u.exec(pattern);
+  if (!match) return [pattern];
+  const parts = match[2]!.split(',').map((part) => part.trim());
+  if (parts.length > 8) return [pattern];
+  return parts.flatMap((part) => expandSimpleBraces(`${match[1]}${part}${match[3]}`, depth + 1));
+}
+
+function pathMatchesDirWithExt(
+  entry: string,
+  dir: string,
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
+  if (prefix && !entry.startsWith(prefix)) return false;
+  const rel = prefix ? entry.slice(prefix.length) : entry;
+  if (!recursive && rel.includes('/')) return false;
+  const dot = rel.lastIndexOf('.');
+  if (dot <= rel.lastIndexOf('/')) return false;
+  return extSet.has(rel.slice(dot + 1).toLowerCase());
+}
+
+function specMatchesTrackedFile(
+  rawSpec: string,
   paths: readonly string[],
-): {
-  readonly hasSpec: boolean;
-  readonly recursive: boolean;
-  readonly extensions: readonly string[];
-} {
-  const spec = record['spec'];
-  const hasSpec =
-    (typeof spec === 'string' && spec.trim().length > 0) ||
-    (Array.isArray(spec) &&
-      spec.some((item) => typeof item === 'string' && item.trim().length > 0));
-  const recursive = record['recursive'] === true;
-  const rawExt = record['extension'];
-  const extensions =
-    typeof rawExt === 'string' && rawExt.trim()
-      ? rawExt
-          .split(',')
-          .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
-          .filter(Boolean)
-      : Array.isArray(rawExt)
-        ? rawExt
-            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-            .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
-        : ['js', 'cjs', 'mjs'];
-  void paths;
-  return {
-    hasSpec,
-    recursive,
-    extensions: extensions.length > 0 ? extensions : ['js', 'cjs', 'mjs'],
-  };
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const clean = rawSpec.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (!clean || clean.startsWith('!') || clean.startsWith('../')) return false;
+  for (const variant of expandSimpleBraces(clean)) {
+    if (/[*?]/u.test(variant)) {
+      const rx = globToRegExp(variant);
+      if (paths.some((entry) => !IGNORED_DIR.test(entry) && rx.test(entry))) return true;
+    } else if (paths.includes(variant)) {
+      return true;
+    } else if (
+      paths.some(
+        (entry) =>
+          !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, variant, recursive, extSet),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function bareMochaSelectsTests(
@@ -1488,15 +1592,15 @@ function bareMochaSelectsTests(
   read: PresetProject['read'],
   root: Manifest | null,
 ): boolean {
-  let hasSpec = false;
+  const specs: string[] = [];
   let recursive = false;
   let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
 
   const applyRecord = (record: Manifest) => {
-    const info = mochaRecordSelectsTests(record, paths);
-    if (info.hasSpec) hasSpec = true;
-    if (info.recursive) recursive = true;
-    if (record['extension'] !== undefined) extensions = info.extensions;
+    specs.push(...normalizeMochaSpecs(record['spec']));
+    if (record['recursive'] === true) recursive = true;
+    const parsedExt = normalizeMochaExtensions(record['extension']);
+    if (parsedExt) extensions = parsedExt;
   };
 
   if (isRecord(root?.['mocha'])) applyRecord(root['mocha']);
@@ -1518,29 +1622,33 @@ function bareMochaSelectsTests(
           const clean = lines[i]!.replace(/\s+#.*$/u, '').trim();
           if (!clean || clean.startsWith('#')) continue;
           const specMatch = /^['"]?spec['"]?\s*:(.*)$/iu.exec(clean);
-          if (specMatch) {
-            const inline = specMatch[1]!.trim();
-            const nextLine = lines[i + 1]?.replace(/\s+#.*$/u, '').trim() ?? '';
-            if (inline.length > 0 || /^-\s+\S/u.test(nextLine)) hasSpec = true;
+          if (specMatch) specs.push(...parseYamlStringList(lines, i, specMatch[1]!));
+          const extMatch = /^['"]?extension['"]?\s*:(.*)$/iu.exec(clean);
+          if (extMatch) {
+            const parsedExt = normalizeMochaExtensions(parseYamlStringList(lines, i, extMatch[1]!));
+            if (parsedExt) extensions = parsedExt;
           }
           if (/^['"]?recursive['"]?\s*:\s*true$/iu.test(clean)) recursive = true;
         }
       } else {
         const stripped = stripJsComments(text);
-        if (/\bspec\s*:\s*(?:['"`][^'"`\s]|\[[^\]]*['"`])/u.test(stripped)) hasSpec = true;
+        const jsSpecs = parseJsStringOrArrayProp(stripped, 'spec');
+        if (jsSpecs) specs.push(...jsSpecs);
+        const jsExts = parseJsStringOrArrayProp(stripped, 'extension');
+        const parsedExt = jsExts ? normalizeMochaExtensions(jsExts) : null;
+        if (parsedExt) extensions = parsedExt;
         if (/\brecursive\s*:\s*true\b/u.test(stripped)) recursive = true;
       }
     }
   }
 
-  if (hasSpec) return true;
   const extSet = new Set(extensions);
-  return paths.some((entry) => {
-    const match = recursive
-      ? /^test\/(?:.+\/)?[^/]+\.([^./]+)$/u.exec(entry)
-      : /^test\/[^/]+\.([^./]+)$/u.exec(entry);
-    return match !== null && extSet.has(match[1]!.toLowerCase());
-  });
+  if (specs.length > 0) {
+    return specs.some((pattern) => specMatchesTrackedFile(pattern, paths, recursive, extSet));
+  }
+  return paths.some(
+    (entry) => !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, 'test', recursive, extSet),
+  );
 }
 
 function detectAdviceRunner(
@@ -1596,15 +1704,18 @@ function detectAdviceRunner(
   const hasMochaConfig =
     rootOnly &&
     (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
-  const hasTrackedJsTests = paths.some(
-    (entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry),
+  const hasNonConfigJsFile = paths.some(
+    (entry) =>
+      !IGNORED_DIR.test(entry) &&
+      /\.[cm]?[jt]sx?$/iu.test(entry) &&
+      !MOCHA_CONFIG.test(posix.basename(entry)),
   );
   const bareMochaWorks = bareMochaSelectsTests(paths, read, root);
   const hasMocha =
     rootOnly &&
     (rootDeps.has('mocha') || hasMochaConfig) &&
     !/does not match the detected test runner/u.test(refusal) &&
-    (bareMochaWorks || (rawMocha.runsMocha && !hasTrackedJsTests));
+    (bareMochaWorks || (rawMocha.runsMocha && !hasNonConfigJsFile));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';

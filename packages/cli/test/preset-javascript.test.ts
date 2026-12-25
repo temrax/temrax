@@ -6436,6 +6436,74 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   );
   assert.doesNotMatch(String(loaderOnlyBareRes.answer.message), /npx --no-install mocha/u);
 
+  // 2c. Non-`*.test.*` filenames (`test/basic.ts`, `spec/basic.js`), unmatched `.mocharc` `spec`,
+  //     and `.mocharc.yml` `extension: [ts]` with only `.js` files must all stay generic.
+  for (const [label, extraFiles] of [
+    [
+      'loader-only .mocharc.json with test/basic.ts',
+      {
+        '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+        'test/basic.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'spec/basic.js without test/ folder',
+      {
+        'spec/basic.js': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'unmatched spec pattern in .mocharc.json',
+      {
+        '.mocharc.json': JSON.stringify({ spec: 'spec/*.test.ts' }),
+        'test/basic.test.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      '.mocharc.yml extension: [ts] with only test/basic.test.js',
+      {
+        '.mocharc.yml': 'extension: [ts]\n',
+        'test/basic.test.js': 'it("works", () => {});\n',
+      },
+    ],
+  ] as const) {
+    const unmatched = project(t, {
+      'package.json': JSON.stringify({
+        name: 'unmatched-mocha-selection',
+        scripts: { test: 'mocha | tee mocha.log' },
+        devDependencies: { mocha: '11.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      ...extraFiles,
+    });
+    const res = await unmatched.init();
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      label,
+    );
+    assert.doesNotMatch(String(res.answer.message), /npx --no-install mocha/u, label);
+  }
+
+  // Valid counterpart for `.mocharc.yml` `extension: [ts]`: matching `test/basic.test.ts` prints bare Mocha.
+  const yamlExtMatch = project(t, {
+    'package.json': JSON.stringify({
+      name: 'yaml-ext-match',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.yml': 'extension: [ts]\n',
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const yamlExtRes = await yamlExtMatch.init();
+  assert.equal(yamlExtRes.exit, EXIT.refused);
+  assert.match(
+    String(yamlExtRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+
   // 3. Build-gated refusal (`tsc --build`) without a clean standalone unit script (8bitworkshop
   //    shape): must not fall back to bare Mocha or bare Vitest skipping the build.
   const eightBit = project(t, {
