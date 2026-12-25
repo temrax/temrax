@@ -43,6 +43,7 @@ export interface PlannedTarget {
   readonly addRun?: boolean;
   readonly nodePositional?: boolean;
   readonly wrapped?: boolean;
+  readonly fromWorkspaceRoot?: boolean;
   readonly coverage?: boolean;
   readonly config?: string;
   readonly projects?: readonly string[];
@@ -623,7 +624,7 @@ export interface VitestProjectInfo {
   readonly omittedProjects: readonly string[];
 }
 
-function stripJsComments(text: string): string {
+export function stripJsComments(text: string): string {
   let out = '';
   let quote: '"' | "'" | '`' | null = null;
   let escaped = false;
