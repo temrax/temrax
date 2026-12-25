@@ -72,6 +72,8 @@ jobs:
     # The suite runs in parts at the same time on each Node line. Every part deals the test files
     # of its checkout the same way and runs its own share, so the parts together run each file
     # once (the suite command of scripts/release.ts). A job that needs `suite` waits for all.
+    # The command checks the part it is given as it reads its arguments: a part that does not
+    # exist, such as 0/4 or 5/4, is refused with the usage line before anything is unpacked or run.
     name: suite (${{ matrix.line }}, part ${{ matrix.part }} of 4)
     needs: build
     runs-on: ubuntu-latest
