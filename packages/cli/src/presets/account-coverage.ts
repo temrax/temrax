@@ -1439,7 +1439,7 @@ export function findXcodeGenSuites(
 
 const TEST_FOLDER_PKG = /(?:^|\/)tests?\/.+\/package\.json$/iu;
 const NESTED_PKG_EXCLUDED =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out)\//iu;
+  /(?:^|\/)(?:\.git|\.github|\.?venv|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out)\//iu;
 
 /**
  * Finds `package.json` files inside `tests?/` with a real test script that presets skip because

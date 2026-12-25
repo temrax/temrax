@@ -1279,6 +1279,9 @@ test('V1.148 Cause D, E, F: .github explicit tests, nested test-folder package.j
     '.github/scripts/audit.test.mjs': 'test("a", () => {});\n',
     '.github/workflows/test_matrix.py': 'def test_m(): pass\n',
     '.github/fixtures/sample.test.ts': 'test("f", () => {});\n',
+    '.venv/lib/test_dep.py': 'def test_dep(): pass\n',
+    'venv/lib/test_dep.py': 'def test_dep(): pass\n',
+    '.venv/tests/dep.bats': '@test "dep" { true; }\n',
   });
   assert.deepEqual(
     ghUncovered.notRun.map(({ technology, folder, file }) => [technology, folder, file]),

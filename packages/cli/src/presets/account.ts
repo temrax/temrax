@@ -48,11 +48,11 @@ export interface RepositoryTestAccountInput {
 // `.git` and `examples?`; keeps tracked `build/`, `bin/`, `target/`, `dist/`, `out/`, `obj/`
 // visible for Bats/Pester/Rego/etc.).
 const SUITE_IGNORED =
-  /(?:^|\/)(?:\.git|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.git|\.?venv|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
 
 // Paths ignored when scanning for Tier 2 generic test folders and standalone unmistakable test files.
 const GENERIC_IGNORED =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|_?templates?|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
+  /(?:^|\/)(?:\.git|\.github|\.?venv|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|_?templates?|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
 
 const TEST_FOLDER_NAME = /^(?:tests?|specs?|e2e|integration|it|acceptance|features)$/iu;
 const ANY_ENDING_TEST_FOLDER = /^(?:tests?|e2e)$/iu;
