@@ -88,6 +88,20 @@ const page: PageFigures = runInNewContext(
   `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
+test('Enterprise pull links use the chosen host and public projects keep their links', () => {
+  for (const githubHost of ['source.example.org', 'org.ghe.com', undefined]) {
+    const href = runInNewContext(
+      read('detail.js') + "\nlinksOf({pullRequest:7},{id:'cost'}).children[1].attr.href",
+      {
+        COST: null,
+        DATA: { project: { github: 'toy/team', githubHost } },
+        h: (tag: string, attr: unknown, ...children: unknown[]) => ({ tag, attr, children }),
+      },
+    );
+    assert.equal(href, 'https://' + (githubHost ?? 'github.com') + '/toy/team/pull/7');
+  }
+});
+
 const FACTS = {
   format: 'temrax-ui/1',
   generatedAt: '2026-02-01T00:00:00.000Z',

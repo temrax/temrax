@@ -33,8 +33,13 @@ import { selectionMismatch } from '../../vcs-github/test/support/graphql-shape.t
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
 // A host whose `gh` answers from `answers`; the check uses nothing else of it.
-function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?: unknown) {
-  const gh = fakeGh(answers);
+function hostWith(
+  answers: ReadonlyMap<string, Answer>,
+  signedIn = true,
+  target?: unknown,
+  expectedHost = 'github.com',
+) {
+  const gh = fakeGh(answers, expectedHost);
   const asked: string[] = [];
   const host = {
     platform: process.platform,
@@ -46,7 +51,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
             assert.deepEqual(args[0], [
               'api',
               '--hostname',
-              'github.com',
+              expectedHost,
               '-X',
               'GET',
               '/user',
@@ -55,6 +60,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
             return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
           }
           if (args[0][1] === 'graphql') {
+            assert.equal(args[0][args[0].indexOf('--hostname') + 1], expectedHost);
             const query = args[0].find((field) => field.startsWith('query='));
             assert.ok(query && query.startsWith('query=query'));
             assert.doesNotMatch(query, /mutation/u);
@@ -223,6 +229,26 @@ test('a signed-in single user can use a queue without a required server workflow
     assert.equal(configuredServer?.status, 'passed');
     assert.equal(configuredServer?.detail.path, 'queue');
   }
+});
+
+test('Enterprise doctor checks the personal queue and names the host for sign-in', async () => {
+  const host = 'source.example.org';
+  const answers = configured();
+  const [check] = await platformChecks(
+    hostWith(answers, true, undefined, host).host,
+    github,
+    [single],
+    host,
+  );
+  assert.equal(check?.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.actionsApp, 'unknown');
+  const [signIn] = await platformChecks(
+    hostWith(answers, false, undefined, host).host,
+    github,
+    [single],
+    host,
+  );
+  assert.equal(signIn?.detail.action, 'gh auth login --hostname ' + host);
 });
 
 test('Enterprise refuses team mode before asking the platform', async () => {

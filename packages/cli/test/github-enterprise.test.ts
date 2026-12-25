@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { githubCheckout } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { deliverProject, project } from '../src/deliver.ts';
 import { typedIn } from './support/typed-in.ts';
-import { githubSite, queueServer } from '../src/github-site.ts';
+import { githubSite } from '../src/github-site.ts';
 import { EXIT } from '../src/outcome.ts';
-import { openVcs } from '../src/pull-vcs.ts';
+import { approvalAccount, openVcs } from '../src/pull-vcs.ts';
 import { orderReader } from '../src/qa-order.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup as qaProject } from './support/qa-world.ts';
@@ -72,6 +73,9 @@ test('Enterprise init confirms the host once and only the default branch can cha
     });
   const repo = { repository, git: gitPath() };
   await assert.rejects(githubSite(repo), /Expected a single origin on github\.com/);
+  local('config', '--add', 'remote.origin.url', 'https://github.com/' + NAME);
+  await assert.rejects(githubSite(repo), /Expected a single origin/);
+  local('config', '--unset', 'remote.origin.url', 'github.com');
   assert.equal(await init(), EXIT.refused);
   assert.ok(lines.at(-1)!.includes('--github-host ' + server));
   assert.equal(await init('--github-host', enterprise), EXIT.refused);
@@ -86,6 +90,7 @@ test('Enterprise init confirms the host once and only the default branch can cha
   assert.equal(setupCalls.length, 1);
   assert.deepEqual(setupCalls[0]!.slice(0, 3), ['api', '--hostname', server]);
   local('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  await assert.rejects(githubSite(repo, { confirm: enterprise }), /Expected a single origin/);
   local('switch', '-qc', 'feature');
   writeFileSync(file, JSON.stringify({ ...config, githubHost: enterprise }));
   commit();
@@ -97,14 +102,64 @@ test('Enterprise init confirms the host once and only the default branch can cha
   ]) {
     address(prefix + NAME + '.git');
     assert.equal((await githubCheckout(repo, server))?.name, NAME);
+    assert.equal(await githubCheckout(repo, enterprise), null);
     assert.equal((await project(host, repository, gitPath())).githubHost, server);
   }
+  const accountRequests: (readonly string[])[] = [];
+  const account = approvalAccount(
+    {
+      ...host,
+      github: () => ({
+        async run(args) {
+          accountRequests.push(args);
+          return {
+            exit: 0,
+            stdout: Buffer.from(JSON.stringify({ data: { viewer: { login: 'example-member' } } })),
+          };
+        },
+      }),
+    },
+    { vcs: 'github', gh: gitPath() },
+    repo,
+  );
+  assert.equal(await account.currentAccount(), 'example-member');
+  assert.equal(accountRequests.length, 1);
+  assert.deepEqual(accountRequests[0]!.slice(0, 4), ['api', 'graphql', '--hostname', server]);
   const app = { vcs: 'github', appId: 1, privateKeyPath: 'unused' } as const;
   await assert.rejects(openVcs(host, app, repo, NAME), /GitHub App is unavailable/);
-  assert.throws(
-    () => queueServer('https://' + server + '/' + NAME),
-    /queue server check is unavailable/,
-  );
+  const remote = ['--remote', 'https://' + server + '/' + NAME];
+  const sha = 'a'.repeat(40);
+  const plan = ['gate', 'queue-plan', '--repository-name', NAME, '--base', sha, '--group', sha];
+  for (const args of [
+    ['gate', 'queue-run', ...remote],
+    [...plan, ...remote, '--gh', gitPath()],
+    [
+      ...plan,
+      '--repository',
+      repository,
+      '--pull-request',
+      '7',
+      '--head',
+      sha,
+      '--run-id',
+      '12',
+      '--attempt',
+      '1',
+      '--workflow-ref',
+      NAME + '/.github/workflows/queue-gate.yml@refs/heads/main',
+      '--workflow-sha',
+      sha,
+      '--pin-tag',
+      'pin-1',
+      '--pin-commit',
+      sha,
+      '--out',
+      join(root, 'plan'),
+    ],
+  ]) {
+    assert.equal(await run(args, host), EXIT.refused);
+    assert.match(lines.at(-1)!, /queue server check is unavailable/);
+  }
   for (const other of [
     enterprise,
     'github.com',
@@ -113,12 +168,27 @@ test('Enterprise init confirms the host once and only the default branch can cha
     server + ':443',
   ]) {
     address('https://' + other + '/' + NAME);
+    await assert.rejects(account.currentAccount(), /Expected a single origin/);
+    assert.equal(accountRequests.length, 1);
     await assert.rejects(
       project(host, repository, gitPath()),
       /Expected a single origin on git\.example\.org/,
     );
   }
   address('git@' + server + ':' + NAME);
+  for (const [extra, refusal] of [
+    [teamProject, /Team mode is unavailable/],
+    [{ delivery: teamProject.delivery }, /queue server check is unavailable/],
+  ] as const) {
+    writeFileSync(file, JSON.stringify({ schemaVersion: 10, githubHost: server, ...extra }));
+    commit();
+    local('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await assert.rejects(githubSite(repo), refusal);
+  }
+  local('update-ref', 'refs/remotes/origin/main', 'refs/heads/main');
+  local('remote', 'remove', 'origin');
+  await assert.rejects(githubSite(repo), /Expected a single origin/);
+  local('remote', 'add', 'origin', 'git@' + server + ':' + NAME);
   local('config', '--add', 'remote.origin.url', 'git@' + server + ':' + NAME);
   await assert.rejects(githubSite(repo), /Expected a single origin/);
 });
