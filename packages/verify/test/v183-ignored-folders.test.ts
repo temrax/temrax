@@ -305,7 +305,17 @@ test('one listing names every folder that holds more than ignored files, and no 
     volumeJunction(outsideIgnored, join(root, 'volume'));
     volumeJunction(outsideIgnored, join(root, 'volume-below', 'inner'));
     write('volume-below/a.pyc');
-    expected.push('dotted./', 'dotted-ignored./', 'dotted-below/', 'volume/', 'volume-below/');
+    // A rule matches the name of this one, but not what lies behind it.
+    write('volume-matched/a.pyc');
+    volumeJunction(outside, join(root, 'volume-matched', 'inner.pyc'));
+    expected.push(
+      'dotted./',
+      'dotted-ignored./',
+      'dotted-below/',
+      'volume/',
+      'volume-below/',
+      'volume-matched/',
+    );
   }
   if (process.platform !== 'win32') {
     write('pipe/a.pyc');

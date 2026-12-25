@@ -743,7 +743,12 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
       const name = child.name.toString('utf8');
       if (['.gitignore', '.git'].includes(openedName(name))) return false;
       if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
-      if (child.isDirectory()) {
+      // The listing takes a junction by volume and a folder kept in the cloud for a link, `lstat` for a
+      // folder. Where it lies tells the two apart.
+      const isFolder =
+        child.isDirectory() ||
+        (child.isSymbolicLink() && (await lstat(join(folder, name))).isDirectory());
+      if (isFolder) {
         if (!(await walk(`${path}/${name}`))) return false;
       } else if (child.isFile() || child.isSymbolicLink()) found.push(`${path}/${name}`);
       else return false;
