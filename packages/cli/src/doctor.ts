@@ -658,6 +658,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const root = join(places.state, 'tmp');
     if (error instanceof HelperFailure) steps.push(helperStep(error.record));
     else if (
+      host.platform === 'win32' &&
+      process.arch === 'arm64' &&
+      error instanceof Error &&
+      error.message === 'unsupported-windows-slot'
+    )
+      steps.push(
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
+    else if (
       error instanceof Error &&
       ['redirected-work-folder', 'redirected-slot'].includes(error.message)
     )
