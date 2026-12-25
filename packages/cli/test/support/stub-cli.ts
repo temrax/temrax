@@ -134,20 +134,13 @@ export interface Stub {
   behave(behaviour: StubBehaviour): void;
 }
 
-const compiledStarters = new Map<string, Buffer>();
-
 // Compiles the starter as `<name>.exe` in `folder`; it runs `stub.cjs` beside it.
 export function compileStarter(folder: string, name = 'claude'): string {
   assertMayBuildExecutables('compiling the stub starter');
-  writeFileSync(join(folder, 'node.txt'), process.execPath);
-  const executable = join(folder, `${name}.exe`);
-  const cached = compiledStarters.get(name);
-  if (cached !== undefined) {
-    writeFileSync(executable, cached);
-    return executable;
-  }
   const system = process.env.SystemRoot!;
   writeFileSync(join(folder, 'starter.cs'), STARTER);
+  writeFileSync(join(folder, 'node.txt'), process.execPath);
+  const executable = join(folder, `${name}.exe`);
   execFileSync(
     join(system, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
     [
@@ -159,7 +152,6 @@ export function compileStarter(folder: string, name = 'claude'): string {
     ],
     { stdio: 'ignore', windowsHide: true, timeout: 60_000 },
   );
-  compiledStarters.set(name, readFileSync(executable));
   return executable;
 }
 
