@@ -79,6 +79,8 @@ The collector reads the marks of each session in time:
   fetched head, the branch of a colleague or the branch below its own, or one whose change had landed by then. Nobody can say for which
   change it reads there. So that change and every one the session reaches afterwards, in any folder, says that its record is not
   complete, whatever lands later. A fresh worktree at the tip of main is the ordinary start and gives no such sign.
+  This is no fault. Whoever begins each branch on main and ends the work in its folder with the landing does not see the sign for
+  this reason. With stacked branches, or when a session takes over the branch of somebody else, it is common.
 - When main moved while the session was reading, the rule for the first mark holds, and the change says that a part of its work may be
   missing. The change says so, too, when the commit that the session began on carries the name of the same person and was
   made since the session began: it can be its own work from another folder.

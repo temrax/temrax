@@ -42,8 +42,7 @@ const MISSING = {
   missing_time: 'Records without a time',
   missing_source: 'Expected records that were not found',
   missing_cut: 'Usage without a known stage of work',
-  'attribution/missing_source':
-    'Work left out, because it may belong to a change that was merged before',
+  'attribution/missing_source': 'Work that cannot be told apart from that of another change',
 };
 const FILTERS = { period: 'all', result: '', implementer: '', reviewer: '', search: '' };
 const SORT = { sort: 'landed', dir: 'descending' };

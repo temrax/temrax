@@ -1260,7 +1260,8 @@ cases.
 
 What worked stands first. A role is "not used" when its records were read and hold none for this change.
 It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
-block "Measurement" repeats the reason. A cost that is missing is never a zero, and a cost or a time that
+block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another branch than main, or a change that
+somebody merged by hand, can leave open which change a part of the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero, and a cost or a time that
 only some runs of a role have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
