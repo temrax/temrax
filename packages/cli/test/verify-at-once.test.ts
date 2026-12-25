@@ -294,7 +294,17 @@ test('a test whose starter cannot be proven gone keeps its checkout until it has
   const [leftBehind] = p.witness();
   const [verification] = p.folders();
   const refusedOnce = async (what: string) => {
-    const { exit, answer } = await p.verify(folder);
+    // A command that ends the tests and starts them again answers only when the new ones are
+    // through. Its line and its new start are seen at once, so the test does not wait for that.
+    let answered = false;
+    const run = p.verify(folder).finally(() => (answered = true));
+    for (; !answered; await delay(100)) {
+      if (p.output.stderr === '' && p.witness().length === 1) continue;
+      run.catch(() => {});
+      p.letGo();
+      assert.fail(what + ': the tests were ended or started again');
+    }
+    const { exit, answer } = await run;
     assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'checkout_busy'], what);
     assert.match(
       answer.message,
