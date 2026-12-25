@@ -451,7 +451,7 @@ export async function collectRecords(
   const landedHeads = merges.flatMap(({ commit, delivery, pullRequest }) => {
     const head = bindings.heads.get(commit);
     const own = head && head !== commit && bindings.landingsByHead.get(head) === commit;
-    return own ? [{ head, delivery, pullRequest }] : [];
+    return own ? [{ head, delivery, pullRequest, landing: commit }] : [];
   });
   return {
     reviews: bindings.reviews,

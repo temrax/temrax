@@ -3,7 +3,7 @@
 // never needed: whatever fails here, the command runs as if there were none (REQ-OBS-001).
 import { readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { checkedOutCommit } from '@temrax/observer';
+import { checkedOutCommit, madeIn, reflog } from '@temrax/observer';
 import {
   callingSession,
   hookWorktree,
@@ -60,14 +60,18 @@ export async function markSession(
     const checkout = checkoutOf(realpathSync.native(resolve(folder)));
     if (checkout === null) return 'not_marked';
     const git = gitExecutable(host, parseOptions([], {}));
-    const [head, project] = await Promise.all([
+    const [head, project, history] = await Promise.all([
       checkedOutCommit(checkout, git, GIT_TIMEOUT_MS),
       projectIdentity(host.platform, checkout, null, git),
+      reflog(checkout, GIT_TIMEOUT_MS, git).catch(() => ''),
     ]);
     if (head === null) return 'not_marked';
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
     const place = { worktree, head, at, project };
-    const mark = { schemaVersion: 2, kind: 'session-mark', ...caller, ...place, ...named } as const;
+    // An agent removes its worktree after the landing, and the history of the folder goes with it.
+    const made = madeIn(history, head);
+    const facts = { ...caller, ...place, ...named, made };
+    const mark = { schemaVersion: 3, kind: 'session-mark', ...facts } as const;
     return keep(host, mark) ? 'marked' : 'not_marked';
   } catch {
     // Observation is optional. Even a message could disclose where the project is.

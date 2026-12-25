@@ -41,6 +41,7 @@ import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import {
   markWindows,
   readMarkedSessions,
+  sessionStarts,
   untilFirstMark,
   type MarkInput,
   type PlacedMark,
@@ -49,6 +50,7 @@ import { compareReading, newReading, storedReading, type Reading } from './readi
 import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
 import { refusedWindows, type RefusedInput } from './refused.ts';
+import { squashMemory, type SquashMemory } from './squash-memory.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
@@ -105,6 +107,7 @@ export interface CollectOptions {
     readonly marks?: readonly PlacedMark[];
     /** Heads that a record names for a landed delivery, for the marks below them. */
     readonly heads?: MarkInput['heads'];
+    readonly line?: MarkInput['line'];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
@@ -186,6 +189,7 @@ async function readInbox(
   options: CollectOptions,
   journal: JournalRead,
   observedAt: string,
+  squashes: SquashMemory,
 ): Promise<InboxRead> {
   const { settings, stream } = options;
   const known = new Map<string, Reading[]>();
@@ -377,6 +381,8 @@ async function readInbox(
     const marked = await readMarkedSessions(placement.repository, {
       ...placement,
       marks: placement.marks ?? [],
+      starts: sessionStarts([...stored, ...read.events]),
+      squashes,
     });
     const found = sessionVisits(
       placement.sessions,
@@ -525,7 +531,8 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       const now = clock();
-      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString());
+      const squashes = squashMemory(streamFolder);
+      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString(), squashes);
       const { lines, refused } = journalLines(
         journal.tip,
         inbox.events,
