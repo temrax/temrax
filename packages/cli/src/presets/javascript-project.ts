@@ -63,7 +63,7 @@ export interface ScriptContext {
 }
 
 export const OWN_LAUNCHER_REFUSAL =
-  '`test` is a launcher of your own and writes no JUnit XML report that Temrax reads; add a JUnit XML report option to it, or pass a direct test command with --test-command and --test-reports.';
+  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -77,7 +77,7 @@ const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   mocha:
     'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
-const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
+export const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
 const EXAMPLE = EXAMPLES.jest;
 export const refuse = (message: string) => `${message} ${EXAMPLE}`;
 export function fitRefusalAdvice(
@@ -841,6 +841,20 @@ export function vitestHasTopLevelBrowser(configText: string | null): boolean {
 export function vitestHasBrowserConfig(configText: string | null): boolean {
   if (!configText) return false;
   return vitestProjectInfo(configText).hasBrowserProject || vitestHasTopLevelBrowser(configText);
+}
+
+/**
+ * Classifies an enabled Vitest browser mode as Playwright (`'playwright'`) or another browser
+ * provider (`'other'`), or `null` when browser mode is not enabled in the config.
+ */
+export function vitestBrowserProvider(configText: string | null): 'playwright' | 'other' | null {
+  if (!configText || !vitestHasBrowserConfig(configText)) return null;
+  const clean = stripJsComments(configText);
+  return /@vitest\/browser-playwright|\bprovider\s*:\s*(?:playwright\s*\(|['"]playwright['"])/u.test(
+    clean,
+  )
+    ? 'playwright'
+    : 'other';
 }
 
 /** Extracts string patterns from Vitest `projects`/`workspace` arrays or a `vitest.workspace.*` file. */

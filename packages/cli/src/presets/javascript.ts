@@ -6,6 +6,7 @@ import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import {
+  GENERIC_EXAMPLE,
   IGNORED_DIR,
   JEST_CONFIG,
   JS_TEST_FILE,
@@ -37,6 +38,7 @@ import {
   scriptsOf,
   splitFlag,
   stripJsComments,
+  vitestBrowserProvider,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
   vitestNestedBrowserConfig,
@@ -1063,20 +1065,38 @@ function scanExtraScripts(
 const DEDICATED_UNIT_SCRIPT = /^(?:test[:_-]?(?:unit|src)|js-test-unit|unit)$/iu;
 const LIVE_SERVER_WRAPPER = /\b(?:start-server-and-test|wait-on|concurrently)\b/u;
 
-function vitestConfigNeedsPlaywright(
+function vitestConfigBrowserProvider(
   paths: readonly string[],
   read: PresetProject['read'],
   args: readonly string[],
-): boolean {
+): 'playwright' | 'other' | null {
   const cfgPath = configArgFrom(args) ?? findConfigFile(paths, '.', VITEST_CONFIG);
-  if (!cfgPath) return false;
-  const text = read(cfgPath);
-  if (!text) return false;
-  const clean = stripJsComments(text);
-  return (
-    /@vitest\/browser-playwright|\bprovider\s*:\s*playwright\s*\(/u.test(clean) &&
-    /\bbrowser\s*:\s*\{[\s\S]*?\benabled\s*:\s*true\b/u.test(clean)
-  );
+  return cfgPath ? vitestBrowserProvider(read(cfgPath)) : null;
+}
+
+function describeOmittedLink(
+  raw: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+): string[] {
+  const hop =
+    followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
+  if (hop) return [`"${hop.key}"`];
+  const parsed = inspectScriptLink(raw);
+  if (parsed.kind === 'run-all') {
+    const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+    if (expanded && expanded.length > 0) return expanded.map((name) => `"${name}"`);
+  }
+  const clean = raw.trim().replace(/\s+/gu, ' ').replaceAll('"', "'");
+  const label = clean.length > 48 ? `${clean.slice(0, 45)}...` : clean;
+  return label ? [`"${label}"`] : [];
+}
+
+function formatOmittedSteps(items: readonly string[]): string {
+  if (items.length === 1) return items[0]!;
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  if (items.length <= 6) return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
+  return `${items.slice(0, 5).join(', ')}, and ${items.length - 5} other steps`;
 }
 
 function hasUnsafeLifecycleHook(key: string, scripts: Readonly<Record<string, string>>): boolean {
@@ -1104,9 +1124,8 @@ function extractUnitScriptAdvice(
   const rawTest = scripts['test'];
   if (!isRealTestScript(rawTest) || LIVE_SERVER_WRAPPER.test(rawTest)) return null;
 
-  let namedUnit: PlannedTarget | null = null;
-  let leadingUnit: PlannedTarget | null = null;
   const visited = new Set<string>();
+  let sawWrappedUnit = false;
 
   const toCleanUnitTarget = (
     linkText: string,
@@ -1135,11 +1154,20 @@ function extractUnitScriptAdvice(
     };
   };
 
-  const visit = (key: string, value: string, depth: number): void => {
-    if (namedUnit || depth > 3 || visited.has(key)) return;
+  const hookLabels = (name: string, which: 'pre' | 'post') => {
+    const hook = `${which}${name}`;
+    return isRealTestScript(scripts[hook]) ? [`"${hook}"`] : [];
+  };
+
+  const findNamedUnit = (
+    key: string,
+    value: string,
+    depth: number,
+  ): { readonly target: PlannedTarget; readonly omitted: string[] } | null => {
+    if (depth > 3 || visited.has(key)) return null;
     visited.add(key);
     const links = splitAndChain(value);
-    if (!links) return;
+    if (!links) return null;
     if (
       key !== 'test' &&
       DEDICATED_UNIT_SCRIPT.test(key) &&
@@ -1147,40 +1175,97 @@ function extractUnitScriptAdvice(
       !hasUnsafeLifecycleHook(key, scripts)
     ) {
       const target = toCleanUnitTarget(links[0]!, key);
-      if (target) {
-        namedUnit = target;
-        return;
-      }
+      if (target) return { target, omitted: [] };
     }
-    if (key === 'test' && leadingUnit === null && links.length > 1) {
-      const firstTarget = toCleanUnitTarget(links[0]!, undefined);
-      if (firstTarget && !firstTarget.wrapped) leadingUnit = firstTarget;
-    }
-    for (const raw of links) {
-      if (namedUnit) return;
-      const hop = followScriptHop(raw, key, scripts) ?? followWrappedScriptHop(raw, key, scripts);
+    for (let index = 0; index < links.length; index += 1) {
+      const raw = links[index]!;
+      const hop = followScriptHop(raw, key, scripts);
       if (hop) {
-        visit(hop.key, hop.value, depth + 1);
+        if (hop.extra.some((arg) => arg !== '-s' && arg !== '--silent')) continue;
+        const found = findNamedUnit(hop.key, hop.value, depth + 1);
+        if (found) {
+          const before = [
+            ...hookLabels(key, 'pre'),
+            ...links.slice(0, index).flatMap((link) => describeOmittedLink(link, key, scripts)),
+          ];
+          const after = [
+            ...links.slice(index + 1).flatMap((link) => describeOmittedLink(link, key, scripts)),
+            ...hookLabels(key, 'post'),
+          ];
+          return { target: found.target, omitted: [...before, ...found.omitted, ...after] };
+        }
+        continue;
+      }
+      const wrappedHop = followWrappedScriptHop(raw, key, scripts);
+      if (wrappedHop) {
+        if (hasUnitRunnerInScript(wrappedHop.value, wrappedHop.key, scripts)) {
+          sawWrappedUnit = true;
+        }
         continue;
       }
       const parsed = inspectScriptLink(raw);
       if (parsed.kind === 'run-all') {
         const expanded = expandRunAll(parsed.rest, key, scripts);
-        if (expanded) {
-          for (const name of expanded) {
-            if (namedUnit) return;
-            const sub = scripts[name];
-            if (sub) visit(name, sub, depth + 1);
+        if (!expanded) continue;
+        if (parsed.wrapped) {
+          if (
+            expanded.some(
+              (name) =>
+                Boolean(scripts[name]) && hasUnitRunnerInScript(scripts[name]!, name, scripts),
+            )
+          ) {
+            sawWrappedUnit = true;
+          }
+          continue;
+        }
+        for (let item = 0; item < expanded.length; item += 1) {
+          const name = expanded[item]!;
+          const sub = scripts[name];
+          if (!sub) continue;
+          const found = findNamedUnit(name, sub, depth + 1);
+          if (found) {
+            const before = [
+              ...hookLabels(key, 'pre'),
+              ...links.slice(0, index).flatMap((link) => describeOmittedLink(link, key, scripts)),
+              ...expanded.slice(0, item).map((sibling) => `"${sibling}"`),
+            ];
+            const after = [
+              ...expanded.slice(item + 1).map((sibling) => `"${sibling}"`),
+              ...links.slice(index + 1).flatMap((link) => describeOmittedLink(link, key, scripts)),
+              ...hookLabels(key, 'post'),
+            ];
+            return { target: found.target, omitted: [...before, ...found.omitted, ...after] };
           }
         }
       }
     }
+    return null;
   };
 
-  visit('test', rawTest, 0);
-  const chosen = (namedUnit ?? leadingUnit) as PlannedTarget | null;
-  if (!chosen) return null;
+  let match = findNamedUnit('test', rawTest, 0);
+  if (!match) {
+    const testLinks = splitAndChain(rawTest);
+    if (testLinks && testLinks.length > 1) {
+      const firstTarget = toCleanUnitTarget(testLinks[0]!, undefined);
+      if (firstTarget) {
+        if (firstTarget.wrapped) {
+          sawWrappedUnit = true;
+        } else {
+          match = {
+            target: firstTarget,
+            omitted: [
+              ...hookLabels('test', 'pre'),
+              ...testLinks.slice(1).flatMap((link) => describeOmittedLink(link, 'test', scripts)),
+              ...hookLabels('test', 'post'),
+            ],
+          };
+        }
+      }
+    }
+  }
+  if (!match) return sawWrappedUnit ? GENERIC_EXAMPLE : null;
 
+  const { target: chosen, omitted } = match;
   const emitted = emitTarget(
     chosen,
     pm,
@@ -1200,11 +1285,20 @@ function extractUnitScriptAdvice(
     emitted.reports === 'stdout'
       ? ' --test-reports stdout'
       : ` --test-reports "${emitted.reports[0]!.files}"`;
+  const browserProvider =
+    chosen.runner === 'vitest' ? vitestConfigBrowserProvider(paths, read, chosen.args ?? []) : null;
   const envPart =
-    chosen.runner === 'vitest' && vitestConfigNeedsPlaywright(paths, read, chosen.args ?? [])
-      ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH'
+    browserProvider === 'playwright' ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH' : '';
+  const uniqueOmitted = [...new Set(omitted)];
+  const scopePart =
+    uniqueOmitted.length > 0
+      ? ` This runs only ${chosen.scriptKey ? `"${chosen.scriptKey}"` : 'the first step of "test"'}; ${formatOmittedSteps(uniqueOmitted)} ${uniqueOmitted.length === 1 ? 'is' : 'are'} not part of it.`
       : '';
-  return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.`;
+  const browserPart =
+    browserProvider === 'other'
+      ? ' Its Vitest config enables browser mode with another provider, so that browser must be installed.'
+      : '';
+  return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
 }
 
 function detectAdviceRunner(

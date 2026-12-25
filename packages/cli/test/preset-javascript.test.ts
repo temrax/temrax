@@ -2470,7 +2470,7 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
     assert.equal(lRes.exit, EXIT.refused, label);
     assert.match(
       String(lRes.answer.message),
-      /`test` is a launcher of your own and writes no JUnit XML report that Temrax reads; add a JUnit XML report option to it, or pass a direct test command with --test-command and --test-reports\./u,
+      /`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports \(adding a JUnit XML report option first if it does not write one\)\./u,
       label,
     );
     assert.doesNotMatch(String(lRes.answer.message), /\bjest\b/iu, label);
@@ -5932,7 +5932,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof vueShape, 'string');
   assert.match(
     String(vueShape),
-    /--test-command "pnpm --silent run test:unit --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"\./u,
+    /--test-command "pnpm --silent run test:unit --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"\. This runs only "test:unit"; "ts-check", "test:types", and "test:e2e" are not part of it\./u,
   );
   assert.doesNotMatch(String(vueShape), /npx --no-install/u);
 
@@ -5956,7 +5956,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof bootstrapShape, 'string');
   assert.match(
     String(bootstrapShape),
-    /--test-command "npm --silent run js-test-unit -- --reporter=junit --outputFile=\{reports\}\/vitest-js-test-unit\.xml" --test-reports "\{reports\}\/vitest-js-test-unit\.xml" --test-environment PLAYWRIGHT_BROWSERS_PATH\./u,
+    /--test-command "npm --silent run js-test-unit -- --reporter=junit --outputFile=\{reports\}\/vitest-js-test-unit\.xml" --test-reports "\{reports\}\/vitest-js-test-unit\.xml" --test-environment PLAYWRIGHT_BROWSERS_PATH\. This runs only "js-test-unit"; "lint", "dist", and "js-test-integration" are not part of it\./u,
   );
 
   //    immerjs/immer regression shape (leading direct vitest run before build/flow).
@@ -5975,7 +5975,131 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof immerShape, 'string');
   assert.match(
     String(immerShape),
-    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\./u,
+    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\. This runs only the first step of "test"; "test:build" and "test:flow" are not part of it\./u,
+  );
+
+  //    Omitted build/generation links (both script hops and raw commands) are explicitly named.
+  const buildAndSuites = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run build && npm run test:unit && npm run test:e2e',
+        build: 'tsc -b',
+        'test:unit': 'vitest run',
+        'test:e2e': 'vitest run test/e2e',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof buildAndSuites, 'string');
+  assert.match(
+    String(buildAndSuites),
+    /This runs only "test:unit"; "build" and "test:e2e" are not part of it\./u,
+  );
+
+  const rawBuildBeforeUnit = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'tsc -b && npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default {};\n',
+  });
+  assert.equal(typeof rawBuildBeforeUnit, 'string');
+  assert.match(
+    String(rawBuildBeforeUnit),
+    /This runs only "test:unit"; "tsc -b" and "node scripts\/e2e\.js" are not part of it\./u,
+  );
+
+  //    Never print a script line when env values stand in front along the path from `test`.
+  for (const [label, scripts] of [
+    [
+      'cross-env in chain before unit script',
+      {
+        test: 'cross-env SUITE=fast npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'inline env var before unit script',
+      {
+        test: 'NODE_ENV=test npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'chained wrapped hop with npm',
+      {
+        test: 'npm run test:node',
+        'test:node': 'cross-env TEST_SCOPE=node npm run test:unit',
+        'test:unit': 'vitest run',
+      },
+    ],
+    [
+      'env var in front of npm-run-all',
+      {
+        test: 'NODE_ENV=test npm-run-all test:unit test:e2e',
+        'test:unit': 'vitest run',
+        'test:e2e': 'node scripts/e2e.js',
+      },
+    ],
+  ] as const) {
+    const wrappedRes = planPure({
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { vitest: '3.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'vitest.config.ts': 'export default {};\n',
+    });
+    assert.equal(typeof wrappedRes, 'string', label);
+    assert.doesNotMatch(String(wrappedRes), /--test-command "/u, label);
+    assert.match(String(wrappedRes), /--test-command and --test-reports\./u, label);
+  }
+
+  //    Vitest browser mode with a non-Playwright provider (webdriverio) notes the browser requirement,
+  //    while disabled browser mode beside enabled coverage does not trigger Playwright or a browser note.
+  const wdioBrowser = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'export default { test: { browser: { enabled: true, provider: "webdriverio" } } };\n',
+  });
+  assert.equal(typeof wdioBrowser, 'string');
+  assert.match(String(wdioBrowser), /--test-command "npm --silent run test:unit/u);
+  assert.doesNotMatch(String(wdioBrowser), /PLAYWRIGHT_BROWSERS_PATH/u);
+  assert.match(
+    String(wdioBrowser),
+    /browser mode with another provider, so that browser must be installed\./u,
+  );
+
+  const disabledBrowserWithCoverage = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit && node scripts/e2e.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'export default { test: { browser: { enabled: false, provider: "playwright" }, coverage: { enabled: true } } };\n',
+  });
+  assert.equal(typeof disabledBrowserWithCoverage, 'string');
+  assert.match(String(disabledBrowserWithCoverage), /--test-command "npm --silent run test:unit/u);
+  assert.doesNotMatch(
+    String(disabledBrowserWithCoverage),
+    /PLAYWRIGHT_BROWSERS_PATH|browser mode/u,
   );
 
   // 2. Never fabricate broken npx lines on Yarn PnP, member-only monorepos (n8n), or live server wrappers (shadcn-ui).
@@ -6115,14 +6239,26 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
         'extensions/ext/.mocharc.js': 'module.exports = { reporter: "spec" };\n',
       },
     ],
+    [
+      'custom launcher that already passes junit options',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'node scripts/test.js --reporter junit --output reports/junit.xml',
+          },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
   ] as const) {
     const ans = planPure(files);
     assert.equal(typeof ans, 'string', label);
     assert.match(
       String(ans),
-      /`test` is a launcher of your own and writes no JUnit XML report/u,
+      /`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports/u,
       label,
     );
+    assert.doesNotMatch(String(ans), /writes no JUnit XML report/u, label);
     assert.doesNotMatch(String(ans), /--test-command "/u, label);
     assert.doesNotMatch(String(ans), /\bjest\b/iu, label);
   }

@@ -766,7 +766,7 @@ export function inspectScriptLink(link: string) {
   if (!rest.length) return { kind: 'unknown' as const };
   const inner = stripExecutor(rest);
   if (/^(?:npm-run-all2?|run-[sp])$/u.test(inner[0] ?? '')) {
-    return { kind: 'run-all' as const, rest };
+    return { kind: 'run-all' as const, rest, wrapped };
   }
   if (
     rest[0] === 'pnpm' &&
