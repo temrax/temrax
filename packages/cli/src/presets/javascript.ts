@@ -2249,13 +2249,14 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   };
 }
 
-const PLAYWRIGHT_RUNTIME_REQUIRE =
-  /\brequire\s*\(\s*['"]@playwright\/test['"]\s*\)|\bimport\s*\(\s*['"]@playwright\/test['"]\s*\)/u;
+const PLAYWRIGHT_RUNTIME_REQUIRE = /\brequire\s*\(\s*['"]@playwright\/test['"]\s*\)/u;
 
 function hasPlaywrightRuntimeImport(source: string): boolean {
   const clean = stripJsComments(source);
   if (PLAYWRIGHT_RUNTIME_REQUIRE.test(clean)) return true;
-  for (const match of clean.matchAll(/\bimport\s+([^;]*?)\s+from\s+['"]@playwright\/test['"]/gu)) {
+  for (const match of clean.matchAll(
+    /(?:^|[;\r\n])\s*import\s+((?:(?!\bimport\b|\bfrom\b)[^;])*?)\s+from\s+['"]@playwright\/test['"]/gu,
+  )) {
     const clause = match[1]!.trim();
     if (!clause || /^type\b/u.test(clause)) continue;
     if (clause.startsWith('{') && clause.endsWith('}')) {
