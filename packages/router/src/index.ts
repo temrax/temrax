@@ -144,12 +144,13 @@ export {
   rulesDigest,
 } from './view/view.ts';
 export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
-export { bindRequest, carriesRawDiff } from './view/request.ts';
+export { bindRequest, carriesRawDiff, requestObjection } from './view/request.ts';
 export type {
   Attachment,
   BoundOmission,
   BoundRequest,
   RequestInput,
+  RequestObjection,
   ViewBinding,
 } from './view/request.ts';
 export {

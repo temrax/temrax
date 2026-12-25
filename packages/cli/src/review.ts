@@ -113,6 +113,7 @@ import {
 } from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
+import { reviewRefusal } from './qa-plan-check.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -1743,13 +1744,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause,
-      // The router's message for a job it refused before any call, such as the missing key.
+      // The router's message for a job it refused before any call, such as the missing key; for
+      // a request it refused to bind, where the refused text stands (never the text).
       ...(job.message !== null
         ? { message: job.message, ...(cure === null ? {} : { hint: cure }) }
-        : request.prompt === null &&
-            job.result.status === 'blocked' &&
-            job.result.cause === 'request_refused'
-          ? { message: 'Remove diff headers or key-like strings from the pull request text.' }
+        : job.result.status === 'blocked' && job.result.cause === 'request_refused'
+          ? { message: reviewRefusal(jobRead.view, prompt, request.prompt) ?? undefined }
           : check !== null
             ? { message: check.message, ...(here === null ? {} : { hint: check.hint }) }
             : here === null
