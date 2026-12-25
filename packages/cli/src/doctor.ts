@@ -287,8 +287,28 @@ const storeName = () => {
   }
 };
 
+const administratorAdvice =
+  'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
+
+// Only a slot in this probe's fresh directory qualifies. An existing store or state
+// directory can fail the same check for unrelated ownership or write grants.
+export function explainNewSlot(
+  steps: string[],
+  slot: string,
+  failure: HelperFailureRecord | null,
+  elevation: ReturnType<typeof processElevation>,
+) {
+  if (
+    elevation === 'elevated' &&
+    failure?.cause.call === 'owner-check' &&
+    failure.cause.detail === 'not owned by the user alone, or writable by others: ' + slot &&
+    !steps.includes(administratorAdvice)
+  )
+    steps.unshift(administratorAdvice);
+}
+
 /** Setup needs the real launcher, without running the optional reviewer and client probes. */
-export async function checkLauncher(host: Host) {
+export async function checkLauncher(host: Host, steps: string[] = []) {
   let work: Work | undefined;
   try {
     work = disposableWork(host);
@@ -302,6 +322,8 @@ export async function checkLauncher(host: Host) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
+    if (work && host.platform === 'win32' && error instanceof HelperFailure)
+      explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
   } finally {
     if (work && !work.retained) rmSync(work.folder, { recursive: true, force: true });
@@ -312,7 +334,12 @@ export async function checkLauncher(host: Host) {
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
 // application-control state is context, never the cause.
-async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Check> {
+async function helperCheck(
+  host: Host,
+  work: Work,
+  steps: string[],
+  elevation: ReturnType<typeof processElevation>,
+): Promise<Check> {
   const folder = work.slot('helper');
   const store = exerciseHelper();
   let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
@@ -357,10 +384,8 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  const diagnosis = helperDiagnosis(
-    failures,
-    host.platform === 'win32' ? processElevation() : 'unknown',
-  );
+  const diagnosis = helperDiagnosis(failures, elevation);
+  explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
@@ -656,7 +681,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   }
   try {
     // The supervisor's helper, then the native launcher through it.
-    checks.push(await helperCheck(host, work, steps));
+    const elevation = host.platform === 'win32' ? processElevation() : 'unknown';
+    checks.push(await helperCheck(host, work, steps, elevation));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -666,6 +692,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(nativeCheck);
     const failure = nativeCheck.detail.helper as HelperFailureRecord | undefined;
     if (failure?.cause.call === 'owner-check') {
+      explainNewSlot(steps, work.slot('launcher'), failure, elevation);
       const step = helperStep(failure);
       if (!steps.includes(step)) steps.push(step);
     }
