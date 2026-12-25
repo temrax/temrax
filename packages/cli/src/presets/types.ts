@@ -48,6 +48,10 @@ export interface Preset {
   readonly commands: (project: PresetProject) => PresetAnswer;
 }
 
+/** A folder as one word of a printed command, with the quotes that the command has already. */
+export const folderWord = (folder: string, quote: string): string =>
+  /^[\w@./-]+$/u.test(folder) ? folder : quote + folder + quote;
+
 /** The answer of a technology whose preset is not written yet, with an example to complete. */
 export const noPreset = (command: string, reports: string) => (): PresetAnswer =>
   `Temrax has no preset for it yet. Name its test command, for example --test-command "${command}" --test-reports "${reports}".`;

@@ -711,7 +711,7 @@ test('init handles mixed repositories without confusing helper package.json file
         'frontend/e2e/one.spec.ts': '',
         'frontend/e2e/two.spec.ts': '',
       },
-      /nested JavaScript project.*e2e.*--test-folder e2e/u,
+      /nested JavaScript project.*e2e.*--test-folder frontend\/e2e\.$/u,
     ],
     [
       'shell-chained root test script with || operator',

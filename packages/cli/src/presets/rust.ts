@@ -6,7 +6,7 @@ import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types
 export const title = 'Rust';
 export const markers = ['Cargo.toml'];
 
-const profile = '.config/nextest.toml';
+export const profile = '.config/nextest.toml';
 /** The profile that writes the report of a run, and the place of that report. */
 interface ReportProfile {
   readonly name: 'ci' | 'default';
