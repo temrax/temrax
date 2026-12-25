@@ -2,9 +2,10 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
+import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
-import { gradleNotRun, mavenNotRun } from './java-not-run.ts';
+import { gradleNotRun, mavenAnalysis } from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
@@ -170,14 +171,111 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     return {
       notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
       excludedModules: settings.excludedModules,
+      optionalProfileModules: [] as readonly string[],
+      customTestDirs: [] as readonly string[],
+      customKotlinDirs: [] as readonly string[],
+      refusal: null as string | null,
       runs: found && settings.runs,
     };
   }
-  const { notRun, runs } = mavenNotRun(project, isUnit);
+  const analysis = mavenAnalysis(project, isUnit);
+  const pomTychoFiles = analysis.tychoBundles.reduce((sum, entry) => sum + entry.testFiles, 0);
+  const pomlessTychoFiles = analysis.pomlessTychoBundles.reduce(
+    (sum, entry) => sum + entry.testFiles,
+    0,
+  );
+  const tychoTestFiles = pomTychoFiles + pomlessTychoFiles;
+  const unresolvedNotRun = analysis.unresolvedTestDirs.map(({ folder, file, raw }) => ({
+    folder,
+    file,
+    reason: `sets <testSourceDirectory> to "${raw}", which setup cannot evaluate`,
+  }));
+  if (tychoTestFiles > 0) {
+    if (tychoTestFiles > analysis.coveredUnitTestFiles) {
+      const hasPomBundles = analysis.tychoBundles.length > 0;
+      const count = hasPomBundles
+        ? analysis.tychoBundles.length
+        : analysis.pomlessTychoBundles.length;
+      const sample = (hasPomBundles ? analysis.tychoBundles[0] : analysis.pomlessTychoBundles[0])!
+        .folder;
+      const detail = hasPomBundles
+        ? `${count} eclipse-test-plugin ${count === 1 ? 'bundle' : 'bundles'}, such as "${sample}"`
+        : `${count} pomless OSGi ${count === 1 ? 'bundle' : 'bundles'}, such as "${sample}"`;
+      return {
+        notRun: analysis.notRun,
+        excludedModules: analysis.excludedModules,
+        optionalProfileModules: analysis.optionalProfileModules,
+        customTestDirs: analysis.customTestDirs,
+        customKotlinDirs: analysis.customKotlinDirs,
+        refusal:
+          `This Maven project uses Eclipse Tycho (${detail}), which the standard Maven preset does not cover. ` +
+          `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
+          'For a folder below the repository root add --test-folder with its name.',
+        runs: false,
+      };
+    }
+    const tychoNotRun = [
+      ...analysis.tychoBundles.map(({ folder, file }) => ({
+        folder,
+        file,
+        reason:
+          'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
+      })),
+      ...analysis.pomlessTychoBundles.map(({ folder, file }) => ({
+        folder,
+        file,
+        reason: 'uses pomless Eclipse Tycho, which the standard Maven preset does not cover',
+      })),
+    ];
+    return {
+      notRun: distinctNotRun([...analysis.notRun, ...tychoNotRun, ...unresolvedNotRun]),
+      excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
+      customTestDirs: analysis.customTestDirs,
+      customKotlinDirs: analysis.customKotlinDirs,
+      refusal: null as string | null,
+      runs: analysis.runs,
+    };
+  }
+  if (analysis.tychoPomless && analysis.coveredUnitTestFiles === 0) {
+    return {
+      notRun: analysis.notRun,
+      excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
+      customTestDirs: analysis.customTestDirs,
+      customKotlinDirs: analysis.customKotlinDirs,
+      refusal:
+        'This Maven project uses Eclipse Tycho (pomless Tycho build with OSGi MANIFEST.MF bundles), which the standard Maven preset does not cover. ' +
+        `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
+        'For a folder below the repository root add --test-folder with its name.',
+      runs: false,
+    };
+  }
+  if (analysis.unresolvedTestDirs.length > 0 && analysis.coveredUnitTestFiles === 0 && !found) {
+    const sample = analysis.unresolvedTestDirs[0]!;
+    return {
+      notRun: analysis.notRun,
+      excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
+      customTestDirs: analysis.customTestDirs,
+      customKotlinDirs: analysis.customKotlinDirs,
+      refusal:
+        `Maven module "${sample.folder}" sets <testSourceDirectory> to "${sample.raw}" in "${sample.file}", which setup cannot evaluate. ` +
+        `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
+        'For a folder below the repository root add --test-folder with its name.',
+      runs: false,
+    };
+  }
   return {
-    notRun,
-    excludedModules: [] as readonly string[],
-    runs: found && (runs || notRun.length === 0),
+    notRun: distinctNotRun([...analysis.notRun, ...unresolvedNotRun]),
+    excludedModules: analysis.excludedModules,
+    optionalProfileModules: analysis.optionalProfileModules,
+    customTestDirs: analysis.customTestDirs,
+    customKotlinDirs: analysis.customKotlinDirs,
+    refusal: null as string | null,
+    runs:
+      (found || analysis.customTestDirs.length > 0) &&
+      (analysis.runs || analysis.notRun.length === 0),
   };
 }
 
@@ -192,17 +290,53 @@ export function commands(project: PresetProject): PresetAnswer {
       baseArgs: gradleBaseArgs,
     });
   }
-  const { notRun, excludedModules, runs } = testsOf(project, tool);
+  const {
+    notRun,
+    excludedModules,
+    optionalProfileModules,
+    customTestDirs,
+    customKotlinDirs,
+    refusal,
+    runs,
+  } = testsOf(project, tool);
+  if (refusal !== null) return refusal;
   const left = notRun.length > 0 ? { notRun } : {};
   if (!runs) return { commands: [], environment: [], ...left };
   const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
-  const reports =
-    tool === gradle && excludedModules.length > 0
-      ? [
-          { ...gradle.reports[0], modules: [...gradle.reports[0].modules, ...excludedModules] },
-          gradle.reports[1],
-        ]
-      : tool.reports;
+  let reports: readonly ReportPlace[] = tool.reports;
+  if (tool === gradle && excludedModules.length > 0) {
+    reports = [
+      { ...gradle.reports[0], modules: [...gradle.reports[0].modules, ...excludedModules] },
+      gradle.reports[1],
+    ];
+  } else if (
+    tool === maven &&
+    (customTestDirs.length > 0 || excludedModules.length > 0 || optionalProfileModules.length > 0)
+  ) {
+    const customSurefire = customTestDirs.flatMap((dir) =>
+      surefireNames.flatMap((name) => [
+        `{module}/${dir}/**/${name}.java`,
+        `{module}/${dir}/**/${name}.kt`,
+      ]),
+    );
+    const customKotlin = customKotlinDirs.map((dir) => `{module}/${dir}/**/*.kt`);
+    const optionalReports: ReportPlace[] = optionalProfileModules.slice(0, 29).map((folder) => ({
+      files: `${folder}/target/surefire-reports/TEST-*.xml`,
+      optional: true,
+    }));
+    reports = [
+      {
+        ...maven.reports[0],
+        modules: [...maven.reports[0].modules, ...customSurefire, ...excludedModules],
+      },
+      maven.reports[1],
+      {
+        ...maven.reports[2],
+        modules: [...maven.reports[2].modules, ...customKotlin, ...excludedModules],
+      },
+      ...optionalReports,
+    ];
+  }
   return {
     commands: [
       {

@@ -2,11 +2,12 @@
 // (`docs/technologies/javascript.md`). Reads tracked files only and never starts processes.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { dotnetSetupNotes } from './dotnet.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
-export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node';
+export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node' | 'mocha';
 export type Manifest = Readonly<Record<string, unknown>>;
 
 export interface WorkspaceMember {
@@ -17,6 +18,7 @@ export interface WorkspaceMember {
   readonly jestConfig?: string;
   readonly vitestConfig?: string;
   readonly playwrightConfig?: string;
+  readonly mochaConfig?: string;
 }
 
 export interface ScriptFilter {
@@ -64,13 +66,15 @@ export const OWN_LAUNCHER_REFUSAL =
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
-  jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
+  jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   vitest:
     'Name its test command, for example --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml".',
   playwright:
     'Name its test command, for example --test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout.',
   bun: 'Name its test command, for example --test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml".',
   node: 'Name its test command, for example --test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml".',
+  mocha:
+    'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
 const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
 const EXAMPLE = EXAMPLES.jest;
@@ -100,11 +104,26 @@ export const IGNORED_DIR =
 export const JEST_CONFIG = /^jest\.config\.(?:[cm]?[jt]s|json)$/u;
 export const VITEST_CONFIG = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u;
 export const PLAYWRIGHT_CONFIG = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
+export const MOCHA_CONFIG = /^\.mocharc\.(?:[cm]?js|ya?ml|jsonc?)$/u;
+export const MOCHA_BUILTIN_REPORTERS: ReadonlySet<string> = new Set([
+  'spec',
+  'dot',
+  'nyan',
+  'tap',
+  'landing',
+  'list',
+  'progress',
+  'json',
+  'json-stream',
+  'min',
+  'doc',
+  'markdown',
+  'xunit',
+]);
 export const JS_TEST_FILE = /(?:^|\/)(?:.+[._](?:test|spec)|__tests__\/[^/]+)\.[cm]?[jt]sx?$/u;
 export const RUNNER_MENTION =
-  /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test)\b/u;
+  /\b(?:jest|vitest|playwright|mocha|ava|cypress|karma|jasmine|tap|uvu|tape|qunit|nightwatch|testcafe|codeceptjs|bun\s+test|node\s+[^\n]*--test|vp\s+test)\b/u;
 export const UNSUPPORTED_RUNNERS = [
-  'mocha',
   'ava',
   'karma',
   'jasmine',
@@ -284,7 +303,13 @@ export function classifyPackageManager(
   read: PresetProject['read'],
   root: Manifest | null,
   members: readonly string[],
-): { readonly pm: PackageManager; readonly ignoredLockfiles: readonly NotRun[] } | string {
+):
+  | {
+      readonly pm: PackageManager;
+      readonly ignoredLockfiles: readonly NotRun[];
+      readonly disablePnpmVersionManage?: boolean;
+    }
+  | string {
   const has = (path: string) => paths.includes(path);
   const lockfiles = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
   const rootLocks = lockfiles.filter(has);
@@ -382,13 +407,412 @@ export function classifyPackageManager(
       }
     }
   }
-  return { pm, ignoredLockfiles };
+  const pnpmMajor = pm === 'pnpm' ? /^pnpm@(\d+)\./u.exec(declared)?.[1] : undefined;
+  const disablePnpmVersionManage = pnpmMajor !== undefined && Number(pnpmMajor) >= 10;
+  return disablePnpmVersionManage
+    ? { pm, ignoredLockfiles, disablePnpmVersionManage: true }
+    : { pm, ignoredLockfiles };
+}
+
+function stripJsonComments(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const next = text[index + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      if (index < text.length) out += '\n';
+    } else if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {
+  if (config['extends'] !== undefined) {
+    return refuse(
+      `Mocha configuration in "${source}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
+  if (config['watch'] === true) {
+    return refuse(`Mocha configuration in "${source}" enables watch mode.`);
+  }
+  if (
+    config['dry-run'] === true ||
+    config['dryRun'] === true ||
+    config['pass-on-failing-test-suite'] === true ||
+    config['passOnFailingTestSuite'] === true
+  ) {
+    return refuse(`Mocha configuration in "${source}" sets a flag that contradicts a single run.`);
+  }
+  for (const key of ['reporter-option', 'reporter-options', 'reporterOption', 'reporterOptions']) {
+    const value = config[key];
+    if (value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0)) {
+      return refuse(
+        `Mocha configuration in "${source}" sets "${key}", which can conflict with Temrax's xunit report.`,
+      );
+    }
+  }
+  if (config['reporter'] !== undefined) {
+    const reporter = config['reporter'];
+    if (typeof reporter !== 'string' || !MOCHA_BUILTIN_REPORTERS.has(reporter.toLowerCase())) {
+      return refuse(
+        `Mocha configuration in "${source}" sets custom reporter "${String(reporter)}".`,
+      );
+    }
+  }
+  return null;
+}
+
+/** Validates `.mocharc.*`, an explicit `--config` file, and `package.json#mocha` statically. */
+export function mochaConfigProblem(
+  read: PresetProject['read'],
+  paths: readonly string[],
+  scope: string,
+  manifest: Manifest | null,
+  explicitConfig: string | null,
+): string | null {
+  const pkgMocha = manifest?.['mocha'];
+  if (pkgMocha !== undefined) {
+    if (!isRecord(pkgMocha)) {
+      return refuse(`Mocha configuration in "${manifestPath(scope)}" is unreadable.`);
+    }
+    const problem = checkMochaRecord(pkgMocha, manifestPath(scope));
+    if (problem) return problem;
+  }
+  let fullPath: string | null = null;
+  if (explicitConfig) {
+    fullPath = scope === '.' ? explicitConfig : posix.normalize(`${scope}/${explicitConfig}`);
+  } else {
+    // Mocha walks upwards from a workspace member to find the nearest .mocharc.* file.
+    let dir = scope;
+    while (true) {
+      const local = findConfigFile(paths, dir, MOCHA_CONFIG);
+      if (local) {
+        fullPath = dir === '.' ? local : posix.normalize(`${dir}/${local}`);
+        break;
+      }
+      if (dir === '.' || dir === '/') break;
+      const parent = posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (!fullPath) return null;
+  const text = read(fullPath);
+  if (text === null) {
+    return explicitConfig ? refuse(`Mocha configuration "${fullPath}" cannot be read.`) : null;
+  }
+  if (/\.jsonc?$/iu.test(fullPath)) {
+    try {
+      const parsed: unknown = JSON.parse(stripJsonComments(text));
+      if (!isRecord(parsed)) return refuse(`Mocha configuration in "${fullPath}" is unreadable.`);
+      return checkMochaRecord(parsed, fullPath);
+    } catch {
+      return refuse(`Mocha configuration in "${fullPath}" is unreadable.`);
+    }
+  }
+  if (/\.ya?ml$/iu.test(fullPath)) {
+    for (const rawLine of text.split(/\r?\n/u)) {
+      const line = rawLine.replace(/\s+#.*$/u, '').trim();
+      if (!line || line.startsWith('#')) continue;
+      if (/^['"]?extends['"]?\s*:/iu.test(line)) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+        );
+      }
+      if (/^['"]?watch['"]?\s*:\s*true$/iu.test(line)) {
+        return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
+      }
+      if (
+        /^['"]?(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)['"]?\s*:\s*true$/iu.test(
+          line,
+        )
+      ) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" sets a flag that contradicts a single run.`,
+        );
+      }
+      if (/^['"]?(?:reporter-options?|reporterOptions?)['"]?\s*:/u.test(line)) {
+        return refuse(
+          `Mocha configuration in "${fullPath}" sets reporter options that can conflict with Temrax's xunit report.`,
+        );
+      }
+      const reporterMatch = /^['"]?reporter['"]?\s*:\s*(.*)$/u.exec(line);
+      if (reporterMatch) {
+        const value = reporterMatch[1]!.trim().replace(/^(['"])(.*)\1$/u, '$2');
+        if (!value) {
+          return refuse(
+            `Mocha configuration in "${fullPath}" sets reporter to a list or non-string value.`,
+          );
+        }
+        if (!MOCHA_BUILTIN_REPORTERS.has(value.toLowerCase())) {
+          return refuse(`Mocha configuration in "${fullPath}" sets custom reporter "${value}".`);
+        }
+      }
+    }
+    return null;
+  }
+  // JS / CJS / MJS config: statically reject extends, dynamic composition (spread/require/import),
+  // watch, contradicting flags, reporter options, or non-builtin / dynamic reporter settings.
+  if (/(?:^|[{,\s])['"]?extends['"]?\s*:/mu.test(text)) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" uses "extends", which Temrax cannot resolve statically.`,
+    );
+  }
+  if (
+    /\.\.\./u.test(text) ||
+    /\brequire\s*\(/u.test(text) ||
+    /^\s*import\b/mu.test(text) ||
+    /\bimport\s*\(/u.test(text)
+  ) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" loads or spreads external settings that Temrax cannot read statically.`,
+    );
+  }
+  if (/(?:^|[{,\s])['"]?watch['"]?\s*:\s*true\b/mu.test(text)) {
+    return refuse(`Mocha configuration in "${fullPath}" enables watch mode.`);
+  }
+  if (
+    /(?:^|[{,\s])['"]?(?:dry-run|dryRun|pass-on-failing-test-suite|passOnFailingTestSuite)['"]?\s*:\s*true\b/mu.test(
+      text,
+    )
+  ) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" sets a flag that contradicts a single run.`,
+    );
+  }
+  if (/(?:^|[{,\s])['"]?(?:reporter-options?|reporterOptions?)['"]?\s*:/mu.test(text)) {
+    return refuse(
+      `Mocha configuration in "${fullPath}" sets reporter options that can conflict with Temrax's xunit report.`,
+    );
+  }
+  const jsReporter = /(?:^|[{,\s])['"]?reporter['"]?\s*:\s*([^,\r\n}]+)/mu.exec(text);
+  if (jsReporter) {
+    const literal = /^(['"])([^'"]+)\1$/u.exec(jsReporter[1]!.trim());
+    if (!literal || !MOCHA_BUILTIN_REPORTERS.has(literal[2]!.toLowerCase())) {
+      return refuse(
+        `Mocha configuration in "${fullPath}" sets custom reporter "${jsReporter[1]!.trim()}".`,
+      );
+    }
+  }
+  return null;
+}
+
+export interface VitestProjectInfo {
+  readonly hasBrowserProject: boolean;
+  readonly complete: boolean;
+  readonly unitProjects: readonly string[];
+  readonly omittedProjects: readonly string[];
+}
+
+function stripJsComments(text: string): string {
+  let out = '';
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const next = text[index + 1];
+    if (quote) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      if (index < text.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1;
+      index += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+    out += ch;
+  }
+  return out;
+}
+
+function splitTopLevelItems(body: string): string[] | null {
+  const items: string[] = [];
+  let start = 0;
+  let brace = 0;
+  let bracket = 0;
+  let paren = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = 0; index < body.length; index += 1) {
+    const ch = body[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') brace += 1;
+    else if (ch === '}') brace -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket -= 1;
+    else if (ch === '(') paren += 1;
+    else if (ch === ')') paren -= 1;
+    else if (ch === ',' && brace === 0 && bracket === 0 && paren === 0) {
+      items.push(body.slice(start, index).trim());
+      start = index + 1;
+    }
+    if (brace < 0 || bracket < 0 || paren < 0) return null;
+  }
+  if (quote !== null || brace !== 0 || bracket !== 0 || paren !== 0) return null;
+  const last = body.slice(start).trim();
+  if (last) items.push(last);
+  return items.filter((item) => item.length > 0);
+}
+
+function extractTopLevelProps(objectLiteral: string): Map<string, string> | null {
+  const trimmed = objectLiteral.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  const entries = splitTopLevelItems(trimmed.slice(1, -1));
+  if (!entries) return null;
+  const props = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.startsWith('...')) return null;
+    const colon = /^(['"]?)([A-Za-z_$][\w$-]*)\1\s*:\s*([\s\S]+)$/u.exec(entry);
+    if (!colon) continue;
+    props.set(colon[2]!, colon[3]!.trim());
+  }
+  return props;
+}
+
+function extractBalancedBracket(text: string, openIndex: number): string | null {
+  let depth = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+  for (let index = openIndex; index < text.length; index += 1) {
+    const ch = text[index]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return text.slice(openIndex + 1, index);
+    }
+  }
+  return null;
+}
+
+/**
+ * Classifies top-level inline Vitest `projects` entries. Marks `complete: false` whenever any
+ * entry is dynamic, a string glob, unnamed, or unreadable so callers never drop projects silently.
+ */
+export function vitestProjectInfo(configText: string | null): VitestProjectInfo {
+  const empty: VitestProjectInfo = {
+    hasBrowserProject: false,
+    complete: false,
+    unitProjects: [],
+    omittedProjects: [],
+  };
+  if (!configText) return empty;
+  const stripped = stripJsComments(configText);
+  const projectsMatch = /(?:^|[{,\s])['"]?projects['"]?\s*:\s*\[/mu.exec(stripped);
+  if (!projectsMatch) return empty;
+  const openBracket = projectsMatch.index + projectsMatch[0].length - 1;
+  const arrayBody = extractBalancedBracket(stripped, openBracket);
+  if (arrayBody === null) return empty;
+  const elements = splitTopLevelItems(arrayBody);
+  if (!elements || elements.length === 0) return empty;
+
+  const unitProjects: string[] = [];
+  const omittedProjects: string[] = [];
+  let hasBrowserProject = false;
+  let complete = true;
+
+  for (const element of elements) {
+    if (!element.startsWith('{') || !element.endsWith('}')) {
+      complete = false;
+      continue;
+    }
+    const outerProps = extractTopLevelProps(element);
+    if (!outerProps) {
+      complete = false;
+      continue;
+    }
+    const rawTest = outerProps.get('test');
+    const testProps = rawTest !== undefined ? extractTopLevelProps(rawTest) : outerProps;
+    if (!testProps) {
+      complete = false;
+      continue;
+    }
+    const rawName = testProps.get('name');
+    const nameMatch = rawName ? /^(['"])([^'"]+)\1$/u.exec(rawName) : null;
+    if (!nameMatch) {
+      complete = false;
+      continue;
+    }
+    const name = nameMatch[2]!;
+    let isBrowser = false;
+    const rawBrowser = testProps.get('browser');
+    if (rawBrowser !== undefined) {
+      const browserProps = extractTopLevelProps(rawBrowser);
+      if (browserProps) {
+        const enabled = browserProps.get('enabled');
+        const provider = browserProps.get('provider') ?? '';
+        isBrowser =
+          enabled !== 'false' && (enabled === 'true' || /\bplaywright\s*\(/u.test(provider));
+      } else {
+        complete = false;
+      }
+    }
+    if (isBrowser) {
+      hasBrowserProject = true;
+      omittedProjects.push(name);
+    } else if (/^e2e(?:[-_]|$)/iu.test(name)) {
+      omittedProjects.push(name);
+    } else {
+      unitProjects.push(name);
+    }
+  }
+  return { hasBrowserProject, complete, unitProjects, omittedProjects };
 }
 
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
-  jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
+  jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
   vitest:
     '--test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml"',
+  mocha:
+    '--test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml"',
   playwright:
     '--test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout',
   bun: '--test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml"',
@@ -424,6 +848,8 @@ export function isBarePackageMarker(
     findConfigFile(paths, dir, JEST_CONFIG) ||
     findConfigFile(paths, dir, VITEST_CONFIG) ||
     findConfigFile(paths, dir, PLAYWRIGHT_CONFIG) ||
+    findConfigFile(paths, dir, MOCHA_CONFIG) ||
+    manifest['mocha'] !== undefined ||
     paths.includes(`${dir}/bunfig.toml`)
   );
 }
@@ -446,6 +872,14 @@ export function detectNestedRunner(
     mentions(/\bjest\b/u)
   ) {
     return 'jest';
+  }
+  if (
+    deps.has('mocha') ||
+    findConfigFile(paths, dir, MOCHA_CONFIG) ||
+    manifest['mocha'] !== undefined ||
+    mentions(/\bmocha\b/u)
+  ) {
+    return 'mocha';
   }
   if (
     deps.has('@playwright/test') ||
@@ -720,5 +1154,6 @@ export function javascriptExternalNote(
     }
   }
   lines.push(...javaSetupNotes(configured, paths, read));
+  lines.push(...dotnetSetupNotes(configured));
   return lines.length > 0 ? lines.join('\n') : null;
 }
