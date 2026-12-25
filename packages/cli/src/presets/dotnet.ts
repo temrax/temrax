@@ -879,7 +879,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
       throw new Unclear(
         'Microsoft.Testing.Extensions.TrxReport',
-        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}, or name the command with --test-command, --test-format trx and --test-reports.`,
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}. Commit the package changes and run temrax init again, or name the command with --test-command, --test-format trx and --test-reports.`,
       );
     }
   }
@@ -1293,6 +1293,11 @@ function workflowSelectedProjects(
 
 function testAdvice(reason: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  if (reason === 'TargetFramework or TargetFrameworks')
+    return (
+      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework and write a separate TRX file. ' +
+      flags
+    );
   if (reason.startsWith('conditional PackageReference '))
     return (
       'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
