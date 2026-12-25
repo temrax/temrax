@@ -50,7 +50,8 @@ test('claim 7: the name of the calling session never changes a verify run', asyn
   const { client, session: caller, worktree, head, at, project, ...rest } = JSON.parse(mark!);
   assert.deepEqual([client, head], ['claude-code', world.candidate]);
   const unnamed = { role: null, pullRequest: null };
-  assert.deepEqual(rest, { schemaVersion: 2, kind: 'session-mark', ...unnamed });
+  // The history of the folder shows that the commit was made there.
+  assert.deepEqual(rest, { schemaVersion: 3, kind: 'session-mark', ...unnamed, made: true });
   // Neither the session's name nor a folder is readable in a mark.
   for (const digest of [caller, worktree, project.folder]) assert.match(digest, /^[0-9a-f]{64}$/u);
   assert.equal(project.name, null);

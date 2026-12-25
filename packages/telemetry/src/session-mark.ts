@@ -29,7 +29,7 @@ export interface MarkedProject {
 
 /** One moment at which a client session worked on a commit. It holds no path and no text. */
 export interface SessionMark {
-  readonly schemaVersion: 1 | 2;
+  readonly schemaVersion: 1 | 2 | 3;
   readonly kind: 'session-mark';
   readonly client: MarkClient;
   /** The session as the client's own records name it, hashed the same way. */
@@ -43,6 +43,11 @@ export interface SessionMark {
   /** Version 2, both: what the session says about itself. `null` says nothing. */
   readonly role?: string | null;
   readonly pullRequest?: number | null;
+  /**
+   * Version 3: whether the commit was made in this very folder, by its history. A session can also begin
+   * on a commit of somebody else. `null`: the history does not say so.
+   */
+  readonly made?: boolean | null;
 }
 
 /** The configured role that `temrax route` ran a work job for. The result does not hold it. */
@@ -142,6 +147,10 @@ const keysOf = {
     ...['client', 'session', 'worktree', 'head', 'at'],
     ...['project', 'role', 'pullRequest'],
   ],
+  'session-mark 3': [
+    ...['client', 'session', 'worktree', 'head', 'at'],
+    ...['project', 'role', 'pullRequest', 'made'],
+  ],
 } as const;
 
 /** Reads a mark in one of its closed forms. `null` is a mark of a version that is not known here. */
@@ -157,7 +166,7 @@ export function parseMark(record: TelemetryRecord): SessionMark | JobMark | null
     !keys.every((key) => Object.hasOwn(document, key))
   )
     throw new TelemetryRecordRefusal();
-  const { job, client, session, worktree, head, at, project, role, pullRequest } = document;
+  const { job, client, session, worktree, head, at, project, role, pullRequest, made } = document;
   if (form === 'job-mark 1') {
     if (!isDigest(job) || !isRole(role)) throw new TelemetryRecordRefusal();
     return { schemaVersion: 1, kind: 'job-mark', job, role };
@@ -172,6 +181,7 @@ export function parseMark(record: TelemetryRecord): SessionMark | JobMark | null
     !commit.test(head) ||
     !isUtcTimestamp(at) ||
     !(role == null || isRole(role)) ||
+    !(made == null || typeof made === 'boolean') ||
     !(pullRequest == null || (Number.isSafeInteger(pullRequest) && (pullRequest as number) > 0))
   )
     throw new TelemetryRecordRefusal();

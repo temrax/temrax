@@ -47,6 +47,7 @@ import {
   landedCommits,
   outcomeLevels,
   outcomeLine,
+  pullHeads,
   readDecisionCommits,
   readDecisions,
   readLandedLines,
@@ -72,6 +73,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
@@ -105,6 +107,7 @@ import {
   codexRolloutSource,
   createCodexRolloutReading,
   fileSession,
+  gitMergeSource,
   openRecordFile,
   readRecordFile,
   readTelemetryRecord,
@@ -1446,6 +1449,21 @@ async function readProject(
       );
     throw error;
   }
+  // Nobody has to have fetched one, so a failure costs the heads and not the collection.
+  const fetched = await pullHeads(request.repository).catch((error: unknown) => {
+    if (error instanceof GitReadFailure) return null;
+    throw error;
+  });
+  // Where the landing names its head itself, a reference from before it can hold an older one. Numbers
+  // start again when a project moves, so only the last landing of a number counts.
+  const last = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
+  const certain = new Set(merges.heads.map(({ landing }) => landing));
+  const named: readonly LandedHead[] = [
+    ...decisions,
+    ...[...(fetched ?? [])].flatMap(([pullRequest, head]) =>
+      certain.has(last.get(pullRequest)) ? [] : [{ pullRequest, head }],
+    ),
+  ];
   const mergesByDelivery = new Map<string, DeliveryMerge[]>();
   for (const merge of merges.merges) {
     let own = mergesByDelivery.get(merge.delivery);
@@ -1467,6 +1485,11 @@ async function readProject(
     observedAt,
     decisions,
     merges,
+    /** The heads that a stored decision or a fetched reference names, by their pull request. */
+    named,
+    headsRead: fetched !== null,
+    /** Every head that is known without a record of the queue. */
+    heads: [...merges.heads, ...decidedHeads(merges.merges, named)],
     worktrees,
     deliveries,
     team: operationSettings(config).mode === 'team',
@@ -1491,6 +1514,10 @@ export interface JournalView {
   readonly config: Project['config'];
   /** How many pull requests the gate let through that the main line read here does not hold. */
   readonly unfetched: number;
+  /** The landed pull requests whose head nothing on this computer names. */
+  readonly headless: ReadonlySet<number>;
+  /** When the main line got a commit that names no pull request. */
+  readonly unnamed: readonly string[];
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
@@ -1499,6 +1526,15 @@ function unfetchedOf({ decisions, merges, request }: Project): number {
   const landed = new Set(merges.merges.map((merge) => merge.pullRequest));
   const passed = decisions.filter((item) => item.merge !== null && !landed.has(item.pullRequest));
   return new Set(passed.map((item) => item.pullRequest)).size;
+}
+
+function headlessOf({ merges, heads }: Project): ReadonlySet<number> {
+  const known = new Set(heads.map(({ pullRequest }) => pullRequest));
+  return new Set(
+    merges.merges
+      .filter(({ decision, pullRequest }) => !decision && !known.has(pullRequest))
+      .map(({ pullRequest }) => pullRequest),
+  );
 }
 
 async function readStored(
@@ -1565,6 +1601,8 @@ function viewOf(
     runs,
     config,
     unfetched,
+    headless: headlessOf(project),
+    unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
   };
 }
 
@@ -1747,16 +1785,17 @@ async function collectProject(
   project: Project,
 ): Promise<ObserveRun> {
   const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
-  const { request, observedAt, decisions, merges, worktrees, deliveries, team } = project;
+  const { request, observedAt, merges, worktrees, deliveries, team } = project;
   const readable = new Set<string>();
   const telemetry = { stream: request.stream, observedAt, readable };
-  // A head binds to its delivery through the gate decision record written at submit.
+  // A head binds to its delivery through the gate decision record written at submit, or through the
+  // reference of its pull request.
   let decided: ReadonlyMap<string, string>;
   try {
     decided = await readDecisionCommits(request.repository, {
       merges: merges.merges,
       main: request.main,
-      decisions,
+      decisions: project.named,
     });
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
@@ -1795,7 +1834,9 @@ async function collectProject(
     const own = project
       ? namesProject(JSON.stringify(project), request.project)
       : here.has(head) || (worktree !== null && roots.has(worktree));
-    return { ...mark, elsewhere: !own };
+    // The mark of a commit hook is left where the commit was made.
+    const made = mark.schemaVersion === 1 ? true : mark.made;
+    return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
   });
   const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
   readClients(host, request, worktrees, marked, collected, telemetry);
@@ -1915,6 +1956,7 @@ async function collectProject(
           tooling: ['scripts', '.github/workflows'],
         });
   if (incomplete) tally(collected, 'process-change').refused++;
+  if (!project.headsRead) tally(collected, gitMergeSource.adapter).refused++;
   for (const change of processChanges(history, merges.landings, telemetry)) {
     tally(collected, change.source.adapter).read++;
     collected.lines.push(JSON.stringify(change));
@@ -1962,7 +2004,8 @@ async function collectProject(
       merges: merges.merges,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
-      heads: [...witnesses.landedHeads, ...decidedHeads(merges.merges, decisions)],
+      heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
+      line: merges.line,
       landed,
       sessions: collected.sessions,
       marks: [

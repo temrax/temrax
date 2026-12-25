@@ -1510,8 +1510,10 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   it began, and one with several changes is divided at these calls. Work before a call for a change
   that did not land stays without an outcome. So does work before a session's first call that is older
   than the branch, when the session was elsewhere or made other commits by then, and so do the closing
-  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
-  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
+  answers after the merge, because a change ends when it lands. A change that somebody merged on GitHub
+  by hand counts, too. Where its branch is not known here, the page of `temrax ui` shows the `git fetch`
+  that brings it. Claude Code, Codex and Antigravity name their session to the commands they start.
+  `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
   client can keep the note from being written. The answer then says `not_marked` and what to do. With
@@ -1680,7 +1682,8 @@ cases.
 
 What worked stands first. A role is "not used" when its records were read and hold none for this change.
 It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
-block "Measurement" repeats the reason. A cost that is missing is never a zero, and a cost or a time that
+block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another branch than main, or a change that
+somebody merged by hand, can leave open which change a part of the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero, and a cost or a time that
 only some runs of a role have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
