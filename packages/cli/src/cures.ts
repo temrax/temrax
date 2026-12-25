@@ -60,7 +60,7 @@ export const cures = {
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
   noReport:
-    'A test command ended without a result that counts: "problems" says why. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
+    'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   untracked: (paths: readonly string[]) =>

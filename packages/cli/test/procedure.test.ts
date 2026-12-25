@@ -29,7 +29,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /inspect the generated files\. Commit and push only those files to unprotected main\. Otherwise use normal review\. Never change protections\./u,
+    /inspect the generated files\. Commit and push only those files to the unprotected default branch\. Otherwise use normal review\. Never change protections\./u,
   );
   assert.doesNotMatch(
     ship,

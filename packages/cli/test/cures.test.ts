@@ -27,7 +27,12 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['inventory_missing', [], undefined, /^Temrax could not list the tests/u],
     ['runner_unqualified', [], undefined, null],
     ['no_results', [], undefined, /^The run gave no test result/u],
-    ['no_results', [], [command([])], /"problems" says why/u],
+    [
+      'no_results',
+      [],
+      [command([])],
+      /"problems" says why.*"output".*dependencies are installed and built.*temrax\.config\.json/u,
+    ],
     ['red_evidence', [], undefined, /^A test failed: .* under "failures"/u, [typecheck, tests]],
     // No test ran, and nothing holds the message of the compiler.
     [

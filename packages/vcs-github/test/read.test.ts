@@ -33,7 +33,6 @@ test('read sends one query of fixed text to the named host and repository, and m
     owner: 'example-owner',
     name: 'example-repo',
     number: '7',
-    target: 'main',
   });
   // The number is sent typed, every other variable as a string.
   assert.ok(call!.args.includes('-F') && call!.args[call!.args.indexOf('-F') + 1] === 'number=7');

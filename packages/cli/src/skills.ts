@@ -191,8 +191,8 @@ Then go on, whatever it answers.
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
-its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
-product behaves today, \`main\` is right.
+its pull request is merged. Where the plan and the default branch disagree about what is delivered or
+how the product behaves today, the default branch is right.
 
 \`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
 long as the tests take, and do not end it early.

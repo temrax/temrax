@@ -13,17 +13,19 @@ import { git } from './support/gate-world.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
 
 test('a base without a setup is sent to init and not to another fetch', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
+  const { world, target, row, remote, hostFor } = await setup(t);
   git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
   git(world.work, ['rm', '--quiet', 'temrax.config.json']);
   git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
   const base = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  const stop = (at: string, message: RegExp) =>
-    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+  const stop = (at: string, message: RegExp) => {
+    remote.tip = at;
+    return assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
       code: 'base_changed',
       message,
     });
+  };
   await stop(base, /has no temrax\.config\.json\. Run temrax init, /u);
   // One that cannot be used is corrected there. One that is not here yet is fetched.
   git(world.work, ['switch', '--quiet', 'bare']);
@@ -33,7 +35,8 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
   await stop(unusable, /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u);
-  await stop('a'.repeat(40), /^Fetch the current base/u);
+  await stop('a'.repeat(40), /behind main .*git fetch origin", then "git merge origin\/main"/u);
+  remote.tip = undefined;
 });
 
 for (const mode of ['red', 'observing', 'moved'] as const) {

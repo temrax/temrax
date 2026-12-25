@@ -122,14 +122,6 @@ List minors in the pull request. Obtain any required acceptance for this head.
 
 const firstStable = withQa(singleUserProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-];
-
 const planning = `## SPEC
 
 For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
@@ -148,4 +140,29 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-export const procedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+const planningProcedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+  planningProcedure,
+];
+
+// A delivery lands on the default branch, whatever its name. The earlier texts called it main.
+const delivery = firstStable
+  .slice(0, firstStable.indexOf('## SPEC'))
+  .replace(
+    'only those files to unprotected main.',
+    'only those files to the unprotected default branch.',
+  )
+  .replace('include current main.', 'include its base.')
+  .replace(
+    'If the base or head changes, refresh both and verify again.',
+    'Verify again if base or head changes.',
+  )
+  .replace('the checks on main.', 'later checks.');
+
+export const procedure = delivery + planning;

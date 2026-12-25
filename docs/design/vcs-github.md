@@ -48,11 +48,51 @@ New team verdicts and role results use [version 3](bot-accounts.md). Reuse and r
 require the acting account to match the stored attestation. The app cannot approve a plan
 or accept a surface.
 
+## The target branch
+
+A delivery lands on the repository's default branch, whatever its name is: `main`, `master`,
+`develop` or `release/2027`.
+
+1. **Source.** The name is the one GitHub reports for the repository (`defaultBranchRef`). Temrax
+   reads it itself. A pull request, the candidate, the configuration and an option of the command
+   line never supply it.
+2. **Bound once.** `temrax deliver` reads the name before it looks at the pull request. A pull
+   request to another branch is `pull_refused` before anything runs. The gate gets the bound name.
+   A gate that starts by itself binds the name its first read returns. The adapter keeps one name
+   for its lifetime.
+3. **Checked again.** Every later answer carries the name GitHub reports then. Another name than the
+   bound one is `wrong_target`. The first read of the adapter does not compare the branch of the
+   pull request yet. The last read before the write requires the bound name twice: as
+   the default branch and as the branch the pull request targets. Anything else is
+   `wrong_target`. The write names `refs/heads/<bound name>` and the base that was verified.
+4. **Renamed or switched during a delivery.** A default branch that was renamed, or replaced by
+   another branch, after the name was bound is `wrong_target`, and nothing is written. This holds
+   even when both branches point at the same commit. A new delivery binds the new name. Test
+   results stay valid for the same content.
+5. **Between the last read and the write** GitHub offers no condition on the default branch. The
+   write still names the bound branch and its verified base. If that branch was renamed, the update
+   has no such ref and fails. If another branch became the default, only the verified commit reaches
+   the bound branch. In both cases the read after the write reports the other name, the answer is
+   `update_unconfirmed` and the write is not repeated. The same holds for a pull request that was
+   moved to another branch in that moment.
+6. **Names** are compared exactly, upper and lower case included. A slash is part of the name.
+   Accepted are 1 to 255 ASCII letters, digits, `.`, `_`, `-` and `/`, without `/` at either end,
+   `//` or `..`. Any other default branch name is refused before anything is written or run:
+   `branch_unsupported` in `temrax init` and `temrax deliver`, `default_branch_unsupported` in
+   `temrax doctor` and `invalid_record` in the adapter. Until the write is sent this reason comes
+   first, also when another name was bound before. The first read takes only these names for the
+   branch of the pull request too and answers `invalid_record` for another one. At the last read
+   such a branch is `wrong_target` like every other branch. A name travels as a GraphQL variable. In a
+   REST path it is percent-encoded, so `release/2027` is one path segment.
+
+The merge queue is the one of the default branch: `mergeQueue` without a branch name, in the same
+answer as the name. The local adapter keeps `main`.
+
 ## `read(id)`
 
 One GraphQL query reads the pull request (node ID, number, state, draft flag, head commit, base
-branch, the tip of the base branch, the parents of a merge commit, the ID of its merge queue entry)
-and whether the adapter's target branch has a merge queue.
+branch, the tip of the base branch, the parents of a merge commit, the ID of its merge queue entry),
+the name of the [target branch](#the-target-branch) and whether that branch has a merge queue.
 
 - `head` is the head commit.
 - An open pull request uses the current base tip. A completed fast-forward uses `baseRefOid`.
@@ -76,7 +116,7 @@ and whether the adapter's target branch has a merge queue.
 
 ## The merge commit
 
-A branch entering the queue may be behind `main`. A single-user fast-forward requires the
+A branch entering the queue may be behind its target. A single-user fast-forward requires the
 current tip in the branch. In both cases the gate judges a locally computed merge commit.
 
 - `git merge-tree --write-tree` of base and head gives the merge tree. A conflict is a refusal before
@@ -104,9 +144,9 @@ On a disjoint, test-neutral advance, single-user delivery can supply a checked m
 The adapter recomputes the merge locally and reads GitHub's `potentialMergeCommit`.
 It requires exactly two parents in order (current base, PR head) and the same tree.
 Only that server commit can advance the branch in this case. The plain gate still
-requires the head to include the base. The ready PR must belong to the same repository and target its unprotected default
-branch `main`. A fresh read checks the branch tip, the PR and both classic protection and
-active rules. Missing evidence stops the update.
+requires the head to include the base. The ready PR must belong to the same repository and target its
+unprotected [default branch](#the-target-branch). A fresh read checks the branch name and tip,
+the PR and both classic protection and active rules. Missing evidence stops the update.
 
 One [conditional ref update](https://docs.github.com/en/graphql/reference/git#updaterefs)
 names that repository, the expected base and the exact commit selected above. A plain fast-forward could
@@ -114,8 +154,9 @@ still succeed after a competing push moved the base to an intermediate commit. T
 base prevents that. Success requires a successful write and a fresh read of the same repository,
 the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).
 GitHub can show the new tip before closing the PR. After an acknowledged update, if the
-same PR is still open without a merge commit and all other checks match, the adapter
-reads both again up to three times, waiting half a second, one second and then 1.5 seconds.
+same PR is still open without a merge commit and all other checks match, or if a read gets no answer,
+the adapter reads both again up to five times. It waits half a second, one, 1.5, three and then four
+seconds.
 A mismatch, missing acknowledgement or lack of confirmation gives `update_unconfirmed` and exit 2.
 Inspect the branch and PR before proceeding. The command never repeats the write.
 
@@ -134,7 +175,8 @@ In the order of the contract:
    head is computed again; a conflict or another tree than the request's is `tree_mismatch`.
 3. The state: `merged` answers `merged` again, `queued` answers `enqueued` again (the binding
    already matched the pull request's head); any state other than `ready` is `wrong_state`.
-4. The target: a base branch other than the adapter's target is `wrong_target`. For an open pull
+4. The target: a base branch other than the bound [target branch](#the-target-branch) is
+   `wrong_target`. For an open pull
    request the bound base is the tip of the target, so a target that moved is `stale_base`. A target
    without a merge queue is `queue_required` for this operation. An enqueue never falls back to
    a fast-forward.
@@ -176,15 +218,16 @@ and name checks. The core `Vcs` contract does not change. `expected` is the entr
 that a first read returned; the gate passes it at its second read, right before it writes its
 result.
 
-One fixed query reads the tip of the target branch and every entry of its merge queue, each with its
-ID, position, state, base commit, group commit (`headCommit`) with up to two of its parents, and its
+One fixed query reads the name and tip of the default branch and every entry of its merge queue,
+each with its ID, position, state, base commit, group commit (`headCommit`) with up to two of its parents, and its
 pull request's number, head and state. It is read exactly, as `read` is: every object holds exactly
 its fields, object IDs are 40 lower-case hexadecimal characters, numbers are positive integers, entry
 IDs are unique, an entry state is one of `QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, `UNMERGEABLE` and
 `LOCKED`, and a pull request state one of `OPEN`, `CLOSED` and `MERGED`. An entry that waits for its
 group has no group commit and no base commit yet; no other field may be absent, the target branch
 included. An answer that does not show the whole queue in one page (`hasNextPage`) is refused like
-any other deviation.
+any other deviation. The optional `target` is an expected name of the default branch. Another
+reported name is then `wrong_target`.
 
 The result is `current` with the entry (ID, position, state, pull request number, head H, B and Q);
 `stale` with a reason, for a group the platform drops, so that the gate reports nothing for it; or
@@ -368,14 +411,15 @@ and no gate run; the exit of the failed call when marking ready or enqueuing fai
 
 For a single user, `doctor --vcs github` checks the sign-in with a silent account request.
 Without a required queue gate, a read-only query checks write access and the landing path.
-A fast-forward needs the same unprotected default `main` as the gate. The gate still checks
+A fast-forward needs the same unprotected default branch as the gate. The gate still checks
 the actual PR, tree and base at delivery. If the branch has a queue, its rules apply.
 The absence of a bound server workflow is an error for a team or a required queue gate.
 
 `readQueueSettings` checks the queue and its workflow (REQ-VCS-005 and REQ-TEAM-003).
 It reads three things through `gh api` with GET requests.
 
-- the repository (`/repos/<owner>/<name>`), for its ID;
+- the repository (`/repos/<owner>/<name>`), for its ID and the name of its default branch, which is
+  the target branch unless the caller names another;
 - the active rules of the target branch (`/repos/<owner>/<name>/rules/branches/<target>`), the
   organization's included, each with the ruleset it comes from;
 - each of those rulesets in the repository's view (`/repos/<owner>/<name>/rulesets/<id>`), for its
