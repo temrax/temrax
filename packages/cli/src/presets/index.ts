@@ -61,11 +61,14 @@ interface FoundMetadata {
 const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
 
 function standaloneSuitePreset(title: string): Preset {
+  const advice =
+    title === 'Lua'
+      ? 'Check which Lua test runner the project uses (such as busted with --output=junit, specl, luaunit, or a Makefile test target), ensure it writes JUnit XML, and pass --test-command and --test-reports.'
+      : 'Name the test command with --test-command and --test-reports.';
   return {
     title,
     markers: [],
-    commands: () =>
-      `Temrax has no preset for ${title} yet. Name the test command with --test-command and --test-reports.`,
+    commands: () => `Temrax has no preset for ${title} yet. ${advice}`,
   };
 }
 

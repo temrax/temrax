@@ -86,7 +86,7 @@ import {
 export { javascriptExternalNote } from './javascript-project.ts';
 
 export const title = 'JavaScript';
-export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml'];
+export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'rush.json'];
 
 const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--bail=0', '--json'];
 const PLAYWRIGHT_FLAGS = [
@@ -1430,17 +1430,45 @@ export function commands(project: PresetProject): PresetAnswer {
     answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
       ? null
       : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, disablePnpmVersionManage);
-  return fitRefusalAdvice(
-    answer,
-    detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm),
-    customAdvice,
-  );
+  const runner = detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm);
+  if (
+    !customAdvice &&
+    runner === 'generic' &&
+    answer.startsWith('Temrax has no preset for cypress yet.')
+  ) {
+    return (
+      'Temrax has no preset for cypress yet. Check whether the Cypress suite needs a local app server or browser setup, ' +
+      'configure Cypress with --reporter junit and --reporter-options mochaFile={reports}/cypress-[hash].xml ' +
+      '(or a separate unit runner if the project has one), and pass --test-command and --test-reports.'
+    );
+  }
+  return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
 function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
+  if (depth === 0 && has('rush.json') && !has('package.json')) {
+    const hasRushTests =
+      paths.some((entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry)) ||
+      paths.some((entry) => {
+        if (posix.basename(entry) !== 'package.json' || IGNORED_DIR.test(entry)) return false;
+        const sub = readManifest(read, entry);
+        if (!sub) return false;
+        const subScripts = scriptsOf(sub);
+        return (
+          Object.entries(subScripts).some(
+            ([name, cmd]) => /(?:^|[:_-])test(?:$|[:_-])/iu.test(name) && isRealTestScript(cmd),
+          ) || Object.values(subScripts).some((cmd) => RUNNER_MENTION.test(cmd))
+        );
+      });
+    if (!hasRushTests) return { commands: [], environment: [] };
+    return (
+      'This is a Rush monorepo (rush.json), which Temrax does not expand automatically. ' +
+      'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
 
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
@@ -3255,6 +3283,12 @@ function planNestedSubprojects(
     };
   }
   const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (paths.includes('lerna.json') && (mainTestFiles > 0 || skipped.length > 0)) {
+    return (
+      'This is a Lerna monorepo (lerna.json), which Temrax could not configure automatically. ' +
+      'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
   if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
     const testFile = findMainJsTestFile(paths, nestedDirs, members);
     if (testFile) {

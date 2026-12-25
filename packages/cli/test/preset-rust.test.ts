@@ -1096,3 +1096,68 @@ test('a second init preserves existing Rust --package commands unchanged', async
   assert.equal(await run(['init', '--repository', repository], host), EXIT.passed, lines.at(-1));
   assert.equal(readFileSync(join(repository, 'temrax.config.json'), 'utf8'), legacyConfig);
 });
+
+test('V1.175: outside-workspace Rust refusal prints a concrete nextest line and adjusts --test-folder below the root', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, {
+    'src-tauri/Cargo.toml': '[workspace]\nmembers = ["app"]\nresolver = "2"\n',
+    'src-tauri/app/Cargo.toml': pkg('app'),
+    'src-tauri/app/src/lib.rs': 'pub fn run() {}\n',
+    'src-tauri/crates/streamline-fg/Cargo.toml': pkg('streamline-fg'),
+    'src-tauri/crates/streamline-fg/src/lib.rs': '#[test] fn works() {}\n',
+    'src-tauri/tools/streamline-sdk-audit/Cargo.toml': pkg('streamline-sdk-audit'),
+    'src-tauri/tools/streamline-sdk-audit/src/lib.rs': '#[test] fn audits() {}\n',
+  });
+  assert.equal(await run(['init', '--repository', repository], host), EXIT.refused);
+  const message = String(JSON.parse(lines.at(-1)!).message);
+  assert.match(message, /Found Rust in "src-tauri"\./u);
+  assert.match(
+    message,
+    /Most Rust tests are in projects that the workspace of Cargo\.toml does not hold: crates\/streamline-fg, tools\/streamline-sdk-audit\./u,
+  );
+  assert.match(
+    message,
+    /temrax init --test-command 'cargo nextest run --profile ci --workspace' --test-reports 'target\/nextest\/ci\/junit\.xml' --test-folder src-tauri\/crates\/streamline-fg/u,
+  );
+
+  // Re-entering the printed flags succeeds verbatim.
+  lines.length = 0;
+  assert.equal(
+    await run(
+      [
+        'init',
+        '--repository',
+        repository,
+        '--test-command',
+        'cargo nextest run --profile ci --workspace',
+        '--test-reports',
+        'target/nextest/ci/junit.xml',
+        '--test-folder',
+        'src-tauri/crates/streamline-fg',
+      ],
+      host,
+    ),
+    EXIT.passed,
+    lines.at(-1),
+  );
+
+  // Valid counterpart: when the workspace holds the tested crate, init configures it automatically.
+  const inWorkspace = setup({
+    'Cargo.toml': '[workspace]\nmembers = ["crates/streamline-fg"]\nresolver = "2"\n',
+    'crates/streamline-fg/Cargo.toml': pkg('streamline-fg'),
+    'crates/streamline-fg/src/lib.rs': '#[test] fn works() {}\n',
+  });
+  assert.ok(typeof inWorkspace !== 'string', String(inWorkspace));
+  assert.equal(inWorkspace.commands.length, 1);
+
+  // Folder names containing a single quote fall back to generic flag prose rather than broken shell quoting.
+  const quoted = setup({
+    'Cargo.toml': '[workspace]\nmembers = ["app"]\nresolver = "2"\n',
+    'app/Cargo.toml': pkg('app'),
+    'app/src/lib.rs': 'pub fn run() {}\n',
+    "it's/crate/Cargo.toml": pkg('odd'),
+    "it's/crate/src/lib.rs": '#[test] fn works() {}\n',
+  });
+  assert.equal(typeof quoted, 'string');
+  assert.doesNotMatch(String(quoted), /--test-folder 'it's/u);
+});

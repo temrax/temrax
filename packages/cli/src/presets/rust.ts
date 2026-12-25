@@ -1,7 +1,13 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { holdsTest, nightlyFeatureFile, packageTests, type PackageTests } from './rust-tests.ts';
-import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import {
+  folderWord,
+  type NotRun,
+  type PresetAnswer,
+  type PresetCommand,
+  type PresetProject,
+} from './types.ts';
 
 export const title = 'Rust';
 export const markers = ['Cargo.toml'];
@@ -623,10 +629,14 @@ const SHOWN_FOLDERS = 5;
 function mostlyLeft(left: readonly string[]): string {
   const more = left.length - SHOWN_FOLDERS;
   const folders = left.slice(0, SHOWN_FOLDERS).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const first = left[0]!;
+  const example = /^[\w@./ -]+$/u.test(first)
+    ? `Otherwise check which of those projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, and repeat --test-command, --test-reports and --test-folder for each — for example \`temrax init --test-command 'cargo nextest run --profile ci --workspace' --test-reports '${ownProfile.report}' --test-folder ${folderWord(first, "'")}\`.`
+    : `Otherwise check which of those projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, and name one command for each project and its folder with --test-command, --test-reports and --test-folder.`;
   return (
     `Most Rust tests are in projects that the workspace of Cargo.toml does not hold: ${folders}. ` +
     'If a script of your own runs them, name it with --test-command and its reports with --test-reports. ' +
-    'Otherwise name one command for each project and its folder with --test-folder.'
+    example
   );
 }
 
