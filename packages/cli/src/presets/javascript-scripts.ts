@@ -1176,9 +1176,19 @@ const DANGLING_VALUE_FLAG =
 const HELPER_SCRIPT_NAME =
   /^test[:_-](?:file|block|single|one|only|pattern|grep|filter|match|case|focused|selected|changed|affected|related|debug|inspect)$/iu;
 
-/** Whether runner arguments end with a flag that waits for a caller-supplied value (e.g. `jest -t`). */
+/**
+ * Whether any value-taking runner flag in `args` is missing its argument (either at the end of
+ * `args` or immediately followed by another flag, e.g. `jest -t` or `jest -t --verbose`).
+ */
 export function hasDanglingValueFlag(args: readonly string[]): boolean {
-  return args.length > 0 && DANGLING_VALUE_FLAG.test(args.at(-1)!);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!DANGLING_VALUE_FLAG.test(arg)) continue;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith('-')) return true;
+    index += 1;
+  }
+  return false;
 }
 
 /**
