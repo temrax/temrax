@@ -371,9 +371,9 @@ function isFailingSuite(suite: Element): boolean {
  * skipped cases and at most `tests`; `disabled` 0. A report whose counts contradict its cases is no
  * report.
  */
-function checkSuiteCounters(parent: Element): void {
+function checkSuiteCounters(parent: Element, allowExtraSuiteTests: boolean): void {
   for (const suite of parent.children.filter((child) => child.name === 'testsuite')) {
-    checkSuiteCounters(suite);
+    checkSuiteCounters(suite, allowExtraSuiteTests);
     const children = suite.children.filter(
       (child) => child.name === 'testcase' || child.name === 'testsuite',
     );
@@ -387,7 +387,11 @@ function checkSuiteCounters(parent: Element): void {
     const errors = counter(suite, 'errors');
     const skips = counter(suite, 'skipped');
     const disabled = counter(suite, 'disabled');
-    if (tests !== null && tests !== children.length) refuse('invalid_report');
+    if (
+      tests !== null &&
+      (allowExtraSuiteTests ? tests < children.length : tests !== children.length)
+    )
+      refuse('invalid_report');
     if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failing)
       refuse('invalid_report');
     if (skips !== null && (skips < skipped || skips > children.length)) refuse('invalid_report');
@@ -418,12 +422,22 @@ function checkRootCounters(root: Element): void {
   if (disabled !== null && disabled !== 0) refuse('invalid_report');
 }
 
+export interface ReadJUnitOptions {
+  /**
+   * Permit `<testsuite tests="...">` to exceed its `<testcase>` count (pytest 9's built-in
+   * subtests plugin counts passing `unittest.TestCase.subTest` calls in `tests` without emitting
+   * extra `<testcase>` elements). Callers that enable this must verify case completeness against
+   * an independent listing.
+   */
+  readonly allowExtraSuiteTests?: boolean;
+}
+
 /**
  * Reads a JUnit XML report from its exact bytes. Refuses `invalid_xml` for text that is not
  * well-formed in the accepted subset, `invalid_report` for a well-formed document that is not a
  * JUnit report of this shape.
  */
-export function readJUnit(bytes: Uint8Array): JUnitReport {
+export function readJUnit(bytes: Uint8Array, options: ReadJUnitOptions = {}): JUnitReport {
   const cursor = new Cursor(decodeUtf8(bytes));
   readDeclaration(cursor);
   skipMisc(cursor);
@@ -433,7 +447,7 @@ export function readJUnit(bytes: Uint8Array): JUnitReport {
   skipMisc(cursor);
   if (!cursor.done()) refuse('invalid_xml');
   checkRootCounters(root);
-  checkSuiteCounters(root);
+  checkSuiteCounters(root, options.allowExtraSuiteTests === true);
   const cases: JUnitCase[] = [];
   const suiteCounts: JUnitCounts[] = [];
   let suites = 0;

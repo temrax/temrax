@@ -18,10 +18,7 @@ export const title = 'C or C++';
 export const markers = [
   'CMakeLists.txt',
   'meson.build',
-  // Builds that setup cannot start. Without them only a CMake helper below would be seen.
-  'MODULE.bazel',
-  'WORKSPACE',
-  'WORKSPACE.bazel',
+  // Bazel has its own preset entry in `presets/index.ts`.
   '*.gyp',
 ];
 

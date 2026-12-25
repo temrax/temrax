@@ -93,7 +93,7 @@ If the summary disagrees with the cases, the report is unreadable.
 | `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
 | `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
 
-There are at most 32 commands. The schema accepts a format it does not know. Verification then
+There are at most 64 commands. The schema accepts a format it does not know. Verification then
 refuses to start, so a new format needs no new configuration version.
 
 On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds `mvnw.cmd`. Temrax

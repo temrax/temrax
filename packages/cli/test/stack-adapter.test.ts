@@ -432,3 +432,62 @@ test(
     }
   },
 );
+
+test(
+  'V1.115 F4a: python stack sets PYTHONDONTWRITEBYTECODE=1 so child Python subprocesses leave no __pycache__',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      {
+        ...pythonFiles,
+        '.gitignore': '*.pyc\n.pytest_cache/\n',
+        'helper.py': 'VALUE = 42\n',
+        'tests/test_subprocess.py': [
+          'import os, subprocess, sys',
+          'def test_child_does_not_write_pycache():',
+          '    assert os.environ.get("PYTHONDONTWRITEBYTECODE") == "1"',
+          '    subprocess.run([sys.executable, "-c", "import helper"], check=True)',
+          '',
+        ].join('\n'),
+      },
+    );
+    const interpreter = join(
+      projectEnvironment(w.root),
+      process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+    );
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        await run(
+          [
+            'verify',
+            'run',
+            '--repository',
+            w.repository,
+            '--base',
+            w.base,
+            '--git',
+            gitPath(),
+            '--python',
+            interpreter,
+          ],
+          w.host,
+        ),
+        0,
+        w.lines.at(-1),
+      );
+      assert.equal(w.line().outcome, 'passed');
+      assert.equal(w.line().counts.cases, 4);
+      const state = execFileSync(
+        gitPath(),
+        ['-C', w.repository, 'status', '--porcelain', '--ignored'],
+        { encoding: 'utf8' },
+      );
+      assert.doesNotMatch(state, /__pycache__|\?\?|\.temrax/u);
+    }
+  },
+);
