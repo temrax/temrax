@@ -21,7 +21,7 @@ const minitestGemMention = /\bminitest\b/iu;
 const testUnitDirFile = /^(?:.+\/)?test\/unit\/(?!.*helper\.rb$)[^/]+\.rb$/u;
 const testDirRbFile = /(?:^|\/)test\/(?:.*\/)?(?!.*helper\.rb$)[^/]+\.rb$/u;
 const testUnitContent =
-  /\brequire\s*(?:\(\s*)?['"]test[/-]unit(?:\/[^'"]*)?['"]|<\s*Test::Unit::TestCase\b/u;
+  /\brequire\s*(?:\(\s*)?['"]test[/-]unit(?:\/[^'"]*)?['"]|<\s*(?:::)?Test::Unit::TestCase\b/u;
 const rakeTaskFile = /^(?:Rakefile|(?:rakelib|lib\/tasks)\/.*\.rake)$/u;
 const rakeTestTask = /\b(?:RSpec::Core::RakeTask|Rake::TestTask)\b/u;
 const rakeCustomPattern = /\.(?:pattern|test_files|rspec_opts)\s*(?:=|<<)/u;
