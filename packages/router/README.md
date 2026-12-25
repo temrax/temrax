@@ -1,4 +1,6 @@
-# Router providers, billing, fallback and data release
+# @temrax/router
+
+Provider-neutral model router (providers, billing, fallback and data release) for [`temrax`](https://www.npmjs.com/package/temrax). Most users install `temrax`, not this package directly; install `@temrax/router` only when embedding the router as a Node library.
 
 `@temrax/router` decides how one operation reaches a model: which provider adapter runs it, under
 which billing, what follows an attempt that did not complete, and where the key comes from. It
@@ -82,7 +84,7 @@ console.log(result.status, text);
   `router.route`, `router.timeoutMs` and `router.maxBudgetUsd`, the model profiles in `models[]`,
   `credentials.names` and `security`, with the project's data release
   `security.providerData` (configuration version 6): without it the router sends nothing (see
-  [Project data release](#project-data-release)). [An example](../../docs/examples/temrax.config.json)
+  [Project data release](#project-data-release)). [An example](https://github.com/temrax/temrax/blob/main/docs/examples/temrax.config.json)
   holds every section.
 - **Keys.** The process environment or a key file holds the key under its configured `TEMRAX_`
   name (see [Keys](#keys)). A missing key stops the job before any call; it never switches billing.
@@ -107,7 +109,7 @@ SHA-256, by the id's length). The caller binds `objects` to Git; the router read
 
 `security.providerData` names, per provider, the operations whose requests it may receive, the
 commit sides whose files it may receive, whether attachments may go to it, and exclusions of its
-own ([configuration version 6](../../docs/design/config-v6-provider-data.md)). `dispatch` and
+own ([configuration version 6](https://github.com/temrax/temrax/blob/main/docs/design/config-v6-provider-data.md)). `dispatch` and
 `runJob` check it before any call, for every profile of the job, so no probe, attempt, billing
 switch or model fallback reaches a provider it does not release; a refusal is a `RouterRefusal`
 with nothing sent:
@@ -245,7 +247,7 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   (`ProviderAdapter.confinement`). `strict` is the allow-list above. `non-strict`
   (`codexNonStrictConfig`) is the client's read-only mode over the whole file system, no network,
   the same client switches, and the credential files the caller names denied as a best effort; the
-  CLI starts it without a probe, and claim 5 does not hold for its jobs.
+  CLI starts it without a probe, and strict read confinement does not hold for its jobs.
 
 ## Providers
 
@@ -450,7 +452,7 @@ interop-disabled WSL2 distribution.
 ## Jobs and `result.json`
 
 `runJob(request, context)` runs one job and returns a schema-valid `result.json` value of
-[`@temrax/schema`](../schema/README.md) (version 1 or 3), the redacted answer text as evidence for the caller, and for `qa`
+[`@temrax/schema`](https://github.com/temrax/temrax/blob/main/packages/schema/README.md) (version 1 or 3), the redacted answer text as evidence for the caller, and for `qa`
 what happened to the workspace. The request carries the job id, operation, route, profiles,
 prompt, the request bound to its view by `bindRequest` from that prompt, image count, limits and
 the **binding** of that view: base, candidate and the hashes of diff, view and request. A binding,

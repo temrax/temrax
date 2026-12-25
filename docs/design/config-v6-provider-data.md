@@ -62,7 +62,7 @@ released. A release with both sides and no exclusions of its own gives the same 
 hash as the global rules. Each CLI command that runs a job (`route`, `review run`) builds the
 job's view under the release of its first profile's provider. In `review run` the assignment, the
 job and the verdict hold that one view, and a stored verdict's view is checked under the release
-of the provider that gave it. `temrax doctor --probe-profiles`
+of the provider that gave it. `temrax doctor --probe-profiles` (with at least one client model and effort, such as `--claude-model <model> --claude-effort medium`)
 applies the same predicate before a probe when `--config-dir` names a configuration: a provider
 the release does not name for `review` gets no probe (`blocked`, with the refusal code).
 

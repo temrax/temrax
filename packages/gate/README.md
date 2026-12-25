@@ -1,28 +1,15 @@
-# Merge gate
+# @temrax/gate
 
-`@temrax/gate` decides whether a delivery may merge. This version holds its core: what the gate
-requires, and whether what it received meets it. It reads no files, starts no process and writes
-nothing. The design note is [`docs/design/gate.md`](../../docs/design/gate.md).
+Merge-gate decision logic for [`temrax`](https://www.npmjs.com/package/temrax). **Install `temrax`, not this package directly.**
 
-## The required set
+`@temrax/gate` is a pure decision library with no filesystem, process or network access. Given a pull request's base configuration, changed paths, verification results, review verdicts and required acceptances, it decides whether the exact commit may merge.
 
-`deriveRequired({ contract, config, changed })` derives the required assignments and acceptances
-from three inputs only:
+## Key exports
 
-- `contract`: the delivery's contract head, used only when its contract store authorizes it as a
-  version-2 head (risk tags and declared surfaces);
-- `config`: the effective configuration of the base, never of the candidate (`review.required`,
-  `review.second`);
-- `changed`: the sorted paths the merge changes on the base.
+- `deriveRequired({ contract, config, changed })`: computes the required review roles and acceptances from the base configuration, optional contract head and changed paths.
+- `judgeDelivery(input, config)`: evaluates verification results, review verdicts and acceptances against the required set, returning the decision (`merge` or `block`), disclosures and structured reason codes.
+- `reasonCodes`: lists every structured reason code a gate decision can report.
 
-Received verdicts, results and acceptances never change the set.
+How it works inside: [`docs/packages/gate.md`](https://github.com/temrax/temrax/blob/main/docs/packages/gate.md).
 
-## The judgement
-
-`judgeDelivery(input, config)` judges every received record against the set: reviews by their
-verdict line, QA and role results by their domain state, binding and family on records only. Its
-answer holds the required set, the counted records, the bound verify result, the disclosures of a
-weaker guarantee and the structured reasons. The gate is open only when there is no reason. It is
-closed by default and has no switch that skips a check.
-
-`reasonCodes` lists every code a reason can carry.
+Documentation: [Merge gate design](https://github.com/temrax/temrax/blob/main/docs/design/gate.md) · [temrax on GitHub](https://github.com/temrax/temrax#readme) · License: Apache-2.0.
