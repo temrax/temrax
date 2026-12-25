@@ -224,6 +224,31 @@ async function readAims(repository: string, input: MarkInput) {
       open.push(...offGraph.get(commit)!.parents.filter((parent) => offGraph.has(parent)));
     }
   }
+  /** Every landed head that holds a commit, the first one before the others. */
+  const holders = new Map<string, Merge[]>();
+  for (const { merges: brought, head } of landedHeads) {
+    const open = [head];
+    const passed = new Set(open);
+    for (let commit = open.pop(); commit !== undefined; commit = open.pop()) {
+      holders.set(commit, [...(holders.get(commit) ?? []), brought[0]!]);
+      for (const parent of offGraph.get(commit)!.parents)
+        if (offGraph.has(parent) && !passed.has(parent)) {
+          passed.add(parent);
+          open.push(parent);
+        }
+    }
+  }
+  /**
+   * The changes that may have brought a commit. The record of a landing can name a head that somebody threw
+   * away, so it goes on to the next one until a landing has the files of its head.
+   */
+  const mayHaveBrought = (commit: string): readonly Merge[] => {
+    const all = holders.get(commit) ?? [];
+    const proven = all.findIndex((merge) => explained.has(merge));
+    return all.length > 0
+      ? all.slice(0, proven < 0 ? all.length : proven + 1)
+      : (landings.get(commit)?.merges.slice(0, 1) ?? []);
+  };
   const headsOf = new Map<Merge, Set<string>>();
   const knownAs = (head: string, merge: Merge) =>
     headsOf.set(merge, (headsOf.get(merge) ?? new Set()).add(head));
@@ -357,9 +382,7 @@ async function readAims(repository: string, input: MarkInput) {
   );
   /** The landings that brought another form of a commit. */
   const otherForms = (commit: string) =>
-    (forms.get(formOf(commit)) ?? [])
-      .filter((other) => other !== commit)
-      .flatMap((other) => landings.get(other)!.merges.slice(0, 1));
+    (forms.get(formOf(commit)) ?? []).filter((other) => other !== commit).flatMap(mayHaveBrought);
   /**
    * The earlier landing that brought a commit in another form. The branch was written anew after another
    * one had begun on the commit, and that one brought it as it was. Nobody can say which of them counts.
@@ -409,7 +432,7 @@ async function readAims(repository: string, input: MarkInput) {
         : [];
     const commits = [mark.head, ...(replaced(mark.head) ? heldAfter(mark) : [])];
     const groups = commits.flatMap((commit) => [
-      doubtful.has(commit) ? landings.get(commit)!.merges : [],
+      doubtful.has(commit) ? [...landings.get(commit)!.merges, ...mayHaveBrought(commit)] : [],
       ...both(commit),
       landings.has(commit) ? [] : otherForms(commit),
       alike.get(commit) ?? [],

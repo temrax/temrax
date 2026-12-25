@@ -1672,6 +1672,29 @@ test('a change says so when the next one was built on it only after main had it'
   assert.deepEqual(doubted(shown), ['20']);
 });
 
+test('every change that may have brought a commit says so, until one whose files prove it', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, fetched, remove, report } =
+    byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  // It is written anew, and the upper one stands on the new form.
+  git(lower, at('10:02'), 'commit', '--amend', '--quiet', '--no-gpg-sign', '-m', 'In better words');
+  const upper = change('upper', at('10:03'), 'lower');
+  const last = change('last', at('10:04'), 'upper');
+  fetched(20, lower);
+  fetched(21, upper);
+  fetched(22, last);
+  // Somebody threw the upper one away and landed something else under its number.
+  squash(writes('anew', '10:05', 'anew.txt', 'Written anew'), at('10:05'), 21);
+  squash(lower, at('10:06'), 20);
+  squash(last, at('10:07'), 22);
+  remove(lower);
+  says(session(1), { '10:00': 1 });
+  const shown = await report();
+  assert.equal(costsOf(shown).none, priceOf(1));
+  assert.deepEqual(doubted(shown).toSorted(), ['20', '21']);
+});
+
 test('two changes say that work may be missing when a later record gives it to the other one', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, landed, fetched, report } =
     byHand(t);
