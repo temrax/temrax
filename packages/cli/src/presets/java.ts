@@ -179,11 +179,28 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     };
   }
   const analysis = mavenAnalysis(project, isUnit);
-  const tychoTestFiles = analysis.tychoBundles.reduce((sum, entry) => sum + entry.testFiles, 0);
+  const pomTychoFiles = analysis.tychoBundles.reduce((sum, entry) => sum + entry.testFiles, 0);
+  const pomlessTychoFiles = analysis.pomlessTychoBundles.reduce(
+    (sum, entry) => sum + entry.testFiles,
+    0,
+  );
+  const tychoTestFiles = pomTychoFiles + pomlessTychoFiles;
+  const unresolvedNotRun = analysis.unresolvedTestDirs.map(({ folder, file, raw }) => ({
+    folder,
+    file,
+    reason: `sets <testSourceDirectory> to "${raw}", which setup cannot evaluate`,
+  }));
   if (tychoTestFiles > 0) {
     if (tychoTestFiles > analysis.coveredUnitTestFiles) {
-      const count = analysis.tychoBundles.length;
-      const sample = analysis.tychoBundles[0]!.folder;
+      const hasPomBundles = analysis.tychoBundles.length > 0;
+      const count = hasPomBundles
+        ? analysis.tychoBundles.length
+        : analysis.pomlessTychoBundles.length;
+      const sample = (hasPomBundles ? analysis.tychoBundles[0] : analysis.pomlessTychoBundles[0])!
+        .folder;
+      const detail = hasPomBundles
+        ? `${count} eclipse-test-plugin ${count === 1 ? 'bundle' : 'bundles'}, such as "${sample}"`
+        : `${count} pomless OSGi ${count === 1 ? 'bundle' : 'bundles'}, such as "${sample}"`;
       return {
         notRun: analysis.notRun,
         excludedModules: analysis.excludedModules,
@@ -191,20 +208,27 @@ function testsOf(project: PresetProject, tool: BuildTool) {
         customTestDirs: analysis.customTestDirs,
         customKotlinDirs: analysis.customKotlinDirs,
         refusal:
-          `This Maven project uses Eclipse Tycho (${count} eclipse-test-plugin ${count === 1 ? 'bundle' : 'bundles'}, such as "${sample}"), which the standard Maven preset does not cover. ` +
+          `This Maven project uses Eclipse Tycho (${detail}), which the standard Maven preset does not cover. ` +
           `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
           'For a folder below the repository root add --test-folder with its name.',
         runs: false,
       };
     }
-    const tychoNotRun = analysis.tychoBundles.map(({ folder, file }) => ({
-      folder,
-      file,
-      reason:
-        'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
-    }));
+    const tychoNotRun = [
+      ...analysis.tychoBundles.map(({ folder, file }) => ({
+        folder,
+        file,
+        reason:
+          'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
+      })),
+      ...analysis.pomlessTychoBundles.map(({ folder, file }) => ({
+        folder,
+        file,
+        reason: 'uses pomless Eclipse Tycho, which the standard Maven preset does not cover',
+      })),
+    ];
     return {
-      notRun: distinctNotRun([...analysis.notRun, ...tychoNotRun]),
+      notRun: distinctNotRun([...analysis.notRun, ...tychoNotRun, ...unresolvedNotRun]),
       excludedModules: analysis.excludedModules,
       optionalProfileModules: analysis.optionalProfileModules,
       customTestDirs: analysis.customTestDirs,
@@ -227,8 +251,23 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       runs: false,
     };
   }
+  if (analysis.unresolvedTestDirs.length > 0 && analysis.coveredUnitTestFiles === 0 && !found) {
+    const sample = analysis.unresolvedTestDirs[0]!;
+    return {
+      notRun: analysis.notRun,
+      excludedModules: analysis.excludedModules,
+      optionalProfileModules: analysis.optionalProfileModules,
+      customTestDirs: analysis.customTestDirs,
+      customKotlinDirs: analysis.customKotlinDirs,
+      refusal:
+        `Maven module "${sample.folder}" sets <testSourceDirectory> to "${sample.raw}" in "${sample.file}", which setup cannot evaluate. ` +
+        `Name its test command, for example \`${setupLine(maven, project.paths)}\`. ` +
+        'For a folder below the repository root add --test-folder with its name.',
+      runs: false,
+    };
+  }
   return {
-    notRun: analysis.notRun,
+    notRun: distinctNotRun([...analysis.notRun, ...unresolvedNotRun]),
     excludedModules: analysis.excludedModules,
     optionalProfileModules: analysis.optionalProfileModules,
     customTestDirs: analysis.customTestDirs,

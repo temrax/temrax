@@ -1,6 +1,11 @@
 // The technologies `temrax init` recognizes beside a plain Node or a plain Python project: one
 // import and one entry each.
 import { posix } from 'node:path';
+import {
+  accountForRepositoryTests,
+  standaloneSuiteTitles,
+  type ObservedPreset,
+} from './account.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -14,7 +19,7 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
-import type { NotRun, Preset } from './types.ts';
+import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 export const presets: readonly Preset[] = [
   java,
@@ -36,46 +41,6 @@ export const presets: readonly Preset[] = [
 const passedOver =
   /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
 
-const unconfiguredSuiteIgnored =
-  /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|samples?|docs)\//u;
-
-function unconfiguredSuitePreset(title: string, pattern: RegExp, reason: string): Preset {
-  return {
-    title,
-    markers: [],
-    commands: ({ paths }) => {
-      const seen = new Set<string>();
-      const notRun: NotRun[] = [];
-      for (const path of paths) {
-        if (unconfiguredSuiteIgnored.test(path) || !pattern.test(path)) continue;
-        const folder = posix.dirname(path);
-        if (seen.has(folder)) continue;
-        seen.add(folder);
-        notRun.push({ folder, file: path, reason });
-      }
-      return { commands: [], environment: [], ...(notRun.length > 0 ? { notRun } : {}) };
-    },
-  };
-}
-
-const BATS_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'Bats',
-  /\.bats$/u,
-  'has Bats shell tests (Temrax has no preset for Bats yet)',
-);
-
-const REGO_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'OPA Rego',
-  /_test\.rego$/u,
-  'has OPA Rego tests (Temrax has no preset for OPA Rego yet)',
-);
-
-const PESTER_NOT_RUN_PRESET = unconfiguredSuitePreset(
-  'Pester',
-  /\.tests\.ps1$/iu,
-  'has Pester PowerShell tests (Temrax has no preset for Pester yet)',
-);
-
 export interface FoundProject {
   readonly preset: Preset;
   /** The project folder, `.` for the repository root. */
@@ -87,29 +52,97 @@ export interface TestsNotRun extends NotRun {
   readonly technology: string;
 }
 
-/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
+interface FoundMetadata {
+  readonly paths: readonly string[];
+  readonly standaloneOnly: boolean;
+}
+
+const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
+
+function standaloneSuitePreset(title: string): Preset {
+  return {
+    title,
+    markers: [],
+    commands: () =>
+      `Temrax has no preset for ${title} yet. Name the test command with --test-command and --test-reports.`,
+  };
+}
+
+function normalizeCommandCwd(folder: string, command: PresetCommand): PresetCommand {
+  if (folder === '.') return command;
+  return {
+    ...command,
+    cwd: command.cwd === undefined ? folder : posix.join(folder, command.cwd),
+  };
+}
+
+/**
+ * The same projects. Each notes in `notRun` what its answer leaves out, by its place in the
+ * repository, and after the last preset runs the unified end-of-presets repository test account.
+ */
 export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
-  return projects.map(({ preset, folder }): FoundProject => {
+  const meta = metadataByFound.get(projects);
+  const observed: ObservedPreset[] = [];
+  const fallbackPaths = new Set<string>();
+  let refused = false;
+  let repoRead: ((path: string) => string | null) | null = null;
+
+  return projects.map(({ preset, folder }, index): FoundProject => {
     const commands: Preset['commands'] = (project) => {
+      if (repoRead === null) {
+        repoRead =
+          folder === '.'
+            ? project.read
+            : (repoPath: string) => project.read(posix.relative(folder, repoPath));
+      }
+      if (meta === undefined) {
+        for (const path of project.paths) fallbackPaths.add(posix.join(folder, path));
+      }
       const answer = preset.commands(project);
-      if (typeof answer !== 'string') {
-        for (const { folder: module, file, reason } of answer.notRun ?? [])
+      if (typeof answer === 'string') {
+        refused = true;
+      } else {
+        for (const { folder: module, file, reason } of answer.notRun ?? []) {
           notRun.push({
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
             reason,
           });
-        if (folder !== '.' && answer.commands.some((command) => command.cwd !== undefined)) {
-          return {
-            ...answer,
-            commands: answer.commands.map((command) =>
-              command.cwd === undefined
-                ? command
-                : { ...command, cwd: posix.join(folder, command.cwd) },
-            ),
-          };
         }
+        observed.push({
+          folder,
+          technology: preset.title,
+          commands: answer.commands.map((command) => normalizeCommandCwd(folder, command)),
+          withoutTests: (answer.withoutTests ?? []).map((empty) => posix.join(folder, empty)),
+        });
+      }
+
+      if (index === projects.length - 1 && !refused) {
+        const allPaths = meta?.paths ?? [...fallbackPaths].sort();
+        const extra = accountForRepositoryTests({
+          paths: allPaths,
+          read: repoRead ?? (() => null),
+          observed,
+          notRun,
+          standaloneOnly: meta?.standaloneOnly ?? false,
+        });
+        for (const item of extra) notRun.push(item);
+      }
+
+      if (
+        typeof answer !== 'string' &&
+        folder !== '.' &&
+        answer.commands.some((command) => command.cwd !== undefined)
+      ) {
+        return {
+          ...answer,
+          commands: answer.commands.map((command) =>
+            command.cwd === undefined
+              ? command
+              : { ...command, cwd: posix.join(folder, command.cwd) },
+          ),
+        };
       }
       return answer;
     };
@@ -156,14 +189,14 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.bats$/u.test(path))) {
-    found.push({ folder: '.', preset: BATS_NOT_RUN_PRESET });
+  let standaloneOnly = false;
+  if (found.length === 0) {
+    const titles = standaloneSuiteTitles(paths);
+    if (titles.length > 0) {
+      standaloneOnly = true;
+      for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
+    }
   }
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /_test\.rego$/u.test(path))) {
-    found.push({ folder: '.', preset: REGO_NOT_RUN_PRESET });
-  }
-  if (paths.some((path) => !unconfiguredSuiteIgnored.test(path) && /\.tests\.ps1$/iu.test(path))) {
-    found.push({ folder: '.', preset: PESTER_NOT_RUN_PRESET });
-  }
+  metadataByFound.set(found, { paths, standaloneOnly });
   return found;
 }

@@ -18,7 +18,8 @@ go -C tax test -json -count=1 -run=. -skip= -short=false ./...
 ```
 
 A root module runs without `-C`. Tests guarded by a custom build tag such as
-`//go:build integration` are named under `notRun` rather than run silently; to
+`//go:build integration` are named under `notRun` (grouped into one line per
+tag with the number of folders) rather than run silently; to
 include them, specify a test command with `-tags integration`. When a package
 uses a negated tag with an untracked `//go:embed` beside a positive-tag stub
 (such as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags`
