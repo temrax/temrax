@@ -151,9 +151,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - Local reports can retain sensitive field names, the first word of a merge
   subject and parts of paths with spaces in optional free text. Protect local
   records even when no prompts or answers are retained.
-- On Windows, the observer looks for Git outside the checkout and disables
-  Git hooks when writing the journal. Use trusted installation folders and
-  `PATH` entries. If you pass `--git`, choose a trusted executable.
+- On Windows, the observer looks for Git in the usual installation folders
+  first, then in absolute `PATH` entries. It skips the checkout and disables
+  Git hooks when writing the journal. Use trusted folders for this search
+  and choose a trusted executable if you pass `--git`.
 - Some internal readers accept duplicate fields, rounded numbers, byte-order
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
