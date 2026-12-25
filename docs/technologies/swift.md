@@ -42,6 +42,11 @@ Xcode projects (`*.xcodeproj`, `*.xcworkspace`, `xcodebuild`) are not configured
 - Ignore `.build/` in `.gitignore` so SwiftPM's build folders do not trigger `dirty_tree`. If you
   need a completely clean checkout without `.build/`, pass `--scratch-path {reports}/build` in a
   custom `--test-command`.
-- Platform-conditional targets (`#if os(macOS)`) run only on their matching host OS.
+- Packages whose `Package.swift` declares `platforms` with only Apple device targets (`.iOS`,
+  `.tvOS`, `.watchOS`, `.visionOS`, or `.macCatalyst`, without `.macOS`) are named under `notRun`
+  rather than configured with `swift test`, because `swift test` builds for the host OS rather than
+  a device simulator.
+- Platform-conditional targets (`#if os(macOS)`) and packages declaring `platforms: [.macOS(...)]`
+  run only on their matching host OS.
 - Known SwiftPM Linux quirk: `throw XCTSkip(...)` inside XCTest is emitted without `<skipped/>` in
   `swift.xml` on Linux, whereas Swift Testing's `@Test(.disabled(...))` writes `<skipped>`.

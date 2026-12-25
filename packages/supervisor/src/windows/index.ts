@@ -24,14 +24,19 @@ import {
 import type { HelperFailureRecord } from '../helper.ts';
 import type { ArtifactRecord } from '../artifact.ts';
 import {
-  checkedHelper,
   readArtifactRecord,
   releaseArtifact,
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
 import { checkOwnedFolder } from './folders.ts';
-import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
+import {
+  checkedWindowsHelper,
+  keeperArguments,
+  provision,
+  retiredKeeper,
+  windowsBuilder,
+} from './provision.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -145,7 +150,7 @@ interface Helper {
 }
 const helperOfArtifact = (artifact: ArtifactRecord): Helper => ({
   path: artifact.path,
-  checked: () => checkedHelper(artifact, windowsBuilder),
+  checked: () => checkedWindowsHelper(artifact),
 });
 function native(exe: Helper, args: string[]) {
   // The version passes the one check immediately before every call; a refusal throws, nothing runs.

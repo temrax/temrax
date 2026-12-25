@@ -100,6 +100,23 @@ function idleLine(item, { work, absence, demanded, notYet, implementer }) {
   if (work.some(keyless)) return line('unrecorded', 'keyless');
   return absence[role] === 'unused' ? line('unused', null) : line('unrecorded', absence[role]);
 }
+/** Somebody merged it on GitHub by hand, and no session is known that wrote it. */
+const mergedByHand = ({ headless, implementer, evidence }) =>
+  headless && implementer === null && evidence.gate.length === 0;
+/**
+ * What brings the heads for an outcome: its own one, and those of the latest others like it, 20 in all.
+ * Git refuses the whole call for a name that is not there, as when a title ends with the number of an
+ * issue. A pattern that finds nothing is no error. The quotes keep every shell from reading it.
+ */
+function fetchHeads(outcome, outcomes) {
+  const others = outcomes
+    .filter((item) => mergedByHand(item) && item.pullRequest !== outcome.pullRequest)
+    .toSorted((a, b) => Date.parse(b.landedAt) - Date.parse(a.landedAt))
+    .slice(0, 19);
+  const numbers = [outcome, ...others].map((item) => item.pullRequest).toSorted((a, b) => b - a);
+  const heads = numbers.map((number) => `refs/pull/${number}/head*`);
+  return `git fetch origin ${heads.map((head) => `"${head}:${head}"`).join(' ')}`;
+}
 /**
  * One outcome's lines: first what worked, each setup of each role with the largest cost of a role
  * on top, then every role of the `matrix` without a run. `gap` says why a line has no cost: the role
@@ -136,7 +153,7 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
   return {
     outcomes: model.outcomes.filter(
       (item) =>
-        recent(item.landedAt ?? item.lastUsageAt) &&
+        recent(item.landedAt ?? item.refusedAt ?? item.lastUsageAt) &&
         (result === '' || item.state === result) &&
         roleHas(item, 'implementer', implementer) &&
         roleHas(item, 'review', reviewer) &&
@@ -257,6 +274,7 @@ function figuresOf({ outcomes, unbound }) {
   const sure = measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
+    refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
     recorded: totalOf(costs(everything)),
     lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },
