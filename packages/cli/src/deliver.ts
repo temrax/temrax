@@ -308,10 +308,12 @@ async function decide(
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const { stage, stopped, reason, detail, hint, failures, commands, retried, skippedCommands } =
+    JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),
+    ...(skippedCommands === undefined ? {} : { skippedCommands }),
   };
   const green =
     original ??

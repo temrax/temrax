@@ -143,9 +143,31 @@ is `qa_order_unreadable`. Without a QA result for this role the reason is `assig
 Only `operation: qa` counts. A role call cannot substitute for it.
 
 The latest write with the [current order](review-command.md#planning-qa) and a valid base
-decides, including after restoring a previous order. Compare the bound merge base with
-today's merge base. A change under the role's paths from either base invalidates the
-plan. Changing the head alone leaves it current. If no binding matches, use `record_stale`.
+decides, including after restoring a previous order. QA can start on an empty draft.
+Find the files the pull request changes from its current merge base and keep the ones
+covered by the QA role. Compare the plan's bound base with the protected branch tip.
+An upstream change to `.temrax/test-concept.md`, to one of those files, or to a file
+referenced by one of them on either side of the change invalidates the plan. References
+are matched case-insensitively (ignoring `_` and `-` in names and stripping trailing
+dots and spaces per path segment): relative paths, workspace packages, and full import
+paths/module names match both inside and outside the role's paths; within the role's
+paths, string path/module suffixes, referenced file or folder names (with `index`,
+`init`, `mod`, `package`, and `main` standing for their folder and themselves, and
+`__init__` standing for its folder), and place rules (`conftest.py` for Python files
+below it, plus same-extension files in the same or ancestor folder for languages
+outside the explicit-import list) also count.
+When a judged file uses dynamic loaders or computed import names, an unclassified
+Python `import` statement, an unknown bare JavaScript specifier not declared in any
+tracked `package.json` and not a Node built-in, a reference hitting or traversing a
+tracked symlink, or present-but-unreadable text (non-regular mode, NUL byte, or
+invalid UTF-8 on either side), fall back to comparing every path under the role's
+required paths on the base. A QA plan stays valid when the default branch moves files
+that the judged files do not refer to.
+
+The role's required paths and first assigned profile must still match the bound
+configuration. The candidate cannot supply either setting. If the tip had a different
+QA rule from the common ancestor at planning time, integrate the tip before replanning.
+Changing the head alone leaves the plan current. If no binding matches, use `record_stale`.
 An unknown comparison blocks. A current `finished` result passes the state check.
 The other states give `result_blocked` and `result_owner_needed`. Review rounds do not
 apply to these assignments. Distinct applicable QA records with the same write sequence
@@ -261,8 +283,11 @@ observing one. Each appears in the composition's answer, in the decision record 
 single-family mark discloses it; a cross-family verdict discloses nothing; without the configured
 single-family mode such a verdict is `family_ineligible`.
 
-`renderGateReport(decision, digest)` is the decision as English Markdown: the outcome, the effect
+`renderGateReport(decision, digest, skipped)` is the decision as English Markdown: the outcome, the effect
 level, the subject, each disclosure with its meaning, the reasons, the required set and the inputs.
+For [scoped test commands](test-commands.md#which-commands-run), the gate computes the optional
+list of skipped commands from the protected configuration and the merge diff. The report names
+each omission and its reason. The decision record keeps the same format.
 
 ## The decision record
 

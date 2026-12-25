@@ -480,4 +480,48 @@ describe('gate composition', { concurrency: 3 }, () => {
     });
     assert.deepEqual(await world.decisions(), []);
   });
+
+  test('the composed gate report names omitted scoped commands and lists none when an unowned file changes', async (t) => {
+    const stack = {
+      adapter: 'command' as const,
+      commands: [
+        {
+          name: 'backend',
+          paths: ['backend/'],
+          tool: 'tool',
+          format: 'junit-xml' as const,
+          reports: 'stdout' as const,
+        },
+        {
+          name: 'web',
+          paths: ['web/'],
+          tool: 'tool',
+          format: 'junit-xml' as const,
+          reports: 'stdout' as const,
+        },
+        {
+          name: 'lint',
+          paths: 'repository' as const,
+          tool: 'tool',
+          format: 'junit-xml' as const,
+          reports: 'stdout' as const,
+        },
+      ],
+    };
+    const scoped = await gateWorld(t, {
+      config: { version: 10, extra: { evidence: { stack } } },
+      delivery: { 'web/a.ts': 'export const web = 1;\n' },
+    });
+    const narrowed = decided(await scoped.judge());
+    assert.match(narrowed.report, /- Skipped `backend`\. No changed path matched this command\./u);
+    assert.doesNotMatch(narrowed.report, /- Skipped `web`\./u);
+    assert.doesNotMatch(narrowed.report, /- Skipped `lint`\./u);
+
+    const unowned = await gateWorld(t, {
+      config: { version: 10, extra: { evidence: { stack } } },
+      delivery: { 'pnpm-lock.yaml': 'lockfileVersion: 9\n' },
+    });
+    const full = decided(await unowned.judge());
+    assert.doesNotMatch(full.report, /- Skipped `/u);
+  });
 });

@@ -318,7 +318,17 @@ function decisionSummary(answer: Decided) {
       (assignment) =>
         assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
     )
-      ? { message: 'Run temrax qa for the current order before delivering.' }
+      ? {
+          message: decision.reasons.some(
+            (reason) =>
+              (reason.code === 'record_stale' || reason.code === 'assignment_missing') &&
+              answer.judgement.required.assignments.some(
+                (assignment) => assignment.qa && assignment.role === reason.role,
+              ),
+          )
+            ? 'Merge main first if the base moved, then run temrax qa for the current order before delivering.'
+            : 'Run temrax qa for the current order before delivering.',
+        }
       : {}),
     disclosures: decision.disclosures,
     required: decision.required,

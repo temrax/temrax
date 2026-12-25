@@ -112,7 +112,7 @@ for (const concept of [true, false])
       const base = w.row.base;
       if (!concept) {
         w.local('switch', '-qc', 'upstream', base);
-        w.row.base = w.commit('src/a.ts', 'NEWER-BASE');
+        w.row.base = w.commit('src/unrelated.ts', 'NEWER-BASE');
         w.local('switch', '-q', 'feature');
       }
       const before = w.snapshot();
@@ -374,7 +374,7 @@ test(
 );
 
 test(
-  'QA survives head changes and unrelated base movement but follows the order and covered files',
+  'QA survives head changes and unrelated protected base movement but follows the order',
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
@@ -395,6 +395,7 @@ test(
     await w.judge('result_owner_needed');
     w.order.body = 'BODY-MARK  \t\r\n\r\n\r\n';
     await w.judge();
+    const beforeMerges = w.calls().length;
     function advance(name: string) {
       w.local('switch', '-qC', 'upstream', w.row.base);
       w.row.base = w.commit(name, 'change');
@@ -405,7 +406,8 @@ test(
     advance('docs/note.md');
     await w.judge();
     advance('src/b.ts');
-    await w.judge('record_stale');
+    await w.judge();
+    assert.equal(w.calls().length, beforeMerges);
   },
 );
 
@@ -432,3 +434,85 @@ for (const old of [true, false])
       await w.judge('record_stale');
     },
   );
+
+for (const movedFile of [
+  'src/a.ts',
+  '.temrax/test-concept.md',
+  'src/direct.ts',
+  'temrax.config.json',
+] as const)
+  test(
+    'QA refuses before calling the model when main changed ' + movedFile + ' since the merge base',
+    compiledToyOptions(),
+    async (t) => {
+      const w = await setup(t, true);
+      w.row.draft = false;
+      if (movedFile === 'src/direct.ts') {
+        w.row.head = w.commit('src/new.ts', "import './direct.ts';\n");
+      }
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.row.base =
+        movedFile === 'temrax.config.json'
+          ? w.commit(
+              'temrax.config.json',
+              JSON.stringify({
+                ...w.config,
+                qa: { required: [{ role: 'qa', paths: ['docs/', 'src/'] }] },
+              }),
+            )
+          : w.commit(movedFile, 'UPSTREAM-CHANGE');
+      w.local('switch', '-q', 'feature');
+      const blocked = await w.invoke('qa');
+      assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));
+      assert.equal(blocked.line.refusal, 'base_moved_in_view');
+      assert.match(blocked.line.message, /merge main first/iu);
+      assert.deepEqual(w.stub.calls(), []);
+      assert.deepEqual(await w.records(), []);
+      if (movedFile === 'src/direct.ts') {
+        const delivery = await w.invoke('deliver');
+        assert.notEqual(delivery.exit, 0);
+        assert.match(JSON.stringify(delivery.line), /merge main first/iu);
+        assert.match(JSON.stringify(delivery.line), /temrax qa/iu);
+      }
+      // Merging main into the branch clears the refusal and lets QA finish cleanly.
+      w.local('merge', '-X', 'ours', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+      await w.finish();
+      assert.equal(w.calls().length, 1);
+    },
+  );
+
+test(
+  'QA refuses an empty draft before calling the model when main changed a file in the QA scope',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const base = w.row.base;
+    w.local('switch', '-qC', 'feature', base);
+    w.local('commit', '--allow-empty', '-qm', 'Empty draft');
+    w.row.head = w.local('rev-parse', 'HEAD');
+
+    // Moving a file outside the QA scope still lets the empty draft plan cleanly.
+    w.local('switch', '-qc', 'upstream', base);
+    w.row.base = w.commit('docs/note.md', 'UPSTREAM-DOCS');
+    w.local('switch', '-q', 'feature');
+    await w.finish();
+    assert.equal(w.calls().length, 1);
+
+    // Moving a file inside the QA scope refuses before calling the model.
+    w.local('switch', '-q', 'upstream');
+    w.row.base = w.commit('src/a.ts', 'UPSTREAM-SRC');
+    w.local('switch', '-q', 'feature');
+    const blocked = await w.invoke('qa');
+    assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));
+    assert.equal(blocked.line.refusal, 'base_moved_in_view');
+    assert.match(blocked.line.message, /merge main first/iu);
+    assert.equal(w.calls().length, 1);
+
+    // Merging main into the empty draft clears the refusal.
+    w.local('merge', '--no-edit', 'upstream');
+    w.row.head = w.local('rev-parse', 'HEAD');
+    await w.finish();
+    assert.equal(w.calls().length, 2);
+  },
+);

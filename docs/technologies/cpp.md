@@ -1,7 +1,8 @@
 # C and C++
 
-Temrax builds and tests C and C++ projects that use CMake and register their tests with CTest. It
-runs the whole suite on every change and reads the JUnit report CTest writes. GoogleTest, Catch2
+Temrax builds and tests C and C++ projects that use CMake and register their tests with CTest. By
+default it runs the whole suite on every change (projects can narrow commands with declared paths)
+and reads the JUnit report CTest writes. GoogleTest, Catch2
 and plain test programs work the same way.
 
 You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older versions.
