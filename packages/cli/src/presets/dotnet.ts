@@ -798,9 +798,21 @@ function declarations(text: string, platform: NodeJS.Platform) {
   const source = text
     .replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu, '')
     .replace(/<!\[CDATA\[[\s\S]*?\]\]>/gu, '?');
-  function collect(element: XmlElement, conditional: boolean): void {
+  function collect(element: XmlElement, condition: string | null): void {
     const name = element.name.toLowerCase();
-    conditional ||= element.attributes.has('Condition') || name === 'choose';
+    const hasCondition = element.attributes.has('Condition');
+    const ownCondition = element.attributes.get('Condition')?.trim().replace(/\s+/gu, ' ') ?? '';
+    const nextCondition =
+      ownCondition !== ''
+        ? ownCondition
+        : condition !== null
+          ? condition
+          : hasCondition
+            ? ''
+            : name === 'choose'
+              ? 'Choose'
+              : null;
+    const conditional = nextCondition !== null;
     if (name === 'reference') {
       const assembly = element.attributes.get('Include')?.split(',')[0]?.trim().toLowerCase();
       if (assembly && testAssemblies.has(assembly)) testReference = true;
@@ -813,8 +825,19 @@ function declarations(text: string, platform: NodeJS.Platform) {
           (testPackages.has(include) ||
             isTunitPackage(include) ||
             include === 'microsoft.testing.extensions.trxreport')
-        )
-          throw new Unclear('conditional PackageReference ' + include);
+        ) {
+          const shown =
+            nextCondition.length > 100 ? `${nextCondition.slice(0, 97)}...` : nextCondition;
+          const detail =
+            shown === ''
+              ? ''
+              : shown === 'Choose'
+                ? ' inside <Choose>'
+                : shown.includes('"')
+                  ? ` under Condition='${shown}'`
+                  : ` under Condition="${shown}"`;
+          throw new Unclear('conditional PackageReference ' + include + detail);
+        }
         packages.add(include);
       }
     }
@@ -823,9 +846,9 @@ function declarations(text: string, platform: NodeJS.Platform) {
       const literal = match?.[1]?.trim().toLowerCase();
       values.set(name, conditional || values.has(name) || !literal ? '?' : literal);
     }
-    for (const child of element.children) collect(child, conditional);
+    for (const child of element.children) collect(child, nextCondition);
   }
-  collect(root, false);
+  collect(root, null);
   return {
     sdk,
     packages,
@@ -972,7 +995,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
       (mstest && (enabled ?? ['default', 'allmicrosoft'].includes(profile))) ||
       (has('tunit') && enabled !== false);
     if (!included && !has('microsoft.testing.extensions.trxreport')) {
-      const plainPath = /^[A-Za-z0-9_./-]+$/u.test(path);
+      const plainPath = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/u.test(path);
       const installAdvice = plainPath
         ? `Add it with \`dotnet add ${path} package Microsoft.Testing.Extensions.TrxReport\``
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
@@ -1390,20 +1413,41 @@ function workflowSelectedProjects(
   return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
 }
 
-function testAdvice(reason: string): string {
+function testAdvice(reason: string, file: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  const projectWord = shellWord(`./${file}`);
+  const vstestShape =
+    projectWord !== null
+      ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=dotnet.trx"`
+      : null;
   if (reason === 'TargetFramework or TargetFrameworks')
     return (
-      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework and write a separate TRX file. ' +
+      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework <target> and write a separate TRX file' +
+      (vstestShape
+        ? ` (for example \`${vstestShape}\` with --framework <target> and a distinct LogFileName per target). `
+        : '. ') +
       flags
     );
   if (reason.startsWith('conditional PackageReference '))
     return (
-      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
-      flags
+      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file' +
+      (vstestShape
+        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+        : '. ' + flags)
     );
   if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
-    return 'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.';
+    return (
+      'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. ' +
+      (vstestShape
+        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+        : 'If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.')
+    );
+  if (reason === 'Microsoft.Testing.Platform runner property without global.json test.runner')
+    return (
+      'Add "test": { "runner": "Microsoft.Testing.Platform" } to global.json (and reference Microsoft.Testing.Extensions.TrxReport ' +
+      'if the test framework does not bundle it), commit the change, and run temrax init again. Otherwise name the command that writes TRX ' +
+      'with --test-command, --test-format trx and --test-reports.'
+    );
   return flags;
 }
 
@@ -1448,6 +1492,7 @@ export function commands(
     readonly folder: string;
     readonly file: string;
     readonly testFiles: number;
+    readonly errorReason: string;
     readonly reason: string;
     readonly message: string;
   }[] = [];
@@ -1502,6 +1547,7 @@ export function commands(
           folder,
           file,
           testFiles,
+          errorReason: 'classic',
           reason:
             'is a classic .NET Framework test project that needs a Windows test-framework.cmd script',
           message:
@@ -1536,11 +1582,12 @@ export function commands(
       const message =
         error instanceof Unclear && error.fullMessage
           ? error.fullMessage
-          : `Cannot determine how to test "${file}" (${error.message}). ${testAdvice(error.message)}`;
+          : `Cannot determine how to test "${file}" (${error.message}). ${testAdvice(error.message, file)}`;
       unclear.push({
         folder,
         file,
         testFiles,
+        errorReason: error.message,
         reason: `could not be configured automatically (${error.message})`,
         message,
       });
@@ -1557,6 +1604,21 @@ export function commands(
       let main = unclear[0]!;
       for (const entry of unclear) {
         if (entry.testFiles > main.testFiles) main = entry;
+      }
+      if (main.errorReason === 'Microsoft.Testing.Extensions.TrxReport') {
+        const others = unclear.filter(
+          (entry) =>
+            entry.errorReason === 'Microsoft.Testing.Extensions.TrxReport' &&
+            entry.file !== main.file,
+        );
+        if (others.length > 0) {
+          const shown = others
+            .slice(0, 5)
+            .map((entry) => entry.file)
+            .join(', ');
+          const more = others.length > 5 ? ` and ${others.length - 5} more` : '';
+          return `${main.message} Also missing Microsoft.Testing.Extensions.TrxReport: ${shown}${more}.`;
+        }
       }
       return main.message;
     }

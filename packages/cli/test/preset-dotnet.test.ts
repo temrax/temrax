@@ -2046,3 +2046,177 @@ test('nested unknown condition inside an inactive IsOSPlatform branch is ignored
   const win = setupOn(files, 'win32');
   assert.ok(typeof win === 'string' && win.includes('TargetFrameworks'), String(win));
 });
+
+test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json MTP setting, and sibling TrxReport projects', () => {
+  // 1. Conditional test PackageReference prints the actual MSBuild Condition and VSTest TRX shape.
+  const condRefusal = setup({
+    'tests/Transports.AspNetCore.Tests/Transports.AspNetCore.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+      "  <ItemGroup Condition=\"'$(TargetFramework)' == 'net8.0'\">",
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof condRefusal, 'string');
+  assert.match(String(condRefusal), /under Condition="'\$\(TargetFramework\)' == 'net8\.0'"/u);
+  assert.match(
+    String(condRefusal),
+    /dotnet test \.\/tests\/Transports\.AspNetCore\.Tests\/Transports\.AspNetCore\.Tests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger "trx;LogFileName=dotnet\.trx"/u,
+  );
+  assert.match(
+    String(condRefusal),
+    /--test-format trx and --test-reports "\{reports\}\/dotnet\.trx"/u,
+  );
+
+  // Shell-safety (V1.189 shared shellWord): spaces and apostrophes are double-quoted cleanly,
+  // while `$`, `%`, `!`, backticks, and leading `-` fall back to prose (no single quotes).
+  for (const [quotedPath, expectedWord] of [
+    ['tests/Order Tests/Order Tests.csproj', '"./tests/Order Tests/Order Tests.csproj"'],
+    ["tests/owner's.csproj", '"./tests/owner\'s.csproj"'],
+  ] as const) {
+    const quotedRefusal = setup({
+      [quotedPath]: [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+        "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+        '  </ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    });
+    assert.equal(typeof quotedRefusal, 'string', quotedPath);
+    assert.ok(String(quotedRefusal).includes(`dotnet test ${expectedWord}`), String(quotedRefusal));
+  }
+
+  for (const unsafePath of [
+    'tests/Price$label.csproj',
+    'tests/100%real.csproj',
+    'tests/bang!test.csproj',
+  ]) {
+    const unsafeRefusal = setup({
+      [unsafePath]: [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+        "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+        '  </ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    });
+    assert.equal(typeof unsafeRefusal, 'string', unsafePath);
+    assert.doesNotMatch(String(unsafeRefusal), /dotnet test/u, unsafePath);
+    assert.match(
+      String(unsafeRefusal),
+      /--test-command, --test-format trx and --test-reports\./u,
+      unsafePath,
+    );
+  }
+
+  const dashTrxRefusal = setup({
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    '-dash/Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit.v3" Version="2.0.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof dashTrxRefusal, 'string');
+  assert.doesNotMatch(String(dashTrxRefusal), /dotnet add -dash/u);
+  assert.match(
+    String(dashTrxRefusal),
+    /Add the Microsoft\.Testing\.Extensions\.TrxReport package to "-dash\/Tests\.csproj"/u,
+  );
+
+  const chooseRefusal = setup({
+    'Choose.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+      '  <Choose><When Condition="true"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></When></Choose>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof chooseRefusal, 'string');
+  assert.match(String(chooseRefusal), /under Condition="true"/u);
+
+  // Valid counterpart: unconditional PackageReference configures automatically.
+  const uncondOk = configured({
+    'tests/Transports.AspNetCore.Tests/Transports.AspNetCore.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(uncondOk.commands.length, 1);
+
+  // 2. Conditional IsTestProject prints the VSTest TRX shape for the fallback branch.
+  const isTestRefusal = setup({
+    'src/BuildToolsUnitTests/BuildToolsUnitTests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>$(RunBuildTools)</IsTestProject></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof isTestRefusal, 'string');
+  assert.match(
+    String(isTestRefusal),
+    /dotnet test \.\/src\/BuildToolsUnitTests\/BuildToolsUnitTests\.csproj.*trx;LogFileName=dotnet\.trx/u,
+  );
+
+  // 3. MTP runner property without global.json test.runner explains the exact global.json setting.
+  const mtpNoGlobal = setup({
+    'Maui.Markup.UnitTests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="NUnit" Version="4.2.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  });
+  assert.equal(typeof mtpNoGlobal, 'string');
+  assert.match(
+    String(mtpNoGlobal),
+    /"test": \{ "runner": "Microsoft\.Testing\.Platform" \} to global\.json/u,
+  );
+
+  // 4. Multi-project missing Microsoft.Testing.Extensions.TrxReport lists sibling projects.
+  const mtpCsproj = [
+    '<Project Sdk="Microsoft.NET.Sdk">',
+    '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>',
+    '  <ItemGroup><PackageReference Include="xunit.v3" Version="2.0.0" /></ItemGroup>',
+    '</Project>',
+  ].join('\n');
+  const multiMissing = setup({
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    'A.Tests/A.Tests.csproj': mtpCsproj,
+    'A.Tests/A1.cs': 'class A1 {}',
+    'A.Tests/A2.cs': 'class A2 {}',
+    'B.Tests/B.Tests.csproj': mtpCsproj,
+    'B.Tests/B1.cs': 'class B1 {}',
+    'C.Tests/C.Tests.csproj': mtpCsproj,
+    'C.Tests/C1.cs': 'class C1 {}',
+  });
+  assert.equal(typeof multiMissing, 'string');
+  assert.match(
+    String(multiMissing),
+    /dotnet add A\.Tests\/A\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport/u,
+  );
+  assert.match(
+    String(multiMissing),
+    /Also missing Microsoft\.Testing\.Extensions\.TrxReport: B\.Tests\/B\.Tests\.csproj, C\.Tests\/C\.Tests\.csproj\./u,
+  );
+
+  // Single-project missing TrxReport stays clean without the sibling suffix.
+  const singleMissing = setup({
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    'A.Tests/A.Tests.csproj': mtpCsproj,
+  });
+  assert.equal(typeof singleMissing, 'string');
+  assert.doesNotMatch(
+    String(singleMissing),
+    /Also missing Microsoft\.Testing\.Extensions\.TrxReport/u,
+  );
+});
