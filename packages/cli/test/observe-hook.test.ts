@@ -15,7 +15,7 @@ import {
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import test, { before } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { observationDefaults } from '@temrax/core/observation';
 import {
   fileDestination,
@@ -28,6 +28,39 @@ import { allBytes } from '../../observer/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { git, MAIN, observed, PATTERN, SESSION_CANARY } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
+
+test(
+  'the Windows entry point disables current folder lookup even for hooks',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+    const check = `
+        import { registerHooks } from 'node:module';
+        let guarded;
+        registerHooks({ resolve(specifier, context, next) {
+          if (context.parentURL === ${JSON.stringify(pathToFileURL(main).href)})
+            guarded ??= process.env.NoDefaultCurrentDirectoryInExePath === '1';
+          return next(specifier, context);
+        } });
+        process.on('exit', () => {
+          if (!guarded || process.env.NoDefaultCurrentDirectoryInExePath !== '1') process.exitCode = 99;
+        });
+      `;
+    for (const args of [['--version'], ['observe', 'hook', '--client', 'claude-code']]) {
+      const result = spawnSync(
+        process.execPath,
+        ['--import', 'data:text/javascript,' + encodeURIComponent(check), main, ...args],
+        {
+          env: { SystemRoot: process.env.SystemRoot },
+          input: '',
+          windowsHide: true,
+        },
+      );
+      assert.equal(result.status, 0);
+      if (args[0] === 'observe') assert.equal(result.stdout.length + result.stderr.length, 0);
+    }
+  },
+);
 
 const canaries = [
   'example-prompt-canary',

@@ -1,9 +1,10 @@
 // Turns the test commands of the base configuration into tools of the environment profile, after
 // every check that needs no run (`docs/design/test-commands.md`, "Refusals before anything runs").
 // The profile binds the whole command: a plan approved for one command never runs another.
-import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
-import { delimiter, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { programOnPath as findProgram } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
   changedPaths,
@@ -31,38 +32,14 @@ function toolNames(platform: NodeJS.Platform, name: string): readonly string[] {
   return WINDOWS_ENDINGS.map((ending) => name + ending);
 }
 
-function isInside(folder: string, path: string): boolean {
-  const between = relative(folder, path);
-  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
-}
-
-/**
- * The first program `name` on `path` that the checkout does not supply, as found and as the real
- * file behind it. A folder of installed packages is left out: a change decides what lies there.
- */
+/** Use the same platform endings and checkout exclusions for setup and verification. */
 export function programOnPath(
   platform: NodeJS.Platform,
   path: string | undefined,
   name: string,
   checkout: string,
 ): { readonly found: string; readonly file: string } | null {
-  for (const folder of (path ?? '').split(delimiter)) {
-    if (!isAbsolute(folder) || folder.split(/[\\/]/u).includes('node_modules')) continue;
-    for (const candidate of toolNames(platform, name)) {
-      const found = join(folder, candidate);
-      try {
-        if (!statSync(found).isFile()) continue;
-        if (platform !== 'win32') accessSync(found, constants.X_OK);
-        const file = realpathSync.native(found);
-        const root = realpathSync.native(checkout);
-        if (isInside(root, file) || isInside(root, realpathSync.native(folder))) continue;
-        return { found, file };
-      } catch {
-        // Not there or not to be read: the next folder may have it.
-      }
-    }
-  }
-  return null;
+  return findProgram([checkout], toolNames(platform, name), path);
 }
 
 function wrapperScript(

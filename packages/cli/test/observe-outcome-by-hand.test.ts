@@ -409,6 +409,28 @@ test('a session that begins on a landing keeps what it read there for its change
   });
 });
 
+test('a change that lands as its own commit keeps the work up to its landing, and the next one what came after', async (t) => {
+  const { repository, at, main, session, says, change, mark, squash, decided, report } = byHand(t);
+  const first = change('first', at('10:00'), main());
+  // The tests, the review and the delivery each mark the last commit, long after it was written.
+  await mark(first, '10:01', session(1));
+  await mark(first, '10:03', session(1));
+  await mark(first, '10:05', session(1));
+  decided(21, first, '10:07');
+  const head = git(first, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  git(repository, null, 'reset', '--quiet', '--hard', head);
+  await mark(repository, '10:09', session(1));
+  const second = change('second', at('10:11'), main());
+  await mark(second, '10:12', session(1));
+  squash(second, at('10:14'), 22);
+  const before = { '10:00': 1, '10:02': 2, '10:04': 4, '10:06': 8 };
+  says(session(1), { ...before, '10:08': 16, '10:10': 32, '10:13': 64 });
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 21: [priceOf(1 + 2 + 4 + 8), 0], 22: [priceOf(16 + 32 + 64), 0], none: 0 },
+  });
+});
+
 for (const pushed of [true, false])
   test(`a commit that was written anew does not count for the next change of its branch, ${pushed ? 'pushed by hand' : 'landed without its number'}`, async (t) => {
     const {

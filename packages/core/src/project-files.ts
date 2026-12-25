@@ -2,9 +2,26 @@
 // decision 6): the launchers of the project's own tools, found by Node's resolver from the
 // project's root and contained in its checkout. Stack and runner adapters share this through the
 // kernel, since they never import each other (dependency table row 3).
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import path, { dirname, join, relative, sep } from 'node:path';
+import path, {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 
 /**
  * Whether `target` lies strictly below `root` in the path syntax of `paths` (the platform's by
@@ -27,6 +44,66 @@ export function isInside(
     between !== '..' &&
     !between.startsWith('..' + paths.sep)
   );
+}
+
+// A linked checkout has a .git file. Locate it without starting Git.
+export function checkoutOf(root: string): string | null {
+  let folder = resolve(root);
+  for (;;) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return folder;
+    const parent = dirname(folder);
+    if (parent === folder) return null;
+    folder = parent;
+  }
+}
+
+const packages = /(?:^|[\\/])node_modules(?:[\\/]|$)/iu;
+
+// On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules.
+function globalLauncher(directory: string, file: string): boolean {
+  if (process.platform === 'win32' || path.basename(directory) !== 'bin') return false;
+  const modules = join(dirname(directory), 'lib', 'node_modules');
+  const target = relative(modules, file);
+  return isInside(modules, file) && !target.startsWith('.') && !packages.test(target);
+}
+
+/** Check both the path used to launch the program and the file behind any links. */
+export function programOnPath(
+  checkouts: readonly string[],
+  names: readonly string[],
+  path: string | undefined,
+  usual: readonly string[] = [],
+): { readonly found: string; readonly file: string } | null {
+  let roots: string[];
+  try {
+    roots = checkouts.flatMap((root) => [root, realpathSync.native(root)]);
+  } catch {
+    return null;
+  }
+  const inCheckout = (file: string) =>
+    roots.some((root) => relative(root, file) === '' || isInside(root, file));
+  const excluded = (folder: string) => packages.test(folder) || inCheckout(folder);
+  for (const folder of [...usual, ...(path ?? '').split(delimiter)]) {
+    // A relative entry can name a different program when the child starts in another directory.
+    if (!isAbsolute(folder) || (process.platform === 'win32' && parse(folder).root.length < 2))
+      continue;
+    if (excluded(folder)) continue;
+    for (const name of names) {
+      const found = join(folder, name);
+      try {
+        if (!statSync(found).isFile()) continue;
+        const directory = realpathSync.native(folder);
+        const file = realpathSync.native(found);
+        if (excluded(directory) || inCheckout(file)) continue;
+        if (packages.test(file) && !globalLauncher(directory, file)) continue;
+        if (process.platform !== 'win32') accessSync(found, constants.X_OK);
+        return { found, file };
+      } catch {
+        // A missing or inaccessible candidate does not hide a later installation.
+      }
+    }
+  }
+  return null;
 }
 
 /** A relative path the step argument grammar carries: no `.` or `..` segment, no leading `-`/`+`. */

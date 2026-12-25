@@ -2000,3 +2000,24 @@ test('a refused change is over when "Rebase and merge" brought its files, and an
     [21, 'refused'],
   ]);
 });
+
+test('a change keeps the work after the refusal of the one that stands on it', async (t) => {
+  const { at, main, session, says, change, mark, squash, decided, report, rows } = delivering(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  const upper = change('upper', at('10:03'), 'lower');
+  await mark(upper, '10:04', session(1));
+  decided(21, upper, '10:05', 'red');
+  // The session goes back to the lower branch and lands it.
+  await mark(lower, '10:08', session(1));
+  squash(lower, at('10:10'), 20);
+  says(session(1), { '10:00': 1, '10:03': 2, '10:07': 4, '10:09': 8 });
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state, usd }) => [pullRequest, state, usd]),
+    [
+      [20, 'not_verified', priceOf(1 + 4 + 8)],
+      [21, 'refused', priceOf(2)],
+    ],
+  );
+  assert.equal(costsOf(await report()).none, 0);
+});

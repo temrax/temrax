@@ -37,4 +37,4 @@ a clean install of the tarballs starts the keeper ([releasing](../../docs/delive
 
 ## Size
 
-The pinned runtime, CPython 3.15.2, is a 13.7 MB archive and 26.5 MB in 39 files.
+The CPython 3.15.3 archive is 13.7 MB. The package keeps 33 unchanged files (17,052,637 bytes) after leaving out OpenSSL and SQLite.
