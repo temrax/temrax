@@ -1293,12 +1293,40 @@ test('V1.114 C7: literal tracked MSBuild imports, TUnit under MTP, non-literal o
   assert.equal(mauiWithGlobalJson.commands[0]!.args?.[1], '--project');
 
   // READING-597 S8: `init` prints a note naming MSBUILDDISABLENODEREUSE=1 for MTP projects and
-  // stays quiet for VSTest projects.
+  // leaves that warning out for VSTest projects.
   const mtpNotes = dotnetSetupNotes(mauiWithGlobalJson.commands);
-  assert.equal(mtpNotes.length, 1);
+  assert.equal(mtpNotes.length, 2);
   assert.match(mtpNotes[0]!, /MSBUILDDISABLENODEREUSE=1/u);
   const vstest = configured({ 'Demo.csproj': project('xunit') });
-  assert.deepEqual(dotnetSetupNotes(vstest.commands), []);
+  assert.deepEqual(dotnetSetupNotes(vstest.commands), [
+    'In each new worktree and after package changes, run `dotnet restore ./Demo.csproj` before testing.',
+  ]);
+});
+
+test('a new worktree needs a restore for each test project, even without a solution', () => {
+  const vstest = configured({ 'App.Tests/App.Tests.csproj': project('xunit') }).commands[0]!;
+  const mtp = configured({ 'global.json': native, 'Checks.csproj': project('native') })
+    .commands[0]!;
+  const restore = (commands: Parameters<typeof dotnetSetupNotes>[0]) =>
+    dotnetSetupNotes(commands).filter((line) => line.includes('restore'));
+  const suite = { ...vstest, cwd: 'Web Shop' };
+  const notes = restore([suite, suite, mtp]);
+  assert.equal(notes.length, 2);
+  assert.match(
+    notes[0]!,
+    /worktree.*dotnet restore "\.\/Web Shop\/App\.Tests\/App\.Tests\.csproj"/u,
+  );
+  assert.match(notes[1]!, /dotnet restore \.\/Checks\.csproj/u);
+  const [nameOnly] = restore([{ ...suite, cwd: 'Price$label' }]);
+  assert.match(nameOnly!, /Price\$label\/App\.Tests\/App\.Tests\.csproj/u);
+  assert.doesNotMatch(nameOnly!, /dotnet restore/u);
+  assert.deepEqual(
+    restore([
+      { ...vstest, args: ['test', './App.csproj'] },
+      { ...vstest, tool: 'other' },
+    ]),
+    [],
+  );
 });
 
 test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Windows', () => {
@@ -1311,6 +1339,7 @@ test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Win
   assert.equal(multiWin.commands.length, 2);
   assert.deepEqual(dotnetSetupNotes(multiWin.commands), [
     'Configured .NET target frameworks (net10.0-windows7.0, net8.0-windows7.0) require Windows to run tests.',
+    'In each new worktree and after package changes, run `dotnet restore ./Controls.Tests/Controls.Tests.csproj` before testing.',
   ]);
 
   const singleWin = configured({
@@ -1321,6 +1350,7 @@ test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Win
   });
   assert.deepEqual(dotnetSetupNotes(singleWin.commands), [
     'Configured .NET target framework "net8.0-windows" requires Windows to run tests.',
+    'In each new worktree and after package changes, run `dotnet restore ./Wpf.Tests/Wpf.Tests.csproj` before testing.',
   ]);
 
   // Combined MTP + -windows returns both notes.
@@ -1331,7 +1361,7 @@ test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Win
     'App.Tests/AppTests.cs': 'class AppTests {}',
   });
   const combined = dotnetSetupNotes(mtpWin.commands);
-  assert.equal(combined.length, 2);
+  assert.equal(combined.length, 3);
   assert.match(combined[0]!, /MSBUILDDISABLENODEREUSE=1/u);
   assert.match(combined[1]!, /net10\.0-windows10\.0\.19041\.0.*requires Windows/u);
 });

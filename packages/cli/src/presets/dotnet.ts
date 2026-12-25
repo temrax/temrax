@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = '.NET';
@@ -1571,7 +1572,7 @@ export function commands(
 const windowsOnlyTarget =
   /^(?:net(?:462|4\.6\.2|47|4\.7|471|4\.7\.1|472|4\.7\.2|48|4\.8|481|4\.8\.1)|net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?)$/iu;
 
-/** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
+/** Setup notes for the selected test runner, platform and per-worktree dependencies. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {
   const notes: string[] = [];
   const usesMtp = configured.some(
@@ -1598,6 +1599,22 @@ export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly
       sorted.length === 1
         ? `Configured .NET target framework "${sorted[0]}" requires Windows to run tests.`
         : `Configured .NET target frameworks (${sorted.join(', ')}) require Windows to run tests.`,
+    );
+  }
+  // A new worktree has no obj/project.assets.json. Restoring the selected project
+  // works even when the root has no solution, or has several.
+  const projects = new Set<string>();
+  for (const { tool, args, cwd } of configured) {
+    if (tool !== 'dotnet' || args?.[0] !== 'test' || !args.includes('--no-restore')) continue;
+    const file = args[args[1] === '--project' ? 2 : 1];
+    if (file?.startsWith('./')) projects.add('./' + posix.join(cwd ?? '.', file));
+  }
+  for (const project of projects) {
+    const word = shellWord(project);
+    notes.push(
+      word === null
+        ? `In each new worktree, restore the packages for ${JSON.stringify(project)} before running the tests.`
+        : `In each new worktree and after package changes, run \`dotnet restore ${word}\` before testing.`,
     );
   }
   return notes;
