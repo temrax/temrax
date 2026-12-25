@@ -25,7 +25,7 @@ test(
     assert.equal(unconfigured.lastLine().refusal, 'review_unconfigured');
     assert.match(
       String(unconfigured.lastLine().message),
-      /has version 4, which knows no review\. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review and/u,
+      /has version 4, which knows no review\. Set "schemaVersion" to 10 in it, run temrax agents apply --setup review --writers <claude, codex or antigravity> and/u,
     );
 
     const pull = await setup(t, 'VERDICT: APPROVE');

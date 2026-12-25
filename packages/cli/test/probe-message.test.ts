@@ -56,6 +56,7 @@ test('the refusal says what happened and which other model helps', () => {
   const others = {
     passed: ['gpt-6.1-terra:medium', 'gpt-6.1-terra:high', 'gpt-6.1-sol:high'],
     suggested: 'gpt-6.1-sol:xhigh',
+    setup: 'review' as 'review' | 'review-and-qa',
   };
   const unaudited = { ...TRACE, allowedRead: false, unaudited: ['statement'] as const };
   const says = (found: Partial<ProbeEntry>, known = others) => failedCheck(entry(found), known);
@@ -75,9 +76,16 @@ test('the refusal says what happened and which other model helps', () => {
     [[], null, /to the default branch\.$/u],
   ] as const)
     assert.match(
-      says({ trace: unaudited }, { passed: [...passed], suggested: suggested! }).hint,
+      says({ trace: unaudited }, { ...others, passed: [...passed], suggested: suggested! }).hint,
       end,
     );
+
+  // A project that asks for a QA plan, too, keeps it.
+  assert.match(form.hint, /agents apply --setup review --reviewers /u);
+  assert.match(
+    says({ trace: unaudited }, { ...others, setup: 'review-and-qa' }).hint,
+    /agents apply --setup review-and-qa --reviewers /u,
+  );
 
   // A model that got through is another case, whatever the form.
   for (const [trace, says_] of [
@@ -201,6 +209,9 @@ test(
     };
     const c = reviewCheckout(t, {
       ...REVIEWED,
+      // A QA plan for other files: the advice must not turn it off.
+      schemaVersion: 10,
+      qa: { required: [{ role: 'planner', paths: ['docs/'] }] },
       router: {
         ...REVIEWED.router,
         route: 'subscription-only',
@@ -231,7 +242,7 @@ test(
     );
     assert.match(
       line.hint,
-      /^Run temrax review run --profile second: the project allows gemini-4-neon:high for this review, too\. To stay with Claude Code: .*choose another model for this reviewer/u,
+      /^Run temrax review run --profile second: the project allows gemini-4-neon:high for this review, too\. To stay with Claude Code: .*choose another model for this reviewer with temrax agents apply --setup review-and-qa /u,
     );
     assert.doesNotMatch(line.hint, /temrax doctor/u);
     // Who names the role goes on with it, and who names the reviewer hears of no other.

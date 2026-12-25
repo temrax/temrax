@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -205,7 +206,27 @@ test('a change without a demanded review needs none, and only the base says what
   const none = reviewCheckout(t, CONFIG);
   const { exit, line } = await none.review(null);
   assert.deepEqual([exit, line.refusal], [EXIT.refused, 'review_unconfigured']);
-  assert.match(line.message, /temrax agents apply --setup review/u);
+  assert.match(
+    line.message,
+    /Set "schemaVersion" to 10 .* --writers <claude, codex or antigravity> /u,
+  );
+  // Typed as it stands there, the advice does turn the review on, and a QA plan stays required.
+  const qa = { required: [{ role: 'planner', paths: 'repository' }] };
+  for (const [config, setup] of [
+    [{ ...CONFIG, schemaVersion: 7 }, 'review'],
+    [{ ...CONFIG, schemaVersion: 10, qa }, 'review-and-qa'],
+  ] as const) {
+    const c = reviewCheckout(t, config);
+    const { message } = (await c.review(c.session('codex', API_MODEL))).line;
+    const [, advice] = /temrax (agents apply .*) turns it on/u.exec(message)!;
+    assert.equal(advice, `agents apply --setup ${setup} --writers codex`);
+    assert.equal(await run(advice.split(' '), c.host), EXIT.passed, c.world.lines.at(-1));
+    const { review, qa: kept } = JSON.parse(
+      readFileSync(join(c.work, 'temrax.config.json'), 'utf8'),
+    );
+    assert.equal(review.required.length, 1);
+    assert.deepEqual(kept, 'qa' in config ? qa : undefined);
+  }
   // A file that Temrax cannot read, and a word that it does not know.
   const newer = await reviewCheckout(t, { schemaVersion: 11 }).review(null);
   assert.deepEqual([newer.exit, newer.line.refusal], [EXIT.refused, 'config_refused']);
