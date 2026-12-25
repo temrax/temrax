@@ -101,6 +101,13 @@ Run `temrax init` from the trusted root of a GitHub checkout on the current
 `main`. Setup checks for a project it can test, access to the GitHub project
 and a working process launcher before it writes. The explicit directory form
 `temrax init --repository <absolute-directory>` omits those preflight checks.
+Single-user support is built for GitHub Enterprise, proven against recorded answers, not yet on a real server.
+For `*.ghe.com` or Enterprise Server 3.21 or newer, sign in with GitHub CLI on your host.
+Check the name reported by setup before confirming it with `temrax init --github-host <hostname>`.
+Publish `githubHost` in configuration version 10 on `main` and fetch `origin/main` before working.
+The origin must match the configured name exactly. The GitHub App, team mode and the server
+check in the queue are unavailable there. The Actions app number is unknown.
+
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
 imports them from `CLAUDE.md` and installs read restrictions in `.claude/settings.json`.

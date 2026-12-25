@@ -66,7 +66,6 @@ import {
   leaveOutKnown,
   endAtLanding,
   commonGitFolder,
-  githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -118,6 +117,7 @@ import {
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
+import { githubSite } from './github-site.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -145,6 +145,7 @@ import {
   PROJECT_FILE,
   projectIdentity,
   type ProjectIdentity,
+  observedSite,
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
@@ -206,6 +207,7 @@ const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 interface ObserveRequest {
   readonly reportVersion: '2' | '3' | '4';
   readonly github: GitHubObservation;
+  readonly githubHost: string;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
@@ -446,7 +448,11 @@ async function besideOwnRoot(
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const namedRecords =
     options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
-  const recordRepository = namedRecords ?? (await githubOrigin(repository, options.value('--git')));
+  const github = githubObservation(host, options, prefix, repository);
+  const site = github
+    ? await githubSite({ repository, git: github.git })
+    : await observedSite(repository, options.value('--git'));
+  const recordRepository = namedRecords ?? site.name;
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -455,7 +461,8 @@ async function besideOwnRoot(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request = {
-    github: githubObservation(host, options, prefix, repository),
+    github,
+    githubHost: site.host,
     platform: host.platform,
     repository,
     stream: choice(options, '--stream', STREAMS, 'operational'),
@@ -478,7 +485,13 @@ async function besideOwnRoot(
     verifyResults,
     sharedResults: namedResults.length === 0,
     keptRuns,
-    project: await projectIdentity(host.platform, repository, namedRecords, options.value('--git')),
+    project: await projectIdentity(
+      host.platform,
+      repository,
+      namedRecords,
+      options.value('--git'),
+      site,
+    ),
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -1300,7 +1313,7 @@ async function observerAccount(host: Host, options: ParsedOptions, repository: s
     const account = await actingAccount(
       approvalAccount(host, chosen, {
         repository,
-        git: chosen.vcs === 'local' ? observationGit(host, options, repository) : '',
+        git: observationGit(host, options, repository),
       }),
     );
     return teamAccount(account) ? account : null;
@@ -1373,8 +1386,11 @@ async function readProject(
       git: observationGit(host, options, base.repository),
       gh: githubProgram(host, options, base.repository),
     };
-    const github = await githubOrigin(base.repository, programs.git);
-    await fetchMain(base.repository, base.main, programs, github);
+    const site = await githubSite(
+      { repository: base.repository, git: programs.git },
+      options.value('--github-repository') ? 'api' : 'checkout',
+    );
+    await fetchMain(base.repository, base.main, programs, site.name, site.host);
   }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
@@ -1596,7 +1612,7 @@ async function checkOptions(
   const named =
     git === null ||
     host.environment[variablePrefix + records] !== undefined ||
-    (await githubOrigin(base.repository, git)) !== null;
+    (await observedSite(base.repository, git)).name !== null;
   const own = { ...host, environment: named ? { [records]: 'named/elsewhere' } : {} };
   const root = folderOption(own, options, '--root', null, '');
   await besideOwnRoot(own, options, base, '', root).catch((error: unknown) => {
@@ -1773,6 +1789,7 @@ async function collectProject(
           ci,
           request.repository,
           options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+          request.githubHost,
         );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(

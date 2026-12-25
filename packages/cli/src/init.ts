@@ -22,6 +22,8 @@ import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { checkLauncher } from './doctor.ts';
+import { githubSite, publicHost } from './github-site.ts';
+import { gitExecutable } from './settings.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
@@ -617,7 +619,11 @@ function unwritten(name: string, error: unknown): unknown {
 }
 
 export async function init(argv: readonly string[], host: Host) {
-  const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
+  const options = parseOptions(argv, {
+    '--repository': 'value',
+    '--github-host': 'value',
+    ...COMMAND_OPTIONS,
+  });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
@@ -625,7 +631,11 @@ export async function init(argv: readonly string[], host: Host) {
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
   const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, files } = selected;
+  const { stack, commands, notCovered, files } = selected;
+  let settings = selected.settings;
+  const confirm = options.value('--github-host');
+  const initHost = confirm === undefined ? {} : { confirm };
+  let githubHost = publicHost;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
@@ -636,7 +646,8 @@ export async function init(argv: readonly string[], host: Host) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
-      checkout = await project(host, root);
+      checkout = await project(host, root, undefined, initHost);
+      githubHost = checkout.githubHost;
     } catch (error) {
       if (error instanceof CliRefusal && error.code === 'checkout_refused')
         throw new CliRefusal(
@@ -654,6 +665,16 @@ export async function init(argv: readonly string[], host: Host) {
     }
     if (!(await checkLauncher(host)))
       throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
+  } else if (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false })) {
+    githubHost = (
+      await githubSite({ repository: root, git: gitExecutable(host, options) }, initHost)
+    ).host;
+  }
+  if (githubHost !== publicHost) {
+    const config = JSON.parse(settings);
+    // Keep the project's command layout byte for byte when its host is already confirmed.
+    if (config.githubHost !== githubHost)
+      settings = json({ ...config, schemaVersion: 10, githubHost });
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
@@ -757,6 +778,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       clients,
       hostChecked: arg === undefined,
+      ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
       ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),

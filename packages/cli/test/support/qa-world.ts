@@ -27,6 +27,7 @@ export async function setup(
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
   inventory = false,
   omissions = false,
+  githubHost?: string,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -34,7 +35,8 @@ export async function setup(
   }
   const config = {
     ...template,
-    schemaVersion: budget ? 9 : 8,
+    schemaVersion: githubHost ? 10 : budget ? 9 : 8,
+    ...(githubHost ? { githubHost } : {}),
     security: {
       ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
       providerData: template.security.providerData.map((rule) =>
@@ -58,7 +60,7 @@ export async function setup(
     ...(paths ? { qa: { required: [{ role: 'qa', paths }] } } : {}),
   };
   const w = await gateWorld(t, {
-    config: { version: budget ? 9 : 8, extra: config },
+    config: { version: githubHost ? 10 : budget ? 9 : 8, extra: config },
     files: {
       ...VERIFIED_PROJECT,
       '.gitignore': '.temrax/*\n!.temrax/test-concept.md\n',
@@ -85,7 +87,8 @@ export async function setup(
   const { work, world } = w;
   const local = (...args: string[]) => git(work, args);
   local('branch', '-m', 'feature');
-  local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
+  local('remote', 'add', 'origin', 'https://' + (githubHost ?? 'github.com') + '/' + NAME + '.git');
+  if (githubHost) local('update-ref', 'refs/remotes/origin/main', w.base);
   const row = {
     number: PULL,
     target: NAME,
@@ -109,7 +112,7 @@ export async function setup(
     landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
   });
-  let platformCalls = 0;
+  const requests: (readonly string[])[] = [];
   const host: typeof w.host = {
     ...w.host,
     ...(budget
@@ -117,7 +120,7 @@ export async function setup(
       : {}),
     github: () => ({
       run: async (args, input, limit) => {
-        platformCalls++;
+        requests.push(args);
         if (args[3]?.startsWith('repos/' + NAME + '/pulls?'))
           return { exit: 0, stdout: Buffer.from(JSON.stringify([row])) };
         if (args[3] === 'repos/' + NAME + '/pulls/7')
@@ -226,7 +229,8 @@ export async function setup(
     store,
     common,
     bare: w.bare,
-    platformCalls: () => platformCalls,
+    requests,
+    platformCalls: () => requests.length,
     row,
     order,
     work,

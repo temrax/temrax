@@ -40,6 +40,7 @@ import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { githubSite, singleUserOnly, queueServer } from './github-site.ts';
 import { FetchRefusal, transportOf } from './records-fetch.ts';
 import { readContract } from './verify.ts';
 import {
@@ -88,6 +89,7 @@ const commitValue = (value: string, name: string) => {
 function remoteOf(remote: string): string {
   try {
     transportOf(remote);
+    queueServer(remote);
   } catch (error) {
     if (error instanceof FetchRefusal)
       throw new CliRefusal('invalid_option', 'option --remote takes an https URL or a full path');
@@ -133,7 +135,11 @@ async function subjectOf(input: {
   readonly given: GivenSubject | null;
 }): Promise<SubjectOf> {
   const { host, given } = input;
-  if (input.remote === null)
+  if (input.remote === null) {
+    singleUserOnly(
+      (await githubSite({ repository: input.repository!, git: input.git })).host,
+      'The queue server check',
+    );
     return {
       outcome: 'resolved',
       target: {
@@ -144,6 +150,7 @@ async function subjectOf(input: {
       head: given!.head,
       contract: given!.contract,
     };
+  }
   if (input.gh === null)
     throw new CliRefusal('invalid_option', 'option --remote needs --gh for the queue entry');
   const folder = join(input.work, 'own');

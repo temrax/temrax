@@ -19,6 +19,7 @@ import {
   type ActionsApi,
   type PreviousGroup,
 } from '@temrax/ci-github-actions';
+import { queueServer } from './github-site.ts';
 import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
@@ -211,6 +212,7 @@ function runOf(host: Host, options: ParsedOptions): Run {
   const remote = requiredValue(options, '--remote');
   try {
     transportOf(remote);
+    queueServer(remote);
   } catch (error) {
     if (error instanceof FetchRefusal)
       throw new CliRefusal('invalid_option', 'option --remote takes an https URL or a full path');

@@ -2,7 +2,8 @@
 // browser. No server, no port and no request. The page never writes.
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { githubOrigin } from '@temrax/observer';
+import { observedSite } from './project-identity.ts';
+import { publicHost } from './github-site.ts';
 import type { Host } from './host.ts';
 import { NotSetUp, observedProject, SOURCE_OPTIONS, type JournalView } from './observe.ts';
 import { parseOptions } from './options.ts';
@@ -82,7 +83,10 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const project = await observedProject(host, options);
   // A wrong option is refused. Whatever goes wrong after this gives a page with the reason.
   await project.check();
-  const github = await githubOrigin(project.repository);
+  const { name: github, host: githubHost } = await observedSite(
+    project.repository,
+    options.value('--git'),
+  );
   const { view, journal } = await readJournalOf(project);
   // Settings named on the command line say nothing about what the project had earlier.
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
@@ -95,7 +99,11 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
     renderPage({
       format: 'temrax-ui/1',
       generatedAt: (host.now?.() ?? new Date()).toISOString(),
-      project: { name: github ?? project.name, github },
+      project: {
+        name: github ?? project.name,
+        github,
+        ...(githubHost === publicHost ? {} : { githubHost }),
+      },
       journal,
       cost: view === null ? null : costModel(view, history, plans),
     }),

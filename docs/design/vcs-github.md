@@ -22,6 +22,25 @@ The CLI passes `ghCommand` with the chosen executable. The executable authentica
 and GraphQL's `viewer.login` names the developer. The runner drops `GH_REPO` and `GH_HOST`
 and disables prompts.
 
+## GitHub Enterprise for one user
+
+This path is built for GitHub Enterprise, proven against recorded answers, not yet on a real server.
+It covers `*.ghe.com` and GitHub Enterprise Server 3.21 or newer with a personal GitHub CLI sign-in.
+Check the company hostname independently. From the current `main`, run `temrax init`.
+If the reported name is correct, repeat with `temrax init --github-host <hostname>`.
+Use the exact lower-case DNS name without a scheme, path or port. Commit the generated version 10
+configuration and publish it on the default branch before starting a delivery.
+
+The optional top-level `githubHost` defaults to `github.com`. Fetch `origin/main` before working.
+Temrax reads that commit or, when there is no tracking ref, local `main`. The proposed change,
+the working copy and `GH_HOST` cannot choose the host. A single HTTPS, SSH or scp-style origin
+must name it exactly. If the expected name differs, check the remote and the configuration on
+main before trying again. The host follows every REST and GraphQL request and each pull request link.
+
+The GitHub App, team mode and the server check in the queue are unavailable on Enterprise.
+The Actions app number is unknown there. The public app number gives no evidence about an
+Enterprise check. Company certificates, proxy settings and API version selection are unchanged.
+
 ## GitHub App as a developer
 
 `githubAppVcs` takes an app ID and an absolute private key path. It signs a short-lived

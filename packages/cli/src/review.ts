@@ -1065,6 +1065,7 @@ async function withQa(
     target.adapter,
     target.name,
     planned.vcs,
+    repo,
   )(target.number).catch(() => null);
   const stored = await readRoleResults(gitGovernanceStore(repo, 'role-result'), {
     repository: target.name,

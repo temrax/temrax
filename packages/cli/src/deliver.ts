@@ -16,6 +16,7 @@ import {
   repositoryHead,
   verifierLocation,
 } from '@temrax/verify';
+import { githubSite } from './github-site.ts';
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
@@ -76,7 +77,12 @@ function githubProgram(host: Host) {
   return gh;
 }
 
-export async function project(host: Host, root: string, gh = githubProgram(host)) {
+export async function project(
+  host: Host,
+  root: string,
+  gh = githubProgram(host),
+  init?: { confirm?: string },
+) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
   try {
@@ -85,9 +91,11 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
       { role: 'git', location: git },
       { role: 'git', location: gh },
     ]);
-    const checkout = await githubCheckout(repo);
-    if (checkout) return { ...checkout, repo, gh };
-  } catch {
+    const { host: githubHost } = await githubSite(repo, init ?? 'checkout');
+    const checkout = await githubCheckout(repo, githubHost);
+    if (checkout) return { ...checkout, repo, gh, githubHost };
+  } catch (error) {
+    if (error instanceof CliRefusal) throw error;
     /* Neither remote strings nor local paths belong in a refusal. */
   }
   throw new CliRefusal(
@@ -107,7 +115,14 @@ async function readGithub(
   try {
     const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
     const answer = await runner.run(
-      ['api', '--hostname', 'github.com', 'repos/' + target.name + '/' + resource, '--jq', select],
+      [
+        'api',
+        '--hostname',
+        target.githubHost,
+        'repos/' + target.name + '/' + resource,
+        '--jq',
+        select,
+      ],
       null,
       16384,
     );

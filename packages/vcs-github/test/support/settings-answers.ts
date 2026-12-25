@@ -145,7 +145,7 @@ export const configured = (): Map<string, Answer> =>
  * A fake `gh` that answers a GET of a known path from `answers` and refuses anything else: another
  * method, another host or an unknown path fails the test. `calls` records every argument vector.
  */
-export function fakeGh(answers: ReadonlyMap<string, Answer>) {
+export function fakeGh(answers: ReadonlyMap<string, Answer>, expectedHost = 'github.com') {
   const calls: (readonly string[])[] = [];
   const runner: GitHubRunner = {
     async run(args) {
@@ -155,7 +155,7 @@ export function fakeGh(answers: ReadonlyMap<string, Answer>) {
         args.length !== 6 ||
         api !== 'api' ||
         hostFlag !== '--hostname' ||
-        host !== 'github.com' ||
+        host !== expectedHost ||
         method !== '-X' ||
         verb !== 'GET'
       )

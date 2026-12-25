@@ -87,7 +87,8 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
+import { githubSite } from './github-site.ts';
+import { CLIENT_OPTIONS, clientSettings, hostPath, gitExecutable } from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -752,7 +753,16 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(...verified.checks);
     }
 
-    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
+    const site =
+      vcsRequest && 'gh' in vcsRequest
+        ? await githubSite(
+            verifyRequest?.candidate ?? {
+              repository: process.cwd(),
+              git: gitExecutable(host, options),
+            },
+          )
+        : null;
+    checks.push(...(await platformChecks(host, vcsRequest, configurations, site?.host)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not

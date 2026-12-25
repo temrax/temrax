@@ -193,10 +193,14 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
   monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
   planned separately.
-- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
-  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
-  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
-  `lfs.repositoryformatversion` into `.git/config`.
+- **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
+  (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
+  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys (`unsafe_git_configuration`). Clean Windows
+  checkouts with tracked symlinks (`core.symlinks=false` text stubs or plain relative Windows NTFS
+  symlinks) and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
+- **A tracked folder replaced by a junction on Windows:** When the junction names its target by volume
+  (`\\?\Volume{...}`) and the target holds exactly the same content, verification takes it for the
+  folder itself. Any other link in place of a folder counts as a change.
 - **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
   commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
   in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until

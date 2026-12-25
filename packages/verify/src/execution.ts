@@ -59,6 +59,7 @@ import {
   commitIndex,
   isTreeIntact,
   isWorkingTreeClean,
+  openedName,
   resolveCommit,
   trackedEntries,
   untrackedEntries,
@@ -364,12 +365,12 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
 
 /**
  * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth, the name
- * compared without regard to case or Unicode form (a case-insensitive file system opens `.GITIGNORE`
- * as the folder's `.gitignore`). A folder too large to walk counts as holding one (fail closed).
+ * compared as `openedName` reads it (a case-insensitive file system opens `.GITIGNORE` as the folder's
+ * `.gitignore`). A folder too large to walk counts as holding one (fail closed).
  */
 function holdsIgnoreFile(checkout: string, entry: string): boolean {
   const name = entry.replace(/\/$/u, '');
-  if (!entry.endsWith('/')) return folded(name.split('/').at(-1)!) === '.gitignore';
+  if (!entry.endsWith('/')) return openedName(name.split('/').at(-1)!) === '.gitignore';
   let budget = 100000;
   const walk = (folder: string): boolean => {
     let names: string[];
@@ -380,7 +381,7 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
     }
     for (const child of names) {
       if ((budget -= 1) < 0) return true;
-      if (folded(child) === '.gitignore') return true;
+      if (openedName(child) === '.gitignore') return true;
       const path = join(folder, child);
       try {
         const status = lstatSync(path);

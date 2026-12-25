@@ -337,6 +337,8 @@ export interface ConfigLayerV9 extends Omit<ConfigLayerV8, 'schemaVersion'> {
  */
 export interface ConfigLayerV10 extends Omit<ConfigLayerV9, 'schemaVersion' | 'observation'> {
   readonly schemaVersion: 10;
+  /** Host confirmed at setup, authoritative only on the default branch. */
+  readonly githubHost?: string;
   readonly observation?: ObservationConfigV10;
 }
 export type ConfigLayer =

@@ -40,6 +40,7 @@ const timelineQuery = `query($owner: String!, $name: String!, $number: Int!) {
 }`;
 
 export interface PullTarget {
+  readonly host?: string;
   readonly repository: string;
   readonly pullRequest: number;
   readonly commit: string;
@@ -114,7 +115,7 @@ export async function readPullTimeline(target: PullTarget, runner: GhRunner) {
       'api',
       'graphql',
       '--hostname',
-      'github.com',
+      target.host ?? 'github.com',
       '-f',
       `query=${timelineQuery}`,
       '-f',
@@ -217,7 +218,7 @@ export async function readPullRunTimes(
   )
     throw new CiRefusal('invalid_request');
   const during = subject.event === 'pull_request' ? subject.during : undefined;
-  const api = repositoryApi(repository, runner);
+  const api = repositoryApi(repository, runner, target.host);
   const document = await api.get(
     `/actions/runs?event=${event}&head_sha=${head}&per_page=${pageSize}`,
   );

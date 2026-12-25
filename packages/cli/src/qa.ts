@@ -296,6 +296,7 @@ export async function qa(argv: readonly string[], host: Host) {
     host.github?.(gh) ?? ghCommand({ program: gh }),
     name,
     pull.number,
+    target.githubHost,
   );
   if (order === null)
     throw new CliRefusal('qa_order_unreadable', 'Cannot read the pull request text.');

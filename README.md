@@ -39,6 +39,12 @@ Run [Temrax 1.0.0][release] directly from npm to see the options without startin
 npx temrax@1.0.0 deliver --help
 ```
 
+### GitHub Enterprise in the development version
+
+Single-user support is built for GitHub Enterprise, proven against recorded answers, not yet on a real server.
+See [host confirmation and limits](docs/design/vcs-github.md#github-enterprise-for-one-user)
+for `*.ghe.com` and Enterprise Server 3.21 or newer. The published 1.0.0 commands below use github.com.
+
 ## First pull request
 
 Use a trusted test repository where you can update the unprotected default branch, `main`.

@@ -10,6 +10,7 @@ import { githubAccount, githubAppVcs, githubVcs, PlatformUnavailable } from '@te
 import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { githubSite, singleUserOnly } from './github-site.ts';
 import { CI_OPTIONS } from './ci.ts';
 import type { Host } from './host.ts';
 import { choice, requiredValue } from './options.ts';
@@ -77,7 +78,13 @@ export function approvalAccount(
   if (chosen.vcs === 'local')
     return { currentAccount: async () => localAccount(await commonFolder(target)) };
   const gh = chosen.gh!;
-  return { currentAccount: () => githubAccount(host.github?.(gh) ?? ghCommand({ program: gh })) };
+  return {
+    currentAccount: async () =>
+      githubAccount(
+        host.github?.(gh) ?? ghCommand({ program: gh }),
+        (await githubSite(target)).host,
+      ),
+  };
 }
 
 /** The real path of a repository's common Git directory, where its refs live. */
@@ -102,7 +109,14 @@ export async function openVcs(
   } catch {
     throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
   }
-  const options = { repository: name, local: records, reports: localReportStore(common) };
+  const site = await githubSite(records);
+  if ('appId' in chosen) singleUserOnly(site.host, 'The GitHub App');
+  const options = {
+    host: site.host,
+    repository: name,
+    local: records,
+    reports: localReportStore(common),
+  };
   if ('appId' in chosen)
     return githubAppVcs({
       ...options,

@@ -78,7 +78,13 @@ interface GitAnswer {
   readonly stdout: string;
 }
 
-function runGit(local: LocalRepository, args: readonly string[], input = ''): Promise<GitAnswer> {
+function runGit(
+  local: LocalRepository,
+  args: readonly string[],
+  input = '',
+  env: NodeJS.ProcessEnv = environment(),
+  extraSettings: readonly string[] = [],
+): Promise<GitAnswer> {
   if (!isAbsolute(local.git) || !isAbsolute(local.repository))
     return Promise.reject(new LocalGitFailure('Git and the repository need full paths'));
   return new Promise((resolve, reject) => {
@@ -97,12 +103,14 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
         'commit.gpgSign=false',
         '-c',
         'i18n.commitEncoding=UTF-8',
+        ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
         ...mergeSettings.flatMap((setting) => ['-c', setting]),
+        ...extraSettings,
         '-C',
         local.repository,
         ...args,
       ],
-      { env: environment(), windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      { env, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
         if (error && (typeof error.code !== 'number' || error.signal)) {
           reject(new LocalGitFailure('Git could not run'));
@@ -212,6 +220,23 @@ export async function checkAdvance(
 }
 
 /**
+ * The effective `core.symlinks` of a checkout from host + repository configuration, as verification
+ * reads it there. The user's configuration can hold for one folder and not for another (`includeIf`),
+ * so the checkout itself is asked and not the repository it belongs to.
+ */
+async function symlinkSetting(local: LocalRepository): Promise<readonly string[]> {
+  const env = environment();
+  for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    if (process.env[key] === undefined) delete env[key];
+    else env[key] = process.env[key];
+  }
+  const answer = await runGit(local, ['config', '--type=bool', '--get', 'core.symlinks'], '', env);
+  if (answer.code !== 0) return [];
+  const value = answer.stdout.trim();
+  return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
+}
+
+/**
  * Adds a detached worktree of the repository at `commit` in `folder` (absent or empty), with no
  * hook run: the checkout a recheck of the merge commit reads.
  */
@@ -222,8 +247,24 @@ export async function addCheckout(
 ): Promise<void> {
   await requireCommits(local, commit);
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
-  const answer = await runGit(local, ['worktree', 'add', '--detach', '--quiet', folder, commit]);
-  if (answer.code !== 0) throw new LocalGitFailure('Git could not add the checkout');
+  const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
+  if ((await runGit(local, args)).code !== 0)
+    throw new LocalGitFailure('Git could not add the checkout');
+  const checkout = { ...local, repository: folder };
+  const written = await symlinkSetting(checkout)
+    .then((links) =>
+      runGit(
+        checkout,
+        ['reset', '--hard', '--no-recurse-submodules', '--quiet'],
+        '',
+        environment(),
+        links,
+      ),
+    )
+    .catch(() => null);
+  if (written?.code === 0) return;
+  await removeCheckout(local, folder);
+  throw new LocalGitFailure('Git could not write the checkout');
 }
 
 /** Removes a worktree `addCheckout` added, its folder included; it never throws. */
