@@ -57,7 +57,7 @@ test('observe binds the local account, shares only measurements and leaves singl
     runs,
   ];
   const output = () => JSON.parse(world.lines.at(-1)!);
-  const report = () => readTeamReport(readFileSync(join(store, output().teamReportJson), 'utf8'));
+  const report = () => readTeamReport(readFileSync(output().teamReportJson, 'utf8'));
   const prefix = 'refs/temrax/observation/operational/';
   git(repository, null, 'config', 'temrax.account', 'First');
   assert.equal(await run(args, world.host), EXIT.passed, world.lines.at(-1));
@@ -92,7 +92,7 @@ test('observe binds the local account, shares only measurements and leaves singl
   assert.equal(companion.people.length, 1);
   assert.equal(companion.people[0]!.account, 'First');
   assert.equal(companion.team.deliveries, 1);
-  const local = JSON.parse(readFileSync(join(store, output().reportJson), 'utf8'));
+  const local = JSON.parse(readFileSync(output().reportJson, 'utf8'));
   assert.deepEqual(companion.team.perDelivery, local.figures.costPerCheckedDelivery.perDelivery);
   assert.ok(companion.team.total?.maxUsd);
   const journal = (ref: string) => git(repository, null, 'show', prefix + ref + ':entries.jsonl');

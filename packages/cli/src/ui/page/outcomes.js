@@ -510,11 +510,26 @@ function drawArea(area, [kind, id], query) {
   if (journal === 'unreadable')
     return [
       head,
-      note('No figures', [
-        'Temrax could not read the records of this project: ',
-        code(reason),
-        message === null ? '.' : `. ${message}`,
-      ]),
+      note(
+        'No figures',
+        reason === 'config_refused'
+          ? [
+              'Temrax could not read temrax.config.json on the default branch (',
+              code(reason),
+              message === null ? ').' : `): ${message}`,
+              ' Fix temrax.config.json on the default branch, commit it, and run ',
+              code('temrax ui'),
+              ' again.',
+            ]
+          : [
+              'Temrax could not read the records of this project (',
+              code(reason),
+              message === null ? ').' : `): ${message}`,
+              ' Check the repository and run ',
+              code('temrax ui'),
+              ' again.',
+            ],
+      ),
     ];
   const next = fetchFirst() ?? firstSteps();
   if (COST === null || COST.outcomes.length === 0) return [head, next];
