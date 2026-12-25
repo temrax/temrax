@@ -4,6 +4,7 @@
 // Node adapter byte for byte. Unhandled runners, scripts, or filters are refused by name.
 import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
+import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import {
   GENERIC_EXAMPLE,
@@ -75,13 +76,7 @@ import {
   splitAndChain,
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
-import {
-  folderWord,
-  type NotRun,
-  type PresetAnswer,
-  type PresetCommand,
-  type PresetProject,
-} from './types.ts';
+import { type NotRun, type PresetAnswer, type PresetCommand, type PresetProject } from './types.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
@@ -1149,6 +1144,27 @@ function pnpmConfigArgsOf(
   ];
 }
 
+// The outer word is for the shell. Inside it, init parses the argument list again.
+function printedTestOptions(target: PresetCommand): { options: string } | { value: string } {
+  const args = [target.tool, ...(target.args ?? [])];
+  const line = args
+    .map((arg) => (arg === '' || /[\s&;()]/u.test(arg) ? `'${arg}'` : arg))
+    .join(' ');
+  const read = commandWords(line);
+  const command = shellWord(line);
+  if (!command || read?.length !== args.length || args.some((arg, i) => arg !== read[i])) {
+    return { value: args.find((arg) => /[$%!`"'\\\r\n]/u.test(arg)) ?? line };
+  }
+  const format = target.format === 'junit-xml' ? '' : ` --test-format ${target.format}`;
+  const report = target.reports === 'stdout' ? 'stdout' : target.reports[0]!.files;
+  const reports = shellWord(report);
+  if (!reports) return { value: report };
+  const cwd = target.cwd && target.cwd !== '.' ? shellWord(target.cwd) : '';
+  if (cwd === null) return { value: target.cwd! };
+  const folder = cwd ? ` --test-folder ${cwd}` : '';
+  return { options: `--test-command ${command}${format} --test-reports ${reports}${folder}` };
+}
+
 function extractUnitScriptAdvice(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -1316,13 +1332,7 @@ function extractUnitScriptAdvice(
     0,
   );
   if (typeof emitted === 'string') return null;
-  const formatArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
-  const cmdLine = [emitted.tool, ...(emitted.args ?? [])].map(formatArg).join(' ');
-  const formatPart = emitted.format === 'junit-xml' ? '' : ` --test-format ${emitted.format}`;
-  const reportsPart =
-    emitted.reports === 'stdout'
-      ? ' --test-reports stdout'
-      : ` --test-reports "${emitted.reports[0]!.files}"`;
+  const printed = printedTestOptions(emitted);
   const browserProvider =
     chosen.runner === 'vitest' ? vitestConfigBrowserProvider(paths, read, chosen.args ?? []) : null;
   const envPart =
@@ -1336,7 +1346,9 @@ function extractUnitScriptAdvice(
     browserProvider === 'other'
       ? ' Its Vitest config enables browser mode with another provider, so that browser must be installed.'
       : '';
-  return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
+  if ('value' in printed)
+    return `Name the test command and reports for ${JSON.stringify(printed.value)} in the project settings.${scopePart}${browserPart}`;
+  return `Name its test command, for example ${printed.options}${envPart}.${scopePart}${browserPart}`;
 }
 
 function splitShellSegments(script: string): string[] {
@@ -2620,24 +2632,12 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       false,
       0,
     );
-    const testCmdAdvice =
-      typeof emittedTarget !== 'string'
-        ? (() => {
-            const fmtArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
-            const line = [emittedTarget.tool, ...(emittedTarget.args ?? [])].map(fmtArg).join(' ');
-            const fmtPart =
-              emittedTarget.format === 'junit-xml' ? '' : ` --test-format ${emittedTarget.format}`;
-            const repPart =
-              emittedTarget.reports === 'stdout'
-                ? ' --test-reports stdout'
-                : ` --test-reports "${emittedTarget.reports[0]!.files}"`;
-            const folderPart =
-              emittedTarget.cwd && emittedTarget.cwd !== '.'
-                ? ` --test-folder ${folderWord(emittedTarget.cwd, '"')}`
-                : '';
-            return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
-          })()
-        : '--test-command "<command>" --test-reports "<path>"';
+    const printed = typeof emittedTarget === 'string' ? null : printedTestOptions(emittedTarget);
+    const testCmdAdvice = !printed
+      ? 'name its command and reports'
+      : 'value' in printed
+        ? `specify the command and reports for ${JSON.stringify(printed.value)} in the project settings`
+        : `pass ${printed.options}`;
     if (unbuilt.nonEmitting) {
       const ne = unbuilt.nonEmitting;
       if (ne.configPath) {
@@ -2651,7 +2651,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
           `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${ne.setting}" is enabled in "${ne.configPath}", so a fresh checkout fails before running tests. ` +
           `Enable JavaScript output (disable "${ne.setting}" in "${ne.configPath}", pass "${overrideFlag}", or use a build tsconfig) and run "temrax init" again, ` +
-          `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+          `or wrap a JavaScript-emitting build command and the test command in a script and ${testCmdAdvice}.`
         );
       }
       const cliFlags =
@@ -2662,14 +2662,14 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
         `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${cliFlags}" is passed on the command line, so a fresh checkout fails before running tests. ` +
         `Remove "${cliFlags}" so TypeScript emits JavaScript and run "temrax init" again, ` +
-        `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+        `or wrap a JavaScript-emitting build command and the test command in a script and ${testCmdAdvice}.`
       );
     }
     return (
       `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
       `which are not tracked in Git and have no build step in "${scriptLabel}" or "${preHookLabel}", so a fresh checkout fails before running tests. ` +
       `Run "${unbuilt.buildCommand}" in "${preHookLabel}" (or before the runner in "${scriptLabel}") and run "temrax init" again, ` +
-      `or wrap "${unbuilt.buildCommand}" and the test command in a script and pass ${testCmdAdvice}.`
+      `or wrap "${unbuilt.buildCommand}" and the test command in a script and ${testCmdAdvice}.`
     );
   }
 

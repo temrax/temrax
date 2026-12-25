@@ -4,6 +4,7 @@
 // contradicting flags, build/check links, dynamic filters, and unhandled orchestrators by name.
 import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
+import { shellWord } from '../shell-word.ts';
 import {
   MOCHA_BUILTIN_REPORTERS,
   OWN_LAUNCHER_REFUSAL,
@@ -950,14 +951,16 @@ function pushSkippedChecks(
   });
 }
 
-function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string {
+function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string | null {
   const pmCmd = ctx.pm === 'yarn1' || ctx.pm === 'yarn4' ? 'yarn' : (ctx.pm ?? 'npm');
   const normalized = deps.map((dep) => dep.replace(/^(?:\^|\/\/#)/u, ''));
   if (normalized.length === 1 && Object.hasOwn(ctx.rootScripts, normalized[0]!)) {
-    return `${pmCmd} run ${normalized[0]!}`;
+    const script = shellWord(normalized[0]!);
+    return script === null ? null : `${pmCmd} run ${script}`;
   }
   if (Object.hasOwn(ctx.rootScripts, 'build')) return `${pmCmd} run build`;
-  const firstTask = normalized[0] ?? 'build';
+  const firstTask = shellWord(normalized[0] ?? 'build');
+  if (firstTask === null) return null;
   return pmCmd === 'npm' ? `npx turbo run ${firstTask}` : `${pmCmd} exec turbo run ${firstTask}`;
 }
 
@@ -1064,7 +1067,11 @@ function expandTaskRunner(
     ctx.notRun.push({
       folder: '.',
       file: 'turbo.json',
-      reason: `declares dependsOn (${uniqueDeps.join(', ')}) for "${spec.tasks.join(', ')}"; run "${buildCmd}" before temrax deliver`,
+      reason:
+        `declares dependsOn (${uniqueDeps.join(', ')}) for "${spec.tasks.join(', ')}"; ` +
+        (buildCmd === null
+          ? 'run the listed prerequisites before temrax deliver'
+          : `run \`${buildCmd}\` before temrax deliver`),
     });
   }
   return targets;
@@ -2039,7 +2046,7 @@ export function resolveScript(
       ctx.notRun?.push({
         folder: scope,
         file: manifestPath(scope),
-        reason: `runs ${buildCommands.map((cmd) => `"${cmd}"`).join(', ')} before "${last.raw}" in "${key}"; run "${buildCommands.join(' && ')}" before temrax deliver`,
+        reason: `runs ${buildCommands.map((cmd) => JSON.stringify(cmd)).join(', ')} before "${last.raw}" in "${key}"; run the build steps in that order before temrax deliver`,
       });
       return finish(last.result, [...chainSkippedChecks, ...prefixSkipped]);
     }
