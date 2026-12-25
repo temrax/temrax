@@ -13,6 +13,11 @@ export const markers: readonly string[] = [sbtMarker, ...millMarkers];
 const sbtEnvironment = ['JAVA_HOME', 'COURSIER_CACHE', 'SBT_IVY_HOME'] as const;
 const sbt1BaseArgs = ['--batch', '--no-colors', '--supershell=false'] as const;
 const sbt2BaseArgs = ['--server', '--batch', '--no-colors', '--supershell=false'] as const;
+const sbtExtrasBaseArgs = ['-batch', '-no-colors', '-Dsbt.supershell=false'] as const;
+
+const sbtExtrasBanner = /\bsbt-extras\b/u;
+const singleDashBatchCase = /^\s*-batch\s*\)/mu;
+const doubleDashBatch = /--batch\b/u;
 
 const sbtTestFile = /(?:^|\/)src\/test\/(?:scala(?:-[^/]+)?\/.*\.scala|java\/.*\.java)$/u;
 const sbtItFile = /^(?:(.*?)\/)?src\/it\/(?:scala(?:-[^/]+)?\/.*\.scala|java\/.*\.java)$/u;
@@ -59,10 +64,15 @@ function wrapperFiles(paths: readonly string[]): readonly string[] {
   ].sort();
 }
 
-const toolName = (paths: readonly string[]) => {
-  const script = wrapperScript(paths);
-  return script === undefined ? 'sbt' : `./${script}`;
-};
+/** Whether the tracked `./sbt` wrapper is `sbt-extras` (single-dash flags, direct jar launch). */
+function isSbtExtras(project: PresetProject, script: string | undefined): boolean {
+  if (script === undefined) return false;
+  const text = project.read(script);
+  if (text === null) return false;
+  const code = text.replace(/^\s*#.*$/gmu, '');
+  if (doubleDashBatch.test(code)) return false;
+  return sbtExtrasBanner.test(text) || singleDashBatchCase.test(code);
+}
 
 function setupLine(
   tool: string,
@@ -105,10 +115,16 @@ export function commands(project: PresetProject): PresetAnswer {
     );
   }
 
-  const tool = toolName(paths);
+  const script = wrapperScript(paths);
+  const tool = script === undefined ? 'sbt' : `./${script}`;
   const major = sbtMajorVersion(project);
   const isSbt2 = major !== null && major >= 2;
-  const args = isSbt2 ? [...sbt2BaseArgs, 'testFull'] : [...sbt1BaseArgs, 'test'];
+  const baseArgs = isSbtExtras(project, script)
+    ? sbtExtrasBaseArgs
+    : isSbt2
+      ? sbt2BaseArgs
+      : sbt1BaseArgs;
+  const args = [...baseArgs, isSbt2 ? 'testFull' : 'test'];
   const everyReport = isSbt2
     ? 'target/out/**/test-reports/TEST-*.xml'
     : '**/target/test-reports/TEST-*.xml';

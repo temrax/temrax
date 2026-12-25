@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { Server, Socket } from 'node:net';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -38,8 +38,9 @@ import { inspect } from '../../supervisor/test/support/work-root.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { tooOldToRead } from '../src/observe-git.ts';
 import { placesOf } from '../src/places.ts';
-import { browserFor } from '../src/ui/browser.ts';
+import { browserFor, whereToOpen } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
@@ -420,6 +421,65 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
   }
 });
 
+test('only a Git that cannot list worktrees field by field is too old to read a project', () => {
+  const old = ['2.17.1', '2.34.1', '2.35.8', '1.9.5'];
+  assert.deepEqual(
+    old.map((version) => tooOldToRead(`git version ${version}\n`)),
+    old,
+  );
+  assert.equal(tooOldToRead('git version 2.35.2.windows.1\n'), '2.35.2.windows.1');
+  for (const version of ['2.36.0', '2.39.5', '2.50.1 (Apple Git-155)', '3.0.0'])
+    assert.equal(tooOldToRead(`git version ${version}\n`), null, version);
+  assert.equal(tooOldToRead('no version at all'), null);
+});
+
+// A script can stand in for Git on POSIX only.
+test(
+  'observe and ui name a Git that is too old, and no version when it is not the cause',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const world = makeWorld(t);
+    const folder = fresh(world, 'project');
+    writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+    git(folder, null, 'add', '--all');
+    git(folder, '2030-01-01T00:00:00Z', 'commit', '-qm', 'Set up');
+    git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const tools = join(world.root, 'old-tools');
+    mkdirSync(tools);
+    const program = join(tools, 'git');
+    // As Git before 2.36: it does everything but "worktree list -z".
+    const standIn = (version: string) =>
+      writeFileSync(
+        program,
+        `#!/bin/sh\ncase " $* " in\n*" --version "*) echo "git version ${version}"; exit 0;;\n*" worktree list "*) exit 129;;\nesac\nexec "${testGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+    pathOnly(t, world.root);
+    process.env.PATH = tools;
+    const unread = 'Git could not read the project folder.';
+    const line = 'Git could not read the repository or its main line.';
+    const cure = ` Temrax needs Git 2.38 or newer; this is 2.34.1 (${program}).`;
+    const observe = async (...more: string[]) => {
+      const args = ['observe', '--repository', folder, '--main', MAIN, ...more];
+      assert.equal(await run(args, world.host), EXIT.refused);
+      const { refusal, message } = lastLine(world);
+      assert.equal(refusal, 'repository_unreadable');
+      return message;
+    };
+    const observations = join(world.root, 'observations');
+    mkdirSync(observations, { mode: 0o700 });
+    const root = ['--root', observations];
+    standIn('2.34.1');
+    assert.equal(await observe(), unread + cure);
+    assert.equal(await observe(...root), line + cure);
+    assert.equal(await typed(t, world.host, folder), EXIT.passed);
+    assert.equal(dataOf(pageOf(world)).journal.message, unread + cure);
+    standIn('2.50.1');
+    assert.equal(await observe(), unread);
+    assert.equal(await observe(...root), line);
+  },
+);
+
 test('what keeps Temrax from reading a project is named on its page, and a wrong option still refused', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'fresh');
@@ -486,7 +546,7 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   await show({}, 'root_inside_checkout');
 });
 
-test('without a browser the command names the file', async (t) => {
+test('the command names the file, with or without a browser', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'fresh');
   for (const [args, browser, starts] of [
@@ -501,7 +561,9 @@ test('without a browser the command names the file', async (t) => {
     const { page, opened } = lastLine(world);
     assert.deepEqual([started, opened], [starts, starts === 1 && browser]);
     assert.ok(existsSync(page));
-    assert.equal(world.output.stderr.includes(page), !opened);
+    // A browser that was started may show nothing, so the user learns the place then too.
+    assert.ok(world.output.stderr.includes(page));
+    assert.equal(world.output.stderr.startsWith('Opened'), opened);
   }
 });
 
@@ -674,6 +736,26 @@ test('a browser is started only where the user can see it, and no shell reads th
   assert.equal(browserFor(posix, 'linux', { WSL_DISTRO_NAME: 'Toy', DISPLAY: ':0' }), null);
 });
 
+test('where the page cannot open here, the user learns how to get it', () => {
+  const file = '/toy/a b/x.html';
+  const share = String.raw`\\wsl.localhost\Toy\toy\a b\x.html`;
+  const wsl = { WSL_DISTRO_NAME: 'Toy' };
+  const words = (environment = {}) =>
+    whereToOpen(file, environment, (program, argument) => {
+      assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', file]]);
+      return share;
+    });
+  assert.equal(words(), `Open this file in your browser: ${file}`);
+  assert.ok(words(wsl).startsWith(`${words()}\n`) && words(wsl).endsWith(share));
+  // Windows on the other end of a remote shell is not the one that holds the distribution.
+  for (const remote of [{ SSH_TTY: 'toy' }, { SSH_CONNECTION: 'toy', ...wsl }])
+    assert.match(words(remote), /remote shell. Copy the file/u);
+  const unknown = whereToOpen(file, wsl, () => {
+    throw new Error('no wslpath');
+  });
+  assert.equal(unknown, words());
+});
+
 test(
   'the command does not wait for the browser, and one that fails or is missing is no error',
   { skip: process.platform !== 'linux' },
@@ -686,11 +768,13 @@ test(
     for (const path of [home, programs]) mkdirSync(path);
     // Nothing else is on the search path, so no browser of this computer can start.
     symlinkSync(testGit, join(programs, 'git'));
+    const program = (name: string, script: string) => {
+      writeFileSync(join(programs, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      chmodSync(join(programs, name), 0o755);
+    };
     const type = async (opener: string | null) => {
-      const program = join(programs, 'xdg-open');
-      rmSync(program, { force: true });
-      if (opener !== null) writeFileSync(program, `#!/bin/sh\n${opener}\n`, { mode: 0o755 });
-      if (opener !== null) chmodSync(program, 0o755);
+      rmSync(join(programs, 'xdg-open'), { force: true });
+      if (opener !== null) program('xdg-open', opener);
       const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
       const child = spawn(process.execPath, [main, 'ui'], {
         cwd: folder,
@@ -719,5 +803,31 @@ echo "$n" >> '${record}'`;
       writeFileSync(finish, '');
     }
     for (const opener of ['exit 3', null]) assert.equal((await type(opener)).opened, false);
+
+    // A browser from a snap may not read hidden folders. It gets a copy where it may.
+    const readable = join(home, 'snap', 'toy-browser', 'common', 'temrax');
+    const seen = async (entry: string) => {
+      program('xdg-mime', `[ "$*" = 'query default text/html' ] && echo '${entry}'`);
+      rmSync(record, { force: true });
+      const { page, opened } = await type(`printf '%s' "$1" > '${record}'`);
+      return { page, opened, shown: existsSync(record) ? readFileSync(record, 'utf8') : null };
+    };
+    for (const entry of ['toy-browser.desktop', 'org.toy_browser.desktop', '']) {
+      const { page, shown } = await seen(entry);
+      assert.equal(shown, page, entry);
+    }
+    assert.ok(!existsSync(join(home, 'snap')));
+    const { page, shown } = await seen('toy-browser_web.desktop');
+    assert.equal(shown, join(readable, basename(page)));
+    assert.equal(readFileSync(shown, 'utf8'), readFileSync(page, 'utf8'));
+    assert.deepEqual(othersWithRights([readable, shown]), []);
+    // What the snap put there instead of the folder is not followed.
+    const target = join(world.root, 'target');
+    mkdirSync(target);
+    rmSync(readable, { recursive: true });
+    symlinkSync(target, readable);
+    const refused = await seen('toy-browser_web.desktop');
+    assert.deepEqual([refused.opened, refused.shown], [false, null]);
+    assert.deepEqual(readdirSync(target), []);
   },
 );
