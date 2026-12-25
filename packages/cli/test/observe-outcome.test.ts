@@ -1948,3 +1948,32 @@ test('the gate refuses a delivery until it decides otherwise or main holds the f
   assert.equal(git(repository, null, 'log', '-1', '--format=%s', main()), 'Bring it');
   assert.equal(costsOf(await report()).none, priceOf(1 + 2));
 });
+
+test('a refused change is over when "Rebase and merge" brought its files, and another one stays', async (t) => {
+  const { repository, at, main, session, change, mark, decided, rows } = delivering(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  decided(20, lower, '10:02', 'red');
+  const other = change('other', at('10:03'), main());
+  await mark(other, '10:04', session(2));
+  decided(21, other, '10:05', 'red');
+  const upper = change('upper', at('10:06'), 'lower');
+  await mark(upper, '10:07', session(3));
+  decided(22, upper, '10:08');
+  const states = async () => (await rows()).map(({ pullRequest, state }) => [pullRequest, state]);
+  assert.deepEqual(await states(), [
+    [20, 'refused'],
+    [21, 'refused'],
+  ]);
+  // The button writes both commits of the upper one anew. Main ends with other files than the lower one has.
+  for (const branch of ['lower', 'upper']) {
+    const words = git(repository, null, 'log', '-1', '--format=%B', branch);
+    const written = ['commit-tree', `${branch}^{tree}`, '-p', main(), '-m', words];
+    const commit = git(repository, at('10:09'), ...written);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+  }
+  assert.deepEqual(await states(), [
+    [22, 'verified'],
+    [21, 'refused'],
+  ]);
+});

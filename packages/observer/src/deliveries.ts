@@ -345,7 +345,9 @@ export async function readMainLine(
         ...(decision === undefined ? {} : { decision: landingDecision(decision, commit, parents) }),
       });
   }
-  return { merges, unregistered, landings, heads, line };
+  /** All files that main held, also between the commits of one landing. */
+  const trees = new Set(commits.map(({ tree }) => tree));
+  return { merges, unregistered, landings, heads, line, trees };
 }
 
 /**
