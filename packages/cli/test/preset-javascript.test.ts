@@ -11,6 +11,7 @@ import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { EXIT } from '../src/outcome.ts';
+import { commands as javascriptCommands } from '../src/presets/javascript.ts';
 import { git } from './support/gate-world.ts';
 import { command, commitAll, runOnce, type Files, type ToolPlan } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
@@ -179,6 +180,7 @@ test('init runs Jest scripts via the package manager and keeps config-only Jest 
     '--ci',
     '--no-cache',
     '--no-watchman',
+    '--bail=0',
     '--json',
     '--outputFile={reports}/jest.json',
   ];
@@ -341,6 +343,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
           '--ci',
           '--no-cache',
           '--no-watchman',
+          '--bail=0',
           '--json',
           '--outputFile={reports}/jest.json',
         ],
@@ -550,16 +553,16 @@ test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit, un
       /bunfig\.toml.*junit/u,
     ],
     [
-      'unsupported Mocha runner',
+      'unsupported AVA runner',
       {
         'package.json': JSON.stringify({
-          scripts: { test: 'mocha' },
-          devDependencies: { mocha: '11.0.0' },
+          scripts: { test: 'ava' },
+          devDependencies: { ava: '6.0.0' },
         }),
         'package-lock.json': NPM_LOCK_V3,
       },
       'stack_unsupported',
-      /no preset for mocha/u,
+      /no preset for ava/u,
     ],
     [
       'unrecognized test script',
@@ -884,6 +887,7 @@ test('init runs scripts with env prefixes, loaders, and options via PM and refus
         '--ci',
         '--no-cache',
         '--no-watchman',
+        '--bail=0',
         '--json',
         '--outputFile={reports}/jest.json',
       ],
@@ -1643,12 +1647,40 @@ test('filterMembers matches scoped package names and globs before folders, and r
   assert.equal(rtkRes.exit, EXIT.passed, JSON.stringify(rtkRes.answer));
   assert.equal(rtk.stack().commands!.length, 4);
   assert.deepEqual(
-    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 5)),
+    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 6)),
     [
-      ['--silent', '--filter', './packages/rtk-codemods', 'run', 'test'],
-      ['--silent', '--filter', './packages/rtk-query-codegen-openapi', 'run', 'test'],
-      ['--silent', '--filter', './packages/rtk-query-graphql-request-base-query', 'run', 'test'],
-      ['--silent', '--filter', './packages/toolkit', 'run', 'test'],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-codemods',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-query-codegen-openapi',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/rtk-query-graphql-request-base-query',
+        'run',
+        'test',
+      ],
+      [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        '--filter',
+        './packages/toolkit',
+        'run',
+        'test',
+      ],
     ],
   );
 
@@ -2055,6 +2087,13 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       folder: '.',
       file: 'cypress.config.ts',
       reason: 'declares cypress for separate browser tests, which Temrax does not run',
+    },
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason:
+        'runs interactive or debug mode in its separate "e2e:cypress" script, not in automated tests',
     },
   ]);
 
@@ -2500,7 +2539,11 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   const axNotRun = (axRes.answer.notRun as { reason: string }[]).map((e) => e.reason);
   assert.ok(axNotRun.some((r) => r.includes('test:smoke:cjs:vitest')));
   assert.ok(axNotRun.some((r) => r.includes('test:shell')));
-  assert.ok(!axNotRun.some((r) => r.includes('test:medium:ui')), 'interactive :ui script skipped');
+  assert.ok(
+    axNotRun.some((r) => r.includes('test:medium:ui') && r.includes('interactive or debug mode')),
+    `interactive :ui script named: ${JSON.stringify(axNotRun)}`,
+  );
+  assert.equal(axiosImmich.stack().commands!.length, 1);
 
   // C9: competing lockfiles choose packageManager or package-lock.json, drop legacy adapter, and name ignored lockfile.
   const coolify = project(t, {
@@ -3351,9 +3394,19 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     ),
     JSON.stringify(euNotRun),
   );
-  assert.ok(!euNotRun.some((r) => r.includes('"test:watch"')), JSON.stringify(euNotRun));
-  assert.ok(!euNotRun.some((r) => r.includes('"test:headed"')), JSON.stringify(euNotRun));
-  assert.ok(!euNotRun.some((r) => r.includes('"test:debug"')), JSON.stringify(euNotRun));
+  assert.ok(
+    euNotRun.some((r) => r.includes('"test:watch"') && r.includes('interactive or debug mode')),
+    JSON.stringify(euNotRun),
+  );
+  assert.ok(
+    euNotRun.some((r) => r.includes('"test:headed"') && r.includes('interactive or debug mode')),
+    JSON.stringify(euNotRun),
+  );
+  assert.ok(
+    euNotRun.some((r) => r.includes('"test:debug"') && r.includes('interactive or debug mode')),
+    JSON.stringify(euNotRun),
+  );
+  assert.equal(extraUnknown.stack().commands!.length, 1);
 
   const extraUiShell = project(t, {
     'package.json': JSON.stringify({
@@ -3372,4 +3425,1593 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     usNotRun.some((r) => r.includes('"test:ui"') && r.includes('shell syntax')),
     JSON.stringify(usNotRun),
   );
+});
+
+test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in vs custom reporters)', async (t) => {
+  // 1. cucumber/gherkin shape: .mocharc.json with TypeScript loader (tsx) and bare mocha script.
+  const gherkin = project(t, {
+    'javascript/package.json': JSON.stringify({
+      name: '@cucumber/gherkin',
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0', tsx: '4.19.0' },
+    }),
+    'javascript/package-lock.json': NPM_LOCK_V3,
+    'javascript/.mocharc.json': JSON.stringify({
+      'node-option': ['import=tsx'],
+      extension: ['ts', 'tsx'],
+      recursive: true,
+      timeout: 10000,
+    }),
+  });
+  const gherkinRes = await gherkin.init();
+  assert.equal(gherkinRes.exit, EXIT.passed, JSON.stringify(gherkinRes.answer));
+  assert.deepEqual(gherkin.stack().commands, [
+    {
+      name: 'mocha',
+      cwd: 'javascript',
+      tool: 'npm',
+      args: [
+        '--silent',
+        'run',
+        'test',
+        '--',
+        '--reporter',
+        'xunit',
+        '--reporter-options',
+        'output={reports}/mocha.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/mocha.xml' }],
+    },
+  ]);
+
+  // 2. expressjs/express shape: --require loader, built-in --reporter spec, multiple spec folders,
+  //    plus test-tap (covered duplicate with another built-in display reporter) and nyc test-cov.
+  const express = project(t, {
+    'package.json': JSON.stringify({
+      name: 'express',
+      scripts: {
+        test: 'mocha --require test/support/env --reporter spec --check-leaks test/ test/acceptance/',
+        'test-tap':
+          'mocha --require test/support/env --reporter tap --check-leaks test/ test/acceptance/',
+        'test-ci':
+          'nyc --exclude examples --exclude test --reporter=lcovonly --reporter=text npm test',
+        'test-cov': 'nyc --reporter=html mocha test/',
+      },
+      devDependencies: { mocha: '10.8.2', nyc: '17.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const expressRes = await express.init();
+  assert.equal(expressRes.exit, EXIT.passed, JSON.stringify(expressRes.answer));
+  assert.equal(express.stack().adapter, 'command');
+  assert.equal(express.stack().commands!.length, 1);
+  assert.deepEqual(express.stack().commands![0]!.args, [
+    '--silent',
+    'run',
+    'test',
+    '--',
+    '--reporter',
+    'xunit',
+    '--reporter-options',
+    'output={reports}/mocha.xml',
+  ]);
+
+  // 3. TypeScript via cross-env + -r ts-node/register and config-only Mocha (root & workspace member).
+  const tsLoader = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'cross-env TS_NODE_PROJECT=spec/tsconfig.json mocha -r ts-node/register "spec/**/*.spec.ts" -R dot',
+      },
+      devDependencies: { mocha: '11.0.0', 'ts-node': '10.9.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal((await tsLoader.init()).exit, EXIT.passed);
+  assert.equal(tsLoader.stack().commands![0]!.tool, 'npm');
+
+  const configOnly = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/core/package.json': JSON.stringify({
+      name: '@acme/core',
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'packages/core/.mocharc.yml': 'recursive: true\nreporter: spec\n',
+  });
+  const cfgRes = await configOnly.init();
+  assert.equal(cfgRes.exit, EXIT.passed, JSON.stringify(cfgRes.answer));
+  assert.equal(configOnly.stack().commands![0]!.cwd, 'packages/core');
+  assert.deepEqual(configOnly.stack().commands![0]!.args, [
+    '--no-install',
+    'mocha',
+    '--reporter',
+    'xunit',
+    '--reporter-options',
+    'output={reports}/mocha-packages-core.xml',
+  ]);
+
+  // 4. Refusal twins: custom reporters, reporter-options, watch, dry-run, bare `--`, nyc main script.
+  const refusals: readonly [string, Record<string, string>, RegExp][] = [
+    [
+      'custom CLI reporter path',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --reporter ./reporter.cjs test/*.js' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /reporter.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI --reporter-options',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --reporter xunit --reporter-options output=junit.xml' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /reporter-options.*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.json custom reporter',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.json': JSON.stringify({ reporter: 'mochawesome' }),
+      },
+      /custom reporter "mochawesome".*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.yml reporter-option',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.yml': 'reporter: xunit\nreporter-option:\n  - output=out.xml\n',
+      },
+      /reporter options.*mocha --reporter xunit/u,
+    ],
+    [
+      '.mocharc.cjs dynamic reporter and watch',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        '.mocharc.cjs': 'module.exports = { reporter: process.env.REPORTER };\n',
+      },
+      /custom reporter.*mocha --reporter xunit/u,
+    ],
+    [
+      'package.json#mocha watch mode',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          mocha: { watch: true },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /watch mode.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI bare -- separator',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha -- test/' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /contradicts a single run.*mocha --reporter xunit/u,
+    ],
+    [
+      'CLI --pass-on-failing-test-suite',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --pass-on-failing-test-suite' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+      },
+      /contradicts a single run.*mocha --reporter xunit/u,
+    ],
+    [
+      'nyc wrapping mocha with custom reporter still refuses',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'nyc --reporter=lcov mocha --reporter ./custom.cjs test/*.js' },
+          devDependencies: { mocha: '11.0.0', nyc: '17.0.0' },
+        }),
+      },
+      /reporter.*mocha --reporter xunit/u,
+    ],
+  ];
+  for (const [label, files, pattern] of refusals) {
+    const bad = project(t, { 'package-lock.json': NPM_LOCK_V3, ...files });
+    const res = await bad.init();
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.match(String(res.answer.message), pattern, label);
+  }
+});
+
+test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser projects, pnpm 10+ offline flag, zero-test notCovered, and Point 6', async (t) => {
+  // 2. pmndrs/zustand shape: pnpm run "/^test:.*/" with check scripts + vitest + pnpm@11.
+  const zustand = project(t, {
+    'package.json': JSON.stringify({
+      name: 'zustand',
+      packageManager: 'pnpm@11.3.0',
+      scripts: {
+        test: 'pnpm run "/^test:.*/"',
+        'test:format': 'prettier . --list-different',
+        'test:types': 'tsc --noEmit',
+        'test:lint': 'eslint .',
+        'test:spec': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const zuRes = await zustand.init();
+  assert.equal(zuRes.exit, EXIT.passed, JSON.stringify(zuRes.answer));
+  assert.equal(zustand.stack().adapter, 'command');
+  assert.deepEqual(zustand.stack().commands, [
+    {
+      name: 'javascript-test-spec',
+      tool: 'pnpm',
+      args: [
+        '--config.manage-package-manager-versions=false',
+        '--silent',
+        'run',
+        'test:spec',
+        '--reporter=junit',
+        '--outputFile={reports}/javascript-test-spec.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/javascript-test-spec.xml' }],
+    },
+  ]);
+
+  // Refusal twin: regex matching no test script or matching an unknown runner still refuses.
+  for (const [label, scripts] of [
+    ['regex matching only checks', { test: 'pnpm run "/^test:.*/"', 'test:lint': 'eslint .' }],
+    ['regex matching unknown runner', { test: 'pnpm run "/^test:.*/"', 'test:foo': 'custom-tool' }],
+    ['regex matching nothing', { test: 'pnpm run "/^spec:.*/"', 'test:unit': 'vitest run' }],
+  ] as const) {
+    const bad = project(t, {
+      'package.json': JSON.stringify({ scripts, devDependencies: { vitest: '4.0.0' } }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.equal((await bad.init()).exit, EXIT.refused, label);
+  }
+
+  // 3. vuejs/core shape: test-dts build+typecheck -> notRun, test-e2e browser -> notRun,
+  //    test-unit --project unit* selected over bare test: vitest, test-coverage covered, pnpm@12 flag.
+  const vue = project(t, {
+    'package.json': JSON.stringify({
+      name: 'vue-core',
+      packageManager: 'pnpm@12.29.0',
+      scripts: {
+        'build-dts': 'tsc -p tsconfig.build.json --noCheck && rollup -c rollup.dts.config.js',
+        test: 'vitest',
+        'test-unit': 'vitest --project unit*',
+        'test-e2e':
+          'node scripts/build.js vue -f global -d && vitest --project e2e --project e2e-browser',
+        'test-dts': 'run-s build-dts test-dts-only',
+        'test-dts-only': 'tsc -p dts-test/tsconfig.json',
+        'test-coverage': 'vitest run --project unit* --coverage',
+      },
+      devDependencies: { vitest: '4.0.0', '@vitest/browser-playwright': '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.ts': `export default {
+      test: {
+        projects: [
+          { test: { name: 'unit' } },
+          { test: { name: 'e2e' } },
+          { test: { name: 'e2e-browser', browser: { enabled: true } } },
+        ],
+      },
+    };\n`,
+  });
+  const vueRes = await vue.init();
+  assert.equal(vueRes.exit, EXIT.passed, JSON.stringify(vueRes.answer));
+  assert.equal(vue.stack().commands!.length, 1);
+  assert.deepEqual(vue.stack().commands![0]!.args, [
+    '--config.manage-package-manager-versions=false',
+    '--silent',
+    'run',
+    'test-unit',
+    '--run',
+    '--reporter=junit',
+    '--outputFile={reports}/javascript-test-unit.xml',
+  ]);
+  const vueNotRun = (vueRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
+  assert.ok(
+    vueNotRun.some((r) => r.includes('runs type or build checks') && r.includes('"test-dts"')),
+    JSON.stringify(vueNotRun),
+  );
+  assert.ok(
+    vueNotRun.some((r) => r.includes('runs type or build checks') && r.includes('"test-dts-only"')),
+    JSON.stringify(vueNotRun),
+  );
+  assert.ok(
+    vueNotRun.some((r) => r.includes('"test-e2e"')),
+    JSON.stringify(vueNotRun),
+  );
+
+  // Browser project in vitest.config.ts WITHOUT a test-unit script appends --project <unit>.
+  const vueNoUnitScript = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default {
+      test: {
+        projects: [
+          { test: { name: 'node' } },
+          { test: { name: 'browser', browser: { enabled: true } } },
+        ],
+      },
+    };\n`,
+  });
+  const noUnitRes = await vueNoUnitScript.init();
+  assert.equal(noUnitRes.exit, EXIT.passed, JSON.stringify(noUnitRes.answer));
+  assert.ok(vueNoUnitScript.stack().commands![0]!.args!.includes('--project'));
+  assert.ok(vueNoUnitScript.stack().commands![0]!.args!.includes('node'));
+  assert.ok(
+    (noUnitRes.answer.notRun as { file: string; reason: string }[]).some(
+      (entry) => entry.file === 'vitest.config.ts' && entry.reason.includes('browser'),
+    ),
+  );
+
+  // Refusal twin: test-dts build step as the MAIN test script still refuses.
+  const mainDts = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'build-dts': 'tsc --noCheck && rollup -c',
+        test: 'run-s build-dts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.equal((await mainDts.init()).exit, EXIT.refused);
+
+  // 4. packageManager pnpm 10+ offline flag vs pnpm 9 unchanged.
+  const memos = project(t, {
+    'go.mod': 'module example.com/memos\ngo 1.24\n',
+    'store/store_test.go': 'package store\nimport "testing"\nfunc TestStore(t *testing.T) {}\n',
+    'web/package.json': JSON.stringify({
+      name: 'memos-web',
+      packageManager: 'pnpm@11.0.1',
+      scripts: {
+        test: 'vitest run',
+        'test:offline': 'vite build && playwright test --config tests/offline/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'web/pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const memosRes = await memos.init();
+  assert.equal(memosRes.exit, EXIT.passed, JSON.stringify(memosRes.answer));
+  const memosJs = memos.stack().commands!.find((cmd) => cmd.cwd === 'web');
+  assert.ok(memosJs);
+  assert.equal(memosJs.args![0], '--config.manage-package-manager-versions=false');
+  assert.equal(
+    memos.stack().commands!.filter((cmd) => cmd.cwd === 'web').length,
+    1,
+    'no bogus rootless playwright command emitted when only test:offline exists',
+  );
+
+  const pnpm9 = project(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@9.15.0',
+      scripts: { test: 'node --test' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const pnpm9Res = await pnpm9.init();
+  assert.equal(pnpm9Res.exit, EXIT.passed);
+  assert.equal(pnpm9Res.answer.stack, 'node', 'pnpm 9 keeps legacy Node adapter');
+
+  // 5. JavaScript folder without tests is listed under notCovered instead of silently omitted.
+  const kavita = project(t, {
+    'go.mod': 'module example.com/api\ngo 1.24\n',
+    'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
+    'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
+  });
+  const kavRes = await kavita.init();
+  assert.equal(kavRes.exit, EXIT.passed, JSON.stringify(kavRes.answer));
+  assert.deepEqual(kavRes.answer.notCovered, [{ technology: 'JavaScript', folder: 'UI/Web' }]);
+
+  // Refusal twin: a JS folder WITH a test file and no runner still refuses.
+  const kavBad = project(t, {
+    'go.mod': 'module example.com/api\ngo 1.24\n',
+    'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
+    'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
+    'UI/Web/src/app.spec.ts': 'export {};\n',
+  });
+  assert.equal((await kavBad.init()).exit, EXIT.refused);
+
+  // 6. vp test run, bun run --filter, and test:*-only packages.
+  const vpProj = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vp test run' },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const vpRes = await vpProj.init();
+  assert.equal(vpRes.exit, EXIT.passed, JSON.stringify(vpRes.answer));
+  assert.deepEqual(vpProj.stack().commands![0]!.args, [
+    '--silent',
+    'run',
+    'test',
+    '--reporter=junit',
+    '--outputFile={reports}/vitest.xml',
+  ]);
+
+  const bunFilter = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'bun run --filter @acme/web test' },
+    }),
+    'bun.lock': '{ "lockfileVersion": 2 }\n',
+    'packages/web/package.json': JSON.stringify({
+      name: '@acme/web',
+      scripts: { test: 'bun test' },
+    }),
+    'packages/docs/package.json': JSON.stringify({ name: '@acme/docs' }),
+  });
+  const bunRes = await bunFilter.init();
+  assert.equal(bunRes.exit, EXIT.passed, JSON.stringify(bunRes.answer));
+  assert.deepEqual(bunFilter.stack().commands, [
+    {
+      name: 'bun-packages-web',
+      tool: 'bun',
+      args: [
+        '--silent',
+        '--cwd',
+        'packages/web',
+        'run',
+        'test',
+        '--reporter=junit',
+        '--reporter-outfile={reports}/bun-packages-web.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/bun-packages-web.xml' }],
+    },
+  ]);
+
+  const testStarOnly = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        'test:e2e': 'cypress run',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '4.0.0', cypress: '15.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const starRes = await testStarOnly.init();
+  assert.equal(starRes.exit, EXIT.passed, JSON.stringify(starRes.answer));
+  assert.equal(testStarOnly.stack().commands!.length, 1);
+  assert.equal(testStarOnly.stack().commands![0]!.args![2], 'test:unit');
+  assert.deepEqual(starRes.answer.notRun, [
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason: 'runs cypress in its separate "test:e2e" script, not in "test"',
+    },
+  ]);
+
+  const nodeStarOnly = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { 'test:unit': 'node --test "test/*.test.mjs"' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const nodeStarRes = await nodeStarOnly.init();
+  assert.equal(nodeStarRes.exit, EXIT.passed, JSON.stringify(nodeStarRes.answer));
+  assert.equal(nodeStarOnly.stack().commands![0]!.tool, 'node');
+  assert.ok(nodeStarOnly.stack().commands![0]!.args!.includes('test/*.test.mjs'));
+
+  // Separate Playwright test:* script with --config (even with webServer) runs as on main,
+  // while build && playwright test stays in notRun.
+  const pwWebServer = project(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@10.33.0',
+      scripts: {
+        test: 'vp test run',
+        'test:drawings': 'playwright test --config tests/browser/playwright.config.ts',
+      },
+      devDependencies: { 'vite-plus': '0.1.0', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'tests/browser/playwright.config.ts':
+      'export default { webServer: { command: "pnpm exec vite", url: "http://localhost:3074" } };\n',
+  });
+  const pwWebServerRes = await pwWebServer.init();
+  assert.equal(pwWebServerRes.exit, EXIT.passed, JSON.stringify(pwWebServerRes.answer));
+  assert.equal(pwWebServer.stack().commands!.length, 2);
+  assert.ok(pwWebServer.stack().commands!.some((cmd) => cmd.args!.includes('test:drawings')));
+
+  const pwNoServer = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:drawings': 'playwright test --config tests/browser/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/browser/playwright.config.ts': 'export default { testDir: "." };\n',
+  });
+  const pwNoServerRes = await pwNoServer.init();
+  assert.equal(pwNoServerRes.exit, EXIT.passed, JSON.stringify(pwNoServerRes.answer));
+  assert.equal(pwNoServer.stack().commands!.length, 2);
+
+  // V1.109 + READING-602: pnpm regex skips pure checks visibly in one notRun line and refuses matched build scripts.
+  const regexPure = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'pnpm run "/^test:.*/"',
+        'test:spec': 'vitest run',
+        'test:types': 'tsc --noEmit',
+        'test:lint': 'eslint .',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const regexPureRes = await regexPure.init();
+  assert.equal(regexPureRes.exit, EXIT.passed, JSON.stringify(regexPureRes.answer));
+  assert.equal(regexPure.stack().commands!.length, 1);
+  const regexNotes = (regexPureRes.answer.notRun as { reason: string }[]).filter((e) =>
+    e.reason.includes('skips check'),
+  );
+  assert.equal(regexNotes.length, 1, JSON.stringify(regexPureRes.answer.notRun));
+  assert.match(regexNotes[0]!.reason, /"test:lint", "test:types"/u);
+
+  const regexBuild = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'pnpm run "/^test:.*/"',
+        'test:spec': 'vitest run',
+        'test:build': 'tsc',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const regexBuildRes = await regexBuild.init();
+  assert.equal(regexBuildRes.exit, EXIT.refused, JSON.stringify(regexBuildRes.answer));
+  assert.match(String(regexBuildRes.answer.message), /\btsc\b|test:build/u);
+
+  // V1.109 + READING-602 item 4: Jest appends --bail=0 (closing jest.config.* and package.json#jest bail).
+  const jestBailCfg = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      jest: { bail: true },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const jbcRes = await jestBailCfg.init();
+  assert.equal(jbcRes.exit, EXIT.passed, JSON.stringify(jbcRes.answer));
+  assert.ok(jestBailCfg.stack().commands![0]!.args!.includes('--bail=0'));
+
+  // V1.109 + READING-602 item 4: workspace build task before workspace test task names the build under notRun.
+  for (const [label, rootTest, buildCmd] of [
+    ['turbo build && test', 'turbo run build && turbo run test', 'turbo run build'],
+    ['pnpm -r build && test', 'pnpm -r build && pnpm -r test', 'pnpm -r build'],
+  ] as const) {
+    const wsBuildTest = project(t, {
+      'package.json': JSON.stringify({
+        private: true,
+        scripts: { test: rootTest },
+      }),
+      'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+      'packages/a/package.json': JSON.stringify({
+        name: '@ws/a',
+        scripts: { build: 'tsc', test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'packages/b/package.json': JSON.stringify({
+        name: '@ws/b',
+        scripts: { build: 'tsc', test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+    });
+    const wbtRes = await wsBuildTest.init();
+    assert.equal(wbtRes.exit, EXIT.passed, `${label}: ${JSON.stringify(wbtRes.answer)}`);
+    assert.equal(wsBuildTest.stack().commands!.length, 2, label);
+    assert.ok(
+      wsBuildTest.stack().commands!.every((cmd) => cmd.args!.includes('--filter')),
+      label,
+    );
+    assert.ok(
+      (wbtRes.answer.notRun as { reason: string }[]).some(
+        (entry) =>
+          entry.reason.includes(buildCmd) && entry.reason.includes('before temrax deliver'),
+      ),
+      `${label}: ${JSON.stringify(wbtRes.answer.notRun)}`,
+    );
+  }
+
+  // V1.109 silent-gap guard: an own test launcher in front of a trailing runner (vscode-peacock / riteway) refuses.
+  for (const [label, scripts] of [
+    [
+      'vscode-peacock just-test launcher before vitest',
+      {
+        'test-compile': 'tsc -p ./',
+        'just-test': 'node ./out/test/runTest.js',
+        'test:unit': 'vitest run',
+        test: 'npm run test-compile && npm run just-test && npm run test:unit',
+      },
+    ],
+    [
+      'riteway node source/test.js before vitest',
+      {
+        test: 'node source/test.js && vitest run',
+      },
+    ],
+  ] as const) {
+    const launcherPrep = project(t, {
+      'package.json': JSON.stringify({
+        scripts,
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    const lpRes = await launcherPrep.init();
+    assert.equal(lpRes.exit, EXIT.refused, `${label}: ${JSON.stringify(lpRes.answer)}`);
+  }
+});
+
+function planPure(files: Record<string, string>) {
+  const paths = Object.keys(files).sort();
+  return javascriptCommands({
+    paths,
+    read: (file) => files[file] ?? null,
+  });
+}
+
+function argsOf(cmd: { readonly args?: readonly string[] }): readonly string[] {
+  return cmd.args ?? [];
+}
+
+function scriptKeyOfCommand(cmd: {
+  readonly tool: string;
+  readonly args?: readonly string[];
+}): string | null {
+  const args = argsOf(cmd);
+  const runIdx = args.indexOf('run');
+  if (
+    runIdx >= 0 &&
+    (cmd.tool === 'npm' || cmd.tool === 'pnpm' || cmd.tool === 'yarn' || cmd.tool === 'bun')
+  ) {
+    return args[runIdx + 1] ?? null;
+  }
+  return null;
+}
+
+test('READING-613: fixed cases for M1–M4, Shoulds 1–5/7–9, and end-of-preset test account', () => {
+  // M1: second script of same runner with different positional paths / scope never vanishes.
+  for (const [label, files, expectedScripts] of [
+    [
+      'Mocha unit + integration',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'mocha test/unit',
+            'test:integration': 'mocha test/integration --timeout 10000',
+          },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      ['test', 'test:integration'],
+    ],
+    [
+      'Mocha unit + e2e',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha test/unit', 'test:e2e': 'mocha test/e2e' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      ['test', 'test:e2e'],
+    ],
+    [
+      'Mocha unit + e2e inside workspace member',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'packages/api/package.json': JSON.stringify({
+          name: '@acme/api',
+          scripts: { test: 'mocha test/unit', 'test:e2e': 'mocha test/e2e' },
+        }),
+      },
+      ['test', 'test:e2e'],
+    ],
+    [
+      'Mocha test -> test:unit + test:all superset',
+      {
+        'package.json': JSON.stringify({
+          scripts: {
+            test: 'npm run test:unit',
+            'test:unit': 'mocha test/unit',
+            'test:all': 'mocha test/unit test/integration',
+          },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      ['test:unit', 'test:all'],
+    ],
+    [
+      'Jest scoped root + integration',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest src/unit', 'test:integration': 'jest src/int' },
+          devDependencies: { jest: '30.5.2' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      ['test', 'test:integration'],
+    ],
+    [
+      'Vitest scoped root + integration',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run src/unit', 'test:integration': 'vitest run src/int' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+      ['test', 'test:integration'],
+    ],
+  ] as const) {
+    const res = planPure(files);
+    assert.equal(typeof res, 'object', `${label}: ${String(res)}`);
+    assert.ok(typeof res !== 'string');
+    const keys = res.commands.map(scriptKeyOfCommand).sort();
+    assert.deepEqual(keys, [...expectedScripts].sort(), label);
+  }
+
+  // M2: packages with only test:* scripts keep whole-suite Jest/Vitest (like main) and run all Mocha scripts.
+  const m2Jest = planPure({
+    'package.json': JSON.stringify({
+      scripts: { 'test:client': 'jest client', 'test:server': 'jest server' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m2Jest !== 'string', String(m2Jest));
+  assert.equal(m2Jest.commands.length, 1);
+  assert.equal(m2Jest.commands[0]!.tool, 'npx');
+  assert.ok(argsOf(m2Jest.commands[0]!).includes('jest'));
+
+  const m2Vitest = planPure({
+    'package.json': JSON.stringify({
+      scripts: { 'test:unit': 'vitest run src', 'test:integration': 'vitest run integration' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m2Vitest !== 'string', String(m2Vitest));
+  assert.equal(m2Vitest.commands.length, 1);
+  assert.equal(m2Vitest.commands[0]!.tool, 'npx');
+  assert.ok(argsOf(m2Vitest.commands[0]!).includes('vitest'));
+
+  const m2MochaRoot = planPure({
+    'package.json': JSON.stringify({
+      scripts: { 'test:unit': 'mocha test/unit', 'test:e2e': 'mocha test/e2e' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m2MochaRoot !== 'string', String(m2MochaRoot));
+  assert.deepEqual(m2MochaRoot.commands.map(scriptKeyOfCommand).sort(), ['test:e2e', 'test:unit']);
+
+  const m2MochaMember = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/api/package.json': JSON.stringify({
+      name: '@acme/api',
+      scripts: { 'test:unit': 'mocha test/unit', 'test:int': 'mocha test/int' },
+    }),
+  });
+  assert.ok(typeof m2MochaMember !== 'string', String(m2MochaMember));
+  assert.deepEqual(m2MochaMember.commands.map(scriptKeyOfCommand).sort(), [
+    'test:int',
+    'test:unit',
+  ]);
+
+  // M3: Vitest projects — never select --project from partial/unreadable config, never drop unit projects.
+  const m3ExtraUnit = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', 'test:unit': 'vitest run --project unit' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default { test: { projects: [
+      { test: { name: 'unit' } },
+      { test: { name: 'integration' } },
+      { test: { name: 'browser', browser: { enabled: true } } },
+    ] } };\n`,
+  });
+  assert.ok(typeof m3ExtraUnit !== 'string', String(m3ExtraUnit));
+  const m3ExtraMain = m3ExtraUnit.commands.find((c) => scriptKeyOfCommand(c) === 'test');
+  assert.ok(m3ExtraMain, JSON.stringify(m3ExtraUnit.commands));
+  assert.ok(argsOf(m3ExtraMain).includes('unit') && argsOf(m3ExtraMain).includes('integration'));
+  assert.ok(m3ExtraUnit.notRun?.some((e) => e.reason.includes('browser')));
+
+  for (const [label, config] of [
+    [
+      'glob entry alongside inline objects',
+      `export default { test: { projects: ['packages/*', { test: { name: 'unit' } }, { test: { name: 'browser', browser: { enabled: true } } }] } };\n`,
+    ],
+    [
+      'unnamed project entry',
+      `export default { test: { projects: [{ test: { environment: 'node' } }, { test: { name: 'browser', browser: { enabled: true } } }] } };\n`,
+    ],
+    [
+      'object name { label: "unit" }',
+      `export default { test: { projects: [{ test: { name: { label: 'unit' } } }, { test: { name: 'browser', browser: { enabled: true } } }] } };\n`,
+    ],
+    [
+      'variable entry unitProject',
+      `export default { test: { projects: [unitProject, { test: { name: 'browser', browser: { enabled: true } } }] } };\n`,
+    ],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '4.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'vitest.config.ts': config,
+    });
+    assert.ok(typeof res !== 'string', `${label}: ${String(res)}`);
+    assert.ok(
+      !argsOf(res.commands[0]!).includes('--project'),
+      `${label}: should not inject --project`,
+    );
+  }
+
+  // M3: e2e project omitted alongside browser must BOTH be named; plugins alias({ name: 'shim' }) ignored;
+  // browser: { enabled: false } with coverage: { enabled: true } stays a unit project.
+  const m3Accurate = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default { test: { projects: [
+      { plugins: [alias({ name: 'shim' })], test: { name: 'unit', browser: { enabled: false }, coverage: { enabled: true } } },
+      { test: { name: 'e2e' } },
+      { test: { name: 'browser', browser: { enabled: true } } },
+    ] } };\n`,
+  });
+  assert.ok(typeof m3Accurate !== 'string', String(m3Accurate));
+  assert.ok(argsOf(m3Accurate.commands[0]!).includes('unit'));
+  assert.ok(!argsOf(m3Accurate.commands[0]!).includes('shim'));
+  const m3Notes = (m3Accurate.notRun ?? []).map((e) => e.reason).join('\n');
+  assert.ok(m3Notes.includes('e2e') && m3Notes.includes('browser'), m3Notes);
+
+  // M3 accountForTests: root test with explicit --project unit names unrun integration project.
+  const m3ExplicitProj = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run --project unit' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': `export default { test: { projects: [
+      { test: { name: 'unit' } },
+      { test: { name: 'integration' } },
+    ] } };\n`,
+  });
+  assert.ok(typeof m3ExplicitProj !== 'string', String(m3ExplicitProj));
+  assert.ok(m3ExplicitProj.notRun?.some((e) => e.reason.includes('integration')));
+
+  // M4: c8/nyc non-equivalent scripts and declared-but-unrun Mocha are never silent.
+  const m4C8Node = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest', 'test:ci': 'c8 node test/run-integration.js' },
+      devDependencies: { jest: '30.5.2', c8: '10.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m4C8Node !== 'string', String(m4C8Node));
+  assert.ok(m4C8Node.notRun?.some((e) => e.reason.includes('"test:ci"')));
+
+  const m4NycJestCfg = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest', 'test:ci': 'nyc jest -c jest.ci.config.js' },
+      devDependencies: { jest: '30.5.2', nyc: '17.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m4NycJestCfg !== 'string', String(m4NycJestCfg));
+  assert.deepEqual(m4NycJestCfg.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:ci']);
+
+  const m4NycMocha = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'mocha test/unit', 'test:ci': 'nyc mocha test/unit test/integration' },
+      devDependencies: { mocha: '11.0.0', nyc: '17.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m4NycMocha !== 'string', String(m4NycMocha));
+  assert.deepEqual(m4NycMocha.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:ci']);
+
+  const m4DeclaredMocha = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', e2e: 'mocha e2e/**/*.js' },
+      devDependencies: { vitest: '4.0.0', mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof m4DeclaredMocha !== 'string', String(m4DeclaredMocha));
+  assert.ok(m4DeclaredMocha.notRun?.some((e) => e.reason.includes('"e2e"')));
+  assert.ok(
+    m4DeclaredMocha.notRun?.some((e) =>
+      e.reason.includes('declares mocha, but no test script that Temrax runs starts it'),
+    ),
+  );
+
+  // Should 1a: Vitest test:e2e with config runs as command (as on main); with build step goes to notRun.
+  const s1VitestE2e = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', 'test:e2e': 'vitest run --config vitest.e2e.config.ts' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof s1VitestE2e !== 'string', String(s1VitestE2e));
+  assert.deepEqual(s1VitestE2e.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
+
+  const s1VitestBuildE2e = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'vite build && vitest run --config vitest.e2e.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof s1VitestBuildE2e !== 'string', String(s1VitestBuildE2e));
+  assert.equal(s1VitestBuildE2e.commands.length, 1);
+  assert.ok(s1VitestBuildE2e.notRun?.some((e) => e.reason.includes('"test:e2e"')));
+
+  // Should 2: root .mocharc.json shared by members emits only the member command, no root npx mocha.
+  const s2RootMocharc = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ recursive: true }),
+    'packages/a/package.json': JSON.stringify({
+      name: '@acme/a',
+      scripts: { test: 'mocha' },
+    }),
+  });
+  assert.ok(typeof s2RootMocharc !== 'string', String(s2RootMocharc));
+  assert.equal(s2RootMocharc.commands.length, 1);
+  assert.ok(argsOf(s2RootMocharc.commands[0]!).includes('--workspace=packages/a'));
+
+  // Should 3 + Should 9: Mocha extends, spread/require/import, quoted YAML keys, ancestor .mocharc.*, YAML list reporter.
+  for (const [label, files, pattern] of [
+    [
+      '.mocharc.json extends',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.json': JSON.stringify({ extends: './base.json' }),
+      },
+      /extends/u,
+    ],
+    [
+      '.mocharc.cjs spread + require',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.cjs': 'module.exports = { ...require("./base") };\n',
+      },
+      /loads or spreads/u,
+    ],
+    [
+      '.mocharc.mjs import',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.mjs': 'import base from "./base.mjs";\nexport default base;\n',
+      },
+      /loads or spreads/u,
+    ],
+    [
+      '.mocharc.yml quoted watch key',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.yml': '"watch": true\n',
+      },
+      /watch mode/u,
+    ],
+    [
+      'workspace member inheriting ancestor root .mocharc.json with watch',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          workspaces: ['packages/*'],
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.json': JSON.stringify({ watch: true }),
+        'packages/a/package.json': JSON.stringify({
+          name: '@acme/a',
+          scripts: { test: 'mocha' },
+        }),
+      },
+      /watch mode/u,
+    ],
+    [
+      '.mocharc.yml list reporter wording (Should 9)',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        '.mocharc.yml': 'reporter:\n  - spec\n',
+      },
+      /list or non-string value/u,
+    ],
+  ] as const) {
+    const res = planPure(files);
+    assert.equal(typeof res, 'string', `${label}: expected refusal`);
+    assert.match(String(res), pattern, label);
+  }
+
+  // Should 5: nyc and c8 unwrap cleanly around Mocha (and cross-env Mocha).
+  for (const script of [
+    'nyc --reporter=lcov mocha test/*.js',
+    'c8 -r text mocha test/*.js',
+    'nyc cross-env NODE_ENV=test mocha test/*.js',
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        scripts: { test: script },
+        devDependencies: { mocha: '11.0.0', nyc: '17.0.0', c8: '10.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    assert.ok(typeof res !== 'string', `${script}: ${String(res)}`);
+    assert.equal(res.commands.length, 1);
+    assert.equal(res.commands[0]!.tool, 'npm');
+    assert.ok(argsOf(res.commands[0]!).includes('xunit'));
+  }
+
+  // Should 4, 7, 8: workspace integration launcher, pnpm regex flags, and integration/e2e prep launchers refuse.
+  for (const [label, files] of [
+    [
+      'Should 4: pnpm -r run integration with node launcher',
+      {
+        'package.json': JSON.stringify({
+          private: true,
+          scripts: { test: 'pnpm -r run integration && pnpm -r test' },
+        }),
+        'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+        'packages/a/package.json': JSON.stringify({
+          name: '@ws/a',
+          scripts: { integration: 'node int/run.js', test: 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+      },
+    ],
+    [
+      'Should 7: pnpm run regex with flags',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'pnpm run "/^test:.*/i"', 'test:unit': 'vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'pnpm-lock.yaml': PNPM_LOCK_V9,
+      },
+    ],
+    [
+      'Should 8a: node scripts/integration.js before vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'node scripts/integration.js && vitest run' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+    [
+      'Should 8b: npm run e2e before vitest',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'npm run e2e && vitest run', e2e: 'node e2e/run.js' },
+          devDependencies: { vitest: '4.0.0' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+      },
+    ],
+  ] as const) {
+    const res = planPure(files);
+    assert.equal(typeof res, 'string', `${label}: expected refusal`);
+  }
+});
+
+test('READING-613: seeded generator proves every test-like script, Vitest project, and declared runner is run or named', () => {
+  // Deterministic Mulberry32 PRNG.
+  let state = 0x613_2026;
+  const nextInt = (max: number) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) % max;
+  };
+  const pick = <T>(items: readonly T[]): T => items[nextInt(items.length)]!;
+
+  const mainChoices = [
+    null,
+    'jest',
+    'jest src/unit',
+    'vitest run',
+    'vitest run src/unit',
+    'mocha test/unit',
+    'nyc mocha test/unit',
+    'node --test',
+    'bun test',
+    'npm run test:unit',
+  ] as const;
+  const extraKeys = [
+    'test:unit',
+    'test:integration',
+    'test:e2e',
+    'test:ci',
+    'test:cov',
+    'test:spec',
+    'e2e',
+    'integration',
+    'spec:api',
+    'verify',
+    'qa',
+    'test:watch',
+    'build',
+    'lint',
+  ] as const;
+  const extraBodies = [
+    'jest',
+    'jest src/int',
+    'jest -c jest.ci.config.js',
+    'vitest run',
+    'vitest run int/',
+    'vitest run --config vitest.e2e.config.ts',
+    'mocha test/unit',
+    'mocha test/int',
+    'mocha test/unit test/int',
+    'nyc mocha test/int',
+    'c8 node scripts/int.js',
+    'nyc npm test',
+    'playwright test',
+    'cypress run',
+    'node scripts/custom.js',
+    'vitest --watch',
+    'eslint .',
+    'tsc --noEmit',
+    'jest -c int.config.js | tee log.txt',
+  ] as const;
+  const runnerDeps = ['jest', 'vitest', 'mocha', '@playwright/test', 'cypress'] as const;
+  const testLikeKeyRe =
+    /(?:^|[^a-zA-Z])(?:tests?|specs?|e2e|integration|cypress|playwright)(?:$|[^a-zA-Z])/u;
+  const runnerWordRe = /\b(?:jest|vitest|mocha|playwright|cypress|bun\s+test|node\s+--test)\b/u;
+
+  let passedCount = 0;
+  for (let seed = 0; seed < 240; seed += 1) {
+    const pmChoice = pick(['npm', 'pnpm', 'yarn', 'bun'] as const);
+    const scripts: Record<string, string> = {};
+    const mainScript = pick(mainChoices);
+    if (mainScript) scripts['test'] = mainScript;
+    const extrasCount = 1 + nextInt(5);
+    for (let i = 0; i < extrasCount; i += 1) {
+      const k = pick(extraKeys);
+      if (!(k in scripts)) scripts[k] = pick(extraBodies);
+    }
+    if (mainScript === 'npm run test:unit' && !scripts['test:unit']) {
+      scripts['test:unit'] = pick(['mocha test/unit', 'vitest run', 'jest src/unit'] as const);
+    }
+
+    const devDependencies: Record<string, string> = {};
+    for (const dep of runnerDeps) {
+      const word = dep === '@playwright/test' ? 'playwright' : dep;
+      if (Object.values(scripts).some((s) => s.includes(word)) || nextInt(5) === 0) {
+        devDependencies[dep] = '1.0.0';
+      }
+    }
+
+    const files: Record<string, string> = {
+      'package.json': JSON.stringify({ name: `gen-${seed}`, scripts, devDependencies }),
+    };
+    if (pmChoice === 'npm') files['package-lock.json'] = NPM_LOCK_V3;
+    else if (pmChoice === 'pnpm') files['pnpm-lock.yaml'] = PNPM_LOCK_V9;
+    else if (pmChoice === 'yarn') files['yarn.lock'] = YARN_CLASSIC_LOCK;
+    else files['bun.lock'] = '{ "lockfileVersion": 2 }\n';
+
+    let vitestComplete = false;
+    let vitestProjects: string[] = [];
+    if ('vitest' in devDependencies && nextInt(4) === 0) {
+      const kind = nextInt(3);
+      if (kind === 0) {
+        vitestComplete = true;
+        vitestProjects = ['unit', 'integration', 'browser'];
+        files['vitest.config.ts'] = `export default { test: { projects: [
+          { test: { name: 'unit' } },
+          { test: { name: 'integration' } },
+          { test: { name: 'browser', browser: { enabled: true } } },
+        ] } };\n`;
+      } else if (kind === 1) {
+        vitestComplete = true;
+        vitestProjects = ['unit', 'e2e', 'e2e-browser'];
+        files['vitest.config.ts'] = `export default { test: { projects: [
+          { test: { name: 'unit' } },
+          { test: { name: 'e2e' } },
+          { test: { name: 'e2e-browser', browser: { enabled: true } } },
+        ] } };\n`;
+      } else {
+        vitestComplete = false;
+        files['vitest.config.ts'] = `export default { test: { projects: [
+          'packages/*',
+          { test: { name: 'unit' } },
+          { test: { name: 'browser', browser: { enabled: true } } },
+        ] } };\n`;
+      }
+    }
+
+    const answer = planPure(files);
+    if (typeof answer === 'string' || answer.commands.length === 0) continue;
+    passedCount += 1;
+
+    const plannedScripts = new Set(
+      answer.commands.map(scriptKeyOfCommand).filter((k): k is string => k !== null),
+    );
+    const notRunReasons = (answer.notRun ?? []).map((entry) => entry.reason);
+    const notRunText = notRunReasons.join('\n');
+
+    const commandRunsRunner = (runner: string) =>
+      answer.commands.some((cmd) => {
+        const key = scriptKeyOfCommand(cmd);
+        const body = key ? (scripts[key] ?? '') : '';
+        const args = argsOf(cmd);
+        if (runner === 'jest') return cmd.format === 'jest-json';
+        if (runner === 'playwright') return cmd.reports === 'stdout';
+        if (runner === 'mocha') return args.includes('xunit') || body.includes('mocha');
+        if (runner === 'vitest') {
+          return (
+            args.includes('--reporter=junit') && args.some((a) => a.startsWith('--outputFile='))
+          );
+        }
+        return false;
+      });
+
+    const hasWholeSuiteRunner = (runner: 'jest' | 'vitest') =>
+      answer.commands.some((cmd) => {
+        const key = scriptKeyOfCommand(cmd);
+        if (key) {
+          const body = scripts[key] ?? '';
+          return runner === 'jest' ? body === 'jest' : body === 'vitest run';
+        }
+        return cmd.tool === 'npx' && argsOf(cmd).includes(runner);
+      });
+
+    // 1. Strict 2-answer rule (03:01Z Point 1 & Point 2): EVERY test-like script (including interactive
+    //    or check scripts) is run or explicitly named in notRun; no emitted command runs an interactive/debugger script.
+    for (const cmd of answer.commands) {
+      const k = scriptKeyOfCommand(cmd);
+      const b = k ? (scripts[k] ?? '') : '';
+      assert.ok(
+        !/\b(?:--inspect(?:-brk)?|inspect|--debug|--ui|--watch|--headed)\b/u.test(b),
+        `seed=${seed}: emitted command must never run interactive/debugger script "${k}": "${b}".\nanswer=${JSON.stringify(answer)}`,
+      );
+    }
+    for (const [key, value] of Object.entries(scripts)) {
+      const isTestLike = testLikeKeyRe.test(key) || runnerWordRe.test(value);
+      if (!isTestLike) continue;
+
+      const directlyRun =
+        plannedScripts.has(key) ||
+        (key === 'test' && answer.commands.length > 0) ||
+        answer.commands.some((cmd) => {
+          const plannedKey = scriptKeyOfCommand(cmd);
+          return plannedKey !== null && scripts[plannedKey] === value;
+        });
+      const namedInNotRun = notRunReasons.some((r) => r.includes(`"${key}"`));
+      const coveredHop =
+        value === 'nyc npm test' &&
+        (plannedScripts.has('test') ||
+          (scripts['test'] === 'npm run test:unit' && plannedScripts.has('test:unit')));
+      const coveredByWhole =
+        (value === 'jest' || value === 'jest src/int') && hasWholeSuiteRunner('jest')
+          ? true
+          : (value === 'vitest run' || value === 'vitest run int/') && hasWholeSuiteRunner('vitest')
+            ? true
+            : value === 'playwright test' && commandRunsRunner('playwright')
+              ? true
+              : /^(?:nyc )?mocha /u.test(value) &&
+                answer.commands.some((cmd) => {
+                  const k = scriptKeyOfCommand(cmd);
+                  const b = k ? (scripts[k] ?? '') : '';
+                  const candPaths = value
+                    .replace(/^(?:nyc )?mocha /u, '')
+                    .split(/\s+/u)
+                    .filter(Boolean);
+                  const runPaths = /^(?:nyc )?mocha /u.test(b)
+                    ? b
+                        .replace(/^(?:nyc )?mocha /u, '')
+                        .split(/\s+/u)
+                        .filter(Boolean)
+                    : [];
+                  return candPaths.length > 0 && candPaths.every((p) => runPaths.includes(p));
+                });
+      const coveredDirectNodeOrBun =
+        (value === 'node --test' &&
+          answer.commands.some(
+            (c) => c.tool === 'node' || argsOf(c).some((a) => a.includes('node.xml')),
+          )) ||
+        (value === 'bun test' &&
+          answer.commands.some(
+            (c) => c.tool === 'bun' && argsOf(c).some((a) => a.includes('bun.xml')),
+          ));
+
+      assert.ok(
+        directlyRun || namedInNotRun || coveredHop || coveredByWhole || coveredDirectNodeOrBun,
+        `seed=${seed}: script "${key}": "${value}" was neither run nor named.\nfiles=${JSON.stringify(files)}\nanswer=${JSON.stringify(answer)}`,
+      );
+    }
+
+    // 2. Every declared runner in devDependencies is either run by a command or named in notRun.
+    for (const dep of Object.keys(devDependencies)) {
+      const runner = dep === '@playwright/test' ? 'playwright' : dep;
+      const run = commandRunsRunner(runner);
+      const named = notRunText.toLowerCase().includes(runner) || notRunText.includes(dep);
+      assert.ok(
+        run || named,
+        `seed=${seed}: devDependency "${dep}" was neither run nor named.\nfiles=${JSON.stringify(files)}\nanswer=${JSON.stringify(answer)}`,
+      );
+    }
+
+    // 3. Vitest config projects: incomplete config never injects --project; complete config accounts for every project.
+    if (files['vitest.config.ts']) {
+      const vitestCmds = answer.commands.filter(
+        (cmd) =>
+          argsOf(cmd).includes('--reporter=junit') &&
+          argsOf(cmd).some((a) => a.startsWith('--outputFile=')),
+      );
+      if (!vitestComplete) {
+        assert.ok(
+          vitestCmds.every((cmd) => !argsOf(cmd).includes('--project')),
+          `seed=${seed}: incomplete vitest config must not inject --project.\nanswer=${JSON.stringify(answer)}`,
+        );
+      } else if (
+        vitestCmds.length > 0 &&
+        vitestCmds.every((cmd) => argsOf(cmd).includes('--project'))
+      ) {
+        const selected = new Set<string>();
+        for (const cmd of vitestCmds) {
+          const args = argsOf(cmd);
+          for (let i = 0; i < args.length - 1; i += 1) {
+            if (args[i] === '--project') selected.add(args[i + 1]!);
+          }
+        }
+        for (const proj of vitestProjects) {
+          assert.ok(
+            selected.has(proj) || notRunText.includes(proj),
+            `seed=${seed}: Vitest project "${proj}" was neither selected nor named.\nanswer=${JSON.stringify(answer)}`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(
+    passedCount >= 80,
+    `expected at least 80 non-refused generated projects, got ${passedCount}`,
+  );
+});
+
+test('READING-613 second look (03:01Z): debugger conflicts, strict 2-answer account, and Should 2 with member test files', () => {
+  // 1. Debugger scripts (--inspect-brk, mocha inspect, node --inspect-brk ... jest) are named, NEVER run.
+  const mochaDebug = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha',
+        'test:debug': 'mocha --inspect-brk',
+        'test:inspect': 'mocha inspect',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof mochaDebug !== 'string', String(mochaDebug));
+  assert.equal(mochaDebug.commands.length, 1);
+  assert.equal(scriptKeyOfCommand(mochaDebug.commands[0]!), 'test');
+  const mdNotRun = (mochaDebug.notRun ?? []).map((e) => e.reason);
+  assert.ok(
+    mdNotRun.some((r) => r.includes('"test:debug"')),
+    JSON.stringify(mdNotRun),
+  );
+  assert.ok(
+    mdNotRun.some((r) => r.includes('"test:inspect"')),
+    JSON.stringify(mdNotRun),
+  );
+
+  const nestDebug = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'jest',
+        'test:debug': 'node --inspect-brk node_modules/jest/bin/jest.js --runInBand',
+      },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof nestDebug !== 'string', String(nestDebug));
+  assert.equal(nestDebug.commands.length, 1);
+  assert.ok(nestDebug.notRun?.some((e) => e.reason.includes('"test:debug"')));
+
+  // 2a. -u on Mocha (interface flag!) and flags on unknown tools are NOT silently dropped.
+  const mochaUiFlag = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha -u tdd test/unit',
+        integration: 'mocha -u tdd test/integration',
+        'test:api': 'newman run c.json -u',
+        'integration:debug': 'node it/run.js --debug',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof mochaUiFlag !== 'string', String(mochaUiFlag));
+  const mufNotRun = (mochaUiFlag.notRun ?? []).map((e) => e.reason);
+  assert.ok(
+    mufNotRun.some((r) => r.includes('"integration"')),
+    JSON.stringify(mufNotRun),
+  );
+  assert.ok(
+    mufNotRun.some((r) => r.includes('"test:api"')),
+    JSON.stringify(mufNotRun),
+  );
+  assert.ok(
+    mufNotRun.some((r) => r.includes('"integration:debug"')),
+    JSON.stringify(mufNotRun),
+  );
+
+  // 2b. Excluded workspace member without a test file or test script, holding "e2e": "node e2e/run.js", is named.
+  const excludedE2e = planPure({
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'pnpm --filter @acme/a test' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'packages/a/package.json': JSON.stringify({
+      name: '@acme/a',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/b/package.json': JSON.stringify({
+      name: '@acme/b',
+      scripts: { e2e: 'node e2e/run.js' },
+    }),
+  });
+  assert.ok(typeof excludedE2e !== 'string', String(excludedE2e));
+  assert.ok(
+    excludedE2e.notRun?.some((e) => e.folder === 'packages/b' && e.reason.includes('"e2e"')),
+    JSON.stringify(excludedE2e.notRun),
+  );
+
+  // 2c. Nothing planned with test-like scripts refuses instead of claiming withoutTests.
+  for (const [label, scripts] of [
+    ['integration launcher only', { integration: 'node int/run.js' }],
+    ['cypress e2e script only', { e2e: 'cypress run' }],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({ name: 'unrun-only', scripts }),
+      'package-lock.json': NPM_LOCK_V3,
+    });
+    assert.equal(typeof res, 'string', `${label}: expected refusal, got ${JSON.stringify(res)}`);
+  }
+
+  // 2d. Known runner or test word ANYWHERE in a non-test-named script is caught and named.
+  const anywhere = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        ui: 'xvfb-run mocha ui/**/*.js',
+        api: 'start-server-and-test start 3000 "jest api"',
+        db: 'docker compose run --rm app jest db',
+        verify: 'react-scripts test --watchAll=false',
+        ci: 'ng test',
+        contracts: 'hardhat test',
+        mobile: 'detox test',
+        unit2: 'tsx --test src',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof anywhere !== 'string', String(anywhere));
+  const anyNotRun = (anywhere.notRun ?? []).map((e) => e.reason);
+  for (const key of ['ui', 'api', 'db', 'verify', 'ci', 'contracts', 'mobile', 'unit2']) {
+    assert.ok(
+      anyNotRun.some((r) => r.includes(`"${key}"`)),
+      `expected "${key}" to be named in notRun: ${JSON.stringify(anyNotRun)}`,
+    );
+  }
+
+  // 3. Should 2 main form: root .mocharc.json + member "test": "mocha" + member test file -> NO root npx mocha!
+  for (const [label, rootDeps, memberDeps] of [
+    ['mocha in root devDependencies', { mocha: '11.0.0' }, {}],
+    ['mocha in member devDependencies', {}, { mocha: '11.0.0' }],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        private: true,
+        workspaces: ['packages/*'],
+        devDependencies: rootDeps,
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      '.mocharc.json': JSON.stringify({ recursive: true, require: ['test/setup.js'] }),
+      'packages/a/package.json': JSON.stringify({
+        name: '@acme/a',
+        scripts: { test: 'mocha' },
+        devDependencies: memberDeps,
+      }),
+      'packages/a/test/a.test.js': 'it("works", () => {});\n',
+    });
+    assert.ok(typeof res !== 'string', `${label}: ${String(res)}`);
+    assert.equal(res.commands.length, 1, `${label}: ${JSON.stringify(res.commands)}`);
+    assert.ok(argsOf(res.commands[0]!).includes('--workspace=packages/a'), label);
+  }
 });
