@@ -1432,7 +1432,8 @@ export function commands(
   };
 }
 
-const windowsOnlyTarget = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+const windowsOnlyTarget =
+  /^(?:net(?:462|47|471|472|48|481)|net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?)$/iu;
 
 /** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {

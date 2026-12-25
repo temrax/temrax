@@ -21,6 +21,7 @@ const swiftManifest = /^Package(?:@swift-[^/]+)?\.swift$/u;
 const xcodeProject = /^(?:(.*)\/)?([^/]+\.xcodeproj)\/project\.pbxproj$/u;
 const xcodeTestTarget = /com\.apple\.product-type\.bundle\.(?:unit-test|ui-testing)/u;
 const swiftTestFile = /(?:^|\/)Tests\/.*\.swift$/u;
+const appleDevicePlatforms = new Set(['iOS', 'tvOS', 'watchOS', 'visionOS', 'macCatalyst']);
 
 /** Strips Swift line and block comments so commented targets never count. */
 function stripComments(text: string): string {
@@ -29,6 +30,80 @@ function stripComments(text: string): string {
     .split('\n')
     .map((line) => line.replace(/^\s*\/\/.*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
     .join('\n');
+}
+
+/**
+ * Extracts top-level platform names from a `platforms: [...]` argument in `Package.swift`.
+ * Returns `null` when no `platforms` array is declared or when parsing is uncertain.
+ */
+function declaredPlatforms(manifestText: string): readonly string[] | null {
+  const cleaned = stripComments(manifestText);
+  const match = /\bplatforms\s*:\s*\[/u.exec(cleaned);
+  if (!match) return null;
+  let index = match.index + match[0].length;
+  let bracketDepth = 1;
+  let parenDepth = 0;
+  let inString = false;
+  let escaped = false;
+  const start = index;
+  while (index < cleaned.length && bracketDepth > 0) {
+    const ch = cleaned[index]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      bracketDepth -= 1;
+    }
+    index += 1;
+  }
+  if (bracketDepth !== 0) return null;
+  const body = cleaned.slice(start, index - 1);
+  const platforms: string[] = [];
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (parenDepth === 0 && ch === '.') {
+      const token = /^\.\s*([A-Za-z_]\w*)\s*\(/u.exec(body.slice(i));
+      if (token) {
+        platforms.push(token[1]!);
+        i += token[0].length - 1;
+        parenDepth += 1;
+      }
+    }
+  }
+  return platforms.length > 0 ? platforms : null;
+}
+
+function appleDeviceOnlyPlatforms(manifestText: string): readonly string[] | null {
+  const platforms = declaredPlatforms(manifestText);
+  if (platforms === null || !platforms.every((platform) => appleDevicePlatforms.has(platform))) {
+    return null;
+  }
+  return [...new Set(platforms)];
 }
 
 const hasSwiftTestTarget = ({ paths, read }: PresetProject) =>
@@ -72,6 +147,22 @@ export function commands(project: PresetProject): PresetAnswer {
 
   if (!hasSwiftTestTarget(project) && !paths.some((path) => swiftTestFile.test(path)))
     return { commands: [], environment: [], ...left };
+
+  const deviceOnly = appleDeviceOnlyPlatforms(project.read('Package.swift') ?? '');
+  if (deviceOnly !== null) {
+    return {
+      commands: [],
+      environment: [],
+      notRun: [
+        ...notRun,
+        {
+          folder: '.',
+          file: 'Package.swift',
+          reason: `targets only Apple device platforms (${deviceOnly.join(', ')}) that swift test cannot run on a host OS (requires xcodebuild with a simulator on macOS)`,
+        },
+      ],
+    };
+  }
 
   return {
     commands: [
