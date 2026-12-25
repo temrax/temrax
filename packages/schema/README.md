@@ -57,6 +57,8 @@ Version 9 adds `router.budgetPolicy`. The project may choose `stop` (the default
 
 Version 10 adds `evidence.stack.commands`, the project's own test commands, and `evidence.stack.environment`, the names of further variables they receive. It refuses a command name or a wrapper file given twice, a wrapper script outside its own `wrapper` list, a command without a required report, a pattern without a fixed folder before a wildcard (`invalid_document`) and a variable name that may carry a credential (`environment_name`). See [project test commands](../../docs/design/test-commands.md). `observation.collectAfterDelivery: false` keeps `temrax deliver` from starting a collection.
 
+Version 10 also accepts the optional top-level `teamCheck` for the [required workflow](../cli/README.md#temrax-team-checkout-and-temrax-team-check). It takes `workflow-pr` or `workflow-queue`. An unknown value gives `team_check_unknown`. Combining it with `operation.mode` set to `team` gives `team_check_mode_conflict`.
+
 The guards `fromVersion2` through `fromVersion10` include later versions. The reader refuses versions 11 and above with `unsupported_version` and zero, negative or fractional versions with `invalid_document`.
 
 # Slot-state record
