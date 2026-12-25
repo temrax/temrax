@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import {
   AdapterRefusal,
   teamMergePath,
+  type HandOver,
   type PullRequest,
   type RevisionPair,
   type Vcs,
@@ -50,7 +51,7 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { runMergeStep, runSerializedStep, type MergeRun } from './gate-merge.ts';
+import { runMergeStep, runSerializedStep, type MergeRun, type MergeStep } from './gate-merge.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
@@ -58,6 +59,7 @@ import { pairViews } from './gate-views.ts';
 import { cures, untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
+import { printedPath } from './printed-path.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -359,8 +361,34 @@ function decisionSummary(answer: Decided, main?: string) {
   };
 }
 
+/**
+ * What is left when the rules of the branch keep the landing for GitHub: the command that merges the
+ * pull request at the checked head in a way the rules allow, and the one that collects what landed.
+ * `folder` is the project when the caller need not be in it.
+ */
+function handOver(
+  repository: string,
+  { pull, target, methods: [method] }: HandOver,
+  folder: string | null,
+  platform: NodeJS.Platform,
+) {
+  const { id, base, head } = pull;
+  const printed = folder === null ? null : printedPath(folder, platform);
+  const merge = method
+    ? `gh pr merge ${id} --repo ${repository} --${method} --match-head-commit ${head}`
+    : null;
+  return {
+    hint: cures.verified({ target, base, head, merge, folder: printed === null ? folder : null }),
+    next: {
+      merge,
+      // As the collection in the background does: without its name the main line would be guessed.
+      collect: `temrax observe ${printed === null ? '' : `--repository ${printed} `}--fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
+    },
+  };
+}
+
 function mergeSummary(run: MergeRun) {
-  if (run.outcome === 'merged' || run.outcome === 'enqueued')
+  if (run.outcome === 'merged' || run.outcome === 'enqueued' || run.outcome === 'verified')
     return { outcome: run.merge.outcome, state: run.merge.pull.state };
   if (run.outcome === 'merge_refused') return { refused: run.reason };
   return null;
@@ -386,7 +414,7 @@ async function judgeAndMerge(
   checkout: GitRepository,
   configuration: BaseConfiguration,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string;
   },
@@ -436,6 +464,7 @@ function writeMerge(
       : undefined;
   return out(step.exit, {
     outcome: step.outcome,
+    ...(step.outcome === 'verified' ? { landing: step.merge } : {}),
     base: pull.base,
     head: pull.head,
     tree,
@@ -457,7 +486,7 @@ async function decideOnPlatform(
   host: Host,
   delivery: GateDelivery,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string | null;
   },
@@ -818,18 +847,29 @@ async function decide(
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
     }
   }
-  const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+  const out = (
+    exit: ExitCode,
+    { landing, ...fields }: Record<string, unknown> & { readonly landing?: HandOver },
+  ): ExitCode => {
     host.write(
       JSON.stringify({
         command: expected ? 'deliver' : 'gate',
         exit,
+        // Before everything else: this exit of 0 is no landing.
+        ...(landing
+          ? handOver(
+              delivery.name,
+              landing,
+              expected ? null : delivery.repository.repository,
+              host.platform,
+            )
+          : {}),
         pullRequest: delivery.number,
         base: pull.base,
         head: pull.head,
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
-        // Without a verdict of its own the platform refuses to move a protected main.
         ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
           ? { hint: cures.queueRequired }
           : {}),

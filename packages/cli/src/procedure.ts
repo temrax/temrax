@@ -151,34 +151,42 @@ export const previousProcedures = [
   planningProcedure,
 ];
 
-// The sentence on agents and default-branch wording are paid for with words elsewhere: the whole text keeps to 500.
-const ship = firstStable
-  .slice(0, firstStable.indexOf('## SPEC'))
-  .replace(
-    'only those files to unprotected main.',
-    'only those files to the unprotected default branch.',
-  )
-  .replace(
+// What delivery does now, whatever the default branch is called. The sentences on the agents and on a
+// landing that is left to GitHub are paid for with words elsewhere: a wrong interpreter and a moved base
+// are named by the refusal itself. The whole text keeps to 500.
+const ship = [
+  ['only those files to unprotected main.', 'only those files to the unprotected default branch.'],
+  ['draft pull request with the package ID', 'draft pull request, package ID'],
+  [
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
 `,
-  )
-  .replace('include current main.', 'include its base.')
-  .replace('from a different family than the authors', 'from another family than the authors')
-  .replace(
+  ],
+  ['the matching valid case', 'its valid counterpart'],
+  ['Run the affected\ntests.', 'Run affected\ntests.'],
+  ['include current main.', 'include its current base.'],
+  ['`venv --copies`', '`python3 -m venv`'],
+  ['Any `TEMRAX_PYTHON` must name its regular interpreter file.\n', ''],
+  ['from a different family than the authors', 'from another family than the authors'],
+  ['Limit any follow-up', 'Limit follow-up'],
+  [
+    'Obtain any required acceptance for this head.\n',
+    `Obtain required acceptance for this head.
+\`verified\` landed nothing. If offered, run \`next.merge\` once. Report GitHub's answer. Never force it.
+`,
+  ],
+  [
     'If the base or head changes, refresh both and verify again.',
     'Verify again if base or head changes.',
-  )
-  .replace(
+  ],
+  [
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
     'Watch the merge and later checks. Fix or revert a broken delivery first.',
-  )
-  .replace(
-    `For Python, activate a trusted external \`venv --copies\` with pytest.
-Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
-    `For Python, activate a trusted external \`python3 -m venv\` with pytest.
-\`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
-  );
+  ],
+].reduce(
+  (text, [before, after]) => text.replace(before!, after!),
+  firstStable.slice(0, firstStable.indexOf('## SPEC')),
+);
 
 export const procedure = ship + planning;

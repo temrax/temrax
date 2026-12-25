@@ -163,7 +163,8 @@ export async function platformChecks(
           runner,
         });
         if (path !== 'queue') {
-          const available = path === 'fast-forward';
+          // On both ways a change is checked. They differ in who lands it, Temrax or GitHub.
+          const available = path === 'fast-forward' || path === 'hand-over';
           return [
             finding(VCS_SETTINGS_CHECK, available ? null : path, {
               repository: request.repository,

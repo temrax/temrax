@@ -270,10 +270,7 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
         { ...hostFor(rows), execution: () => assert.fail('unexpected execution') },
         target,
       ),
-      {
-        code: 'pull_refused',
-        message,
-      },
+      { code: 'pull_refused', message },
     );
   }
   // A branch without a commit of its own has nothing to deliver.

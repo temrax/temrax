@@ -33,6 +33,16 @@ export function passedOnSecond(retried: readonly RedStep[]): string {
   );
 }
 
+interface Verified {
+  readonly target: string;
+  readonly base: string;
+  readonly head: string;
+  /** The command that merges, or `null` when the rules allow none that Temrax knows. */
+  readonly merge: string | null;
+  /** The project, when the command that collects does not name it. */
+  readonly folder: string | null;
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
@@ -68,7 +78,13 @@ export const cures = {
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
-    'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
+    'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
+  verified: ({ target, base, head, merge, folder }: Verified) =>
+    `Nothing has landed yet. The rules of ${target} let only GitHub land a change, so Temrax has tested and judged it and changed nothing. ${
+      merge === null
+        ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
+        : `First check that ${target} still points to ${base}. If it moved, run temrax deliver again instead. Run the command "merge" under "next" once. It checks the pull request head only. GitHub may create a different commit. Then read whether the pull request is merged, and say so. When GitHub refuses, for example while a check or an approval is missing, name the reason and stop: never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.`
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run temrax deliver again.${folder === null ? '' : ` Run "collect" in the project folder: ${folder}`}`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,

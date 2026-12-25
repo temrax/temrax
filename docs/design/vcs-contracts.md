@@ -92,7 +92,8 @@ A refusal changes neither `main` nor the stored request.
 The [GitHub adapter](vcs-github.md) enqueues the expected head when the branch has a queue.
 Its required check verifies the group tree. Only the single-user gate on a branch without
 a queue can select `Vcs.fastForward`. It compares the head tree with the decision and updates
-the branch only from the verified base. A missing operation grants no direct path.
+the branch only from the verified base. Where the rules of the branch do not allow that, it answers
+`verified` with the ways to merge that they allow, and changes nothing. A missing operation grants no direct path.
 The adapter refuses another branch with `wrong_target`, a required but absent queue with
 `queue_required` and an unavailable operation with `unsupported`.
 

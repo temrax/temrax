@@ -45,7 +45,18 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     /`temrax deliver`.*Delivery checks required reviews\. Only if delivery reports `assignment_missing` for a review role, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
   );
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
+  assert.ok(ship.includes('Watch the merge and later checks.'));
+  // An answer that hands the landing over is no landing, and nobody forces one.
+  assert.match(
+    ship,
+    /`verified` landed nothing\. If offered, run `next\.merge` once\. Report GitHub's answer\. Never force it\./u,
+  );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
+  assert.ok(
+    ship.includes(
+      "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+    ),
+  );
   assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));
   assert.equal(
     section('Owner decisions').trim(),
