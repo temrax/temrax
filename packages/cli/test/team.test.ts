@@ -168,6 +168,9 @@ test('changed commands run under both sets of rules and the failing set blocks',
   const answer = await f.check(undefined, { GITHUB_TOKEN: 'absent-from-command' });
   assert.equal(answer.reason, 'red_evidence', JSON.stringify(answer));
   assert.equal(answer.failedRules, 'change');
+  for (const command of answer.commands) {
+    assert.ok(!('output' in command || 'reports' in command || 'tail' in command));
+  }
   // The verifier retries a red case once within the same run.
   assert.deepEqual(answer.runs, { base: 1, change: 1 });
   assert.deepEqual(f.calls(), ['original false', 'fails false', 'fails false']);
@@ -226,6 +229,9 @@ test('a compiler failure retains only the tail and no report cannot pass', async
   const full = 'a'.repeat(8191) + '\n';
   assert.equal(endLines(Buffer.from('ü\n' + full), 8192), full);
   assert.equal(endLines(Buffer.from('ü' + full), 8192), '');
+  const sample = Buffer.from('before\nBearer ' + 'x'.repeat(20) + '\nafter\n');
+  assert.equal(endLines(sample, 8192), 'before\n[withheld]\nafter\n');
+  assert.match(commandLog('test', sample).toString(), /before\n\[withheld\]\nafter/u);
   const log = () =>
     commandLog('test', Buffer.from('first\n' + 'x'.repeat(1024 * 1024) + '\nlast')).toString();
   const one = log();
@@ -375,7 +381,10 @@ test('a Python run requires the interpreter accepted by delivery', async (t) => 
         return null;
       },
     );
-  assert.equal((await trial()).reason, 'missing_python');
+  const missing = await trial();
+  assert.equal(missing.reason, 'missing_python');
+  summary(f.summary, f.commit, f.base, { outcome: 'blocked', ...missing });
+  assert.match(readFileSync(f.summary, 'utf8'), /Activate a trusted external Python environment/u);
   const result = await trial(process.execPath);
   assert.equal(result.reason, 'inventory_missing');
   summary(f.summary, f.commit, f.base, { outcome: 'blocked', ...result });
@@ -392,6 +401,10 @@ test('new wrapper rules check the original paths before either run', async (t) =
   const f = fixture(t, project('workflow-pr'), proposed, { mvnw: '#!/bin/sh\nexit 0\n' });
   const answer = await f.check();
   assert.equal(answer.reason, 'wrapper_changed');
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /Deliver the other changes first\..*\(wrapper_changed\)/u,
+  );
   assert.equal(answer.failedRules, 'change');
   assert.throws(f.calls);
 });

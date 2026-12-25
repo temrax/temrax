@@ -135,16 +135,29 @@ export function summary(
   if (head) lines.push(`Head ${head}`);
   if (result.reason) {
     const reason = result.reason;
+    // Planning refusals carry the verifier's hint inside the detail.
+    let detail = result.detail;
+    let hint = result.hint;
+    if (
+      detail &&
+      typeof detail === 'object' &&
+      'hint' in detail &&
+      typeof detail.hint === 'string'
+    ) {
+      const { hint: advice, ...facts } = detail;
+      hint ??= advice;
+      detail = Object.keys(facts).length ? facts : undefined;
+    }
     const sentence =
       reason === 'red_evidence'
         ? result.commands?.some((c) => c.failed.length)
           ? 'Tests failed.'
           : 'The test command failed.'
-        : (messages[aliases[reason] ?? reason] ?? result.hint);
+        : (messages[aliases[reason] ?? reason] ?? hint);
     lines.push([sentence, '(' + reason + ')'].filter(Boolean).join(' '));
-    if (result.detail !== undefined)
-      lines.push(typeof result.detail === 'string' ? result.detail : JSON.stringify(result.detail));
-    if (result.hint && result.hint !== sentence) lines.push(result.hint);
+    if (detail !== undefined)
+      lines.push(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    if (hint && hint !== sentence && !result.commands?.length) lines.push(hint);
     if (result.failedRules) lines.push('Failed: ' + origin(result.failedRules));
   }
   if (result.outcome === 'not_set_up') lines.push('No team check is set up on main. No tests ran.');
