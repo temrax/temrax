@@ -892,7 +892,10 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     ]);
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
-    assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
+    assert.match(
+      JSON.parse(lines.at(-1)!).message,
+      /The "origin" remote is not on github\.com.*temrax verify run/u,
+    );
     assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /name-mark|word-mark|gitlab\.example/u);
 
     // 4. Detached HEAD with GitHub origin

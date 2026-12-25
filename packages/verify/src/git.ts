@@ -903,7 +903,6 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Both are overridden on every call.
   'core.hookspath',
   'core.fsmonitor',
-<<<<<<< HEAD
   // Only `git pull` reads these. Temrax never pulls. `pull.twohead` and `pull.octopus` name a merge
   // strategy, which Git starts as a program, so they refuse.
   'pull.rebase',

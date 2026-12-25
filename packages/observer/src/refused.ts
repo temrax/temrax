@@ -125,7 +125,7 @@ export async function refusedWindows(
     let works = false;
     const marks = session.marks.map((item) => {
       // A landing that has the work, or may have it, comes first.
-      if (item.aim || item.doubt !== null || item.mark.elsewhere) return item;
+      if (item.aim || item.doubts.length > 0 || item.mark.elsewhere) return item;
       const aim = aims.get(numberOf(item.mark) ?? 0);
       if (!aim) return item;
       works = true;

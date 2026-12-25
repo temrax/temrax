@@ -506,9 +506,12 @@ for (const movedFile of [
       assert.deepEqual(await w.records(), []);
       if (movedFile === 'src/direct.ts') {
         const delivery = await w.invoke('deliver');
-        assert.notEqual(delivery.exit, 0);
-        assert.match(JSON.stringify(delivery.line), /merge main first/iu);
-        assert.match(JSON.stringify(delivery.line), /temrax qa/iu);
+        assert.equal(delivery.exit, 3);
+        assert.equal(delivery.line.refusal, 'base_changed');
+        assert.match(
+          delivery.line.message,
+          /behind main.*git fetch origin.*git merge origin\/main.*push.*temrax deliver/u,
+        );
       }
       // Merging main into the branch clears the refusal and lets QA finish cleanly.
       w.local('merge', '-X', 'ours', '--no-edit', 'upstream');

@@ -229,7 +229,13 @@ export function watchCommands(
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
         const judged =
           index === null
-            ? { failed: [], flaky: [], problems: ['The command did not finish.'], passed: 0, skipped: 0 }
+            ? {
+                failed: [],
+                flaky: [],
+                problems: ['The command did not finish.'],
+                passed: 0,
+                skipped: 0,
+              }
             : judgeReports(index, reader, read);
         const { failed, flaky, problems } = judged;
         if (index !== null)

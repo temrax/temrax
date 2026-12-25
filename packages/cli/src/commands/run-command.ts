@@ -80,11 +80,7 @@ function start(
     const child = spawn(program, vector, {
       cwd: folder,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
-      stdio: [
-        'ignore',
-        output ?? (command.tail ? 'pipe' : log),
-        command.tail ? 'pipe' : log,
-      ],
+      stdio: ['ignore', output ?? (command.tail ? 'pipe' : log), command.tail ? 'pipe' : log],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });

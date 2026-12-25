@@ -291,6 +291,7 @@ test('without one pull request at this commit no review starts', async (t) => {
   // It moves on between the two questions of one call.
   c.local('checkout', '-q', 'main');
   c.github.rows = [{ ...row }];
+  c.github.tip = row.base;
   row.base = c.commit({ 'landed.ts': 'export const landed = 1;\n' });
   c.local('checkout', '-q', 'feature');
   assert.equal((await c.review(writer)).line.refusal, 'pull_changed');
@@ -322,7 +323,7 @@ test('a project on another server is told so by every command that works from a 
   }
   const setup = await invoke('init');
   assert.equal(setup.refusal, 'checkout_refused');
-  assert.match(setup.message, /not a GitHub repository/u);
+  assert.match(setup.message, /The "origin" remote is not on github\.com.*temrax verify run/u);
   // Doctor looks at the folder it is started in, too.
   await run(
     [
@@ -334,10 +335,13 @@ test('a project on another server is told so by every command that works from a 
   const settings = c.last().checks.find(({ id }: { id: string }) => id === 'vcs.github.settings');
   assert.deepEqual([settings.status, settings.reason], ['blocked', 'host_unsupported']);
   assert.equal(c.github.calls, 0);
-  // Whatever is no other server keeps the general text.
+  // An alias is not a recognizable server. Show the local alternative.
   c.local('remote', 'set-url', 'origin', 'git@work:example-org/example-repo.git');
   for (const argv of commands)
-    assert.match((await invoke(...argv)).message, /^Use the root of a trusted GitHub checkout/u);
+    assert.match(
+      (await invoke(...argv)).message,
+      /^The "origin" remote is not a GitHub repository.*temrax verify run/u,
+    );
 });
 
 test('the text of the pull request is the order and cannot pass for the task or the answer', async (t) => {

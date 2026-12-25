@@ -1749,7 +1749,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...(job.message !== null
         ? { message: job.message, ...(cure === null ? {} : { hint: cure }) }
         : job.result.status === 'blocked' && job.result.cause === 'request_refused'
-          ? { message: reviewRefusal(jobRead.view, prompt, request.prompt) ?? undefined }
+          ? {
+              message:
+                request.prompt === null
+                  ? 'Remove diff headers or key-like strings from the pull request text.'
+                  : (reviewRefusal(jobRead.view, prompt, request.prompt) ?? undefined),
+            }
           : check !== null
             ? { message: check.message, ...(here === null ? {} : { hint: check.hint }) }
             : here === null

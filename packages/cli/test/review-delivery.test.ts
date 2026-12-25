@@ -144,6 +144,6 @@ test(
       ],
     );
     assert.match(why.hint, /QA plan of the role "planner"\. Run temrax qa, then temrax deliver/u);
-    assert.match(why.decision.message, /Run temrax qa/u);
+    assert.match(why.decision.message, /Merge main first if the base moved, then run temrax qa/u);
   },
 );

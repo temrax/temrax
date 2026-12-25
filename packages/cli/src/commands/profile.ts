@@ -4,7 +4,7 @@
 import { lstatSync } from 'node:fs';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { programOnPath } from '@temrax/core/project-files';
+import { programOnPath as findProgramOnPath } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
   commandTool,
@@ -30,6 +30,16 @@ const WINDOWS_ENDINGS = ['.exe', '.cmd', '.bat'];
 function toolNames(platform: NodeJS.Platform, name: string): readonly string[] {
   if (platform !== 'win32' || WINDOWS_ENDINGS.includes(extname(name).toLowerCase())) return [name];
   return WINDOWS_ENDINGS.map((ending) => name + ending);
+}
+
+/** Finds `tool` on `PATH` outside `checkout`, or `null` when absent or only inside `checkout`. */
+export function programOnPath(
+  platform: NodeJS.Platform,
+  path: string | undefined,
+  tool: string,
+  checkout: string,
+) {
+  return findProgramOnPath([checkout], toolNames(platform, tool), path);
 }
 
 function wrapperScript(
@@ -112,7 +122,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
     }
     const program = tool.startsWith('./')
       ? null
-      : programOnPath([candidate.repository], toolNames(host.platform, tool), environment['PATH']);
+      : programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
     if (!tool.startsWith('./') && program === null)
       throw new PlanStopped('tool_missing', {
         command: name,

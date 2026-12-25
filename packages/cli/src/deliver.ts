@@ -674,8 +674,7 @@ async function decide(
     commands,
     retried,
     skippedCommands,
-  } =
-    JSON.parse(line);
+  } = JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),

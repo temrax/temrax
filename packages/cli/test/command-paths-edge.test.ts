@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
@@ -36,12 +36,19 @@ const files = {
   'docs.json': fixture(PASSED),
 };
 
+test('an empty change refuses before any scoped command starts', async (t) => {
+  const world = commandWorld(t, files, configuration(commands), {});
+  const { exit, line } = await world.verify();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+  assert.equal(line.reason, 'no_change');
+  assert.ok(!existsSync(join(world.root, 'starts')));
+});
+
 for (const [path, expected] of [
   ['mixed', all],
   ['rename', ['backend', 'web']],
   ['rename-out', all],
   ['temrax.config.json', all],
-  ['empty', all],
 ] as const) {
   test('verify runs the declared commands for ' + path, async (t) => {
     const change: Record<string, string> =
