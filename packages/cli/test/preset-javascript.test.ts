@@ -6283,6 +6283,335 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.doesNotMatch(String(buildBeforeRunner), /launcher of your own/u);
 });
 
+test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mismatched scripts, and build-gated suites', async (t) => {
+  // 1. Workspace member refusal without quotes around `<member>/package.json` (open-api shape):
+  //    must not print bare root `npx --no-install mocha` (which runs 0 tests in root).
+  const openApi = project(t, {
+    'package.json': JSON.stringify({
+      name: 'open-api-monorepo',
+      workspaces: ['packages/*'],
+      scripts: {
+        pretest: 'npm run build',
+        test: 'npm test --workspaces --if-present',
+        build: 'tsc -b packages/*/tsconfig.json',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/express-openapi/package.json': JSON.stringify({
+      name: 'express-openapi',
+      scripts: { test: '../../bin/mocha' },
+    }),
+  });
+  const openApiRes = await openApi.init();
+  assert.equal(openApiRes.exit, EXIT.refused);
+  assert.match(
+    String(openApiRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(openApiRes.answer.message), /npx --no-install mocha/u);
+
+  // 1b. Workspace member refusal without quotes around `<member>/package.json` with root Vitest
+  //     (and root Jest) still eligible without `namesMemberManifest`: must return generic advice,
+  //     never unrelated root Vitest or Jest.
+  for (const [depName, forbidden] of [
+    ['vitest', /npx --no-install vitest/u],
+    ['jest', /npx --no-install jest/u],
+  ] as const) {
+    const memberWithRootRunner = project(t, {
+      'package.json': JSON.stringify({
+        name: `member-refusal-${depName}`,
+        workspaces: ['packages/*'],
+        scripts: { test: 'npm test --workspaces --if-present' },
+        devDependencies: { [depName]: '3.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'packages/api/package.json': JSON.stringify({
+        name: 'api',
+        scripts: { test: '../../bin/mocha' },
+      }),
+    });
+    const res = await memberWithRootRunner.init();
+    assert.equal(res.exit, EXIT.refused, depName);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      depName,
+    );
+    assert.doesNotMatch(String(res.answer.message), forbidden, depName);
+  }
+
+  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script, or
+  //    with a config filename containing `mocha`, and no `test/` or Mocha config: must stay generic.
+  const styleDict = project(t, {
+    'package.json': JSON.stringify({
+      name: 'style-dictionary-shape',
+      scripts: {
+        test: 'web-test-runner --coverage',
+        'test:node': 'mocha -r mocha-hooks.mjs "./__tests__/**/*.test.js"',
+      },
+      devDependencies: { mocha: '11.0.0', '@web/test-runner': '0.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '__tests__/tokens.test.js': 'it("works", () => {});\n',
+  });
+  const styleDictRes = await styleDict.init();
+  assert.equal(styleDictRes.exit, EXIT.refused);
+  assert.match(
+    String(styleDictRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
+
+  const mochaInFilename = project(t, {
+    'package.json': JSON.stringify({
+      name: 'mocha-config-filename',
+      scripts: { test: 'web-test-runner --config web-test-runner.mocha.config.mjs' },
+      devDependencies: { mocha: '11.0.0', '@web/test-runner': '0.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+  });
+  const mochaInFilenameRes = await mochaInFilename.init();
+  assert.equal(mochaInFilenameRes.exit, EXIT.refused);
+  assert.match(
+    String(mochaInFilenameRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(mochaInFilenameRes.answer.message), /npx --no-install mocha/u);
+
+  // 2b. Piped Mocha command with explicit target (`spec/*.js`) or loader-only `.mocharc.json`
+  //     without `spec`: bare `npx --no-install mocha` would drop the target, so stay generic.
+  const pipedExplicitTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'piped-mocha-explicit-target',
+      scripts: { test: 'mocha "spec/*.js" | tee results.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+    'test/helper.js': 'export const helper = true;\n',
+  });
+  const pipedTargetRes = await pipedExplicitTarget.init();
+  assert.equal(pipedTargetRes.exit, EXIT.refused);
+  assert.match(
+    String(pipedTargetRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(pipedTargetRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyMochaRc = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc',
+      scripts: { test: 'mocha test/*.test.ts | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyRes = await loaderOnlyMochaRc.init();
+  assert.equal(loaderOnlyRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyNoCliTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc-bare',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyBareRes = await loaderOnlyNoCliTarget.init();
+  assert.equal(loaderOnlyBareRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyBareRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyBareRes.answer.message), /npx --no-install mocha/u);
+
+  // 2c. Non-`*.test.*` filenames (`test/basic.ts`, `spec/basic.js`), unmatched `.mocharc` `spec`,
+  //     and `.mocharc.yml` `extension: [ts]` with only `.js` files must all stay generic.
+  for (const [label, extraFiles] of [
+    [
+      'loader-only .mocharc.json with test/basic.ts',
+      {
+        '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+        'test/basic.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'spec/basic.js without test/ folder',
+      {
+        'spec/basic.js': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'unmatched spec pattern in .mocharc.json',
+      {
+        '.mocharc.json': JSON.stringify({ spec: 'spec/*.test.ts' }),
+        'test/basic.test.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      '.mocharc.yml extension: [ts] with only test/basic.test.js',
+      {
+        '.mocharc.yml': 'extension: [ts]\n',
+        'test/basic.test.js': 'it("works", () => {});\n',
+      },
+    ],
+  ] as const) {
+    const unmatched = project(t, {
+      'package.json': JSON.stringify({
+        name: 'unmatched-mocha-selection',
+        scripts: { test: 'mocha | tee mocha.log' },
+        devDependencies: { mocha: '11.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      ...extraFiles,
+    });
+    const res = await unmatched.init();
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      label,
+    );
+    assert.doesNotMatch(String(res.answer.message), /npx --no-install mocha/u, label);
+  }
+
+  // Valid counterpart for `.mocharc.yml` `extension: [ts]`: matching `test/basic.test.ts` prints bare Mocha.
+  const yamlExtMatch = project(t, {
+    'package.json': JSON.stringify({
+      name: 'yaml-ext-match',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.yml': 'extension: [ts]\n',
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const yamlExtRes = await yamlExtMatch.init();
+  assert.equal(yamlExtRes.exit, EXIT.refused);
+  assert.match(
+    String(yamlExtRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+
+  // 3. Build-gated refusal (`tsc --build`) without a clean standalone unit script (8bitworkshop
+  //    shape): must not fall back to bare Mocha or bare Vitest skipping the build.
+  const eightBit = project(t, {
+    'package.json': JSON.stringify({
+      name: 'eightbit-shape',
+      scripts: {
+        test: 'npm run tsbuild && npm run test-node',
+        tsbuild: 'tsc --build tsconfig.json test/tsconfig.json',
+        'test-node': 'NODE_PATH=$(pwd) mocha --recursive test/cli gen/test',
+      },
+      devDependencies: { mocha: '11.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/cli/basic.js': 'it("works", () => {});\n',
+  });
+  const eightBitRes = await eightBit.init();
+  assert.equal(eightBitRes.exit, EXIT.refused);
+  assert.match(
+    String(eightBitRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(eightBitRes.answer.message), /npx --no-install mocha/u);
+
+  const buildGatedWithVitest = project(t, {
+    'package.json': JSON.stringify({
+      name: 'build-gated-vitest-shape',
+      scripts: {
+        test: 'npm run tsbuild && npm run test-dist',
+        tsbuild: 'tsc --build tsconfig.json',
+        'test-dist': 'NODE_PATH=$(pwd) vitest run',
+      },
+      devDependencies: { vitest: '3.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const buildVitestRes = await buildGatedWithVitest.init();
+  assert.equal(buildVitestRes.exit, EXIT.refused);
+  assert.match(
+    String(buildVitestRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(buildVitestRes.answer.message), /npx --no-install vitest/u);
+
+  // 4. Valid counterpart A: root Mocha project with top-level `test/*.js` (or `.mocharc.json`
+  //    declaring `spec` without explicit CLI target args) still prints bare Mocha.
+  const validMocha = project(t, {
+    'package.json': JSON.stringify({
+      name: 'valid-mocha-root',
+      scripts: { test: 'testcafe chrome testcafe/' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/basic.test.js': 'it("works", () => {});\n',
+  });
+  const validMochaRes = await validMocha.init();
+  assert.equal(validMochaRes.exit, EXIT.refused);
+  assert.match(
+    String(validMochaRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+  const reentered = await validMocha.init(
+    '--test-command',
+    'npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml',
+    '--test-reports',
+    '{reports}/mocha.xml',
+  );
+  assert.equal(reentered.exit, EXIT.passed, JSON.stringify(reentered.answer));
+
+  const validMochaRc = project(t, {
+    'package.json': JSON.stringify({
+      name: 'valid-mocharc-spec',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm', spec: 'test/*.test.ts' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const validMochaRcRes = await validMochaRc.init();
+  assert.equal(validMochaRcRes.exit, EXIT.refused);
+  assert.match(
+    String(validMochaRcRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+
+  // 5. Valid counterpart B: build-gated refusal WITH a clean standalone `test:unit` script
+  //    (vscode-peacock shape) still prints the extracted `test:unit` example.
+  const peacock = project(t, {
+    'package.json': JSON.stringify({
+      name: 'peacock-shape',
+      scripts: {
+        test: 'npm run test-compile && npm run just-test && npm run test:unit',
+        'test-compile': 'tsc -p ./ && npm run webpack',
+        'just-test': 'node ./out/test/runTest.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const peacockRes = await peacock.init();
+  assert.equal(peacockRes.exit, EXIT.refused);
+  assert.match(
+    String(peacockRes.answer.message),
+    /--test-command "npm --silent run test:unit -- --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"/u,
+  );
+});
+
 test('devEngines.packageManager classifies the package manager and disables pnpm >= 10 self-management', async (t) => {
   // sql-formatter shape: devEngines.packageManager declares pnpm 11.9.0+sha512 without top-level packageManager.
   const sqlFormatter = project(t, {
