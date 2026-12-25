@@ -284,18 +284,31 @@ function findPropsAtOrAbove(
   return null;
 }
 
-function resolveTargetProperties(
+function evaluateTargetProperties(
   own: ParsedDeclarations,
   propsByFile: ReadonlyMap<string, ParsedDeclarations>,
   nearestProps: ParsedDeclarations | undefined,
   late: ParsedDeclarations | undefined,
   index: ProjectIndex,
   readImport: (file: string) => ParsedDeclarations,
-): { readonly single: string | undefined; readonly multiple: string | undefined } {
+  flipOs: boolean,
+): {
+  readonly single: string | undefined;
+  readonly multiple: string | undefined;
+  readonly sawOsDependent: boolean;
+} {
   const env = new Map<string, string | '?'>();
   const deps = new Map<string, ReadonlySet<string>>();
   const tainted = new Set<string>();
   const seen = new Set<string>();
+  let sawOsDependent = false;
+
+  const effectiveCondition = (step: Extract<PropertyStep, { kind: 'property' }>) => {
+    if (!flipOs || !step.osDependent) return step.condition;
+    if (step.condition === 'active') return 'inactive' as const;
+    if (step.condition === 'inactive') return 'active' as const;
+    return step.condition;
+  };
 
   const apply = (item: ParsedDeclarations) => {
     if (seen.has(item.file)) return;
@@ -331,14 +344,16 @@ function resolveTargetProperties(
         for (const key of env.keys()) tainted.add(key);
         continue;
       }
+      if (step.osDependent) sawOsDependent = true;
       if (step.osDependent && env.has('os')) {
         env.set(step.name, '?');
         deps.delete(step.name);
         tainted.delete(step.name);
         continue;
       }
-      if (step.condition === 'inactive') continue;
-      if (step.condition === 'unknown') {
+      const condition = effectiveCondition(step);
+      if (condition === 'inactive') continue;
+      if (condition === 'unknown') {
         env.set(step.name, '?');
         deps.delete(step.name);
         tainted.delete(step.name);
@@ -359,7 +374,7 @@ function resolveTargetProperties(
       .filter(
         (step): step is Extract<PropertyStep, { kind: 'property' }> =>
           step.kind === 'property' &&
-          (step.condition !== 'inactive' || (step.osDependent && env.has('os'))),
+          (effectiveCondition(step) !== 'inactive' || (step.osDependent && env.has('os'))),
       )
       .map((entry) => entry.name),
   );
@@ -386,7 +401,62 @@ function resolveTargetProperties(
   return {
     single: singleRaw === undefined || singleRaw === '' ? undefined : singleRaw,
     multiple: multipleRaw === undefined || multipleRaw === '' ? undefined : multipleRaw,
+    sawOsDependent,
   };
+}
+
+function isSupportedTargetToken(target: string): boolean {
+  return (
+    frameworkTargets.has(target) || /^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target)
+  );
+}
+
+function resolveTargetProperties(
+  own: ParsedDeclarations,
+  propsByFile: ReadonlyMap<string, ParsedDeclarations>,
+  nearestProps: ParsedDeclarations | undefined,
+  late: ParsedDeclarations | undefined,
+  index: ProjectIndex,
+  readImport: (file: string) => ParsedDeclarations,
+): {
+  readonly single: string | undefined;
+  readonly multiple: string | undefined;
+  readonly otherOsTargets: readonly string[];
+} {
+  const active = evaluateTargetProperties(
+    own,
+    propsByFile,
+    nearestProps,
+    late,
+    index,
+    readImport,
+    false,
+  );
+  if (!active.sawOsDependent) {
+    return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
+  }
+  try {
+    const other = evaluateTargetProperties(
+      own,
+      propsByFile,
+      nearestProps,
+      late,
+      index,
+      readImport,
+      true,
+    );
+    const otherTargets = (other.single ?? other.multiple ?? '')
+      .split(';')
+      .map((target) => target.trim())
+      .filter((target) => target.length > 0 && isSupportedTargetToken(target));
+    return {
+      single: active.single,
+      multiple: active.multiple,
+      otherOsTargets: [...new Set(otherTargets)],
+    };
+  } catch {
+    return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
+  }
 }
 
 const solutionFolderGuid = '2150e333-8fdc-42a3-9474-1a3956d46de8';
@@ -813,7 +883,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
       );
     }
   }
-  const { single, multiple } = resolveTargetProperties(
+  const { single, multiple, otherOsTargets } = resolveTargetProperties(
     own,
     propsByFile,
     nearestProps,
@@ -830,17 +900,15 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     targets.length === 0 ||
     (single && targets.length !== 1) ||
     new Set(targets).size !== targets.length ||
-    targets.some(
-      (target) =>
-        !frameworkTargets.has(target) &&
-        !/^net(?:[5-9]|[1-9]\d+)\.\d+(?:-[a-z0-9.]+)?$/u.test(target),
-    )
+    targets.some((target) => !isSupportedTargetToken(target))
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
   const framework = targets.find((target) => frameworkTargets.has(target));
   if (framework && (native || !index.isWindows))
     throw new Unclear(framework + ' requires Windows and VSTest');
-  return { native, targets };
+  const activeSet = new Set(targets);
+  const skippedByOs = otherOsTargets.filter((target) => !activeSet.has(target));
+  return { native, targets, skippedByOs };
 }
 
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
@@ -892,11 +960,14 @@ export function commands(
     const key = path.toLowerCase();
     if (!pathByLower.has(key)) pathByLower.set(key, path);
   }
+  const platform = options?.platform ?? process.platform;
+  const hostOsLabel = platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux';
+  const otherOsLabel = platform === 'win32' ? 'non-Windows' : 'Windows';
   const index: ProjectIndex = {
     pathSet: new Set(project.paths),
     pathByLower,
     declarationsCache: new Map(),
-    isWindows: (options?.platform ?? process.platform) === 'win32',
+    isWindows: platform === 'win32',
   };
   const listed = solutionListedProjects(project);
   const solution = solutionMembership(project, index);
@@ -971,6 +1042,13 @@ export function commands(
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+      for (const skipped of test.skippedByOs) {
+        notRun.push({
+          folder,
+          file,
+          reason: `leaves out target framework "${skipped}" (for ${otherOsLabel} only; this setup was made on ${hostOsLabel})`,
+        });
+      }
       clearTestFiles += testFiles;
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;

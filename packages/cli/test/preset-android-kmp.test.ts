@@ -526,6 +526,47 @@ test('V1.143: Gradle includeBuild listed in notRun is excluded from report modul
     'buildSrc',
     'core',
   ]);
+  assert.ok(!buildSrcAnswer.notRun?.some((entry) => entry.folder === 'buildSrc'));
+
+  // READING-635 Point 1: Android-only project with buildSrc tests excludes buildSrc from
+  // testDebugUnitTest AND names buildSrc under notRun instead of dropping it silently.
+  const androidOnlyWithBuildSrc: Files = {
+    'settings.gradle.kts': 'include(":app")',
+    'buildSrc/build.gradle.kts': 'plugins { `kotlin-dsl` }',
+    'buildSrc/src/test/kotlin/ConventionTest.kt': '@Test fun ok() {}',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+  };
+  const androidBuildSrcAnswer = answerOf(androidOnlyWithBuildSrc);
+  assert.ok(androidBuildSrcAnswer.commands[0]!.reports !== 'stdout');
+  assert.deepEqual(
+    requiredModules(
+      androidBuildSrcAnswer.commands[0]!.reports[0]!,
+      Object.keys(androidOnlyWithBuildSrc),
+    ),
+    ['app'],
+  );
+  assert.ok(
+    androidBuildSrcAnswer.notRun?.some(
+      (entry) =>
+        entry.folder === 'buildSrc' &&
+        entry.file === 'buildSrc/build.gradle.kts' &&
+        entry.reason.includes('testDebugUnitTest'),
+    ),
+    JSON.stringify(androidBuildSrcAnswer.notRun),
+  );
+
+  // READING-635 Should 1: `includeBuild(file("build-logic"))` literal form is parsed like `includeBuild("build-logic")`.
+  const fileLiteralIncludeBuild: Files = {
+    ...mockitoShape,
+    'settings.gradle.kts':
+      'pluginManagement { includeBuild(file("build-logic")) }\ninclude(":mockito-core", ":mockito-integration-tests:android-tests")',
+  };
+  const fileLiteralAnswer = answerOf(fileLiteralIncludeBuild);
+  assert.equal(fileLiteralAnswer.commands.length, 1);
+  assert.ok(fileLiteralAnswer.commands[0]!.reports !== 'stdout');
+  assert.ok(fileLiteralAnswer.commands[0]!.reports[0]!.modules?.includes('!build-logic'));
+  assert.ok(fileLiteralAnswer.notRun?.some((entry) => entry.folder === 'build-logic'));
 
   // Refusal twin 1: dynamic includeBuild expression cannot be resolved statically and must refuse.
   for (const line of ['includeBuild(extraBuild)', 'includeBuild("$logicDir")']) {

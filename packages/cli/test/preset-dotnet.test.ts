@@ -1381,6 +1381,80 @@ test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditi
   assert.ok(typeof winOnlyOnLinux === 'string' && winOnlyOnLinux.includes('TargetFramework'));
   assert.deepEqual(targetsOf(windowsOnlyBranch, 'win32'), ['net472', 'net9.0']);
 
+  // READING-635 Point 2: OS-conditional frameworks skipped for the other system are reported under notRun.
+  const winAndLinuxPair: Files = {
+    'Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      `  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">`,
+      '    <TargetFrameworks>net48;net8.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      `  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">`,
+      '    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>',
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  const onLinux = setupOn(winAndLinuxPair, 'linux');
+  assert.ok(typeof onLinux !== 'string');
+  assert.deepEqual(
+    onLinux.commands.map((c) => c.args?.[3]),
+    ['net8.0', 'net9.0'],
+  );
+  assert.deepEqual(onLinux.notRun, [
+    {
+      folder: '.',
+      file: 'Tests.csproj',
+      reason:
+        'leaves out target framework "net48" (for Windows only; this setup was made on Linux)',
+    },
+  ]);
+
+  const onWindows = setupOn(winAndLinuxPair, 'win32');
+  assert.ok(typeof onWindows !== 'string');
+  assert.deepEqual(
+    onWindows.commands.map((c) => c.args?.[3]),
+    ['net48', 'net8.0'],
+  );
+  assert.deepEqual(onWindows.notRun, [
+    {
+      folder: '.',
+      file: 'Tests.csproj',
+      reason:
+        'leaves out target framework "net9.0" (for non-Windows only; this setup was made on Windows)',
+    },
+  ]);
+
+  // Bogus and additive shapes name skipped Windows-only frameworks in notRun on Linux.
+  const bogusOnLinux = setupOn(bogus, 'linux');
+  assert.ok(typeof bogusOnLinux !== 'string');
+  assert.ok(
+    bogusOnLinux.notRun?.some(
+      (entry) =>
+        entry.file === 'Source/Bogus.Tests/Bogus.Tests.csproj' &&
+        entry.reason.includes('"net472"') &&
+        entry.reason.includes('Windows') &&
+        entry.reason.includes('Linux'),
+    ),
+    JSON.stringify(bogusOnLinux.notRun),
+  );
+  assert.ok(
+    bogusOnLinux.notRun?.some(
+      (entry) =>
+        entry.file === 'Source/Bogus.Tests/Bogus.Tests.csproj' && entry.reason.includes('"net6.0"'),
+    ),
+    JSON.stringify(bogusOnLinux.notRun),
+  );
+  const additiveOnLinux = setupOn(additive, 'linux');
+  assert.ok(typeof additiveOnLinux !== 'string');
+  assert.ok(
+    additiveOnLinux.notRun?.some((entry) => entry.reason.includes('"net48"')),
+    JSON.stringify(additiveOnLinux.notRun),
+  );
+  const additiveOnWin = setupOn(additive, 'win32');
+  assert.ok(typeof additiveOnWin !== 'string');
+  assert.equal(additiveOnWin.notRun, undefined);
+
   // Refusal twins: every other condition MUST still be refused with its reason on both OSes.
   const refusedConditions = [
     `Condition="'$(Configuration)' == 'Release'"`,
