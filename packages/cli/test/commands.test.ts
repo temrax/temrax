@@ -69,6 +69,7 @@ test('each command describes its own syntax without touching the host', async (t
   process.chdir(world.repository);
   const examples = {
     init: '--repository',
+    team: 'checkout|check',
     deliver: 'ready',
     agents: '--json',
     keys: '--no-check',
@@ -195,6 +196,8 @@ test('the command table lists no placeholder and refuses unknown commands', asyn
 test('options are an allow-list: positional, unknown and repeated options are refused', async (t) => {
   const world = makeWorld(t);
   for (const argv of [
+    ['team', 'checkout', '--repository', 'here'],
+    ['team', 'check', '--base', 'main'],
     ['route', 'extra'],
     ['route', '--shell', 'value'],
     ['route', '--role=reviewer'],

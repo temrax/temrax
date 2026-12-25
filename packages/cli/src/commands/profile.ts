@@ -58,7 +58,7 @@ function wrapperScript(
 }
 
 /** A change to a wrapper script comes alone, so every other change runs the base's own command. */
-function checkWrappers(commands: readonly TestCommandConfig[], changed: readonly string[]) {
+export function checkWrappers(commands: readonly TestCommandConfig[], changed: readonly string[]) {
   const covered = commands.flatMap((command) => command.wrapper ?? []);
   const isWrapper = (path: string) => covered.some((prefix) => enforcingCovers(prefix, path));
   const wrapper = changed.filter(isWrapper);
@@ -75,7 +75,7 @@ const runnerProgram = () =>
   );
 
 export interface CommandProfileInput {
-  readonly host: Pick<Host, 'platform' | 'environment' | 'node'>;
+  readonly host: Pick<Host, 'platform' | 'environment' | 'node'> & { readonly teamOutput?: string };
   readonly candidate: GitRepository;
   readonly configuration: BaseConfiguration;
   readonly base: string;
@@ -130,7 +130,16 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
         throw new PlanStopped('argument_unsafe', { command: name, argument: unsafe ?? start });
     }
     const file = program?.file ?? null;
-    const runnable: RunnableCommand = { name, cwd, start, file, args, reports, git: candidate.git };
+    const runnable: RunnableCommand = {
+      name,
+      cwd,
+      start,
+      file,
+      args,
+      reports,
+      git: candidate.git,
+      ...(host.teamOutput ? { tail: join(host.teamOutput, name + '.log') } : {}),
+    };
     tools.set(commandTool(name), {
       executable: host.node,
       args: [runnerProgram(), JSON.stringify(runnable), ...(file === null ? [] : [file])],

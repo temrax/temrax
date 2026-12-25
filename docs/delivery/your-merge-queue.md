@@ -11,9 +11,10 @@ Enterprise Cloud.
 **Your branch must contain the current main.** Otherwise `deliver` stops with `base_changed`. Merge
 main into your branch, push it and run `temrax deliver` again.
 
-**In the queue your own CI decides.** The queue tests your change together with those ahead of it, and
-Temrax does not run there. Start your tests on `merge_group` and make them a required check, or
-nothing tests that combination. For Maven:
+**In the queue your own CI decides.** The queue combines your change with those ahead of it.
+Require a workflow on `merge_group` to test that combination. You can use
+[`temrax team check`](../../packages/cli/README.md#temrax-team-checkout-and-temrax-team-check)
+in a required workflow from main or run the project command directly. Here is a Maven example.
 
 ```yaml
 name: tests
@@ -40,4 +41,5 @@ For another language replace the last two steps with its setup action and the te
 If a check fails, GitHub takes the change out of the queue. Fix it on the branch and deliver again.
 
 Temrax also has a [server check](../design/queue-gate.md) that judges inside the queue.
-[Team mode](github-team.md) requires it. It does not run your own test commands yet.
+The [team governance setup](github-team.md) requires that check. It cannot run project test
+commands. The separate `teamCheck` workflow runs them with `operation.mode` set to `single-user`.

@@ -404,6 +404,8 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   // Check stated values on each layer. The effective team configuration supplies all three
   // levels and both lists, including empty lists for missing project decisions.
   if (layer.operation?.mode !== 'team') return;
+  if (fromVersion10(layer) && layer.teamCheck !== undefined)
+    throw new ConfigRefusal('team_check_mode_conflict');
   const levels = [
     layer.mergeGovernance?.gate?.effectLevel,
     layer.mergeGovernance?.verdict?.effectLevel,
@@ -424,6 +426,15 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
 export function parseConfig(text: string): ConfigLayer {
   const document = decodeJsonText(text, maximumConfigLength, refuse);
   const version = readSchemaVersion(document, supportedVersions, refuse);
+  if (
+    version === 10 &&
+    typeof document === 'object' &&
+    document &&
+    'teamCheck' in document &&
+    document.teamCheck !== 'workflow-pr' &&
+    document.teamCheck !== 'workflow-queue'
+  )
+    throw new ConfigRefusal('team_check_unknown');
   if (!schemas.get(version)!(document)) throw new ConfigRefusal('invalid_document');
   const layer: ConfigLayer = JSON.parse(text);
   checkSectionSemantics(layer);

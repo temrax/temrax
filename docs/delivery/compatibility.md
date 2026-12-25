@@ -52,6 +52,8 @@ A supplied executable is never evidence of a passed probe.
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository --git` |
 | `agents review` | `--written-by --by --second --expect --repository --git` |
+| `team checkout` | None |
+| `team check` | None |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
@@ -107,7 +109,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 <!-- prettier-ignore -->
 | Object | Keys |
 | --- | --- |
-| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents` |
+| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents teamCheck` |
 | `router` | `route assignments maxBudgetUsd budgetPolicy timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |

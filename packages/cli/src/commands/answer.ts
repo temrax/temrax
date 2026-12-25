@@ -1,5 +1,6 @@
 // What a user has to know about the test commands of a run, beside its verdict
 // (`docs/design/test-commands.md`, "Green, red and blocked" and "The output of a command").
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   closeSync,
   fstatSync,
@@ -29,6 +30,10 @@ const SHOWN = 20;
 const WAIT_MS = 10_000;
 /** The end of a longer output is kept: a build names the cause of its failure there. */
 const KEPT_BYTES = 1024 * 1024;
+
+// Only a team run asks for the counts. Use the same judgement, without rereading reports
+// or changing the answer of a local delivery.
+export const teamCounts = new AsyncLocalStorage<Map<string, { passed: number; skipped: number }>>();
 
 export interface CommandAnswer {
   readonly name: string;
@@ -222,10 +227,13 @@ export function watchCommands(
         // A command that did not run has nothing to say.
         if (reader === null || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
-        const { failed, flaky, problems } =
+        const judged =
           index === null
-            ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
+            ? { failed: [], flaky: [], problems: ['The command did not finish.'], passed: 0, skipped: 0 }
             : judgeReports(index, reader, read);
+        const { failed, flaky, problems } = judged;
+        if (index !== null)
+          teamCounts.getStore()?.set(name, { passed: judged.passed, skipped: judged.skipped });
         const reports =
           index === null || failed.length === 0
             ? []

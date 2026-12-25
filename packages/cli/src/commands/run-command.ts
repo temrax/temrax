@@ -8,13 +8,16 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  fstatSync,
   lstatSync,
+  readSync,
   mkdirSync,
   openSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +37,8 @@ export interface RunnableCommand {
   readonly args: readonly string[];
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
+  /** Only the workflow runner requests a bounded diagnostic in its private state. */
+  readonly tail?: string;
 }
 
 const REPORT_FLAG = '--report=';
@@ -74,19 +79,62 @@ function start(
     const child = spawn(program, vector, {
       cwd: folder,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
-      stdio: ['ignore', output ?? log, log],
+      stdio: [
+        'ignore',
+        output ?? (command.tail ? 'pipe' : log),
+        command.tail ? 'pipe' : log,
+      ],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
+    let tail = Buffer.alloc(0);
+    const limit = 1024 * 1024 + 1;
+    const keep = (chunk: Buffer) => {
+      try {
+        writeSync(log, chunk);
+      } catch {
+        // Best-effort mirror to the output file when piping for team summary.
+      }
+      tail = Buffer.concat([tail, chunk.subarray(-limit)]).subarray(-limit);
+    };
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
     child.once('error', reject);
-    // `exit`, not `close`: a process the command left behind must not hide its result.
-    child.once('exit', (code, signal) =>
-      resolve({
-        pid: child.pid ?? null,
-        exit: code ?? 128 + (constants.signals[signal!] ?? 0),
-        endedAt: Date.now(),
-      }),
-    );
+    // Wait for trailing output, but never for a build server that inherited the pipes.
+    child.once('exit', (code, signal) => {
+      const endedAt = Date.now();
+      const finish = () => {
+        if (command.tail) {
+          try {
+            // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
+            if (output !== null && tail.length < limit) {
+              const size = fstatSync(output).size;
+              const end = Buffer.alloc(Math.min(size, limit - tail.length));
+              const count = readSync(output, end, 0, end.length, size - end.length);
+              tail = Buffer.concat([end.subarray(0, count), tail]);
+            }
+            rmSync(command.tail, { force: true });
+            writeFileSync(command.tail, tail, { flag: 'wx' });
+          } catch {
+            // An unavailable diagnostic cannot change the command's verdict.
+          }
+        }
+        resolve({
+          pid: child.pid ?? null,
+          exit: code ?? 128 + (constants.signals[signal!] ?? 0),
+          endedAt,
+        });
+      };
+      if (!command.tail) return finish();
+      const timeout = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 2000);
+      child.once('close', () => {
+        clearTimeout(timeout);
+        finish();
+      });
+    });
   });
 }
 
@@ -154,7 +202,8 @@ export async function runCommand(
     }
 
   const log = openSync(join(own, 'output'), 'ax');
-  const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
+  const output =
+    command.reports === 'stdout' ? openSync(join(copies, '0'), command.tail ? 'wx+' : 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)

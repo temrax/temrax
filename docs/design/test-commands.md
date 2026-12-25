@@ -161,6 +161,9 @@ names what the user has to know, at most 20 entries of each kind:
   helper, on macOS by the process group, which a daemon can leave.
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
 
+On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
+step summary, including when a command produces no report.
+
 When you repeat `deliver`, each test command may have written ignored files such as
 `target/` or `build/`. Temrax checks the whole passing run. Each command must have started
 with the files the previous command left, and the checkout must still match the last command's
@@ -278,7 +281,9 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 `temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
 your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
-Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+Temrax inside the queue refuses project test commands as `tool_missing`. A separate required workflow
+can use [the runner commands](../../packages/cli/README.md#temrax-team-checkout-and-temrax-team-check)
+to test each merge group under its first parent's rules.
 
 ## Environment
 
