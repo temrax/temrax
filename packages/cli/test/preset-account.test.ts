@@ -1722,6 +1722,18 @@ test('V1.148 runner roots and configuration exclusions: Jest, Vitest, Mocha, Bun
       },
     ],
     [
+      'vitest.config.mjs test.exclude combined with unrelated CLI --exclude',
+      {
+        ...twoFiles,
+        'vitest.config.mjs':
+          "export default { test: { globals: true, exclude: ['test/runtime/**'] } };\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run --exclude=test/unrelated/**' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
       '.mocharc.json spec',
       {
         ...twoFiles,
@@ -1800,6 +1812,17 @@ test('V1.148 runner roots and configuration exclusions: Jest, Vitest, Mocha, Bun
           "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { coverage: { exclude: ['test/runtime/**'] } } });\n",
         'package.json': JSON.stringify({
           scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest with unrelated CLI --exclude and no config exclude',
+      {
+        ...twoFiles,
+        'vitest.config.mjs': 'export default { test: { globals: true } };\n',
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run --exclude=test/unrelated/**' },
           devDependencies: { vitest: '4.1.12' },
         }),
       },

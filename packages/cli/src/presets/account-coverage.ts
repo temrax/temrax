@@ -1893,7 +1893,7 @@ function vitestCoversFile(
         ? filePath.slice(effectiveRoot.length + 1)
         : relFromScan;
 
-  const effectiveExcludes = cli.excludes.length > 0 ? cli.excludes : (config?.excludes ?? []);
+  const effectiveExcludes = [...(config?.excludes ?? []), ...cli.excludes];
   if (
     effectiveExcludes.length > 0 &&
     excludeGlobListExcludesFile(effectiveExcludes, [relFromScan, relFromRoot])
