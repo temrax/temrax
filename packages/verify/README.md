@@ -320,16 +320,24 @@ decides:
    checkers, before Git runs at all.
 2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
-   call can act on it. Inert are the sections `branch`, `remote`, `user`, `extensions`, `init`, `gc`,
-   `gui` and `temrax`, the keys `pull.rebase`, `pull.ff`, `fetch.prune`, `fetch.prunetags`,
-   `rerere.enabled`, `rerere.autoupdate`, `push.default`, `push.autosetupremote`, `push.followtags`,
-   `commit.gpgsign`, `commit.template`, `commit.verbose`, `maintenance.auto` and
-   `maintenance.strategy` (the reason of each is in `src/git.ts`), and the `core` keys `repositoryformatversion`, `bare`, `filemode`,
+   call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc`, `gui` and `temrax`,
+   ordinary `remote.<name>.*` keys (everything under a plain non-empty remote name that is neither
+   `.`/`..` nor contains `/`, `\`, or `:`, except Git's dangerous keys `uploadpack`,
+   `receivepack`, `vcs`, `proxy`, `proxyAuthMethod` and `serverOption`),
+   2-part `remote.pushDefault`, 2-part `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
+   `sort`) and 3-part `branch.<name>.*` keys under any non-empty branch name except
+   `mergeOptions` (which can invoke `-s <strategy>`), the keys `pull.rebase`, `pull.ff`,
+   `fetch.prune`, `fetch.prunetags`, `rerere.enabled`, `rerere.autoupdate`, `push.default`,
+   `push.autosetupremote`, `push.followtags`, `commit.gpgsign`, `commit.template`, `commit.verbose`,
+   `maintenance.auto` and `maintenance.strategy` (the reason of each is in `src/git.ts`),
+   the `core` keys `repositoryformatversion`, `bare`, `filemode`,
    `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
    `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
    `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
-   overridden on every call). Anything else (filters, diff and merge drivers, includes,
-   `core.worktree`, attribute and exclude files, signing, editors, credential helpers, sparse
+   overridden on every call), and the single key `lfs.repositoryformatversion` (written by Git for
+   Windows on clone; every other `lfs.*` key and every filter still refuses). Anything else (filters, diff and merge drivers, includes,
+   `core.worktree`, remote `uploadpack`/`vcs`/`proxy`, URL- or path-named remotes,
+   `branch.<name>.mergeOptions`, attribute and exclude files, signing, editors, credential helpers, sparse
    checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key
    holds.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
@@ -337,7 +345,11 @@ decides:
 4. `unsupported_submodule`: the head's tree holds a gitlink.
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
-   counts as changed), a link that is not a link to the same target, a file that is not a regular
+   counts as changed), a link that is not a link to the same target (on Windows, a plain relative
+   UTF-8 NTFS link target whose `\` separators match the committed `/` target after raw-byte
+   comparison also matches; or, when effective
+   `core.symlinks` is `false`, a regular file whose exact raw bytes match the link's blob without
+   line-ending conversion), a file that is not a regular
    file whose bytes match its blob directly or after Git's built-in check-in conversion.
    Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
    core.eol settings. A remaining difference confined to line endings has its own reason,
@@ -345,9 +357,14 @@ decides:
    except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
-   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
-   included, is there that the `.gitignore` files in the working tree do not ignore (named against a
-   fresh index read from the head's tree; the repository's exclude file and configured exclude files
+   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, a truly empty
+   one included, is there that the `.gitignore` files in the working tree do not ignore (named
+   against a fresh index read from the head's tree; an untracked folder counts as ignored when a rule
+   in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
+   (never `.git/info/exclude` or a negated rule), and it holds no truly empty subfolder, no
+   `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
+   23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere and at
+   most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original
    path still resolves and the new name is ignored. The repository's own index is not trusted for

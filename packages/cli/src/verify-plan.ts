@@ -21,6 +21,7 @@ import {
   changedPaths,
   versionChange,
   checkContract,
+  gitlinkPaths,
   recordDigest,
   usesRepositoryHead,
   planChange,
@@ -146,6 +147,7 @@ export function stepEnvironment(
 /** Why planning stopped before a plan could be counted. */
 export type PlanStop =
   | 'unsafe_git_configuration'
+  | 'unsupported_submodule'
   | 'head_unresolved'
   | 'no_change'
   | 'base_unresolved'
@@ -377,6 +379,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const head = await resolveCommit(candidate, input.head ?? 'HEAD');
   if (head === null || (input.head !== undefined && head !== input.head))
     throw new PlanStopped('head_unresolved');
+  const submodules = await gitlinkPaths(candidate, head);
+  if (submodules.length > 0)
+    throw new PlanStopped('unsupported_submodule', {
+      submodules,
+      hint: 'Temrax does not verify repositories with Git submodules yet. Remove the submodule gitlinks or verify outside a repository with submodules.',
+    });
   const settings = configuration.settings;
   const checks = [...(settings.stack.checks ?? [])];
   const tree = await treeOf(candidate, head);
