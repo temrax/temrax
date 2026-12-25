@@ -1128,8 +1128,9 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
-  deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
-  version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
+  deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
+  to `10` (if your `temrax.config.json` still uses `7`) and add
+  `"observation": { "collectAfterDelivery": false }`. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
   `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
   every program in the background, so there the procedure `temrax-ship` runs the same collection itself.
