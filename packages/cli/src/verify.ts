@@ -333,7 +333,7 @@ function verifyRequest(
   if (!OBJECT_ID.test(base))
     throw new CliRefusal(
       'invalid_option',
-      'Option --base needs a 40-character commit SHA, not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
+      'Option --base needs a full commit SHA (40 or 64 hex characters), not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
     );
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
@@ -548,7 +548,12 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
   };
 }
 
-function dirtyTreeHint(git: string, repository: string): string {
+interface DirtyTreeStatus {
+  readonly trackedOrStaged: readonly string[];
+  readonly untracked: readonly string[];
+}
+
+function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
   const result = spawnSync(
     git,
     ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
@@ -560,7 +565,8 @@ function dirtyTreeHint(git: string, repository: string): string {
       windowsHide: true,
     },
   );
-  const paths: string[] = [];
+  const trackedOrStaged: string[] = [];
+  const untracked: string[] = [];
   if (result.status === 0 && typeof result.stdout === 'string') {
     const parts = result.stdout.split('\0');
     for (let index = 0; index < parts.length; index += 1) {
@@ -568,10 +574,15 @@ function dirtyTreeHint(git: string, repository: string): string {
       if (entry.length < 4) continue;
       const status = entry.slice(0, 2);
       const path = entry.slice(3);
-      if (path) paths.push(path);
+      if (path) (status === '??' ? untracked : trackedOrStaged).push(path);
       if (status[0] === 'R' || status[0] === 'C') index += 1;
     }
   }
+  return { trackedOrStaged, untracked };
+}
+
+function dirtyTreeHint(status: DirtyTreeStatus): string {
+  const paths = [...status.trackedOrStaged, ...status.untracked];
   if (paths.length === 0)
     return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run temrax verify run again.';
   const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
@@ -582,8 +593,7 @@ function dirtyTreeHint(git: string, repository: string): string {
 function runView(
   verification: Verification,
   planned: PlannedChange,
-  git: string,
-  repository: string,
+  dirty: DirtyTreeStatus | null,
 ) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
@@ -609,7 +619,7 @@ function runView(
         }
       : verification.result.reason === 'dirty_tree'
         ? {
-            hint: dirtyTreeHint(git, repository),
+            hint: dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] }),
           }
         : {}),
     counts: verification.result.counts,
@@ -636,6 +646,7 @@ async function causeView(
   places: VerifyPlaces,
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
+  dirty: DirtyTreeStatus | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -650,10 +661,14 @@ async function causeView(
   });
   const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
+  // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
+  // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
+  // tracked or staged changed, and keep stale_plan behavior unchanged.
+  const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : // A command that leaves files behind makes its own plan stale.
-      reason === 'dirty_tree' || reason === 'stale_plan'
+      onlyUntrackedDirty || reason === 'stale_plan'
       ? await untrackedCure(planned.candidate, candidate)
       : runCure(
           reason,
@@ -1478,14 +1493,18 @@ async function operateIn(
       verification.blocks || (end !== null && end.outcome !== 'advanced')
         ? EXIT.domainBlocked
         : EXIT.passed;
+    const dirty =
+      verification.result.reason === 'dirty_tree'
+        ? dirtyTreeStatus(request.git, request.repository)
+        : null;
     host.write(
       JSON.stringify({
         ...head,
         exit,
         outcome: verification.result.verdict,
         plan: view,
-        ...runView(verification, planned, request.git, request.repository),
-        ...(await causeView(verification, planned, places, bound.report, commands)),
+        ...runView(verification, planned, dirty),
+        ...(await causeView(verification, planned, places, bound.report, commands, dirty)),
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),

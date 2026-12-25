@@ -873,8 +873,9 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
     return true;
   });
 
-  // T26b–f: closed unmerged (merged_at null even with merge_commit_sha), foreign repo, reused branch
-  // with different head, malformed SHA, or empty list -> NEVER says "already merged" / "Nothing left".
+  // T26b–e: valid non-matching closed rows (empty, unmerged with merged_at null even if
+  // merge_commit_sha is set, foreign repo / deleted fork, or reused branch with an older head)
+  // NEVER say "already merged" / "Nothing left" and still report no open pull request.
   for (const closed of [
     [],
     [
@@ -909,11 +910,52 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
         state: 'closed',
         merged: '2026-12-22T22:00:00Z',
         branch: row.branch,
+        source: null,
+        target: NAME,
+        head: target.head,
+        ref: 'develop',
+        commit: COMMIT_B,
+      },
+    ],
+    [
+      {
+        number: 4,
+        state: 'closed',
+        merged: '2026-12-22T22:00:00Z',
+        branch: row.branch,
         source: NAME,
         target: NAME,
         head: COMMIT_A, // older merged head != current target.head
         ref: 'develop',
         commit: COMMIT_B,
+      },
+    ],
+  ]) {
+    await assert.rejects(checkoutPull(hostFor([], closed), target, 'deliver'), (err: unknown) => {
+      assert.ok(err instanceof Error && 'code' in err && err.code === 'pull_refused');
+      assert.match(err.message, /No open pull request/u);
+      assert.doesNotMatch(err.message, /already merged|Nothing left to deliver/iu);
+      return true;
+    });
+  }
+
+  // T26f / V1.154: malformed closed-PR rows (null/empty entries, missing/non-SHA merge commit on a
+  // merged row, or wrong state) cannot establish that the PR was not merged -> github_unavailable
+  // without ever advising the user to open another PR.
+  for (const malformed of [
+    [null],
+    [{}],
+    [
+      {
+        number: 4,
+        state: 'closed',
+        merged: '2026-12-22T22:00:00Z',
+        branch: row.branch,
+        source: NAME,
+        target: NAME,
+        head: target.head,
+        ref: 'develop',
+        commit: null,
       },
     ],
     [
@@ -930,12 +972,19 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
       },
     ],
   ]) {
-    await assert.rejects(checkoutPull(hostFor([], closed), target, 'deliver'), (err: unknown) => {
-      assert.ok(err instanceof Error && 'code' in err && err.code === 'pull_refused');
-      assert.match(err.message, /No open pull request/u);
-      assert.doesNotMatch(err.message, /already merged|Nothing left to deliver/iu);
-      return true;
-    });
+    await assert.rejects(
+      checkoutPull(hostFor([], malformed), target, 'deliver'),
+      (err: unknown) => {
+        assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
+        assert.match(err.message, /already merged/u);
+        assert.match(err.message, /inspect your pull requests on GitHub/u);
+        assert.doesNotMatch(
+          err.message,
+          /No open pull request found|Push this branch and open one pull request/iu,
+        );
+        return true;
+      },
+    );
   }
 
   // T27b: invalid branch names failing isBranchName NEVER appear in pull_refused messages.

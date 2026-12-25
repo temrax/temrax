@@ -169,6 +169,51 @@ test('V1.154 (a): failed closed-PR lookup never advises opening a new PR; empty 
       expectRate: false,
     },
     {
+      label: 'malformed null element in closed array',
+      runner: makeStandIn(world.world.file, 'closed-null-item.mjs', {
+        status: 200,
+        headers: {},
+        body: [null],
+        stderr: '',
+        exit: 0,
+      }),
+      expectRate: false,
+    },
+    {
+      label: 'malformed empty object in closed array',
+      runner: makeStandIn(world.world.file, 'closed-empty-obj.mjs', {
+        status: 200,
+        headers: {},
+        body: [{}],
+        stderr: '',
+        exit: 0,
+      }),
+      expectRate: false,
+    },
+    {
+      label: 'merged closed row with null merge commit',
+      runner: makeStandIn(world.world.file, 'closed-merged-null-sha.mjs', {
+        status: 200,
+        headers: {},
+        body: [
+          {
+            number: 7,
+            state: 'closed',
+            merged: '2026-12-25T12:00:00Z',
+            branch: target.branch,
+            source: target.name,
+            target: target.name,
+            head: target.head,
+            ref: 'main',
+            commit: null,
+          },
+        ],
+        stderr: '',
+        exit: 0,
+      }),
+      expectRate: false,
+    },
+    {
       label: 'rate-limited 403 with reset time',
       runner: makeStandIn(world.world.file, 'closed-403.mjs', RATE_SPECS.primary403!.spec),
       expectRate: true,

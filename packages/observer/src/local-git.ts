@@ -53,7 +53,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
-export const refName = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
+export const refName = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,255}$/u;
 // The local record stores of governance (`refs/temrax/decisions` and its siblings).
 const storeRef = /^refs\/temrax\/[a-z]+(?:-[a-z]+)*$/u;
 

@@ -243,6 +243,8 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
     '1234567',
     'a'.repeat(39),
     'a'.repeat(41),
+    'a'.repeat(63),
+    'a'.repeat(65),
     'A'.repeat(40),
   ]) {
     const badBaseExit = await run(
@@ -254,10 +256,17 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
     assert.equal(badBase.refusal, 'invalid_option', badValue);
     assert.match(
       badBase.message,
-      /40-character commit SHA.*default branch.*git rev-parse origin\/<default-branch>/u,
+      /40 or 64 hex characters.*default branch.*git rev-parse origin\/<default-branch>/u,
       badValue,
     );
   }
+  // Valid 64-character SHA-256 hex passes option parsing and reaches base_unresolved.
+  const sha256Exit = await run(
+    ['verify', 'run', '--repository', w.repository, '--base', 'a'.repeat(64)],
+    w.host,
+  );
+  assert.equal(sha256Exit, EXIT.refused);
+  assert.equal(w.line().refusal, 'base_unresolved');
 
   // Tracked modified files (including a path with spaces) list up to three paths via dirtyTreeHint
   // across exact boundaries (1, 3, 4, 5) even under poisoned user Git config with a sentinel fsmonitor.
@@ -310,10 +319,42 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   await checkDirtyCount(5, /"a file\.txt", "b\.txt", "c\.txt" and 2 more/u, /"d\.txt"|"e\.txt"/u);
   assert.equal(existsSync(monitorWitness), false, 'GIT_CONFIG_GLOBAL fsmonitor must never run');
 
-  // Untracked file under poisoned user config still reports via untrackedCure.
+  // Staged additions (A ) and staged renames (R ) with zero untracked files MUST use dirtyTreeHint
+  // (3-path cap, "and 1 more", git status, temrax verify run), NEVER untrackedCure (.gitignore).
   for (const name of tracked) {
     writeFileSync(join(w.repository, name), 'initial\n');
   }
+  const stagedNew = ['s1.txt', 's2.txt', 's3.txt', 's4.txt'];
+  for (const name of stagedNew) writeFileSync(join(w.repository, name), 'staged\n');
+  execFileSync(gitPath(), ['-C', w.repository, 'add', ...stagedNew]);
+  const stagedAddExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(stagedAddExit, EXIT.domainBlocked);
+  const stagedAdd = w.line();
+  assert.equal(stagedAdd.reason, 'dirty_tree');
+  assert.match(stagedAdd.hint, /"s1\.txt", "s2\.txt", "s3\.txt" and 1 more/u);
+  assert.doesNotMatch(stagedAdd.hint, /"s4\.txt"|neither committed nor ignored|\.gitignore/u);
+  assert.match(stagedAdd.hint, /git status.*temrax verify run/u);
+  execFileSync(gitPath(), ['-C', w.repository, 'reset', '-q', '--', ...stagedNew]);
+  for (const name of stagedNew) rmSync(join(w.repository, name));
+
+  // Staged rename (R ) also uses dirtyTreeHint, never untrackedCure.
+  execFileSync(gitPath(), ['-C', w.repository, 'mv', 'e.txt', 'e-renamed.txt']);
+  const stagedRenameExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(stagedRenameExit, EXIT.domainBlocked);
+  const stagedRename = w.line();
+  assert.equal(stagedRename.reason, 'dirty_tree');
+  assert.match(stagedRename.hint, /"e-renamed\.txt"/u);
+  assert.doesNotMatch(stagedRename.hint, /neither committed nor ignored|\.gitignore/u);
+  assert.match(stagedRename.hint, /git status.*temrax verify run/u);
+  execFileSync(gitPath(), ['-C', w.repository, 'mv', 'e-renamed.txt', 'e.txt']);
+
+  // Untracked file under poisoned user config still reports via untrackedCure (5-path cap preserved).
   writeFileSync(join(w.repository, 'u file.txt'), 'untracked\n');
   const untrackedExit = await run(
     ['verify', 'run', ...w.shared(), '--approval', approval],

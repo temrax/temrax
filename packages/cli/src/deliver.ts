@@ -361,7 +361,27 @@ export async function checkoutPull(
         cures.closedLookupFailed(branchLabel, main, false),
       );
     }
-    if (!Array.isArray(closedRows)) {
+    if (
+      !Array.isArray(closedRows) ||
+      !closedRows.every(
+        (entry): entry is ClosedPullRow =>
+          isRecord(entry) &&
+          isPullNumber(entry.number) &&
+          entry.state === 'closed' &&
+          typeof entry.branch === 'string' &&
+          typeof entry.ref === 'string' &&
+          typeof entry.head === 'string' &&
+          COMMIT_ID.test(entry.head) &&
+          (entry.source === null || typeof entry.source === 'string') &&
+          (entry.target === null || typeof entry.target === 'string') &&
+          (entry.merged === null ||
+            (typeof entry.merged === 'string' && entry.merged.length > 0)) &&
+          (entry.commit === null ||
+            (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))) &&
+          (entry.merged === null ||
+            (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))),
+      )
+    ) {
       throw new CliRefusal(
         'github_unavailable',
         cures.closedLookupFailed(branchLabel, main, false),
@@ -369,11 +389,7 @@ export async function checkoutPull(
     }
     const mergedRows = closedRows.filter(
       (entry): entry is ClosedPullRow & { number: number; commit: string } =>
-        isRecord(entry) &&
-        isPullNumber(entry.number) &&
-        entry.state === 'closed' &&
-        typeof entry.merged === 'string' &&
-        entry.merged.length > 0 &&
+        entry.merged !== null &&
         entry.branch === branch &&
         entry.head === head &&
         isSameRepo(entry, name) &&

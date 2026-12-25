@@ -348,10 +348,9 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
   if (rawLines.length === 0 || !rawLines[0]!.trimStart().startsWith('{')) {
     return structuredFallback;
   }
-  const outputs = new Map<string, string[]>();
-  const failedKeys = new Set<string>();
+  const currentOutputs = new Map<string, string[]>();
   const buildOutputs = new Map<string, string[]>();
-  const failedBuilds = new Set<string>();
+  const failedOutputs: string[] = [];
   let sawGoEvent = false;
   for (const line of rawLines) {
     let parsed: unknown;
@@ -375,27 +374,32 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
       list.push(output);
       buildOutputs.set(imp, list);
     } else if (action === 'build-fail' && imp !== null) {
-      failedBuilds.add(imp);
+      const list = buildOutputs.get(imp);
+      if (list !== undefined) {
+        failedOutputs.push(...list);
+        buildOutputs.delete(imp);
+      }
     } else if (pkg !== null) {
       const key = `${pkg}\0${testName}`;
-      if (action === 'output' && output !== null) {
-        const list = outputs.get(key) ?? [];
+      if (action === 'run') {
+        currentOutputs.set(key, []);
+      } else if (action === 'output' && output !== null) {
+        const list = currentOutputs.get(key) ?? [];
         list.push(output);
-        outputs.set(key, list);
+        currentOutputs.set(key, list);
       } else if (action === 'fail') {
-        failedKeys.add(key);
+        const list = currentOutputs.get(key);
+        if (list !== undefined) {
+          failedOutputs.push(...list);
+          currentOutputs.delete(key);
+        }
+      } else if (action === 'pass' || action === 'skip') {
+        currentOutputs.delete(key);
       }
     }
   }
   if (!sawGoEvent) return structuredFallback;
-  const out: string[] = [];
-  for (const imp of failedBuilds) {
-    out.push(...(buildOutputs.get(imp) ?? []));
-  }
-  for (const key of failedKeys) {
-    out.push(...(outputs.get(key) ?? []));
-  }
-  return out.join('');
+  return failedOutputs.join('');
 }
 
 /**

@@ -113,7 +113,7 @@ export function startCollection(host: Host, delivered: Delivered): void {
 
 // After a delivery the landing is known on GitHub only. The background collection asks once, as
 // `git fetch` would, so the outcome is there without another command.
-const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
+const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,255})$/u;
 /** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
 const FETCH_TIMEOUT_MS = 35_000;
 // A hooks folder that never exists: its parent is this module's own file.

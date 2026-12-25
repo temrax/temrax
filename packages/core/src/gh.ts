@@ -42,7 +42,8 @@ export interface GhCommandOptions {
 
 const STDERR_LIMIT = 8192;
 const HEADER_LIMIT = 16_384;
-const STDOUT_INSPECT_LIMIT = 16_384;
+// Match the 1 MiB GraphQL answer cap so large responses with GraphQL errors stay classified.
+const STDOUT_INSPECT_LIMIT = 1024 * 1024;
 const AUTH_STDERR =
   /\b(?:not logged into|gh auth login|authentication required|bad credentials|http 401)\b/iu;
 const NETWORK_STDERR =
@@ -198,7 +199,7 @@ export function classifyGhResult(
     }
   }
   const errText = decoder.decode(stderr.subarray(0, STDERR_LIMIT));
-  const combinedHeaders = `${headers}\n${errText}\n${outText}`;
+  const combinedHeaders = `${headers}\n${errText}\n${outText.slice(0, HEADER_LIMIT)}`;
   const statusMatch = HTTP_STATUS.exec(headers.trimStart());
   const httpStatus = statusMatch === null ? null : Number(statusMatch[1]);
   const remainingMatch = REMAINING_HEADER.exec(combinedHeaders);

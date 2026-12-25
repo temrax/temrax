@@ -387,7 +387,7 @@ export function updateAccepted(document: Json | null): boolean {
  * failing/truncating in transport (such as HTTP 502 or a dropped connection).
  */
 export function updateRefused(exit: number, document: Json | null): boolean {
-  if (document === null) return false;
+  if (document === null) return exit === 0;
   if (Array.isArray(document.errors) && document.errors.length > 0) return true;
   if (isObject(document.data) && 'updateRefs' in document.data) {
     try {

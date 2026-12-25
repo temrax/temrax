@@ -465,8 +465,9 @@ test('lost and not landed', async (t) => {
     assert.equal(github.advances().length, 1, label);
   }
 
-  // Clear GraphQL refusals (both exit 1 and exit 0, with `data.updateRefs: null` + `errors` or
-  // errors-only without `data`) stay update_unconfirmed without confirmation reads even if the branch matches.
+  // Clear GraphQL refusals and exit-0 replies without an accepted updateRefs (including empty,
+  // non-JSON HTML, `{}` and null updateRefs) stay update_unconfirmed with zero confirmation reads
+  // even when the branch already matches.
   for (const [label, exit, body] of [
     [
       'exit 1 errors with null updateRefs',
@@ -483,6 +484,10 @@ test('lost and not landed', async (t) => {
       1,
       '{"errors":[{"type":"FORBIDDEN","message":"Ref update denied"}]}',
     ],
+    ['exit 0 empty body', 0, ''],
+    ['exit 0 non-JSON html', 0, '<html>200 OK</html>'],
+    ['exit 0 empty object', 0, '{}'],
+    ['exit 0 null updateRefs without errors', 0, '{"data":{"updateRefs":null}}'],
   ] as const) {
     let refusalReads = 0;
     const refusedGithub = platform({

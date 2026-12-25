@@ -1033,18 +1033,105 @@ test('the page carries the brand files unchanged', () => {
     );
 });
 
-test('V1.119: unreadable config banner tells the user how to fix temrax.config.json and rerun temrax ui', () => {
-  const html = renderPage({
+test('V1.119: drawArea distinguishes default-branch vs --config-dir config_refused and stays quiet when healthy', () => {
+  interface FakeNode {
+    readonly tag: string;
+    readonly children: (FakeNode | string)[];
+    append(...items: (FakeNode | string)[]): void;
+    setAttribute(name: string, value: string): void;
+    addEventListener(name: string, handler: unknown): void;
+    textContent: string;
+  }
+  const makeNode = (tag: string): FakeNode => {
+    const children: (FakeNode | string)[] = [];
+    return {
+      tag,
+      children,
+      append(...items) {
+        children.push(...items);
+      },
+      setAttribute() {},
+      addEventListener() {},
+      get textContent() {
+        return children
+          .map((child) => (typeof child === 'string' ? child : child.textContent))
+          .join('');
+      },
+      set textContent(value: string) {
+        children.length = 0;
+        children.push(value);
+      },
+    };
+  };
+  const renderAreaText = (data: PageData): string => {
+    const html = renderPage(data);
+    const json = dataOf(html);
+    const fakeDocument = {
+      getElementById: (id: string) =>
+        id === 'data' ? { textContent: JSON.stringify(json) } : makeNode('div'),
+      createElement: (tag: string) => makeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+    };
+    const nodes: FakeNode[] = runInNewContext(
+      `${read('parts.js')}\n${read('figures.js')}\n${read('outcomes.js')}\ndrawArea({ id: 'cost', title: 'Cost', lead: '', columns: [] }, [], '')`,
+      { document: fakeDocument, Intl, Date, Math, Object, Array, Set, Map, JSON, String, Number },
+    );
+    return nodes.map((node) => node.textContent).join('\n');
+  };
+
+  // Default-branch malformed config blames default branch and instructs fix + commit + rerun.
+  const defaultBranchText = renderAreaText({
     ...FACTS,
     journal: {
       state: 'unreadable',
       code: 'config_refused',
-      message: 'invalid syntax',
+      message:
+        'Could not read temrax.config.json on the default branch (invalid_document, project). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.',
       lastCollection: null,
     },
   });
   assert.match(
-    html,
-    /Temrax could not read temrax\.config\.json on the default branch[\s\S]*Fix temrax\.config\.json on the default branch, commit it, and run[\s\S]*temrax ui/u,
+    defaultBranchText,
+    /Temrax could not read temrax\.config\.json on the default branch/u,
   );
+  assert.match(
+    defaultBranchText,
+    /Fix temrax\.config\.json on the default branch, commit it, and run temrax ui again\./u,
+  );
+
+  // Explicit --config-dir malformed config blames --config-dir and NEVER blames default branch or asks to commit it.
+  const configDirText = renderAreaText({
+    ...FACTS,
+    journal: {
+      state: 'unreadable',
+      code: 'config_refused',
+      message:
+        'Could not read temrax.config.json from --config-dir (invalid_document, project). Check the file syntax and settings, or omit --config-dir to use the default branch.',
+      lastCollection: null,
+    },
+  });
+  assert.match(configDirText, /Temrax could not read temrax\.config\.json from --config-dir/u);
+  assert.match(configDirText, /Run temrax ui again after fixing the configuration folder\./u);
+  assert.doesNotMatch(configDirText, /on the default branch|commit it/u);
+
+  // Explicit --config-dir missing file (not_set_up) blames --config-dir, NOT main branch / temrax init.
+  const missingConfigDirText = renderAreaText({
+    ...FACTS,
+    journal: {
+      state: 'not_set_up',
+      code: 'config_refused',
+      message:
+        'Could not find temrax.config.json in --config-dir (source_unavailable, project). Check the folder path, or omit --config-dir to use the default branch.',
+      lastCollection: null,
+    },
+  });
+  assert.match(missingConfigDirText, /Could not find temrax\.config\.json in --config-dir/u);
+  assert.doesNotMatch(
+    missingConfigDirText,
+    /Your main branch holds no Temrax configuration yet|temrax init/u,
+  );
+
+  // Healthy collected journal renders neither unreadable config banner.
+  const healthyText = renderAreaText(FACTS);
+  assert.doesNotMatch(healthyText, /No figures|could not read temrax\.config\.json/u);
 });

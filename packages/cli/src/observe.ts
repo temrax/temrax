@@ -214,7 +214,7 @@ const OBSERVE_OPTIONS = {
 } as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
-const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
+const MAIN_REF = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,255}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 // Without a record of the default branch of `origin`.
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';

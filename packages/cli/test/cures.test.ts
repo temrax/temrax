@@ -474,6 +474,91 @@ test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to fai
   writeFileSync(over64MiB, Buffer.concat([Buffer.from(xmlHead), pad, Buffer.from(xmlTail)]));
   assert.equal(failuresMayNeedEnvironment([over64MiB]), false);
 
+  // Go test -json with repeated attempts of the same Package/Test (e.g. -count=2): isolate each
+  // attempt at pass, skip, and fail so a passing or skipped attempt's env message cannot bleed into
+  // a later failing attempt, while a failing attempt still triggers regardless of order.
+  const goJson = (events: readonly Record<string, unknown>[]) =>
+    `${events.map((event) => JSON.stringify(event)).join('\n')}\n`;
+  const goPassThenFail = join(dir, 'go-pass-then-fail.json');
+  writeFileSync(
+    goPassThenFail,
+    goJson([
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'DATABASE_URL missing\n' },
+      { Action: 'pass', Package: 'p', Test: 'TestValue' },
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'expected 1, got 2\n' },
+      { Action: 'fail', Package: 'p', Test: 'TestValue' },
+      { Action: 'fail', Package: 'p' },
+    ]),
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['p/TestValue'], noisyLog), reports: [goPassThenFail] },
+    ]),
+    false,
+  );
+
+  const goPassThenFailWithSignal = join(dir, 'go-pass-then-fail-env.json');
+  writeFileSync(
+    goPassThenFailWithSignal,
+    goJson([
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'ok\n' },
+      { Action: 'pass', Package: 'p', Test: 'TestValue' },
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'DATABASE_URL missing\n' },
+      { Action: 'fail', Package: 'p', Test: 'TestValue' },
+      { Action: 'fail', Package: 'p' },
+    ]),
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['p/TestValue'], noisyLog), reports: [goPassThenFailWithSignal] },
+    ]),
+    true,
+  );
+
+  const goFailThenPass = join(dir, 'go-fail-then-pass.json');
+  writeFileSync(
+    goFailThenPass,
+    goJson([
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'DATABASE_URL missing\n' },
+      { Action: 'fail', Package: 'p', Test: 'TestValue' },
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'ok\n' },
+      { Action: 'pass', Package: 'p', Test: 'TestValue' },
+      { Action: 'fail', Package: 'p' },
+    ]),
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['p/TestValue'], noisyLog), reports: [goFailThenPass] },
+    ]),
+    true,
+  );
+
+  const goSkipThenFail = join(dir, 'go-skip-then-fail.json');
+  writeFileSync(
+    goSkipThenFail,
+    goJson([
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'DATABASE_URL missing\n' },
+      { Action: 'skip', Package: 'p', Test: 'TestValue' },
+      { Action: 'run', Package: 'p', Test: 'TestValue' },
+      { Action: 'output', Package: 'p', Test: 'TestValue', Output: 'expected 1, got 2\n' },
+      { Action: 'fail', Package: 'p', Test: 'TestValue' },
+      { Action: 'fail', Package: 'p' },
+    ]),
+  );
+  assert.equal(
+    commandFailuresMayNeedEnvironment([
+      { ...command(['p/TestValue'], noisyLog), reports: [goSkipThenFail] },
+    ]),
+    false,
+  );
+
   // Failing command with no failed structured cases (`failed: []`, `exit: 1`) checks its output;
   // passing command (`exit: 0`) with identical output stays false.
   const crashOutput = join(dir, 'crash.log');

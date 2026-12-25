@@ -174,6 +174,27 @@ test('classifyGhResult separates all four GitHub rate-limit forms from 401, plai
     ),
     {},
   );
+  // Large (>16 KiB, up to 1 MiB) exit-0 GraphQL reply with RATE_LIMITED still classifies as rate_limit,
+  // while an equally large normal reply stays clean.
+  const largeRateLimited = JSON.stringify({
+    data: { repository: { pullRequest: { body: 'x'.repeat(20_000) } } },
+    errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }],
+  });
+  assert.ok(Buffer.byteLength(largeRateLimited) > 16_384);
+  assert.deepEqual(
+    classifyGhResult(
+      0,
+      enc(largeRateLimited),
+      new Uint8Array(),
+      NOW,
+      `HTTP/2 200\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${RESET_1300}`,
+    ),
+    { failure: 'rate_limit', retryAfter: '2026-12-25T13:00:00Z' },
+  );
+  const largeNormal = JSON.stringify({
+    data: { repository: { pullRequest: { body: 'x'.repeat(20_000) } } },
+  });
+  assert.deepEqual(classifyGhResult(0, enc(largeNormal), new Uint8Array(), NOW, 'HTTP/2 200'), {});
 });
 
 test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit + retryAfter', async (t) => {

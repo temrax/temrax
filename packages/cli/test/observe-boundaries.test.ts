@@ -353,3 +353,42 @@ test('an explicit installation names its own observation namespace', async (t) =
   );
   assert.deepEqual(readdirSync(join(store, '.temrax')), ['other-watch']);
 });
+
+test('V1.38: observe --main and observer ref validation accept 234- and 255-character remote branch names and refuse 256', async (t) => {
+  const { refName } = await import('../../observer/src/local-git.ts');
+  const w = makeWorld(t);
+  const { repository, store } = observed(w, config({}));
+  for (const length of [234, 240, 255]) {
+    const ref = `refs/remotes/origin/${'b'.repeat(length)}`;
+    assert.equal(refName.test(ref), true, `refName length=${length}`);
+    if (process.platform !== 'win32') {
+      git(repository, null, 'update-ref', ref, 'HEAD');
+      assert.equal(
+        await run(['observe', '--repository', repository, '--main', ref, '--root', store], w.host),
+        0,
+        `length=${length}`,
+      );
+    } else {
+      // Windows NTFS MAX_PATH (260) prevents creating a 234+ char loose ref file under %TEMP%,
+      // so verify observe and observer both accept the ref past option/ref validation (exit 3
+      // repository_unreadable, never exit 2 invalid_option).
+      const exit = await run(
+        ['observe', '--repository', repository, '--main', ref, '--root', store],
+        w.host,
+      );
+      assert.equal(exit, 3, `length=${length}`);
+      assert.equal(
+        JSON.parse(w.lines.at(-1)!).refusal,
+        'repository_unreadable',
+        `length=${length}`,
+      );
+    }
+  }
+  const tooLong = `refs/remotes/origin/${'b'.repeat(256)}`;
+  assert.equal(refName.test(tooLong), false);
+  assert.equal(
+    await run(['observe', '--repository', repository, '--main', tooLong, '--root', store], w.host),
+    3,
+  );
+  assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'invalid_option');
+});
