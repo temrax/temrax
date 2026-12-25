@@ -47,9 +47,12 @@ const GENERIC_IGNORED =
   /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out|src\/main)\//iu;
 
 const TEST_FOLDER_NAME = /^(?:tests?|specs?|e2e|integration|it|acceptance|features)$/iu;
+const ANY_ENDING_TEST_FOLDER = /^(?:tests?|e2e)$/iu;
 const LOCALE_PARENT = /^(?:i18n|l10n|locales?|langs?|languages?|translations?|messages?)$/iu;
 const TEST_DATA_SEGMENT =
   /^(?:resources|data|assets|golden|snapshots|__snapshots__|__fixtures__|__mocks__)$/iu;
+const OUTSIDE_HELPER_STEM = /^test_(?:utils?|helpers?|support|data|settings|config|base)\.[^/]+$/iu;
+const OUTSIDE_DATA_TEST_NAME = /(?:_test\.(?:sql|ya?ml)|^test[-_].*\.sql)$/iu;
 
 const JS_EXT = /\.[cm]?[jt]sx?$/u;
 const JS_SCRIPT_EXT = /\.[cm]?[jt]s$/u;
@@ -724,7 +727,11 @@ function shebangTechnology(path: string, read: (path: string) => string | null):
   return 'Other';
 }
 
-function fileTechnology(path: string, read: (path: string) => string | null): string | null {
+function fileTechnology(
+  path: string,
+  read: (path: string) => string | null,
+  allowUnknownExtension: boolean,
+): string | null {
   const explicit = explicitTestTechnology(path);
   if (explicit !== null) return explicit;
   const base = posix.basename(path);
@@ -739,7 +746,7 @@ function fileTechnology(path: string, read: (path: string) => string | null): st
   const ext = posix.extname(base).toLowerCase();
   if (ext.length > 0) {
     if (NON_TEST_EXT.has(ext)) return null;
-    return EXTENSION_TECHNOLOGY[ext] ?? 'Other';
+    return EXTENSION_TECHNOLOGY[ext] ?? (allowUnknownExtension ? 'Other' : null);
   }
   return shebangTechnology(path, read);
 }
@@ -1118,8 +1125,12 @@ export function accountForRepositoryTests({
       continue;
     }
     if (claimedFiles.has(path)) continue;
+    const base = posix.basename(path);
+    if (OUTSIDE_HELPER_STEM.test(base) || OUTSIDE_DATA_TEST_NAME.test(base)) continue;
     const explicitTech = explicitTestTechnology(path);
-    if (explicitTech !== null) outsideExplicit.push({ path, technology: explicitTech });
+    if (explicitTech !== null && explicitTech !== 'Shell') {
+      outsideExplicit.push({ path, technology: explicitTech });
+    }
   }
 
   for (const [outerFolder, folderPaths] of [...byOuterFolder.entries()].sort(([a], [b]) =>
@@ -1128,8 +1139,11 @@ export function accountForRepositoryTests({
     const remaining = folderPaths.filter((path) => !claimedFiles.has(path));
     if (remaining.length === 0) continue;
 
-    // Collect all recognized technologies (plus `'Other'` for unknown code/test endings) inside
-    // this outermost test folder.
+    // Unknown file endings (`Other`) count only inside `test`, `tests`, and `e2e`; folders named
+    // `spec(s)`, `features`, `it`, `integration`, or `acceptance` require a known language or an
+    // unmistakable test name so specification/flag files (`spec/openapi.yaml`, `features/flags.yaml`)
+    // stay silent.
+    const allowUnknownExtension = ANY_ENDING_TEST_FOLDER.test(posix.basename(outerFolder));
     const candidates: {
       readonly path: string;
       readonly technology: string;
@@ -1137,7 +1151,7 @@ export function accountForRepositoryTests({
     }[] = [];
     for (const path of remaining) {
       const explicitTech = explicitTestTechnology(path);
-      const tech = explicitTech ?? fileTechnology(path, read);
+      const tech = explicitTech ?? fileTechnology(path, read, allowUnknownExtension);
       if (tech === null) continue;
       candidates.push({ path, technology: tech, explicit: explicitTech !== null });
     }

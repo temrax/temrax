@@ -539,6 +539,52 @@ test('READING-617 cures: unknown endings in test folders, expanded folder names,
     rustOutside.map(({ technology, folder, file }) => [technology, folder, file]),
     [['Rust', 'tools/b/tests', 'tools/b/tests/t.rs']],
   );
+
+  // Second-look point: non-code spec/features files, shell launchers outside test folders, and
+  // helper/migration stems outside test folders stay silent while real tests stay named.
+  const secondLook = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    // Row 1: spec/specs/features with non-code files stay silent; e2e and test/tests still catch unknown endings.
+    'spec/openapi.yaml': 'openapi: 3.1.0\n',
+    'specs/api.proto': 'syntax = "proto3";\n',
+    'spec/grammar.ebnf': 'rule = "a";\n',
+    'features/flags.yaml': 'flag: true\n',
+    'e2e/docker-compose.yml': 'services: {}\n',
+    // Row 2: shell test launchers outside test folders stay silent; inside a test folder stays named.
+    'scripts/test_all.sh': '#!/bin/sh\ngo test ./...\n',
+    'hack/e2e_test.sh': '#!/bin/sh\n',
+    'ci/integration_test.sh': '#!/bin/sh\n',
+    // Row 3: helper stems and _test.sql/_test.yaml outside test folders stay silent; real scripts stay named.
+    'migrations/001_test.sql': 'SELECT 1;\n',
+    'deploy/app_test.yaml': 'env: dev\n',
+    'scripts/test_release.py': 'def test_rel(): pass\n',
+    'tools/check_test.py': 'def test_check(): pass\n',
+    'tools/gen.test.ts': 'test("gen", () => {});\n',
+  });
+  assert.deepEqual(
+    secondLook.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [
+      ['Other', 'e2e', 'e2e/docker-compose.yml'],
+      ['Python', 'scripts', 'scripts/test_release.py'],
+      ['Python', 'tools', 'tools/check_test.py'],
+      ['JavaScript', 'tools', 'tools/gen.test.ts'],
+    ],
+  );
+
+  // Row 3 Python counterpart: src/x/test_utils.py beside testpaths = ["tests"] stays silent.
+  const pyHelperOutside = pureAccount({
+    'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_app.py': 'def test_ok(): pass\n',
+    'src/x/test_utils.py': 'def helper(): return 1\n',
+    'src/x/test_helpers.py': 'def helper2(): return 2\n',
+    'src/x/test_support.py': 'def helper3(): return 3\n',
+    'src/x/test_data.py': 'DATA = {}\n',
+    'src/x/test_settings.py': 'DEBUG = True\n',
+    'src/x/test_config.py': 'CFG = {}\n',
+    'src/x/test_base.py': 'class Base: pass\n',
+  });
+  assert.deepEqual(pyHelperOutside.notRun, []);
 });
 
 test('READING-617 08:53Z: commands with cwd below tests/ stay silent across every technology while sibling Playwright in test/ui is still named', async (t) => {
