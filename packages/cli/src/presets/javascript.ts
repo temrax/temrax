@@ -161,7 +161,7 @@ function reportFlags(target: PlannedTarget, file: string, name: string): string[
 function emitTarget(
   target: PlannedTarget,
   pm: PackageManager,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
   member: WorkspaceMember | undefined,
   rootDeps: ReadonlySet<string>,
   hasPnpmWorkspace: boolean,
@@ -213,11 +213,6 @@ function emitTarget(
     reports: target.runner === 'playwright' ? 'stdout' : [{ files: file }],
   });
 
-  const pnpmConfigArgs =
-    pm === 'pnpm' && disablePnpmVersionManage
-      ? ['--config.manage-package-manager-versions=false']
-      : [];
-
   if (target.scriptKey && !directFallback) {
     const flags = reportFlags(target, file, name);
     if (
@@ -245,7 +240,7 @@ function emitTarget(
           ? ['--silent', 'run', target.scriptKey, '--', ...flags]
           : pm === 'yarn4'
             ? ['run', target.scriptKey, ...flags]
-            : ['--silent', 'run', target.scriptKey, ...flags];
+            : [...pnpmConfigArgs, '--silent', 'run', target.scriptKey, ...flags];
       return {
         cwd: target.scope,
         ...makeCommand(pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm, cmdArgs),
@@ -1142,13 +1137,25 @@ function runnerDeclaredAtRoot(runner: TestRunner, rootDeps: ReadonlySet<string>)
   return rootDeps.has('@playwright/test');
 }
 
+function pnpmConfigArgsOf(
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+  disablePnpmDepsVerify: boolean,
+): readonly string[] {
+  if (pm !== 'pnpm') return [];
+  return [
+    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
+    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
+  ];
+}
+
 function extractUnitScriptAdvice(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
   rootDeps: ReadonlySet<string>,
   pm: PackageManager | null,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
 ): string | null {
   if (!pm || !root) return null;
   const scripts = scriptsOf(root);
@@ -1300,7 +1307,7 @@ function extractUnitScriptAdvice(
   const emitted = emitTarget(
     chosen,
     pm,
-    disablePnpmVersionManage,
+    pnpmConfigArgs,
     undefined,
     rootDeps,
     paths.includes('pnpm-workspace.yaml'),
@@ -1407,8 +1414,14 @@ export function commands(project: PresetProject): PresetAnswer {
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
-  const disablePnpmVersionManage =
-    typeof pmResult === 'string' ? false : Boolean(pmResult.disablePnpmVersionManage);
+  const pnpmConfigArgs =
+    typeof pmResult === 'string'
+      ? []
+      : pnpmConfigArgsOf(
+          pm,
+          Boolean(pmResult.disablePnpmVersionManage),
+          Boolean(pmResult.disablePnpmDepsVerify),
+        );
   const rootDeps = dependenciesOf(root);
   const members: WorkspaceMember[] = [];
   for (const folder of memberFolders) {
@@ -1429,7 +1442,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const customAdvice =
     answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
       ? null
-      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, disablePnpmVersionManage);
+      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, pnpmConfigArgs);
   return fitRefusalAdvice(
     answer,
     detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm),
@@ -1445,7 +1458,13 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   if (typeof pmResult === 'string') return pmResult;
-  const { pm, ignoredLockfiles, disablePnpmVersionManage = false } = pmResult;
+  const {
+    pm,
+    ignoredLockfiles,
+    disablePnpmVersionManage = false,
+    disablePnpmDepsVerify = false,
+  } = pmResult;
+  const pnpmConfigArgs = pnpmConfigArgsOf(pm, disablePnpmVersionManage, disablePnpmDepsVerify);
 
   const memberMap = new Map<string, WorkspaceMember>();
   const rootDeps = dependenciesOf(root);
@@ -2237,7 +2256,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const emittedTarget = emitTarget(
       target,
       pm,
-      disablePnpmVersionManage,
+      pnpmConfigArgs,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
       rootDeps,
       has('pnpm-workspace.yaml'),
@@ -2370,7 +2389,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const command = emitTarget(
       target,
       pm,
-      disablePnpmVersionManage,
+      pnpmConfigArgs,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
       rootDeps,
       hasPnpmWorkspace,
