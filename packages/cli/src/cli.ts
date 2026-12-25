@@ -131,6 +131,23 @@ export const USAGE = [
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
 
+// Only the outer command owns progress, including while delivery invokes verification.
+function progress(host: Host, name: string, operation?: string) {
+  const step =
+    name === 'deliver'
+      ? 'Delivering the change'
+      : name === 'verify' && operation === 'run'
+        ? 'Verifying the change'
+        : null;
+  if (step === null || host.terminal?.()) return;
+  const report = () =>
+    host.output('stderr', Buffer.from(`${step}. This can take as long as the tests.\n`));
+  report();
+  const timer = setInterval(report, 55_000);
+  timer.unref();
+  return { [Symbol.dispose]: () => clearInterval(timer) };
+}
+
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
   host.write(
     JSON.stringify({ command, exit: EXIT.refused, refusal: error.code, message: error.message }),
@@ -193,6 +210,7 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(version);
       return EXIT.passed;
     }
+    using reporter = progress(host, name, rest[0]);
     if (showsWork(argv)) await markCaller(host, argv);
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
