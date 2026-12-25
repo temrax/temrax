@@ -180,18 +180,21 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
     assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
     rmSync(join(root, 'posix-links'), { recursive: true });
 
-    // An ignored-only folder with a nested path approaching Git's 4096-byte PATH_MAX fails closed.
-    const segment = 'd'.repeat(180);
-    const deepSegments = Array.from({ length: 22 }, () => segment);
-    const deepDir = join(root, 'deep-ignored', ...deepSegments);
-    assert.ok(
-      Buffer.byteLength(deepDir, 'utf8') >= 3900 && Buffer.byteLength(deepDir, 'utf8') < 4080,
-    );
-    mkdirSync(deepDir, { recursive: true });
-    writeFileSync(join(deepDir, 'a.pyc'), 'pyc');
-    writeFileSync(join(root, 'deep-ignored', 'top.pyc'), 'pyc');
-    assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'overlong-path');
-    rmSync(join(root, 'deep-ignored'), { recursive: true });
+    // An ignored-only folder with a nested path approaching Git's 4096-byte PATH_MAX fails closed. macOS
+    // opens no path of more than 1,024 bytes, so the test cannot make one there.
+    if (process.platform !== 'darwin') {
+      const segment = 'd'.repeat(180);
+      const deepSegments = Array.from({ length: 22 }, () => segment);
+      const deepDir = join(root, 'deep-ignored', ...deepSegments);
+      assert.ok(
+        Buffer.byteLength(deepDir, 'utf8') >= 3900 && Buffer.byteLength(deepDir, 'utf8') < 4080,
+      );
+      mkdirSync(deepDir, { recursive: true });
+      writeFileSync(join(deepDir, 'a.pyc'), 'pyc');
+      writeFileSync(join(root, 'deep-ignored', 'top.pyc'), 'pyc');
+      assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'overlong-path');
+      rmSync(join(root, 'deep-ignored'), { recursive: true });
+    }
   }
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
 });
