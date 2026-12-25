@@ -9,10 +9,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +22,8 @@ import test from 'node:test';
 import {
   helperStore,
   provisionHelper,
+  PRUNE_AGE_MS,
+  pruneHelpers,
   PUBLISH_PAUSE_MS,
   PUBLISH_WAIT_MS,
   variantFolder,
@@ -336,3 +340,33 @@ for (const [platform, code] of [
       assert.deepEqual(readdirSync(variant), []);
     },
   );
+
+test(
+  'a pruning removes a build folder older than the pruning age and keeps a young one and every other entry',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const { builder } = invented();
+    const current = provisionHelper(builder);
+    const variant = variantFolder(builder);
+    // Two folders as a build leaves them, and one whose name no build gives.
+    const now = Date.now();
+    const old = new Date(now - PRUNE_AGE_MS - 60_000);
+    for (const [name, time] of [
+      ['build-Old001', old],
+      ['build-New002', new Date(now - PRUNE_AGE_MS + 60_000)],
+      ['build-notes', old],
+    ] as const) {
+      mkdirSync(join(variant, name));
+      writeFileSync(join(variant, name, 'helper.bin'), 'left behind');
+      utimesSync(join(variant, name), time, time);
+    }
+    // No version was removed, so the answer names none.
+    assert.deepEqual(pruneHelpers(variant, current.key, builder, PRUNE_AGE_MS, now), []);
+    assert.deepEqual(
+      readdirSync(variant).sort(),
+      ['build-New002', 'build-notes', current.key].sort(),
+    );
+    assert.equal(PRUNE_AGE_MS, 7 * 24 * 60 * 60 * 1000);
+  },
+);

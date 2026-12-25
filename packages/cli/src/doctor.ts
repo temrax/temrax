@@ -245,6 +245,14 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A rename that Windows refused for the whole wait, of a new helper version or of a job's
+  // reservation: the detail names the cause and the folder after the refusal's own word.
+  const held =
+    /^(?:helper-publish-failed|reservation-held): a(nother program, probably a virus scanner, holds the new files in .+); start again$/u.exec(
+      cause.detail ?? '',
+    );
+  if (held)
+    return `A${held[1]}. Start the command again. Nothing was started, and nothing has to be tidied up.`;
   // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
