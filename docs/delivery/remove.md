@@ -10,8 +10,8 @@ No command here touches a file that Temrax did not write or extend.
 
 ## Setup is not committed yet
 
-`temrax init` lists every file it wrote or extended under `changed`. Nine of them are always new,
-and so is `temrax.config.json`. Delete them by name:
+`temrax init` lists every file it wrote or extended under `changed`. Delete `temrax.config.json` and
+the six Temrax skill folders (which setup always creates fresh, holding nine files in total):
 
 ```sh
 rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define .claude/skills/temrax-ship \
@@ -96,8 +96,9 @@ Other files are yours to decide:
 
 - `docs/plan/` holds plans that an agent wrote with `/temrax-spec` or `/temrax-define`. They are
   your project's documents.
-- For some projects setup writes one more file, such as a nextest profile for Rust. The answer of
-  `temrax init` named every file under `changed`. This page was not run with such a project.
+- For some projects setup writes one more file, such as `.config/nextest.toml` for Rust or
+  `.cmake/temrax-ctest.cmake` for C and C++. The answer of `temrax init` named every file under
+  `changed`. This page was not run with such a project.
 
 Commit the removal and land it the way your project lands changes without Temrax. Open pull requests
 stay ordinary pull requests.

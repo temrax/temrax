@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # macOS process supervision proof
 
 **Mechanism found: a launchd job in its own resource coalition, with a small native keeper. It

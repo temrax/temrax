@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Windows keeper on the CPython embeddable runtime: proof
 
 **Verdict: meets the contract.** `keeper.py`, a port of the C# keeper to Python with `ctypes`, run

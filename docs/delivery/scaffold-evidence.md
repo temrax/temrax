@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Repository checks
 
 The [Git hooks](../../.githooks/README.md) check a commit before it enters history.

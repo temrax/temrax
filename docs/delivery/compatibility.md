@@ -1,19 +1,19 @@
 # Compatibility from Temrax 1.0
 
-Use this list before pinning a script or saving a record for another release.
-[Distribution decision 19](../architecture/adr/0010-distribution-and-packaging.md)
-covers the CLI, project configuration, published schemas, adapter contracts and
-`@temrax/router`. The list describes the interface of 1.x. The installed package version
-determines which features are available.
+This page lists which Temrax CLI commands, `temrax.config.json` fields, published JSON record
+formats, adapter contracts, and `@temrax/router` APIs stay stable across all 1.x releases and which
+are still experimental. Use it before pinning a script or saving a record for another release (see
+[the distribution decision](../architecture/adr/0010-distribution-and-packaging.md) for background).
+The installed package version determines which features are available.
 
 - **Stable** entries keep their meaning across 1.x. Removing one or changing its
   meaning requires a major release.
 - **Experimental** entries can change between minor releases. Pin the exact package
   version when relying on them.
 
-Records have their own integer versions. A newer writer does not change the
-meaning of an older record. Reject an unknown version on a protective path and
-report a gap when reading it for measurement.
+Records have their own integer versions. A newer writer does not change the meaning of an older
+record. Enforcement commands (such as verification and the merge gate) reject an unknown record
+version, while reporting commands (`temrax observe` and `temrax ui`) record a gap.
 
 ## Commands and options
 
@@ -174,6 +174,7 @@ report formats 2 and 3 with `--report-version`. Both omit timing details.
   the [public router exports](../../packages/router/package.json) and documented CLI exit codes.
   Changing a project policy or losing qualification can still change a verdict.
 - **Experimental** interfaces include human-readable diagnostics, local caches,
-  probe files and private working files between the pinned queue jobs. Keep the
-  jobs on one tool revision. Use the published record versions for exchanging results.
+  probe files and private working files between the merge-queue jobs on the locked Temrax version
+  configured on the base branch. Keep the jobs on one tool revision. Use the published record
+  versions for exchanging results.
   A client's own transcript format is outside Temrax's control.

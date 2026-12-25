@@ -1,17 +1,25 @@
 # C and C++
 
-Temrax builds and tests C and C++ projects that use CMake and register their tests with CTest. It
-runs the whole suite on every change and reads the JUnit report CTest writes. GoogleTest, Catch2
-and plain test programs work the same way.
+**You need:** Node.js 24.12+ (or 26.x) with npm, Git 2.38+, GitHub CLI (`gh auth login`), a local clone of your GitHub repository, and CMake 3.21 or newer with your C/C++ compiler and build tool on `PATH`.
+Temrax runs your tests before a pull request merges, with no local install required (`npx` runs it directly; use `npx.cmd` if PowerShell blocks `npx`).
 
-You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older versions.
-Meson, Bazel, gyp and plain Makefiles have no setup yet. For those, name one command that builds and
-tests, and its reports. [Other builds](#other-builds) shows how.
+1. **Set up once on your default branch:** run `npx temrax init` at the repository root. It writes `temrax.config.json` and coding-agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, plus `GEMINI.md` if Gemini CLI is present) — or prints the exact `--test-command` line when a choice or report converter is needed. Review, commit, and land those setup files on your default branch (via a normal pull request if it is protected).
+2. **Deliver each pull request from its branch:** push your changes on a feature branch, open one ready (non-draft) pull request to your default branch, and from a clean checkout of that branch run `npx temrax deliver` (or ask your coding agent; Temrax detects the pull request automatically with no flags).
+
+Delivery runs your configured tests on the pull request commit and merges it (`merged`), adds it to your GitHub merge queue (`enqueued`), or prints a merge command pinned to that exact commit on a protected branch without a queue (`verified`) — never merging if a test fails or no test passes.
+When setup or delivery stops, see [When setup or delivery stops](../delivery/when-it-stops.md).
 
 ## Setup
 
-Run `temrax init` in the project folder. It writes `.cmake/temrax-ctest.cmake` and this command
-into `temrax.config.json`:
+Temrax builds and tests C and C++ projects that use CMake 3.21 or newer and register their tests
+with CTest, reading the JUnit XML report CTest writes. GoogleTest, Catch2 and plain test programs
+work the same way. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older CMake versions. Meson,
+Bazel, gyp and plain Makefiles have no automatic preset yet; [Other builds](#other-builds) shows how
+to configure them.
+
+In a CMake project, `npx temrax init` writes `.cmake/temrax-ctest.cmake` and this command into
+`temrax.config.json` (`{reports}` is a fresh temporary folder Temrax creates outside your checkout
+for each run):
 
 ```sh
 cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix Makefiles" \
@@ -19,11 +27,10 @@ cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix 
 ```
 
 One command configures into `{reports}/build`, builds in parallel with `cmake --build --parallel`,
-and runs CTest. Keep `{reports}/build`: it is a new folder for each run, outside your checkout,
-and Temrax deletes it afterwards. If a build fails in a folder you use again, the old programs are
-still there, and CTest runs them and reports success. If an existing project still uses the earlier
-`ctest --build-and-test` command, remove `temrax.config.json` and run `temrax init` again to switch
-to the parallel build command.
+and runs CTest. Keep `{reports}/build`: Temrax deletes it after the run so a failed build cannot
+leave stale binaries behind for CTest to run. If an older `temrax.config.json` still uses
+`ctest --build-and-test`, delete `temrax.config.json` and run `npx temrax init` again to switch to
+the parallel build command.
 
 `temrax init` also reads the project:
 
@@ -43,7 +50,8 @@ to the parallel build command.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
   test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
   When tests already run (for example `FMT_TEST` is on) and another option is off (such as
-  `FMT_CUDA_TEST`), setup configures the project and names the off option under `notRun`. Options for
+  `FMT_CUDA_TEST`), setup configures the project and lists the off option under `notRun` in
+  `temrax init`'s JSON output (the list of tests setup left out). Options for
   GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
   never as the main test switch. With several main switches, or when no test runs without an unclear
   off option, `temrax init` stops, names them and prints the lines to choose from.
@@ -65,6 +73,9 @@ Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `ve
 If you change the test preset later, change the filter in `temrax.config.json` too.
 
 ### Other builds
+
+The `#!/bin/sh` wrapper examples below use POSIX shell syntax (Linux and macOS); on Windows, commit
+a `.cmd` wrapper script and use double quotes in `cmd.exe`.
 
 For Meson commit a script such as `test.sh` that gets a new folder for each run:
 
