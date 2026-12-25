@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Evidence for server verification and the queue gate
 
 Both controls are required in the [stage plan](self-hosting.md#stage-plan). The count before

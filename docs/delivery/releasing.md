@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Releasing
 
 A commissioned patch or next minor with unchanged names has one owner stop at the protected

@@ -1,13 +1,22 @@
 # Dart and Flutter
 
-`dart test` and `flutter test` write structured test results as JSON lines
-(`--file-reporter json:<file>` / `--machine`), not JUnit XML. Because Temrax does not include a
-built-in Dart JSON-lines reader yet, `temrax init` lists each tested Dart or Flutter package under
-`notRun` with the `junitreport` command line to copy. Standalone Dart or Flutter repositories stop
-with that reason; mixed repositories still configure their other technologies and keep the Dart or
-Flutter packages visible in `notRun`.
+**You need:** Node.js 24.12+ (or 26.x) with npm, Git 2.38+, GitHub CLI (`gh auth login`), a local clone of your GitHub repository, and the Dart or Flutter SDK on `PATH` with `junitreport` installed (`dart pub global activate junitreport`).
+Temrax runs your tests before a pull request merges, with no local install required (`npx` runs it directly; use `npx.cmd` if PowerShell blocks `npx`).
+
+1. **Set up once on your default branch:** run `npx temrax init` at the repository root. It writes `temrax.config.json` and coding-agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, plus `GEMINI.md` if Gemini CLI is present) — or prints the exact `--test-command` line when a choice or report converter is needed. Review, commit, and land those setup files on your default branch (via a normal pull request if it is protected).
+2. **Deliver each pull request from its branch:** push your changes on a feature branch, open one ready (non-draft) pull request to your default branch, and from a clean checkout of that branch run `npx temrax deliver` (or ask your coding agent; Temrax detects the pull request automatically with no flags).
+
+Delivery runs your configured tests on the pull request commit and merges it (`merged`), adds it to your GitHub merge queue (`enqueued`), or prints a merge command pinned to that exact commit on a protected branch without a queue (`verified`) — never merging if a test fails or no test passes.
+When setup or delivery stops, see [When setup or delivery stops](../delivery/when-it-stops.md).
 
 ## Setup with `junitreport`
+
+`dart test` and `flutter test` write structured test results as JSON lines
+(`--file-reporter json:<file>` / `--machine`), not JUnit XML. Because Temrax does not include a
+built-in Dart JSON-lines reader yet, `npx temrax init` lists each tested Dart or Flutter package
+under `notRun` in its JSON output (tests setup left out) with the `junitreport` command line to copy. Standalone Dart
+or Flutter repositories stop with that reason; mixed repositories still configure their other
+technologies and keep the Dart or Flutter packages visible in `notRun`.
 
 1. Install `junitreport` globally:
 
@@ -15,9 +24,10 @@ Flutter packages visible in `notRun`.
    dart pub global activate junitreport
    ```
 
-2. Add a small tracked runner script (for example `tool/test_junit.dart`) that runs `dart test`
-   (or `flutter test`) with `--file-reporter json:` and converts the JSON lines to JUnit XML with
-   `junitreport:tojunit` without shell pipes:
+2. Add and commit a small tracked runner script (for example `tool/test_junit.dart`) that runs
+   `dart test` (or `flutter test`) with `--file-reporter json:` and converts the JSON lines to JUnit
+   XML with `junitreport:tojunit` without shell pipes. Commit the script before running `temrax init`
+   because setup reads committed files only:
 
    ```dart
    import 'dart:io';
@@ -45,7 +55,9 @@ Flutter packages visible in `notRun`.
    }
    ```
 
-3. Configure Temrax with the runner script and JUnit XML report:
+3. Configure Temrax with the runner script and JUnit XML report (`{reports}` is a fresh temporary
+   folder Temrax creates outside your checkout for each run; the single quotes below are for POSIX
+   shells — use double quotes in Windows `cmd.exe`):
 
    - **Pure Dart package:**
 
@@ -79,4 +91,4 @@ Flutter packages visible in `notRun`.
 - Pass `PUB_CACHE`, `DART_SDK`, and (for Flutter) `FLUTTER_ROOT` through `--test-environment` (and
   `CHROME_EXECUTABLE` if running browser tests).
 - Ignore `.dart_tool/` and `build/` in `.gitignore` so temporary build artifacts do not trigger
-  `dirty_tree`.
+  `dirty_tree` (uncommitted or unignored files in the checkout).

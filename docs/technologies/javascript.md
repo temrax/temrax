@@ -1,11 +1,26 @@
-# JavaScript and TypeScript (Jest, Yarn, Bun and monorepos)
+# JavaScript and TypeScript
 
-`temrax init` configures JavaScript and TypeScript projects through
-[project test commands](../design/test-commands.md). Existing single-package npm
-(`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without `pnpm-workspace.yaml`) projects
-that use `node --test` or a static Playwright config keep the
-[Node stack adapter](../../packages/stack-node/README.md) unchanged; Vitest, dynamic Playwright
-configs (such as `process.env`), and workspace projects always write explicit test commands.
+**You need:** Node.js 24.12+ (or 26.x) with npm, Git 2.38+, GitHub CLI (`gh auth login`), a local clone of your GitHub repository, and your package manager on `PATH` outside `node_modules` with dependencies installed (such as npm, pnpm, Yarn, or Bun).
+Temrax runs your tests before a pull request merges, with no local install required (`npx` runs it directly; use `npx.cmd` if PowerShell blocks `npx`).
+
+1. **Set up once on your default branch:** run `npx temrax init` at the repository root. It writes `temrax.config.json` and coding-agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, plus `GEMINI.md` if Gemini CLI is present) — or prints the exact `--test-command` line when a choice or report converter is needed. Review, commit, and land those setup files on your default branch (via a normal pull request if it is protected).
+2. **Deliver each pull request from its branch:** push your changes on a feature branch, open one ready (non-draft) pull request to your default branch, and from a clean checkout of that branch run `npx temrax deliver` (or ask your coding agent; Temrax detects the pull request automatically with no flags).
+
+Delivery runs your configured tests on the pull request commit and merges it (`merged`), adds it to your GitHub merge queue (`enqueued`), or prints a merge command pinned to that exact commit on a protected branch without a queue (`verified`) — never merging if a test fails or no test passes.
+When setup or delivery stops, see [When setup or delivery stops](../delivery/when-it-stops.md).
+
+## What Temrax configures
+
+`npx temrax init` automatically configures Jest, Vitest, Mocha, Playwright, `bun test`, and
+`node --test` projects using npm, pnpm, Yarn Classic, Yarn Berry (`nodeLinker: node-modules`), or
+Bun — including workspace monorepos. Temrax itself requires Node.js 24.12+ (or 26.x), while your
+project's test commands run with the package manager and Node on your `PATH`. Most setups write
+explicit [project test commands](../design/test-commands.md) into `temrax.config.json`, where
+`{reports}` is a fresh temporary folder Temrax creates outside your checkout for each run.
+Single-package npm (`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, without
+`pnpm-workspace.yaml`) projects that use `node --test` or a static Playwright config use Temrax's
+built-in [Node adapter](../../packages/stack-node/README.md), which runs only affected tests on
+single-package changes instead of running every command.
 
 ## Running project scripts through the package manager
 
@@ -27,9 +42,11 @@ from downloading a different `packageManager` version offline; pnpm 11 ignores t
 error and replaced it with `pmOnFail`, so offline hosts running pnpm 11 against a different
 `packageManager` version need matching pnpm installed or `pnpm_config_pm_on_fail=ignore`.
 
-**Trust:** because `temrax` runs the project's script through its package manager, the script text
-comes from the change under test rather than the protected base, the same as Maven and Gradle build
-files; the exit code and at least one passed test in the report still gate every run.
+**Security note:** Temrax runs the test script defined in the pull request's `package.json`, just
+as Maven and Gradle run the pull request's build files. Because a pull request can edit its own
+test script (unlike `temrax.config.json`, which Temrax always reads from the default branch),
+Temrax still requires the command to exit `0` and write a readable test report with at least one
+passing test.
 
 **Windows shell limit:** on Windows, a script with a POSIX environment prefix such as `TZ=UTC` fails
 in the shell of npm, pnpm, and Yarn Classic (the project's own shell limit); `temrax init` does not
@@ -39,7 +56,7 @@ refuse it because the same configuration runs on Linux.
 local database or services still set up cleanly and fail loudly until those prerequisites exist;
 `temrax init` prints a one-line note when it detects `dotenv` or Compose/Prisma/Drizzle files.
 
-### Runner flags and empirical fallbacks
+### Runner flags and fallbacks
 
 - **Jest (`jest-json`):** appends `--ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/<name>.json`
   (omitting `--ci` when the script explicitly passes `--ci=false` or `--no-ci`, and overriding any
@@ -47,7 +64,8 @@ local database or services still set up cleanly and fail loudly until those prer
 - **Vitest (`junit-xml`):** appends `--run` (when the script omits it), `--reporter=junit`, and
   `--outputFile={reports}/<name>.xml`.
 - **Playwright (`junit-xml`, `stdout`):** appends `--reporter=junit --retries=0 --forbid-only --update-snapshots=none --output={reports}/<name>`
-  and adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
+  and adds `PLAYWRIGHT_BROWSERS_PATH` to the `environment` list in `temrax.config.json` so Temrax
+  forwards it automatically from your shell.
 - **Bun (`junit-xml`):** appends `--reporter=junit --reporter-outfile={reports}/<name>.xml`.
 - **Mocha (`junit-xml`):** appends `--reporter xunit --reporter-options output={reports}/<name>.xml`.
   Mocha loads `.mocharc.*` and `package.json#mocha` (including TypeScript loaders such as
@@ -64,7 +82,8 @@ local database or services still set up cleanly and fail loudly until those prer
 
 ## Config-only setups, workspaces, chains and task runners
 
-Setups without a `scripts.test` entry keep direct commands byte for byte:
+Setups without a `scripts.test` entry write direct runner commands instead of wrapping a package
+script:
 
 - **Jest:** `npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json`
   (adding `--projects <member>...` when only workspace members configure Jest). If both root and a
@@ -88,16 +107,18 @@ precedence) support:
   `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
   `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager command per
   matching suite (plus Turbo `//#<task>` root tasks), up to 32 commands (more than 32 refuses with
-  the exact count). Workspace members not selected by a filtered root `test` script are named under
-  `notRun` instead of added as extra commands; Temrax follows the project's own selection rather
-  than comparing test file counts against unselected members. When a `turbo.json` test task declares
-  `dependsOn` (such as `^build`), or a root script chains a workspace build task in front of a
-  workspace test task (`turbo run build && turbo run test`, `pnpm -r build && pnpm -r test`),
-  `notRun` names the build command to run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
-  filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+  the exact count). Workspace members not selected by a filtered root `test` script are listed under
+  `notRun` in `temrax init`'s JSON output (tests setup left out) instead of added as extra commands;
+  Temrax follows the project's own selection rather than comparing test file counts against
+  unselected members. When a `turbo.json` test task declares `dependsOn` (such as `^build`), or a
+  root script chains a workspace build task in front of a workspace test task
+  (`turbo run build && turbo run test`, `pnpm -r build && pnpm -r test`), `notRun` names the build
+  command to run in your checkout before `npx temrax deliver` so compiled workspace packages exist
+  on disk (keep build output folders in `.gitignore`). Only plain package names and folder filters
+  are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
   hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to
-  a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
+  a known runner (including Vite+ `vp test [run]`). Non-runner preparation or build steps in front of a
   single trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation
   inside the script; a test runner followed by another command refuses by name. A link, regex match,
   or `pre*`/`post*` lifecycle hook is skipped only when its own command text proves it makes nothing
@@ -122,15 +143,17 @@ precedence) support:
   base command when the runner config sets coverage thresholds; uncovered runnable suites
   (`test:integration`, `test:e2e`, or sibling `test:*` scripts in packages without a root `test`
   script) are emitted as additional commands.
-- **Competing lockfiles:** when multiple lockfiles exist, Temrax uses the manager declared in
-  `packageManager` (or `pnpm-workspace.yaml` + `pnpm-lock.yaml`, otherwise `package-lock.json`),
-  switches to test commands (`keepAdapter: false`), and names ignored lockfiles under `notRun`.
-  Workspace monorepos and Vitest projects likewise use test commands rather than the single-package
-  Node adapter.
+- **Multiple lockfiles:** When a repository contains more than one lockfile, Temrax picks the
+  package manager declared in `packageManager` (otherwise `pnpm` when `pnpm-workspace.yaml` and
+  `pnpm-lock.yaml` exist, else `npm`), writes explicit test commands to `temrax.config.json`, and
+  lists the ignored lockfiles under `notRun`. Workspace monorepos and Vitest projects likewise use
+  explicit test commands rather than the single-package Node adapter.
 
 ## Excluded setups (refused at `temrax init`)
 
-`temrax init` refuses unsupported setups early with a copyable `--test-command` example:
+`temrax init` refuses unsupported setups early with a copyable `--test-command` / `--test-reports`
+example (see [Project test commands](../design/test-commands.md) for all flags, such as
+`npx temrax init --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/web.xml" --test-reports "{reports}/web.xml"`):
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
   `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).
@@ -158,8 +181,8 @@ precedence) support:
   (`cwd`).
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
-- A JavaScript folder with `package.json` and no tests is reported under `notCovered` instead of
-  being omitted silently.
+- A JavaScript folder with `package.json` and no tests is listed under `notCovered` in `temrax init`'s
+  JSON output (folders with no runnable tests) instead of being omitted silently.
 
 ## Report reading (`jest-json`)
 
@@ -170,7 +193,7 @@ package such as `jest-junit` is required.
   syntax errors, top-level throws, worker `process.exit(0)`), failed snapshots (`--ci`), and
   top-level failure flags (`success: false`) always mark the run red.
 - Zero executed tests (including `--passWithNoTests`) and suites with only `test.skip` or
-  `test.todo` cases are blocked (`no_results`), never green.
+  `test.todo` cases are blocked with `no_results` (exited 0 with zero passing tests), never green.
 - Cases that passed only after `jest.retryTimes()` (`invocations > 1` or non-empty `retryReasons`)
   count as passed and are named as flaky.
 
@@ -180,7 +203,8 @@ package such as `jest-junit` is required.
   prevents spawning a Watchman daemon; `--ci` prevents writing new snapshots into the checkout.
   `bun test` keeps no test-result cache and starts no background daemon.
 - **Environment:** Jest, Vitest, `node --test` and Bun need no extra variables. When Playwright is
-  included, `temrax init` adds `PLAYWRIGHT_BROWSERS_PATH` to `evidence.stack.environment`.
+  included, `temrax init` adds `PLAYWRIGHT_BROWSERS_PATH` to the `environment` list in
+  `temrax.config.json` so Temrax forwards it from your shell.
 - **Windows:** `temrax` resolves `npm`, `pnpm`, `yarn`, and `npx` to their `.cmd` launchers (never
   `.ps1`) and runs `bun.exe` directly. Script names, workspace package names, and appended arguments
   are checked against Windows `.cmd` unsafe characters.

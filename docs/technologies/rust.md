@@ -1,20 +1,28 @@
-# Test Rust packages with Temrax
+# Rust
 
-The preset runs unit and integration tests with `cargo nextest` (one process per
-test). **Doctests are excluded** and named under `notRun` during `temrax init`
-because they write no report; run `cargo test --workspace --doc` separately for
-documentation examples. If a project is green with `cargo test` and red here
-because tests share process-wide state or temp names, add
-`"--test-threads", "1"` to the `args` of that package's command in
+**You need:** Node.js 24.12+ (or 26.x) with npm, Git 2.38+, GitHub CLI (`gh auth login`), a local clone of your GitHub repository, and stable Cargo and `cargo-nextest` on `PATH` with dependencies cached (for example, `cargo fetch --locked`).
+Temrax runs your tests before a pull request merges, with no local install required (`npx` runs it directly; use `npx.cmd` if PowerShell blocks `npx`).
+
+1. **Set up once on your default branch:** run `npx temrax init` at the repository root. It writes `temrax.config.json` and coding-agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.agents/`, plus `GEMINI.md` if Gemini CLI is present) — or prints the exact `--test-command` line when a choice or report converter is needed. Review, commit, and land those setup files on your default branch (via a normal pull request if it is protected).
+2. **Deliver each pull request from its branch:** push your changes on a feature branch, open one ready (non-draft) pull request to your default branch, and from a clean checkout of that branch run `npx temrax deliver` (or ask your coding agent; Temrax detects the pull request automatically with no flags).
+
+Delivery runs your configured tests on the pull request commit and merges it (`merged`), adds it to your GitHub merge queue (`enqueued`), or prints a merge command pinned to that exact commit on a protected branch without a queue (`verified`) — never merging if a test fails or no test passes.
+When setup or delivery stops, see [When setup or delivery stops](../delivery/when-it-stops.md).
+
+## Setup
+
+Temrax runs Rust unit and integration tests with
+[cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) (one process per test) and
+reads [nextest's JUnit report](https://nexte.st/docs/machine-readable/junit/) alongside Cargo's
+[JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages).
+**Doctests are excluded** and listed under `notRun` in `temrax init`'s JSON output (tests setup left
+out) because they write no report; run `cargo test --workspace --doc` separately for documentation
+examples. If a project passes with `cargo test` and fails here because tests share process-wide
+state or temp names, add `"--test-threads", "1"` to the `args` of that package's command in
 `temrax.config.json`.
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
-alongside stable Cargo on PATH. Cargo's [JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages)
-describe the build. Temrax reads individual test outcomes from
-[nextest's JUnit report](https://nexte.st/docs/machine-readable/junit/).
-
-Run `temrax init` at the checkout root. For each Rust workspace it
-configures, setup creates a missing `.config/nextest.toml` with these lines.
+For each Rust workspace it configures, `npx temrax init` creates a missing `.config/nextest.toml`
+with these lines:
 
 ```toml
 [profile.ci.junit]
@@ -72,9 +80,9 @@ See the [nextest test selection options](https://nexte.st/docs/running/).
 Use ordinary `[package]` tables with literal names, one workspace root, standard
 target and report directories, and packages in the checkout. Setup looks for
 test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
-It lists packages without detected tests in `notCovered`, as well as standalone
-manifests without tests that are not members of the workspace (such as
-`fuzz/Cargo.toml`).
+It lists packages without detected tests under `notCovered` in `temrax init`'s JSON output (folders
+with no runnable tests), as well as standalone manifests without tests that are not members of the
+workspace (such as `fuzz/Cargo.toml`).
 
 Folders under `exclude` and other projects outside the workspace stay out. If they
 hold tests, setup names them under `notRun` with the reason. It does the same for a

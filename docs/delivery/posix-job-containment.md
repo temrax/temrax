@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Linux and WSL job containment
 
 The POSIX entry supports Linux and WSL2 with Windows interop disabled; other kernels or enabled interop refuse before reservation. Native Windows descendants are outside Linux ancestry. It extends
