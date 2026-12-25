@@ -780,3 +780,131 @@ test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/
   assert.equal(dynNotes.length, 1);
   assert.match(dynNotes[0]!, /"mod-1", "mod-2", "mod-3", "mod-4", "mod-5" and 3 more/u);
 });
+
+test('V1.125 S2: Maven resolves <testSourceDirectory> properties, names unresolved properties, and handles mixed pomless Tycho', () => {
+  // Resolved property in own POM and inherited chained property from parent POM.
+  const resolvedProp: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>root</artifactId>',
+      '<properties><tests.root>src/custom</tests.root><tests.leaf>java</tests.leaf></properties>',
+      '<modules><module>a</module><module>b</module></modules>',
+      '</project>',
+    ].join('\n'),
+    'a/pom.xml': [
+      '<project>',
+      '<parent><artifactId>root</artifactId><relativePath>../pom.xml</relativePath></parent>',
+      '<artifactId>a</artifactId>',
+      '<properties><a.tests>custom-tests</a.tests></properties>',
+      '<build><testSourceDirectory>${project.basedir}/${a.tests}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'a/custom-tests/AlphaTest.java': '@Test void ok() {}',
+    'b/pom.xml': [
+      '<project>',
+      '<parent><artifactId>root</artifactId><relativePath>../pom.xml</relativePath></parent>',
+      '<artifactId>b</artifactId>',
+      '<build><testSourceDirectory>${tests.root}/${tests.leaf}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'b/src/custom/java/BetaTest.java': '@Test void ok() {}',
+  };
+  const resolvedAnswer = commands(project(resolvedProp));
+  assert.ok(typeof resolvedAnswer !== 'string');
+  assert.equal(resolvedAnswer.commands.length, 1);
+  assert.equal(resolvedAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(resolvedProp), [['a', 'b'], [], []]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: resolvedAnswer.commands } },
+      }),
+    ),
+  );
+
+  // Unresolvable property alone refuses clearly instead of claiming "no test".
+  const soloUnresolved: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>solo</artifactId>',
+      '<build><testSourceDirectory>${external.tests.dir}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'alt/SoloTest.java': '@Test void ok() {}',
+  };
+  const soloMsg = refusalOf(soloUnresolved);
+  assert.match(soloMsg, /<testSourceDirectory> to "\$\{external\.tests\.dir\}"/u);
+  assert.match(soloMsg, /--test-command/u);
+
+  // Unresolvable property on a side module beside a covered standard module -> Maven runs and
+  // names the side module under notRun.
+  const mixedUnresolved: Readonly<Record<string, string>> = {
+    'pom.xml':
+      '<project><artifactId>root</artifactId><modules><module>core</module><module>extra</module></modules></project>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extra/pom.xml':
+      '<project><artifactId>extra</artifactId><build><testSourceDirectory>${cli.tests.dir}</testSourceDirectory></build></project>',
+    'extra/other/ExtraTest.java': '@Test void ok() {}',
+  };
+  const mixedAnswer = commands(project(mixedUnresolved));
+  assert.ok(typeof mixedAnswer !== 'string');
+  assert.equal(mixedAnswer.commands.length, 1);
+  assert.deepEqual(mixedAnswer.notRun, [
+    {
+      folder: 'extra',
+      file: 'extra/pom.xml',
+      reason: 'sets <testSourceDirectory> to "${cli.tests.dir}", which setup cannot evaluate',
+    },
+  ]);
+
+  // Mixed Maven + smaller pomless Tycho bundle -> sets up Maven and names pomless bundle in notRun.
+  const sidePomless: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/OneTest.java': '@Test void ok() {}',
+    'core/src/test/java/TwoTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: ui.tests\n',
+    'bundles/ui.tests/src/UiTest.java': '@Test void ok() {}',
+  };
+  const sidePomlessAnswer = commands(project(sidePomless));
+  assert.ok(typeof sidePomlessAnswer !== 'string');
+  assert.equal(sidePomlessAnswer.commands.length, 1);
+  assert.deepEqual(sidePomlessAnswer.notRun, [
+    {
+      folder: 'bundles/ui.tests',
+      file: 'bundles/ui.tests/META-INF/MANIFEST.MF',
+      reason: 'uses pomless Eclipse Tycho, which the standard Maven preset does not cover',
+    },
+  ]);
+
+  // Larger pomless Tycho suite beside 1 standard Maven test -> refuses naming the pomless bundle.
+  const majorPomless: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: ui.tests\n',
+    'bundles/ui.tests/src/OneTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/src/TwoTest.java': '@Test void ok() {}',
+  };
+  assert.match(
+    refusalOf(majorPomless),
+    /Eclipse Tycho \(1 pomless OSGi bundle, such as "bundles\/ui\.tests"\)/u,
+  );
+
+  // Commented-out tycho-build in .mvn/extensions.xml does not trigger a false Tycho refusal or notRun.
+  const commentedTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml': '<!-- <artifactId>tycho-build</artifactId> --><extensions/>',
+    'bundles/lib/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: lib\n',
+    'bundles/lib/src/LibTest.java': '@Test void ok() {}',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  const commentedAnswer = commands(project(commentedTycho));
+  assert.ok(typeof commentedAnswer !== 'string');
+  assert.equal(commentedAnswer.notRun, undefined);
+});

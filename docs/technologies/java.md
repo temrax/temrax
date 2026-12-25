@@ -41,7 +41,7 @@ Projects that need a choice:
 
 - Every module with unit tests must write a report. For Maven these are classes named `Test*`,
   `*Test`, `*Tests` or `*TestCase` below `src/test` (or a custom `<testSourceDirectory>` declared in
-  or inherited by `pom.xml`), for Gradle all sources below `src/test`.
+  or inherited by `pom.xml`, including properties defined in the POM lineage), for Gradle all sources below `src/test`.
 - A Kotlin file may hold a class of another name. So with Maven every module with a Kotlin file below
   `src/test` must write a report, from unit tests or from integration tests.
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
@@ -62,9 +62,11 @@ this does not start, with the folder, the build file and the reason, under `notR
   `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
   your own such as `skipE2E`), omits a module from root `<modules>` (or places it in a non-default
   profile, keeping its Surefire reports optional; profiles with `<activeByDefault>true</activeByDefault>`
-  stay required), or uses Eclipse Tycho (`eclipse-test-plugin`). When
-  Eclipse Tycho test bundles hold more test files than standard Maven modules, `temrax init` refuses
-  with a Maven command line.
+  stay required), sets `<testSourceDirectory>` to a property that cannot be resolved from the POM
+  lineage, or uses Eclipse Tycho (`eclipse-test-plugin` or pomless Tycho with `MANIFEST.MF`). When
+  Eclipse Tycho test bundles hold more test files than standard Maven modules, or no covered tests
+  remain beside an unresolved `<testSourceDirectory>` property, `temrax init` refuses with a Maven
+  command line.
 - Gradle: a build added with `includeBuild` has tests (and is left out of the expected report
   modules so verification does not block on its missing reports; dynamic `includeBuild` expressions
   in mixed Android or Kotlin Multiplatform builds refuse with a command line to copy), a folder with

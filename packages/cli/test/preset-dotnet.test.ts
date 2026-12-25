@@ -1258,6 +1258,41 @@ test('V1.114 C7: literal tracked MSBuild imports, TUnit under MTP, non-literal o
   assert.deepEqual(dotnetSetupNotes(vstest.commands), []);
 });
 
+test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Windows', () => {
+  const multiWin = configured({
+    'Controls.Tests/Controls.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0-windows7.0;net10.0-windows7.0</TargetFrameworks></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="xunit" /></ItemGroup></Project>',
+    'Controls.Tests/ButtonTests.cs': 'class ButtonTests {}',
+  });
+  assert.equal(multiWin.commands.length, 2);
+  assert.deepEqual(dotnetSetupNotes(multiWin.commands), [
+    'Configured .NET target frameworks (net10.0-windows7.0, net8.0-windows7.0) require Windows to run tests.',
+  ]);
+
+  const singleWin = configured({
+    'Wpf.Tests/Wpf.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup>' +
+      '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="NUnit" /></ItemGroup></Project>',
+    'Wpf.Tests/ViewTests.cs': 'class ViewTests {}',
+  });
+  assert.deepEqual(dotnetSetupNotes(singleWin.commands), [
+    'Configured .NET target framework "net8.0-windows" requires Windows to run tests.',
+  ]);
+
+  // Combined MTP + -windows returns both notes.
+  const mtpWin = configured({
+    'global.json': '{"test":{"runner":"Microsoft.Testing.Platform"}}',
+    'App.Tests/App.Tests.csproj':
+      '<Project Sdk="MSTest.Sdk"><PropertyGroup><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework></PropertyGroup></Project>',
+    'App.Tests/AppTests.cs': 'class AppTests {}',
+  });
+  const combined = dotnetSetupNotes(mtpWin.commands);
+  assert.equal(combined.length, 2);
+  assert.match(combined[0]!, /MSBUILDDISABLENODEREUSE=1/u);
+  assert.match(combined[1]!, /net10\.0-windows10\.0\.19041\.0.*requires Windows/u);
+});
+
 test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditions for the host OS and refuses every other condition', () => {
   const setupOn = (files: Files, platform: NodeJS.Platform) =>
     commands(

@@ -1010,13 +1010,36 @@ export function commands(
   };
 }
 
-/** One-line `temrax init` note for Microsoft.Testing.Platform projects on .NET 10+. */
+const windowsOnlyTarget = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+
+/** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {
+  const notes: string[] = [];
   const usesMtp = configured.some(
     (command) => command.tool === 'dotnet' && (command.args ?? []).includes('--project'),
   );
-  if (!usesMtp) return [];
-  return [
-    'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
-  ];
+  if (usesMtp) {
+    notes.push(
+      'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
+    );
+  }
+  const windowsTargets = new Set<string>();
+  for (const command of configured) {
+    if (command.tool !== 'dotnet') continue;
+    const args = command.args ?? [];
+    for (let i = 0; i < args.length - 1; i += 1) {
+      if (args[i] === '-f' && windowsOnlyTarget.test(args[i + 1]!)) {
+        windowsTargets.add(args[i + 1]!);
+      }
+    }
+  }
+  if (windowsTargets.size > 0) {
+    const sorted = [...windowsTargets].sort();
+    notes.push(
+      sorted.length === 1
+        ? `Configured .NET target framework "${sorted[0]}" requires Windows to run tests.`
+        : `Configured .NET target frameworks (${sorted.join(', ')}) require Windows to run tests.`,
+    );
+  }
+  return notes;
 }

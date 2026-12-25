@@ -149,12 +149,43 @@ function normalizeMavenTestDir(raw: string | undefined): string | null {
   return normalized;
 }
 
-function testSourceDirectoryOf(poms: readonly Pom[]): string | null {
+function resolvePomProperty(poms: readonly Pom[], name: string, depth = 0): string | null {
+  if (depth > 4) return null;
   for (const { text } of poms) {
+    const value = blocks(text, 'properties')
+      .map((properties) => valueOf(properties, name))
+      .findLast((found) => found !== undefined);
+    if (value === undefined) continue;
+    return expandMavenProperties(value, poms, depth + 1);
+  }
+  return null;
+}
+
+function expandMavenProperties(raw: string, poms: readonly Pom[], depth = 0): string {
+  if (depth > 4 || !raw.includes('${')) return raw;
+  return raw.replace(/\$\{([\w.-]+)\}/gu, (token, name: string) => {
+    if (name === 'basedir' || name === 'project.basedir') return token;
+    return resolvePomProperty(poms, name, depth) ?? token;
+  });
+}
+
+type TestSourceDirResult =
+  | { readonly kind: 'resolved'; readonly dir: string }
+  | { readonly kind: 'unresolved'; readonly file: string; readonly raw: string }
+  | null;
+
+function testSourceDirectoryOf(poms: readonly Pom[]): TestSourceDirResult {
+  for (const { file, text } of poms) {
     for (const build of blocks(text, 'build')) {
       const ownBuild = without(without(build, 'plugins'), 'pluginManagement');
       const raw = valueOf(ownBuild, 'testSourceDirectory');
-      if (raw !== undefined) return normalizeMavenTestDir(raw);
+      if (raw === undefined) continue;
+      const expanded = expandMavenProperties(raw, poms);
+      const normalized = normalizeMavenTestDir(expanded);
+      if (normalized !== null) return { kind: 'resolved', dir: normalized };
+      const trimmed = raw.trim();
+      if (expanded.includes('${')) return { kind: 'unresolved', file, raw: trimmed };
+      return null;
     }
   }
   return null;
@@ -263,14 +294,47 @@ function isTychoTestBundle(pomText: string): boolean {
   return /<artifactId>\s*tycho-surefire-plugin\s*<\/artifactId>/u.test(pomText);
 }
 
-function hasPomlessTycho(project: PresetProject): boolean {
-  const extensions = project.read('.mvn/extensions.xml') ?? '';
-  const rootPom = project.read('pom.xml') ?? '';
+interface TychoBundle {
+  readonly folder: string;
+  readonly file: string;
+  readonly testFiles: number;
+}
+
+interface UnresolvedTestDir {
+  readonly folder: string;
+  readonly file: string;
+  readonly raw: string;
+}
+
+function pomlessTychoOf(
+  project: PresetProject,
+  pomFolderSet: ReadonlySet<string>,
+): { readonly active: boolean; readonly bundles: readonly TychoBundle[] } {
+  const extensions = (project.read('.mvn/extensions.xml') ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+  const rootPom = (project.read('pom.xml') ?? '').replace(/<!--[\s\S]*?-->/gu, '');
   const usesTycho =
     /tycho-(?:build|maven-plugin|surefire-plugin)/u.test(extensions) ||
-    /tycho-(?:build|maven-plugin)/u.test(rootPom);
-  if (!usesTycho) return false;
-  return project.paths.some((path) => /(?:^|\/)META-INF\/MANIFEST\.MF$/u.test(path));
+    /tycho-(?:build|maven-plugin|surefire-plugin)/u.test(rootPom);
+  if (!usesTycho) return { active: false, bundles: [] };
+  const manifests = project.paths
+    .filter((path) => /(?:^|\/)META-INF\/MANIFEST\.MF$/u.test(path))
+    .sort();
+  if (manifests.length === 0) return { active: false, bundles: [] };
+  const bundles: TychoBundle[] = [];
+  for (const manifest of manifests) {
+    const folder = posix.dirname(posix.dirname(manifest));
+    if (!isModule(folder) || pomFolderSet.has(folder)) continue;
+    const prefix = folder === '.' ? '' : `${folder}/`;
+    const testFiles = project.paths.filter(
+      (path) =>
+        path.startsWith(prefix) &&
+        !path.slice(prefix.length).startsWith('target/') &&
+        /\.(?:java|kt)$/u.test(path) &&
+        (tychoTestFile.test(path) || isTest(project, path)),
+    ).length;
+    if (testFiles > 0) bundles.push({ folder, file: manifest, testFiles });
+  }
+  return { active: true, bundles };
 }
 
 export interface MavenAnalysis {
@@ -279,12 +343,10 @@ export interface MavenAnalysis {
   readonly optionalProfileModules: readonly string[];
   readonly customTestDirs: readonly string[];
   readonly customKotlinDirs: readonly string[];
-  readonly tychoBundles: readonly {
-    readonly folder: string;
-    readonly file: string;
-    readonly testFiles: number;
-  }[];
+  readonly tychoBundles: readonly TychoBundle[];
+  readonly pomlessTychoBundles: readonly TychoBundle[];
   readonly tychoPomless: boolean;
+  readonly unresolvedTestDirs: readonly UnresolvedTestDir[];
   readonly coveredUnitTestFiles: number;
   readonly runs: boolean;
 }
@@ -308,11 +370,9 @@ export function mavenAnalysis(
   ].sort();
 
   const customDirByModule = new Map<string, string>();
-  const tychoBundles: {
-    readonly folder: string;
-    readonly file: string;
-    readonly testFiles: number;
-  }[] = [];
+  const unresolvedTestDirs: UnresolvedTestDir[] = [];
+  const tychoBundles: TychoBundle[] = [];
+  const pomFolderSet = new Set(pomFolders);
 
   for (const folder of pomFolders) {
     const poms = lineage(project, folder);
@@ -330,11 +390,16 @@ export function mavenAnalysis(
         tychoBundles.push({ folder, file: ownPom.file, testFiles: tychoTests.length });
       }
     }
-    const customDir = testSourceDirectoryOf(poms);
-    if (customDir !== null && customDir !== DEFAULT_TEST_DIR && customDir !== 'src/test/kotlin') {
-      customDirByModule.set(folder, customDir);
+    const testDir = testSourceDirectoryOf(poms);
+    if (testDir?.kind === 'resolved') {
+      if (testDir.dir !== DEFAULT_TEST_DIR && testDir.dir !== 'src/test/kotlin') {
+        customDirByModule.set(folder, testDir.dir);
+      }
+    } else if (testDir?.kind === 'unresolved' && (active === null || active.has(folder))) {
+      unresolvedTestDirs.push({ folder, file: testDir.file, raw: testDir.raw });
     }
   }
+  const pomlessTycho = pomlessTychoOf(project, pomFolderSet);
 
   const moduleFiles = new Map<string, string[]>();
   const addFile = (folder: string, path: string) => {
@@ -486,7 +551,9 @@ export function mavenAnalysis(
     customTestDirs: [...customTestDirs].sort(),
     customKotlinDirs: [...customKotlinDirs].sort(),
     tychoBundles,
-    tychoPomless: tychoBundles.length === 0 && hasPomlessTycho(project),
+    pomlessTychoBundles: pomlessTycho.bundles,
+    tychoPomless: tychoBundles.length === 0 && pomlessTycho.active,
+    unresolvedTestDirs,
     coveredUnitTestFiles,
     runs,
   };

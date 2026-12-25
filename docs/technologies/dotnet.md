@@ -47,7 +47,7 @@ summary or unsupported result such as nested test results makes a report unreada
 On Windows the VSTest preset also accepts SDK-style projects with literal
 targets `net462`, `net47`, `net471`, `net472`, `net48` and `net481`. Modern
 `-windows` targets (such as `net8.0-windows7.0`) likewise require Windows to
-build and run. Install
+build and run, and `temrax init` prints a one-line note naming them. Install
 the matching targeting packs or restore the reference assemblies. For
 `<TargetFrameworks>net48;net8.0</TargetFrameworks>` restore both targets,
 then run verification on Windows. Each target needs its own passing test and
