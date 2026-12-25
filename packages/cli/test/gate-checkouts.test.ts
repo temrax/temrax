@@ -100,6 +100,10 @@ test('where no note proves anything the day decides, to the minute', (t) => {
     JSON.stringify({ pid: 9, created: 'other' }),
   );
   checkout(parent, 'recheck-old005', DEAD_AFTER_MS + MINUTE);
+  // The note of an ended maker with one field more is another form: it proves nothing.
+  const more = JSON.stringify({ ...ENDED, version: 2 });
+  checkout(parent, 'merge-young4', DEAD_AFTER_MS - MINUTE, more);
+  checkout(parent, 'merge-old006', DEAD_AFTER_MS + MINUTE, more);
   removeDeadCheckouts(parent, probe, NOW);
   assert.deepEqual(readdirSync(parent), [
     'merge-young1',
@@ -107,6 +111,8 @@ test('where no note proves anything the day decides, to the minute', (t) => {
     'merge-young2.maker',
     'merge-young3',
     'merge-young3.maker',
+    'merge-young4',
+    'merge-young4.maker',
   ]);
 });
 

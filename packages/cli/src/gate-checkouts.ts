@@ -70,6 +70,8 @@ function makerOf(folder: string, probe: Makers): 'ended' | 'living' | 'unknown' 
   try {
     const note: unknown = JSON.parse(readFileSync(folder + MAKER, 'utf8'));
     if (typeof note !== 'object' || note === null) return 'unknown';
+    // Exactly the two fields the writer writes; a record with anything more is another form.
+    if (Object.keys(note).length !== 2) return 'unknown';
     const { pid, created } = note as { pid?: unknown; created?: unknown };
     if (!Number.isSafeInteger(pid) || typeof created !== 'string') return 'unknown';
     const state = probe.state({ pid: pid as number, created });
