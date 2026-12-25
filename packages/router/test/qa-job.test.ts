@@ -514,8 +514,8 @@ for (const kind of ['missing', 'populated'] as const) {
     const write = space.write();
     const guard = fileWorkspaceGuard(write);
     guard.save();
-    plantLink(t, kind, join(write.stateDirectory, '.halt.tmp'));
     writeFileSync(space.target, 'partial');
+    plantLink(t, kind, join(write.stateDirectory, '.halt.tmp'));
     guard.keepPartial();
     assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
     const halt = join(write.stateDirectory, 'halt');

@@ -389,6 +389,34 @@ test('a gap in a session file retires when a reader names it, and its neighbour 
   assert.equal((await observer.collect({ readable })).appended, 0);
 });
 
+test('two inbox links beside a valid event produce exactly two gaps on the first collection', async (t) => {
+  const observer = observation(world(t, { repository: false }));
+  for (let index = 0; index < 3; index++) observer.emit(intervention());
+  const inbox = observer.inbox();
+  const files = inboxFiles(inbox);
+  assert.equal(files.length, 3);
+  for (const [index, kind] of (['populated', 'missing'] as const).entries()) {
+    const entry = join(inbox, files[index]!);
+    rmSync(entry);
+    plantLink(t, kind, entry);
+  }
+  const first = await observer.collect();
+  assert.deepEqual([first.status, first.appended, first.refused], ['collected', 3, 2]);
+  assert.deepEqual(inboxFiles(inbox), []);
+  const again = await observer.collect();
+  assert.deepEqual([again.status, again.appended, again.refused], ['collected', 0, 0]);
+  const { entries } = await journalOf(observer.destination);
+  assert.deepEqual(entries.map(({ event }) => event.kind).sort(), ['gap', 'gap', 'intervention']);
+  for (const { event } of entries) {
+    if (event.kind === 'gap')
+      assert.deepEqual(event.payload, {
+        dimension: 'source',
+        reason: 'invalid_record',
+        records: 1,
+      });
+  }
+});
+
 for (const kind of ['missing', 'populated'] as const) {
   test(`an inbox link to a ${kind} directory is disclosed once`, async (t) => {
     const observer = observation(world(t, { repository: false }));
