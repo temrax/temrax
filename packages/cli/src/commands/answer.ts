@@ -233,13 +233,18 @@ export function watchCommands(
         // A command that did not run has nothing to say.
         if (reader === null || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
-        const rawFailures: { readonly name: string; readonly message: string }[] = [];
+        const rawFailures: {
+          readonly index: number;
+          readonly name: string;
+          readonly message: string;
+        }[] = [];
         const { failed, flaky, problems } =
           index === null
             ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
-            : judgeReports(index, reader, read, (id, message) =>
-                rawFailures.push({ name: id, message }),
-              );
+            : judgeReports(index, reader, read, (failedIndex, id, message) => {
+                if (failedIndex < SHOWN)
+                  rawFailures.push({ index: failedIndex, name: id, message });
+              });
         const reasons = formatFailureReasons(rawFailures, { maxEntries: SHOWN });
         const shownProblems = [...shown(problems)];
         if (index !== null && endedWithoutReport(index)) {

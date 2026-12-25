@@ -52,8 +52,8 @@ function trxFailureMessage(result: XmlElement): string | null {
 function resultCase(
   result: XmlElement,
   executions: Set<string>,
-  onFailure?: FailureMessageSink,
-): ReportCase {
+  collectMessage: boolean,
+): { readonly testCase: ReportCase; readonly message: string | null } {
   if (result.name !== 'UnitTestResult') refuse(`unsupported result ${result.name}`);
   const execution = result.attributes.get('executionId')?.toLowerCase();
   const id = result.attributes.get('testName');
@@ -72,16 +72,14 @@ function resultCase(
   );
   switch (mark) {
     case 'Passed':
-      return { id, outcome: 'passed' };
-    case 'Failed': {
-      if (onFailure) {
-        const message = trxFailureMessage(result);
-        if (message !== null) onFailure(id, message);
-      }
-      return { id, outcome: 'failed' };
-    }
+      return { testCase: { id, outcome: 'passed' }, message: null };
+    case 'Failed':
+      return {
+        testCase: { id, outcome: 'failed' },
+        message: collectMessage ? trxFailureMessage(result) : null,
+      };
     case 'NotExecuted':
-      return { id, outcome: 'skipped' };
+      return { testCase: { id, outcome: 'skipped' }, message: null };
     default:
       return refuse('unknown or unfinished test outcome');
   }
@@ -133,9 +131,17 @@ export function trx(bytes: Uint8Array, onFailure?: FailureMessageSink): readonly
     refuse('unexpected run outcome');
   checkDetails(root.children.filter((child) => child !== summary && child !== results[0]));
   const executions = new Set<string>();
-  const cases = (results[0]?.children ?? []).map((result) =>
-    resultCase(result, executions, onFailure),
-  );
+  const cases: ReportCase[] = [];
+  const pendingMessages: [number, string][] = [];
+  for (const result of results[0]?.children ?? []) {
+    const { testCase, message } = resultCase(result, executions, onFailure !== undefined);
+    const index = cases.length;
+    cases.push(testCase);
+    if (message !== null) pendingMessages.push([index, message]);
+  }
   checkSummary(summary, cases);
+  if (onFailure) {
+    for (const [index, message] of pendingMessages) onFailure(index, message);
+  }
   return cases;
 }

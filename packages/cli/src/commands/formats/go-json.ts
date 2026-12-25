@@ -116,6 +116,7 @@ function collectMessage(lines: readonly string[] | undefined): string | null {
 export function goJson(bytes: Uint8Array, onFailure?: FailureMessageSink): readonly ReportCase[] {
   const packages = new Map<string, PackageRun | null>();
   const cases: ReportCase[] = [];
+  const pendingMessages: [number, string][] = [];
   const buildFailures = new Set<string>();
   const buildOutputs = new Map<string, string[]>();
   const buildOutputSizes = new Map<string, number>();
@@ -179,13 +180,14 @@ export function goJson(bytes: Uint8Array, onFailure?: FailureMessageSink): reado
       const outcome = recordTest(run, test, action);
       if (outcome) {
         const id = `${path}/${test}`;
+        const index = cases.length;
+        cases.push({ id, outcome });
         if (outcome === 'failed' && onFailure) {
           const message = collectMessage(run.outputs.get(test));
-          if (message !== null) onFailure(id, message);
+          if (message !== null) pendingMessages.push([index, message]);
         }
         run.outputs.delete(test);
         run.outputSizes.delete(test);
-        cases.push({ id, outcome });
       }
       continue;
     }
@@ -193,12 +195,13 @@ export function goJson(bytes: Uint8Array, onFailure?: FailureMessageSink): reado
     if (action === 'fail') {
       // A timeout, compile failure or os.Exit may leave a test without its own terminal event.
       if (!run.failed) {
+        const index = cases.length;
         cases.push({ id: path, outcome: 'failed' });
         if (onFailure) {
           const buildMsg =
             failedBuild !== undefined ? collectMessage(buildOutputs.get(failedBuild)) : null;
           const message = buildMsg ?? collectMessage(run.pkgOutputs);
-          if (message !== null) onFailure(path, message);
+          if (message !== null) pendingMessages.push([index, message]);
         }
       }
       if (failedBuild !== undefined) buildFailures.delete(failedBuild);
@@ -212,11 +215,15 @@ export function goJson(bytes: Uint8Array, onFailure?: FailureMessageSink): reado
   }
   if ([...packages.values()].some((run) => run !== null)) refuse('unfinished package');
   for (const path of buildFailures) {
+    const index = cases.length;
     cases.push({ id: path, outcome: 'failed' });
     if (onFailure) {
       const message = collectMessage(buildOutputs.get(path));
-      if (message !== null) onFailure(path, message);
+      if (message !== null) pendingMessages.push([index, message]);
     }
+  }
+  if (onFailure) {
+    for (const [index, message] of pendingMessages) onFailure(index, message);
   }
   return cases;
 }

@@ -17,6 +17,11 @@ import {
   sanitizeLines,
   stripControlSequences,
 } from '../src/commands/failure-text.ts';
+import { goJson } from '../src/commands/formats/go-json.ts';
+import { jestJson } from '../src/commands/formats/jest-json.ts';
+import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { trx } from '../src/commands/formats/trx.ts';
+import { UnreadableReport } from '../src/commands/formats/types.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   command,
@@ -145,7 +150,11 @@ test('watchCommands attaches sanitized failure reasons and compile-error output 
     .commands![0]!;
   assert.deepEqual(redCmd.failed, ['CalcTest adds']);
   assert.deepEqual(redCmd.reasons, [
-    { name: 'CalcTest adds', reason: 'expected 5, got -1\n[withheld]\n  at CalcTest.adds' },
+    {
+      index: 0,
+      name: 'CalcTest adds',
+      reason: 'expected 5, got -1\n[withheld]\n  at CalcTest.adds',
+    },
   ]);
   assert.ok(!JSON.stringify(redCmd).includes(secret));
 
@@ -197,6 +206,7 @@ test('JUnit XML, Go JSON, Jest JSON, and TRX carry sanitized failure reasons bes
   assert.deepEqual(junitRes.line.commands[0].failed, ['com.example.MathTest adds']);
   assert.deepEqual(junitRes.line.commands[0].reasons, [
     {
+      index: 0,
       name: 'com.example.MathTest adds',
       reason:
         'org.opentest4j.AssertionFailedError: expected: <3> but was: <4>\n[withheld]\n  at MathTest.adds(MathTest.java:12)',
@@ -253,7 +263,7 @@ test('JUnit XML, Go JSON, Jest JSON, and TRX carry sanitized failure reasons bes
   assert.equal(goRes.line.reason, 'red_evidence');
   assert.deepEqual(goRes.line.commands[0].failed, ['example.com/calc/TestSum']);
   assert.deepEqual(goRes.line.commands[0].reasons, [
-    { name: 'example.com/calc/TestSum', reason: '    calc_test.go:11: got 4, want 3' },
+    { index: 0, name: 'example.com/calc/TestSum', reason: '    calc_test.go:11: got 4, want 3' },
   ]);
 
   const goBuildFail =
@@ -324,8 +334,8 @@ test('JUnit XML, Go JSON, Jest JSON, and TRX carry sanitized failure reasons bes
   assert.equal(jestRes.line.reason, 'red_evidence');
   assert.deepEqual(jestRes.line.commands[0].failed, ['sum > adds two numbers', 'broken.test.ts']);
   assert.deepEqual(jestRes.line.commands[0].reasons, [
-    { name: 'sum > adds two numbers', reason: 'Expected: 3\nReceived: 4' },
-    { name: 'broken.test.ts', reason: 'broken.test.ts: TS1005: "}" expected' },
+    { index: 0, name: 'sum > adds two numbers', reason: 'Expected: 3\nReceived: 4' },
+    { index: 1, name: 'broken.test.ts', reason: 'broken.test.ts: TS1005: "}" expected' },
   ]);
 
   // 4. TRX: <ErrorInfo><Message> extracted on failed test.
@@ -347,7 +357,11 @@ test('JUnit XML, Go JSON, Jest JSON, and TRX carry sanitized failure reasons bes
   assert.equal(trxRes.line.reason, 'red_evidence');
   assert.deepEqual(trxRes.line.commands[0].failed, ['CartTests.EmptyTotal']);
   assert.deepEqual(trxRes.line.commands[0].reasons, [
-    { name: 'CartTests.EmptyTotal', reason: 'Assert.Equal() Failure: Expected 0, Actual 1' },
+    {
+      index: 0,
+      name: 'CartTests.EmptyTotal',
+      reason: 'Assert.Equal() Failure: Expected 0, Actual 1',
+    },
   ]);
 });
 
@@ -411,4 +425,262 @@ test('compile error with non-zero exit and zero reports reports exit code and sa
     greenMissing.line.commands[0].problems[0],
     /The module "legacy" has no report.*add "!legacy" to "modules"/u,
   );
+});
+
+test('failure reasons stay bound to exact occurrences, honor the display cutoff, and never leak from rejected reports', async (t) => {
+  // 1. Repeated name "a": first occurrence has no message, second has "second".
+  //    The rendered lines must attach "second" to the second occurrence, not the first.
+  const duplicateJunit = suite(
+    '<testcase name="a"><failure/></testcase>' +
+      '<testcase name="a"><failure message="second"/></testcase>',
+  );
+  const dupRun = await runOnce(
+    t,
+    command(),
+    plan({ exit: 1, write: { 'target/a.xml': duplicateJunit } }),
+  );
+  using dupWatch = watchCommands(
+    dupRun.reports,
+    [{ name: 'tests', format: 'junit-xml' }],
+    () => undefined,
+    () => null,
+  );
+  const dupCmd = dupWatch.answer({ folder: join(dupRun.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(dupCmd.failed, ['a', 'a']);
+  assert.deepEqual(dupCmd.reasons, [{ index: 1, name: 'a', reason: 'second' }]);
+  assert.deepEqual(formatFailedLines(dupCmd.failed, dupCmd.reasons), ['a', 'a: second']);
+
+  // Matching distinct-name twin: "one" without message, "two" with "second".
+  const distinctJunit = suite(
+    '<testcase name="one"><failure/></testcase>' +
+      '<testcase name="two"><failure message="second"/></testcase>',
+  );
+  const distRun = await runOnce(
+    t,
+    command(),
+    plan({ exit: 1, write: { 'target/a.xml': distinctJunit } }),
+  );
+  using distWatch = watchCommands(
+    distRun.reports,
+    [{ name: 'tests', format: 'junit-xml' }],
+    () => undefined,
+    () => null,
+  );
+  const distCmd = distWatch.answer({ folder: join(distRun.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(formatFailedLines(distCmd.failed, distCmd.reasons), ['one', 'two: second']);
+
+  // 2. Display cutoff alignment: 21 failures c0..c20 where only c20 carries text -> failed ends at
+  //    c19 and reasons stays absent (never names c20). When c19 carries text, it stays attached at 19.
+  const twentyOne = suite(
+    Array.from({ length: 21 }, (_, i) =>
+      i === 20
+        ? `<testcase name="c${i}"><failure message="only on c20"/></testcase>`
+        : `<testcase name="c${i}"><failure/></testcase>`,
+    ).join(''),
+  );
+  const cutRun = await runOnce(
+    t,
+    command(),
+    plan({ exit: 1, write: { 'target/a.xml': twentyOne } }),
+  );
+  using cutWatch = watchCommands(
+    cutRun.reports,
+    [{ name: 'tests', format: 'junit-xml' }],
+    () => undefined,
+    () => null,
+  );
+  const cutCmd = cutWatch.answer({ folder: join(cutRun.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.equal(cutCmd.failed.length, 20);
+  assert.equal(cutCmd.failed.at(-1), 'c19');
+  assert.equal(cutCmd.reasons, undefined);
+
+  const twentyAtEdge = suite(
+    Array.from({ length: 21 }, (_, i) =>
+      i === 19
+        ? `<testcase name="c${i}"><failure message="at index 19"/></testcase>`
+        : `<testcase name="c${i}"><failure/></testcase>`,
+    ).join(''),
+  );
+  const edgeRun = await runOnce(
+    t,
+    command(),
+    plan({ exit: 1, write: { 'target/a.xml': twentyAtEdge } }),
+  );
+  using edgeWatch = watchCommands(
+    edgeRun.reports,
+    [{ name: 'tests', format: 'junit-xml' }],
+    () => undefined,
+    () => null,
+  );
+  const edgeCmd = edgeWatch.answer({ folder: join(edgeRun.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(edgeCmd.reasons, [{ index: 19, name: 'c19', reason: 'at index 19' }]);
+  assert.equal(formatFailedLines(edgeCmd.failed, edgeCmd.reasons).at(-1), 'c19: at index 19');
+
+  // 3. Rejected JUnit report after visiting a failed case with a message: failed stays empty,
+  //    problems names the unreadable report, and reasons stays absent (zero callback leak).
+  const rejectedMidParse =
+    '<testsuite name="bad">' +
+    '<testcase name="seen"><failure message="must not leak"/></testcase>' +
+    '<testcase name="nested"><testcase name="inner"/></testcase>' +
+    '</testsuite>';
+  const rejRun = await runOnce(
+    t,
+    command(),
+    plan({ exit: 1, write: { 'target/a.xml': rejectedMidParse } }),
+  );
+  using rejWatch = watchCommands(
+    rejRun.reports,
+    [{ name: 'tests', format: 'junit-xml' }],
+    () => undefined,
+    () => null,
+  );
+  const rejCmd = rejWatch.answer({ folder: join(rejRun.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(rejCmd.failed, []);
+  assert.equal(rejCmd.reasons, undefined);
+  assert.ok(rejCmd.problems.some((line) => /unreadable/u.test(line)));
+
+  // Same rejected-report guarantee for TRX, Jest JSON, and Go JSON:
+  const rejectedTrx =
+    '<?xml version="1.0" encoding="utf-8"?>\n' +
+    '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">' +
+    '<Results>' +
+    '<UnitTestResult executionId="11111111-1111-1111-1111-111111111111" testName="Seen" outcome="Failed">' +
+    '<Output><ErrorInfo><Message>trx leak</Message></ErrorInfo></Output>' +
+    '</UnitTestResult>' +
+    '</Results>' +
+    '<ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>' +
+    '</TestRun>';
+  const trxRej = await runOnce(
+    t,
+    command({ format: 'trx', reports: [{ files: '{reports}/*.trx' }] }),
+    plan({ exit: 1, write: { '{reports}/bad.trx': rejectedTrx } }),
+  );
+  using trxRejWatch = watchCommands(
+    trxRej.reports,
+    [{ name: 'tests', format: 'trx' }],
+    () => undefined,
+    () => null,
+  );
+  const trxRejCmd = trxRejWatch.answer({ folder: join(trxRej.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(trxRejCmd.failed, []);
+  assert.equal(trxRejCmd.reasons, undefined);
+  assert.ok(trxRejCmd.problems.some((line) => /unreadable/u.test(line)));
+
+  // Repeated name and rejected report on Jest JSON and Go JSON:
+  const dupJest = JSON.stringify({
+    success: false,
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numFailedTestSuites: 1,
+    numPendingTestSuites: 0,
+    numTotalTests: 2,
+    numPassedTests: 0,
+    numFailedTests: 2,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: '/repo/dup.test.ts',
+        status: 'failed',
+        assertionResults: [
+          { ancestorTitles: [], title: 'dup', status: 'failed', failureMessages: [] },
+          { ancestorTitles: [], title: 'dup', status: 'failed', failureMessages: ['second jest'] },
+        ],
+      },
+    ],
+  });
+  const dupJestRun = await runOnce(
+    t,
+    command({ format: 'jest-json', reports: [{ files: '{reports}/*.json' }] }),
+    plan({ exit: 1, write: { '{reports}/jest.json': dupJest } }),
+  );
+  using dupJestWatch = watchCommands(
+    dupJestRun.reports,
+    [{ name: 'tests', format: 'jest-json' }],
+    () => undefined,
+    () => null,
+  );
+  const dupJestCmd = dupJestWatch.answer({
+    folder: join(dupJestRun.reports, 'kept'),
+    passed: new Set(),
+  }).commands![0]!;
+  assert.deepEqual(dupJestCmd.reasons, [{ index: 1, name: 'dup', reason: 'second jest' }]);
+  assert.deepEqual(formatFailedLines(dupJestCmd.failed, dupJestCmd.reasons), [
+    'dup',
+    'dup: second jest',
+  ]);
+
+  const rejGo =
+    [
+      { Action: 'start', Package: 'example.com/bad' },
+      { Action: 'run', Package: 'example.com/bad', Test: 'TestFail' },
+      {
+        Action: 'output',
+        Package: 'example.com/bad',
+        Test: 'TestFail',
+        Output: '    bad_test.go:4: go leak\n',
+      },
+      { Action: 'fail', Package: 'example.com/bad', Test: 'TestFail' },
+      // Missing package terminal event -> reader rejects as unfinished package.
+    ]
+      .map((e) => JSON.stringify(e))
+      .join('\n') + '\n';
+  const rejGoRun = await runOnce(
+    t,
+    command({ format: 'go-json', reports: 'stdout' }),
+    plan({ exit: 1, print: rejGo }),
+  );
+  using rejGoWatch = watchCommands(
+    rejGoRun.reports,
+    [{ name: 'tests', format: 'go-json' }],
+    () => undefined,
+    () => null,
+  );
+  const rejGoCmd = rejGoWatch.answer({
+    folder: join(rejGoRun.reports, 'kept'),
+    passed: new Set(),
+  }).commands![0]!;
+  assert.deepEqual(rejGoCmd.failed, []);
+  assert.equal(rejGoCmd.reasons, undefined);
+  assert.ok(rejGoCmd.problems.some((line) => /unreadable/u.test(line)));
+
+  // Direct reader check: none of the four readers invokes `onFailure` on a rejected report.
+  const rejJest = JSON.stringify({
+    success: false,
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numFailedTestSuites: 1,
+    numPendingTestSuites: 0,
+    numTotalTests: 1,
+    numPassedTests: 0,
+    numFailedTests: 1,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: '/repo/a.test.ts',
+        status: 'failed',
+        assertionResults: [
+          { ancestorTitles: [], title: 'seen', status: 'failed', failureMessages: ['jest leak'] },
+          'not-an-object',
+        ],
+      },
+    ],
+  });
+  for (const [label, readerFn, bytes] of [
+    ['junit-xml', junitXml, Buffer.from(rejectedMidParse)],
+    ['trx', trx, Buffer.from(rejectedTrx)],
+    ['jest-json', jestJson, Buffer.from(rejJest)],
+    ['go-json', goJson, Buffer.from(rejGo)],
+  ] as const) {
+    let calls = 0;
+    assert.throws(() => readerFn(bytes, () => (calls += 1)), UnreadableReport, label);
+    assert.equal(calls, 0, `${label} must not invoke onFailure on a rejected report`);
+  }
 });

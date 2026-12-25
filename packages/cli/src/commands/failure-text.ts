@@ -5,6 +5,8 @@
 import { hasFixedSecret } from '@temrax/schema/json-text';
 
 export interface FailedReason {
+  /** Zero-based occurrence index in `failed` so repeated names keep their exact message. */
+  readonly index?: number;
   readonly name: string;
   readonly reason: string;
 }
@@ -140,10 +142,11 @@ function cleanName(name: string): string {
 
 /**
  * Formats failure reasons beside failed test names under fixed per-test and total budgets.
- * Entries without a message are omitted so formats without messages stay unchanged.
+ * Entries without a message, or whose occurrence index lies beyond the displayed `maxEntries`
+ * cutoff, are omitted so `reasons` never describes cases excluded from `failed`.
  */
 export function formatFailureReasons(
-  entries: readonly { readonly name: string; readonly message: string }[],
+  entries: readonly { readonly index?: number; readonly name: string; readonly message: string }[],
   options: {
     readonly maxEntries?: number;
     readonly maxLinesPerTest?: number;
@@ -156,30 +159,36 @@ export function formatFailureReasons(
   const maxPerTest = options.maxCharsPerTest ?? MAX_TEST_MESSAGE_CHARS;
   let remaining = options.maxTotalChars ?? MAX_TOTAL_MESSAGE_CHARS;
   const out: FailedReason[] = [];
-  for (const { name, message } of entries) {
+  for (const { index, name, message } of entries) {
     if (out.length >= maxEntries || remaining <= 0) break;
+    if (index !== undefined && (index < 0 || index >= maxEntries)) continue;
     const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, remaining));
     if (reason.length === 0) continue;
     remaining -= reason.length;
-    out.push({ name: cleanName(name), reason });
+    out.push({ ...(index === undefined ? {} : { index }), name: cleanName(name), reason });
   }
   return out;
 }
 
-/** Renders failed test names with any matching sanitized reason right beside each name. */
+/** Renders failed test names with any matching sanitized reason right beside each occurrence. */
 export function formatFailedLines(
   failed: readonly string[],
   reasons?: readonly FailedReason[],
 ): readonly string[] {
   if (!reasons || reasons.length === 0) return failed;
-  const queue = new Map<string, string[]>();
-  for (const { name, reason } of reasons) {
-    const list = queue.get(name) ?? [];
-    list.push(reason);
-    queue.set(name, list);
+  const byIndex = new Map<number, string>();
+  const byName = new Map<string, string[]>();
+  for (const { index, name, reason } of reasons) {
+    if (index !== undefined) {
+      if (!byIndex.has(index)) byIndex.set(index, reason);
+    } else {
+      const list = byName.get(name) ?? [];
+      list.push(reason);
+      byName.set(name, list);
+    }
   }
-  return failed.map((name) => {
-    const reason = queue.get(name)?.shift();
+  return failed.map((name, idx) => {
+    const reason = byIndex.get(idx) ?? byName.get(name)?.shift();
     if (!reason) return name;
     return reason.includes('\n') ? `${name}:\n${reason}` : `${name}: ${reason}`;
   });

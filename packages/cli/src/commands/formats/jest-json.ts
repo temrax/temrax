@@ -22,10 +22,11 @@ function count(record: Record<string, unknown>, field: string, optional = false)
 
 function assertionCase(
   entry: unknown,
-  onFailure?: FailureMessageSink,
+  collectMessage: boolean,
 ): {
   readonly testCase: ReportCase;
   readonly kind: 'passed' | 'failed' | 'pending' | 'todo';
+  readonly message: string | null;
 } {
   if (!isRecord(entry)) throw new UnreadableReport('assertion entry is not an object');
   const { title, ancestorTitles, status, invocations, retryReasons, failureMessages } = entry;
@@ -48,19 +49,21 @@ function assertionCase(
 
   const id = [...(ancestorTitles as string[]), title].filter(Boolean).join(' > ') || '(no name)';
   if (status === 'failed') {
-    if (onFailure && Array.isArray(failureMessages)) {
+    let message: string | null = null;
+    if (collectMessage && Array.isArray(failureMessages)) {
       const text = failureMessages
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
         .join('\n')
         .trim();
-      if (text.length > 0) onFailure(id, text);
+      if (text.length > 0) message = text;
     }
-    return { testCase: { id, outcome: 'failed' }, kind: 'failed' };
+    return { testCase: { id, outcome: 'failed' }, kind: 'failed', message };
   }
   if (skippedStatuses.has(status))
     return {
       testCase: { id, outcome: 'skipped' },
       kind: status === 'todo' ? 'todo' : 'pending',
+      message: null,
     };
   if (status !== 'passed') throw new UnreadableReport(`unknown assertion status "${status}"`);
   if (invocations === 0) throw new UnreadableReport('passed assertion with zero invocations');
@@ -71,6 +74,7 @@ function assertionCase(
   return {
     testCase: flaky ? { id, outcome: 'passed', flaky: true } : { id, outcome: 'passed' },
     kind: 'passed',
+    message: null,
   };
 }
 
@@ -126,6 +130,7 @@ export function jestJson(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
   const hasSnapshotFailure = snapshotFailed(document['snapshot']);
 
   const cases: ReportCase[] = [];
+  const pendingMessages: [number, string][] = [];
   let assertions = 0;
   let passed = 0;
   let pending = 0;
@@ -149,8 +154,10 @@ export function jestJson(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
 
     let suiteHasFailure = false;
     for (const assertion of suite['assertionResults']) {
-      const { testCase, kind } = assertionCase(assertion, onFailure);
+      const { testCase, kind, message } = assertionCase(assertion, onFailure !== undefined);
+      const index = cases.length;
       cases.push(testCase);
+      if (message !== null) pendingMessages.push([index, message]);
       assertions += 1;
       if (kind === 'passed') {
         passed += 1;
@@ -166,9 +173,10 @@ export function jestJson(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
     // Compile errors, top-level throws and worker exits fail the suite with zero assertion entries.
     if (suite['status'] === 'failed' && !suiteHasFailure) {
       const id = suiteLabel(suite['name']);
+      const index = cases.length;
       cases.push({ id, outcome: 'failed' });
       if (onFailure && typeof suite['message'] === 'string' && suite['message'].trim().length > 0) {
-        onFailure(id, suite['message'].trim());
+        pendingMessages.push([index, suite['message'].trim()]);
       }
     }
   }
@@ -199,5 +207,8 @@ export function jestJson(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
       throw new UnreadableReport('its totals disagree with its test results');
   }
 
+  if (onFailure) {
+    for (const [index, message] of pendingMessages) onFailure(index, message);
+  }
   return cases;
 }

@@ -65,7 +65,10 @@ function failureMessageOf(element: XmlElement): string | null {
   return attrFailure ? attrFailure : null;
 }
 
-function caseOf(element: XmlElement, onFailure?: FailureMessageSink): Case {
+function caseOf(
+  element: XmlElement,
+  collectMessage: boolean,
+): { readonly testCase: Case; readonly message: string | null } {
   const marks = new Set(element.children.map((child) => child.name));
   for (const child of element.children)
     if (child.name === 'testcase' || child.name === 'testsuite')
@@ -84,14 +87,14 @@ function caseOf(element: XmlElement, onFailure?: FailureMessageSink): Case {
   const name = element.attributes.get('name') || '(no name)';
   const group = element.attributes.get('classname');
   const id = group ? `${group} ${name}` : name;
-  if (failed && onFailure) {
-    const message = failureMessageOf(element);
-    if (message !== null) onFailure(id, message);
-  }
+  const message = failed && collectMessage ? failureMessageOf(element) : null;
   return {
-    id,
-    outcome: failed ? 'failed' : skipped ? 'skipped' : 'passed',
-    ...(marks.has('flakyFailure') || marks.has('flakyError') ? { flaky: true } : {}),
+    testCase: {
+      id,
+      outcome: failed ? 'failed' : skipped ? 'skipped' : 'passed',
+      ...(marks.has('flakyFailure') || marks.has('flakyError') ? { flaky: true } : {}),
+    },
+    message,
   };
 }
 
@@ -100,13 +103,18 @@ export function junitXml(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
   const cases: Case[] = [];
+  const pendingMessages: [number, string][] = [];
   let contradiction = false;
   const read = (suite: XmlElement): void => {
     const first = cases.length;
     for (const child of suite.children)
       if (child.name === 'testsuite') read(child);
-      else if (child.name === 'testcase') cases.push(caseOf(child, onFailure));
-      else if (results.has(child.name))
+      else if (child.name === 'testcase') {
+        const { testCase, message } = caseOf(child, onFailure !== undefined);
+        const index = cases.length;
+        cases.push(testCase);
+        if (message !== null) pendingMessages.push([index, message]);
+      } else if (results.has(child.name))
         throw new UnreadableReport(`<${child.name}> outside a case`);
       else refuseHidden(child);
     // The totals of a suite cover the cases of its inner suites as well, or fewer.
@@ -128,5 +136,8 @@ export function junitXml(bytes: Uint8Array, onFailure?: FailureMessageSink): rea
   // A red file stays red, whatever its totals say.
   if (contradiction && !cases.some((entry) => entry.outcome === 'failed'))
     throw new UnreadableReport('its totals name more than its cases show');
+  if (onFailure) {
+    for (const [index, message] of pendingMessages) onFailure(index, message);
+  }
   return cases;
 }
