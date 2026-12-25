@@ -16,6 +16,7 @@ export interface PytestInvocation {
   readonly keyword: string | null;
   readonly dynamic: boolean;
   readonly bare: boolean;
+  readonly changedDir: boolean;
 }
 
 export interface CustomRunnerSignal {
@@ -91,6 +92,7 @@ const OPTIONAL_TRAILING_ARGS_VAR = /^args$/iu;
 const DOCTEST_IGNORED =
   /(?:^|\/)(?:\.git|\.venv|venv|node_modules|vendor|_vendored|third_party)\//u;
 const DOT_TOP_FOLDER = /^\.[^/]+\//u;
+const DYNAMIC_WORKDIR = '?';
 
 // Pytest flags that consume the immediately following argument token when written without `=`.
 const PYTEST_VALUE_FLAGS = new Set([
@@ -162,6 +164,53 @@ function normalizePath(raw: string): string {
 
 function isWithin(path: string, folder: string): boolean {
   return folder === '.' || path === folder || path.startsWith(`${folder}/`);
+}
+
+function unquoteScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function resolveWorkdir(base: string | null, raw: string): string | null {
+  if (base === DYNAMIC_WORKDIR) return DYNAMIC_WORKDIR;
+  const cleaned = unquoteScalar(raw)
+    .replaceAll('\\', '/')
+    .replace(/^\{(?:toxinidir|tox_root)\}\/?/u, './');
+  if (cleaned === '' || cleaned === '-' || cleaned.startsWith('~') || cleaned.startsWith('/')) {
+    return DYNAMIC_WORKDIR;
+  }
+  if (/[$*?`{}()]/u.test(cleaned)) return DYNAMIC_WORKDIR;
+  const joined = posix.normalize(base === null ? cleaned : posix.join(base, cleaned));
+  if (joined === '..' || joined.startsWith('../')) return DYNAMIC_WORKDIR;
+  if (joined === '.' || joined === '') return null;
+  return joined.replace(/\/+$/u, '');
+}
+
+function resolveInWorkdir(workdir: string | null, raw: string): string | null {
+  if (workdir === DYNAMIC_WORKDIR) return null;
+  const norm = normalizePath(raw);
+  if (workdir === null) return norm;
+  if (norm === '.') return workdir;
+  const joined = posix.normalize(posix.join(workdir, norm));
+  if (joined === '..' || joined.startsWith('../')) return null;
+  return joined === '.' ? '.' : joined.replace(/\/+$/u, '');
+}
+
+function workdirHasOwnPytestConfig(workdir: string, trackedFiles: ReadonlySet<string>): boolean {
+  return (
+    trackedFiles.has(`${workdir}/pytest.ini`) ||
+    trackedFiles.has(`${workdir}/.pytest.ini`) ||
+    trackedFiles.has(`${workdir}/pyproject.toml`) ||
+    trackedFiles.has(`${workdir}/setup.cfg`) ||
+    trackedFiles.has(`${workdir}/tox.ini`)
+  );
 }
 
 function collectTrackedDirs(paths: readonly string[]): ReadonlySet<string> {
@@ -380,6 +429,7 @@ function parsePytestSegment(
   trackedDirs: ReadonlySet<string>,
   trackedFiles: ReadonlySet<string>,
   makeVars: ReadonlyMap<string, string>,
+  workdir: string | null = null,
 ): PytestInvocation | null {
   const cleaned = segment.replace(/^[@+-]+/u, '').trim();
   if (!/\bpytest\b|\bpy\.test\b/u.test(cleaned)) return null;
@@ -392,7 +442,9 @@ function parsePytestSegment(
   const ignores: string[] = [];
   let marker: string | null = null;
   let keyword: string | null = null;
-  let dynamic = false;
+  let dynamic =
+    workdir === DYNAMIC_WORKDIR ||
+    (workdir !== null && workdirHasOwnPytestConfig(workdir, trackedFiles));
   let sawTrailingArgsVar = false;
 
   const hasDynamicSyntax = (val: string) => /\$|\$\(|\$\{|`|\*|\?|\[/u.test(val);
@@ -441,14 +493,22 @@ function parsePytestSegment(
     if (token === '--ignore' && i + 1 < tokens.length) {
       const val = tokens[i + 1]!;
       if (hasDynamicSyntax(val)) dynamic = true;
-      else ignores.push(normalizePath(val));
+      else {
+        const resolved = resolveInWorkdir(workdir, val);
+        if (resolved === null) dynamic = true;
+        else ignores.push(resolved);
+      }
       i += 1;
       continue;
     }
     if (token.startsWith('--ignore=')) {
       const val = token.slice('--ignore='.length);
       if (hasDynamicSyntax(val)) dynamic = true;
-      else ignores.push(normalizePath(val));
+      else {
+        const resolved = resolveInWorkdir(workdir, val);
+        if (resolved === null) dynamic = true;
+        else ignores.push(resolved);
+      }
       continue;
     }
     if (token.startsWith('-')) {
@@ -479,16 +539,25 @@ function parsePytestSegment(
       dynamic = true;
       continue;
     }
-    const norm = normalizePath(token);
-    if (norm === '.') continue;
-    if (
-      trackedDirs.has(norm) ||
-      trackedFiles.has(norm) ||
-      norm.includes('/') ||
-      norm.endsWith('.py')
-    ) {
-      paths.push(norm);
+    const resolved = resolveInWorkdir(workdir, token);
+    if (resolved === null) {
+      dynamic = true;
+      continue;
     }
+    if (resolved === '.') continue;
+    if (
+      trackedDirs.has(resolved) ||
+      trackedFiles.has(resolved) ||
+      token.includes('/') ||
+      token.endsWith('.py')
+    ) {
+      paths.push(resolved);
+    }
+  }
+
+  // Running bare pytest inside a subdirectory narrows collection to that subdirectory.
+  if (workdir !== null && workdir !== DYNAMIC_WORKDIR && paths.length === 0 && !dynamic) {
+    paths.push(workdir);
   }
 
   // A generic `$(args)` variable alone (without a literal path or filter) is treated as dynamic.
@@ -505,11 +574,13 @@ function parsePytestSegment(
   const bare =
     !dynamic && paths.length === 0 && ignores.length === 0 && marker === null && keyword === null;
 
-  const rawCommand = expanded
+  const baseRaw = expanded
     .replace(/\s+\d?>&\d+\s*$/gu, '')
     .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, 200);
+    .trim();
+  const rawCommand = (
+    workdir !== null && workdir !== DYNAMIC_WORKDIR ? `cd ${workdir} && ${baseRaw}` : baseRaw
+  ).slice(0, 200);
   return {
     source,
     rawCommand,
@@ -519,7 +590,95 @@ function parsePytestSegment(
     keyword,
     dynamic,
     bare,
+    changedDir: workdir !== null,
   };
+}
+
+function extractFromShellBlock(
+  shellBlock: string,
+  source: string,
+  trackedDirs: ReadonlySet<string>,
+  trackedFiles: ReadonlySet<string>,
+  makeVars: ReadonlyMap<string, string>,
+  initialWorkdir: string | null = null,
+  justRecipes?: ReadonlyMap<string, readonly string[]>,
+): {
+  readonly invocations: readonly PytestInvocation[];
+  readonly customRunners: readonly CustomRunnerSignal[];
+} {
+  const invocations: PytestInvocation[] = [];
+  const customRunners: CustomRunnerSignal[] = [];
+  let currentDir: string | null = initialWorkdir;
+  const dirStack: (string | null)[] = [];
+
+  for (const rawSeg of splitShellSegments(shellBlock)) {
+    let seg = rawSeg.replace(/^[@+-]+/u, '').trim();
+    while (seg.startsWith('(')) {
+      dirStack.push(currentDir);
+      seg = seg.slice(1).trim();
+    }
+    let closes = 0;
+    while (dirStack.length > closes && seg.endsWith(')')) {
+      closes += 1;
+      seg = seg.slice(0, -1).trim();
+    }
+
+    const expanded = makeVars.size > 0 ? expandMakeVars(seg, makeVars) : seg;
+    const tokens = splitShellTokens(expanded);
+    let idx = 0;
+    while (idx < tokens.length && /^(?:then|else|do|!)$/u.test(tokens[idx]!)) idx += 1;
+    const head = tokens[idx];
+    if (head === 'cd' || head === 'pushd') {
+      let argIdx = idx + 1;
+      while (argIdx < tokens.length && tokens[argIdx]!.startsWith('-') && tokens[argIdx] !== '-') {
+        argIdx += 1;
+      }
+      const target = tokens[argIdx];
+      currentDir = target === undefined ? DYNAMIC_WORKDIR : resolveWorkdir(currentDir, target);
+    } else if (head === 'popd') {
+      currentDir = DYNAMIC_WORKDIR;
+    } else {
+      const inv = parsePytestSegment(seg, source, trackedDirs, trackedFiles, makeVars, currentDir);
+      if (inv !== null) {
+        invocations.push(inv);
+      } else {
+        const script = findCustomRunnerInSegment(seg, trackedFiles, currentDir);
+        if (script !== null) {
+          customRunners.push({ source, command: script });
+        } else if (justRecipes) {
+          const justMatch = /^just\s+([A-Za-z0-9_-]+)/u.exec(seg);
+          if (justMatch) {
+            const recipeLines = justRecipes.get(justMatch[1]!);
+            if (recipeLines) {
+              for (const rLine of recipeLines) {
+                const sub = extractFromShellBlock(
+                  rLine,
+                  source,
+                  trackedDirs,
+                  trackedFiles,
+                  makeVars,
+                  currentDir,
+                );
+                invocations.push(...sub.invocations);
+                for (const runner of sub.customRunners) {
+                  customRunners.push({
+                    source,
+                    command: `${seg} (${runner.command})`,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    while (closes > 0) {
+      currentDir = dirStack.length > 0 ? dirStack.pop()! : initialWorkdir;
+      closes -= 1;
+    }
+  }
+  return { invocations, customRunners };
 }
 
 function parseMakefile(
@@ -601,14 +760,9 @@ function parseMakefile(
     const invocations: PytestInvocation[] = [];
     const customRunners: CustomRunnerSignal[] = [];
     for (const recipe of recipes) {
-      for (const seg of splitShellSegments(recipe)) {
-        const inv = parsePytestSegment(seg, file, trackedDirs, trackedFiles, vars);
-        if (inv !== null) invocations.push(inv);
-        else {
-          const script = findCustomRunnerInSegment(seg, trackedFiles);
-          if (script !== null) customRunners.push({ source: file, command: script });
-        }
-      }
+      const res = extractFromShellBlock(recipe, file, trackedDirs, trackedFiles, vars, null);
+      invocations.push(...res.invocations);
+      customRunners.push(...res.customRunners);
     }
     return { invocations, customRunners };
   };
@@ -626,28 +780,33 @@ function parseTox(
   trackedFiles: ReadonlySet<string>,
 ): readonly PytestInvocation[] {
   const lines = text.split(/\r\n|\n|\r/u);
-  const invocations: PytestInvocation[] = [];
-  let active = false;
-  let inCommands = false;
   const emptyVars = new Map<string, string>();
-
   const isDefaultTestenv = (name: string) =>
     name === 'testenv' || /^testenv:(?:py\d+|unit|units|pytest)$/iu.test(name);
+
+  interface ToxSection {
+    readonly name: string;
+    readonly commands: string[];
+    changedir: string | null;
+  }
+  const sections: ToxSection[] = [];
+  let current: ToxSection | null = null;
+  let inCommands = false;
 
   for (const raw of lines) {
     const trimmed = raw.trim();
     if (trimmed.length === 0 || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
     const header = /^\[([^\]]+)\]$/u.exec(trimmed);
     if (header) {
-      active = isDefaultTestenv(header[1]!.trim());
+      const name = header[1]!.trim();
+      current = isDefaultTestenv(name) ? { name, commands: [], changedir: null } : null;
+      if (current) sections.push(current);
       inCommands = false;
       continue;
     }
-    if (!active) continue;
+    if (!current) continue;
     if (/^[ \t]/u.test(raw) && inCommands) {
-      const clean = trimmed.replace(/^[A-Za-z0-9_!,.{}-]+:\s+/u, '');
-      const inv = parsePytestSegment(clean, 'tox.ini', trackedDirs, trackedFiles, emptyVars);
-      if (inv !== null) invocations.push(inv);
+      current.commands.push(trimmed.replace(/^[A-Za-z0-9_!,.{}-]+:\s+/u, ''));
       continue;
     }
     const pair = /^([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$/u.exec(trimmed);
@@ -655,10 +814,23 @@ function parseTox(
       inCommands = false;
       continue;
     }
-    inCommands = pair[1]!.toLowerCase() === 'commands';
-    if (inCommands && pair[2]!.trim().length > 0) {
-      const clean = pair[2]!.trim().replace(/^[A-Za-z0-9_!,.{}-]+:\s+/u, '');
-      const inv = parsePytestSegment(clean, 'tox.ini', trackedDirs, trackedFiles, emptyVars);
+    const key = pair[1]!.toLowerCase();
+    const val = pair[2]!.trim();
+    inCommands = key === 'commands';
+    if (inCommands && val.length > 0) {
+      current.commands.push(val.replace(/^[A-Za-z0-9_!,.{}-]+:\s+/u, ''));
+    } else if ((key === 'changedir' || key === 'change_dir') && val.length > 0) {
+      current.changedir = val;
+    }
+  }
+
+  const baseChangedir = sections.find((s) => s.name === 'testenv')?.changedir ?? null;
+  const invocations: PytestInvocation[] = [];
+  for (const section of sections) {
+    const rawDir = section.changedir ?? baseChangedir;
+    const workdir = rawDir !== null ? resolveWorkdir(null, rawDir) : null;
+    for (const cmd of section.commands) {
+      const inv = parsePytestSegment(cmd, 'tox.ini', trackedDirs, trackedFiles, emptyVars, workdir);
       if (inv !== null) invocations.push(inv);
     }
   }
@@ -674,17 +846,38 @@ function parseNox(
   const emptyVars = new Map<string, string>();
   const lines = text.split(/\r\n|\n|\r/u);
   let active = false;
+  let sessionDir: string | null = null;
+  let chdirBlockIndent: number | null = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
     const defMatch = /^def\s+([A-Za-z0-9_]+)\s*\(/u.exec(line);
     if (defMatch) {
       active = /^(?:tests?|unit(?:_tests?)?)$/iu.test(defMatch[1]!);
+      sessionDir = null;
+      chdirBlockIndent = null;
       continue;
     }
     if (!active) continue;
-    if (!/^\s/u.test(line) && line.trim().length > 0) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
       active = false;
+      sessionDir = null;
+      chdirBlockIndent = null;
+      continue;
+    }
+    if (chdirBlockIndent !== null && indent <= chdirBlockIndent) {
+      sessionDir = null;
+      chdirBlockIndent = null;
+    }
+    const chdirMatch = /\bsession\.chdir\s*\(([^)]*)\)/u.exec(line);
+    if (chdirMatch) {
+      const arg = chdirMatch[1]!.trim();
+      const lit = /^["']([^"']+)["']$/u.exec(arg);
+      sessionDir = lit ? resolveWorkdir(sessionDir, lit[1]!) : DYNAMIC_WORKDIR;
+      if (/^\s*with\s+/u.test(line)) chdirBlockIndent = indent;
       continue;
     }
     const runStart = /session\.run\s*\((.*)$/u.exec(line);
@@ -710,6 +903,7 @@ function parseNox(
       trackedDirs,
       trackedFiles,
       emptyVars,
+      sessionDir,
     );
     if (inv !== null) invocations.push(inv);
   }
@@ -741,11 +935,12 @@ function parseJustfileRecipes(text: string): ReadonlyMap<string, readonly string
 function findCustomRunnerInSegment(
   segment: string,
   trackedFiles: ReadonlySet<string>,
+  workdir: string | null = null,
 ): string | null {
   const cleaned = segment.replace(/^[@+-]+/u, '').trim();
   const tokens = splitShellTokens(cleaned);
   for (const tok of tokens) {
-    const norm = normalizePath(tok);
+    const norm = resolveInWorkdir(workdir, tok) ?? normalizePath(tok);
     if (CUSTOM_RUNNER_SCRIPT.test(norm) && trackedFiles.has(norm)) {
       return cleaned.replace(/\s+/gu, ' ').trim().slice(0, 160);
     }
@@ -753,14 +948,129 @@ function findCustomRunnerInSegment(
   return null;
 }
 
-function extractYamlRunBlocks(text: string): readonly string[] {
-  const blocks: string[] = [];
+interface YamlRunEntry {
+  readonly block: string;
+  readonly workdir: string | null;
+}
+
+function extractYamlRunEntries(text: string): readonly YamlRunEntry[] {
+  const entries: YamlRunEntry[] = [];
   const lines = text.split(/\r\n|\n|\r/u);
+
+  let workflowDefaultDir: string | null = null;
+  let jobDefaultDir: string | null = null;
+  let inJobs = false;
+  let jobKeyIndent: number | null = null;
+  let defaultsIndent: number | null = null;
+  let defaultsRunIndent: number | null = null;
+  let defaultsScope: 'workflow' | 'job' | null = null;
+
+  let stepIndent: number | null = null;
+  let stepRuns: string[] = [];
+  let stepWorkdir: string | null = null;
+  let stepHasWorkdir = false;
+
+  const flushStep = () => {
+    if (stepRuns.length > 0) {
+      const workdir = stepHasWorkdir ? stepWorkdir : (jobDefaultDir ?? workflowDefaultDir);
+      for (const block of stepRuns) entries.push({ block, workdir });
+    }
+    stepRuns = [];
+    stepWorkdir = null;
+    stepHasWorkdir = false;
+  };
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+
+    if (stepIndent !== null && indent <= stepIndent) {
+      const isSameStepProp = indent === stepIndent && !trimmed.startsWith('-');
+      if (!isSameStepProp) {
+        flushStep();
+        stepIndent = null;
+      }
+    }
+    if (defaultsRunIndent !== null && indent <= defaultsRunIndent) defaultsRunIndent = null;
+    if (defaultsIndent !== null && indent <= defaultsIndent) {
+      defaultsIndent = null;
+      defaultsScope = null;
+    }
+
+    if (indent === 0) {
+      if (/^jobs\s*:/u.test(trimmed)) {
+        inJobs = true;
+        jobKeyIndent = null;
+      } else {
+        inJobs = false;
+        jobKeyIndent = null;
+        jobDefaultDir = null;
+        if (/^defaults\s*:/u.test(trimmed)) {
+          defaultsIndent = 0;
+          defaultsScope = 'workflow';
+        }
+      }
+      continue;
+    }
+
+    if (inJobs && !trimmed.startsWith('-')) {
+      if (jobKeyIndent === null || indent <= jobKeyIndent) {
+        if (/^[A-Za-z0-9_-]+\s*:/u.test(trimmed)) {
+          flushStep();
+          stepIndent = null;
+          jobKeyIndent = indent;
+          jobDefaultDir = null;
+          continue;
+        }
+      } else if (/^defaults\s*:/u.test(trimmed) && stepIndent === null) {
+        defaultsIndent = indent;
+        defaultsScope = 'job';
+        continue;
+      }
+    }
+
+    if (defaultsIndent !== null && defaultsRunIndent === null && /^run\s*:/u.test(trimmed)) {
+      defaultsRunIndent = indent;
+      continue;
+    }
+    if (defaultsRunIndent !== null) {
+      const wd = /^working-directory\s*:\s*(.+)$/u.exec(trimmed);
+      if (wd) {
+        const resolved = resolveWorkdir(null, wd[1]!.replace(/\s+#.*$/u, '').trim());
+        if (defaultsScope === 'workflow') workflowDefaultDir = resolved;
+        else if (defaultsScope === 'job') jobDefaultDir = resolved;
+        continue;
+      }
+    }
+
+    // Start of a new list item in `steps:`.
+    if (/^-\s+/u.test(trimmed)) {
+      flushStep();
+      stepIndent = indent + 2;
+      const afterDash = trimmed.slice(1).trim();
+      const wd = /^working-directory\s*:\s*(.+)$/u.exec(afterDash);
+      if (wd) {
+        stepHasWorkdir = true;
+        stepWorkdir = resolveWorkdir(null, wd[1]!.replace(/\s+#.*$/u, '').trim());
+        continue;
+      }
+    }
+
+    if (stepIndent !== null) {
+      const wd = /^working-directory\s*:\s*(.+)$/u.exec(trimmed);
+      if (wd) {
+        stepHasWorkdir = true;
+        stepWorkdir = resolveWorkdir(null, wd[1]!.replace(/\s+#.*$/u, '').trim());
+        continue;
+      }
+    }
+
     const runMatch = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/u.exec(line);
     if (!runMatch) continue;
     const baseIndent = runMatch[1]!.length + (line.trimStart().startsWith('-') ? 2 : 0);
+    if (stepIndent === null) stepIndent = baseIndent;
     const rest = runMatch[2]!.trim();
     if (rest === '|' || rest === '|-' || rest === '|+' || rest === '>' || rest === '>-') {
       const collected: string[] = [];
@@ -772,16 +1082,15 @@ function extractYamlRunBlocks(text: string): readonly string[] {
           i += 1;
           continue;
         }
-        const indent = next.length - next.trimStart().length;
+        const nextIndent = next.length - next.trimStart().length;
         if (blockIndent === null) {
-          if (indent <= baseIndent) break;
-          blockIndent = indent;
+          if (nextIndent <= baseIndent) break;
+          blockIndent = nextIndent;
         }
-        if (indent < blockIndent) break;
+        if (nextIndent < blockIndent) break;
         collected.push(next.slice(blockIndent));
         i += 1;
       }
-      // Join shell line continuations (`\`).
       const joined: string[] = [];
       let acc = '';
       for (const l of collected) {
@@ -794,12 +1103,13 @@ function extractYamlRunBlocks(text: string): readonly string[] {
         }
       }
       if (acc.trim().length > 0) joined.push(acc);
-      blocks.push(joined.join('\n'));
+      stepRuns.push(joined.join('\n'));
     } else if (rest.length > 0) {
-      blocks.push(rest);
+      stepRuns.push(rest);
     }
   }
-  return blocks;
+  flushStep();
+  return entries;
 }
 
 function parseWorkflows(
@@ -830,41 +1140,18 @@ function parseWorkflows(
   for (const wf of workflowFiles) {
     const text = read(wf);
     if (text === null) continue;
-    for (const block of extractYamlRunBlocks(text)) {
-      for (const seg of splitShellSegments(block)) {
-        const inv = parsePytestSegment(seg, wf, trackedDirs, trackedFiles, emptyVars);
-        if (inv !== null) {
-          invocations.push(inv);
-          continue;
-        }
-        const script = findCustomRunnerInSegment(seg, trackedFiles);
-        if (script !== null) {
-          customRunners.push({ source: wf, command: script });
-          continue;
-        }
-        // Resolve `just <recipe>` through tracked justfile when a workflow delegates test execution.
-        const justMatch = /^just\s+([A-Za-z0-9_-]+)/u.exec(seg.trim());
-        if (justMatch) {
-          const recipeLines = justRecipes.get(justMatch[1]!);
-          if (recipeLines) {
-            for (const rLine of recipeLines) {
-              for (const rSeg of splitShellSegments(rLine)) {
-                const rInv = parsePytestSegment(rSeg, wf, trackedDirs, trackedFiles, emptyVars);
-                if (rInv !== null) invocations.push(rInv);
-                else {
-                  const rScript = findCustomRunnerInSegment(rSeg, trackedFiles);
-                  if (rScript !== null) {
-                    customRunners.push({
-                      source: wf,
-                      command: `${seg.trim()} (${rScript})`,
-                    });
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+    for (const entry of extractYamlRunEntries(text)) {
+      const res = extractFromShellBlock(
+        entry.block,
+        wf,
+        trackedDirs,
+        trackedFiles,
+        emptyVars,
+        entry.workdir,
+        justRecipes,
+      );
+      invocations.push(...res.invocations);
+      customRunners.push(...res.customRunners);
     }
   }
   return { invocations, customRunners };
@@ -1252,15 +1539,16 @@ export function inspectPythonSuiteSplit(input: SuiteSplitInput): SuiteSplitDecis
   // If we reach here, no single plain narrow command applied. Refuse whenever suite separation,
   // a custom test runner, or a complex/non-unit build pytest command was found.
   const hasBuildSplitSignal =
-    primarySource === 'build' &&
-    primaryInvocations.some(
-      (inv) =>
-        inv.dynamic ||
-        inv.paths.length > 0 ||
-        inv.ignores.length > 0 ||
-        inv.marker !== null ||
-        inv.keyword !== null,
-    );
+    (primarySource === 'build' &&
+      primaryInvocations.some(
+        (inv) =>
+          inv.dynamic ||
+          inv.paths.length > 0 ||
+          inv.ignores.length > 0 ||
+          inv.marker !== null ||
+          inv.keyword !== null,
+      )) ||
+    primaryInvocations.some((inv) => inv.changedDir && inv.dynamic);
 
   if (folders.hasSplit || allCustomRunners.length > 0 || hasBuildSplitSignal) {
     return {

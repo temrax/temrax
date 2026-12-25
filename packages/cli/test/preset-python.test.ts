@@ -1404,3 +1404,155 @@ test('V1.148: preserves plain bare pytest for healthy projects without suite spl
   assert.equal(dcRes.exit, EXIT.passed, JSON.stringify(dcRes.answer));
   assert.equal(dcRes.answer.stack, 'python');
 });
+
+test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd when resolving pytest paths', async (t) => {
+  const twoSuites = {
+    'pyproject.toml': '[project]\nname = "multi"\n',
+    'tests/unit/test_sum.py': 'def test_sum():\n    assert True\n',
+    'service/tests/unit/test_new.py': 'def test_new():\n    assert True\n',
+  };
+
+  // Codex 2 Case 1a: workflow step `working-directory: service` (before and after `run:`) selects service/tests/unit.
+  for (const wfYaml of [
+    [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - working-directory: service',
+      '        run: pytest tests/unit',
+    ].join('\n'),
+    [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: pytest tests/unit',
+      '        working-directory: service',
+    ].join('\n'),
+    [
+      'jobs:',
+      '  test:',
+      '    defaults:',
+      '      run:',
+      '        working-directory: service',
+      '    steps:',
+      '      - run: pytest tests/unit',
+    ].join('\n'),
+  ]) {
+    const wfDir = project(t, {
+      ...twoSuites,
+      '.github/workflows/test.yml': wfYaml,
+    });
+    const res = await wfDir.init();
+    assert.equal(res.exit, EXIT.passed, `${wfYaml}\n${JSON.stringify(res.answer)}`);
+    assert.ok(
+      wfDir.stack().commands![0]!.args!.includes('service/tests/unit'),
+      JSON.stringify(wfDir.stack().commands),
+    );
+    assert.ok(
+      !wfDir.stack().commands![0]!.args!.includes('tests/unit'),
+      JSON.stringify(wfDir.stack().commands),
+    );
+    assert.ok(
+      res.answer.notRun.some((e: { folder: string }) => e.folder === 'tests/unit'),
+      JSON.stringify(res.answer.notRun),
+    );
+  }
+
+  // Root-relative control (no working-directory) selects root tests/unit and leaves out service/tests/unit.
+  const wfRoot = project(t, {
+    ...twoSuites,
+    '.github/workflows/test.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest tests/unit\n',
+  });
+  const wfRootRes = await wfRoot.init();
+  assert.equal(wfRootRes.exit, EXIT.passed, JSON.stringify(wfRootRes.answer));
+  assert.ok(wfRoot.stack().commands![0]!.args!.includes('tests/unit'));
+  assert.ok(
+    wfRootRes.answer.notRun.some((e: { folder: string }) => e.folder === 'service/tests/unit'),
+    JSON.stringify(wfRootRes.answer.notRun),
+  );
+
+  // Codex 2 Case 1b: tox.ini `changedir = service` (both before and after `commands =`).
+  for (const toxIni of [
+    '[testenv]\nchangedir = service\ncommands = pytest tests/unit\n',
+    '[testenv]\ncommands = pytest tests/unit\nchange_dir = service\n',
+  ]) {
+    const toxDir = project(t, {
+      ...twoSuites,
+      'tox.ini': toxIni,
+    });
+    const res = await toxDir.init();
+    assert.equal(res.exit, EXIT.passed, `${toxIni}\n${JSON.stringify(res.answer)}`);
+    assert.ok(
+      toxDir.stack().commands![0]!.args!.includes('service/tests/unit'),
+      JSON.stringify(toxDir.stack().commands),
+    );
+    assert.ok(
+      res.answer.notRun.some((e: { folder: string }) => e.folder === 'tests/unit'),
+      JSON.stringify(res.answer.notRun),
+    );
+  }
+
+  // Codex 2 Case 2: Makefile `cd tests && pytest unit` selects tests/unit and names tests/integration in notRun.
+  for (const makeBody of [
+    'test:\n\tcd tests && pytest unit\n',
+    'test:\n\t(cd tests && pytest unit)\n',
+  ]) {
+    const makeCd = project(t, {
+      'pyproject.toml': '[project]\nname = "cd-make"\n',
+      Makefile: makeBody,
+      'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
+      'tests/integration/test_i.py': 'def test_i():\n    assert True\n',
+    });
+    const res = await makeCd.init();
+    assert.equal(res.exit, EXIT.passed, `${makeBody}\n${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.stack, 'command');
+    assert.ok(
+      makeCd.stack().commands![0]!.args!.includes('tests/unit'),
+      JSON.stringify(makeCd.stack().commands),
+    );
+    assert.ok(
+      res.answer.notRun.some((e: { folder: string }) => e.folder === 'tests/integration'),
+      JSON.stringify(res.answer.notRun),
+    );
+  }
+
+  // noxfile.py `session.chdir("service")` selects service/tests/unit.
+  const noxChdir = project(t, {
+    ...twoSuites,
+    'noxfile.py':
+      'def tests(session):\n    session.chdir("service")\n    session.run("pytest", "tests/unit")\n',
+  });
+  const noxRes = await noxChdir.init();
+  assert.equal(noxRes.exit, EXIT.passed, JSON.stringify(noxRes.answer));
+  assert.ok(noxChdir.stack().commands![0]!.args!.includes('service/tests/unit'));
+
+  // Refusal twins: dynamic working-directory, dynamic cd, and workdir with its own pytest.ini refuse with the project line.
+  const dynamicWf = project(t, {
+    ...twoSuites,
+    '.github/workflows/test.yml':
+      'jobs:\n  test:\n    steps:\n      - working-directory: ${{ matrix.dir }}\n        run: pytest tests/unit\n',
+  });
+  const dynWfRes = await dynamicWf.init();
+  assert.equal(dynWfRes.exit, EXIT.refused, JSON.stringify(dynWfRes.answer));
+  assert.match(String(dynWfRes.answer.message), /pytest tests\/unit/u);
+
+  const dynamicCdMake = project(t, {
+    'pyproject.toml': '[project]\nname = "dyn-cd"\n',
+    Makefile: 'test:\n\tcd $$SUB && pytest unit\n',
+    'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
+    'tests/integration/test_i.py': 'def test_i():\n    assert True\n',
+  });
+  const dynCdRes = await dynamicCdMake.init();
+  assert.equal(dynCdRes.exit, EXIT.refused, JSON.stringify(dynCdRes.answer));
+  assert.match(String(dynCdRes.answer.message), /Makefile/u);
+
+  const nestedCfgWorkdir = project(t, {
+    ...twoSuites,
+    'service/pytest.ini': '[pytest]\naddopts = -k fast\n',
+    '.github/workflows/test.yml':
+      'jobs:\n  test:\n    steps:\n      - working-directory: service\n        run: pytest tests/unit\n',
+  });
+  const nestedCfgRes = await nestedCfgWorkdir.init();
+  assert.equal(nestedCfgRes.exit, EXIT.refused, JSON.stringify(nestedCfgRes.answer));
+  assert.match(String(nestedCfgRes.answer.message), /cd service && pytest tests\/unit/u);
+});
