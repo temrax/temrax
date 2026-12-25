@@ -26,7 +26,7 @@ import { parseOptions } from './options.ts';
 import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
-import { checkedPythonEnvironment } from './python-env.ts';
+import { environmentPython } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -46,12 +46,7 @@ export function installedProgram(paths: readonly string[]) {
 
 // Keep the virtual environment's own interpreter path so PEP 405 argv[0] selects its packages.
 export function pythonProgram(host: Host, root: string) {
-  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
-  const program =
-    TEMRAX_PYTHON ??
-    (VIRTUAL_ENV &&
-      join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
-  return checkedPythonEnvironment(root, program, host.platform).executable;
+  return environmentPython(root, host.environment, host.platform).executable;
 }
 
 /** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */

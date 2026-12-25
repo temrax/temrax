@@ -86,7 +86,7 @@ import { reportArguments, verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { checkedPythonEnvironment } from './python-env.ts';
+import { checkedPythonEnvironment, environmentPython } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps, retriedSteps, timeWasUp } from './red-steps.ts';
@@ -1032,8 +1032,17 @@ async function profileOf(
   const configuration = await checkedBase(candidate, request.base);
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
+      const tools = new Map(given.profile.tools);
+      if (!tools.has('python')) {
+        const checked = environmentPython(request.repository, host.environment, host.platform);
+        tools.set('python', {
+          executable: checked.executable,
+          args: [],
+          ...(checked.files.length > 0 ? { files: checked.files } : {}),
+        });
+      }
       const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
-      const profile = { ...given.profile, environment };
+      const profile = { ...given.profile, environment, tools };
       return {
         configuration,
         profile,

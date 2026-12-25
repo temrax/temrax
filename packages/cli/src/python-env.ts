@@ -30,7 +30,7 @@ export interface CheckedPythonEnvironment {
 function missingPython(): never {
   throw new CliRefusal(
     'missing_python',
-    'Activate a trusted external Python virtual environment (made with python3 -m venv) with pytest, outside the checkout.',
+    'Activate a trusted external Python virtual environment (made with python3 -m venv) with pytest, outside the checkout, or pass --python.',
   );
 }
 
@@ -154,6 +154,22 @@ function checkPyvenvConfig(root: string, configPath: string, requireHome: boolea
   }
   if (!statSync(home).isDirectory()) missingPython();
   checkProvenance(root, [{ role: 'adapter', location: home }]);
+}
+
+/**
+ * Resolves `TEMRAX_PYTHON` or an activated `VIRTUAL_ENV` and validates it as a trusted external
+ * Python environment outside `root` — shared by both `temrax deliver` and `temrax verify`.
+ */
+export function environmentPython(
+  root: string,
+  environment: Readonly<Record<string, string | undefined>>,
+  platform: string,
+): CheckedPythonEnvironment {
+  const { TEMRAX_PYTHON, VIRTUAL_ENV } = environment;
+  const program =
+    TEMRAX_PYTHON ??
+    (VIRTUAL_ENV && join(VIRTUAL_ENV, platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
+  return checkedPythonEnvironment(root, program, platform);
 }
 
 /**

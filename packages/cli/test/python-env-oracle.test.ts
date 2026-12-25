@@ -862,3 +862,135 @@ test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in pytho
   );
   assert.equal(nodeSawBytecode, undefined);
 });
+
+test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPython and refuses missing or untrusted Python naming --python', async (t) => {
+  const pythonFiles = {
+    'pyproject.toml': '[project]\nname = "demo"\nversion = "0.0.0"\n',
+    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    '.gitignore': '',
+  };
+  const pythonConfig = {
+    schemaVersion: 7,
+    evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+  };
+
+  // Green case: activated external VIRTUAL_ENV (linked PEP 405 venv when symlinks work, else regular)
+  // lets `verify run` succeed WITHOUT passing `--python`, executing the venv's own launcher.
+  const w = verifyWorld(t, pythonConfig, pythonFiles);
+  const extVenv = join(w.root, 'ext-venv');
+  const venvBin = join(extVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(venvBin, { recursive: true });
+  const venvPython = join(venvBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  const baseHome = join(w.root, 'ext-base-home');
+  mkdirSync(baseHome, { recursive: true });
+  const baseBin = join(baseHome, process.platform === 'win32' ? 'python.exe' : 'python3');
+  writeFileSync(baseBin, '#!/bin/sh\n', { mode: 0o700 });
+  if (canCreateFileSymlinks(w.root)) {
+    symlinkSync(baseBin, venvPython, 'file');
+  } else {
+    writeFileSync(venvPython, '#!/bin/sh\n', { mode: 0o700 });
+  }
+  writeFileSync(join(extVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+
+  const ranExecutables: string[] = [];
+  const wrappedHost = {
+    ...w.host,
+    environment: {
+      ...w.host.environment,
+      TEMRAX_PYTHON: undefined,
+      VIRTUAL_ENV: extVenv,
+    },
+    execution: (slot: string) => {
+      const name = basename(slot);
+      if (name === 'adapter') return w.host.execution(slot);
+      return async (request: Parameters<ReturnType<typeof w.host.execution>>[0]) => {
+        ranExecutables.push(request.executable);
+        if (name === 'listing') {
+          return {
+            started: true,
+            code: 0,
+            signal: null,
+            stdout: 'tests/test_ok.py::test_ok\n\n1 test collected in 0.01s\n',
+            stderr: '',
+            aborted: false,
+            expired: false,
+            confirmedEnd: true,
+          };
+        }
+        const reportFlag = request.args.find((arg) => arg.startsWith('--junitxml='));
+        if (reportFlag) {
+          const reportPath = join(request.cwd, reportFlag.slice('--junitxml='.length));
+          mkdirSync(join(reportPath, '..'), { recursive: true });
+          writeFileSync(
+            reportPath,
+            '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_ok" name="test_ok" time="0.01" /></testsuite></testsuites>',
+          );
+        }
+        return {
+          started: true,
+          code: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          aborted: false,
+          expired: false,
+          confirmedEnd: true,
+        };
+      };
+    },
+  };
+  assert.equal(
+    await run(['verify', 'run', ...w.shared()], wrappedHost),
+    EXIT.passed,
+    w.lines.at(-1),
+  );
+  assert.ok(ranExecutables.length >= 2);
+  assert.ok(ranExecutables.every((exe) => exe === venvPython));
+
+  // Red cases: missing VIRTUAL_ENV/TEMRAX_PYTHON and in-checkout .venv refuse BEFORE listing/execution
+  // with `missing_python` naming `python3 -m venv` and `--python`, disclosing zero host paths.
+  const redWorld = verifyWorld(t, pythonConfig, pythonFiles);
+  const localVenv = join(redWorld.repository, '.venv');
+  const localBin = join(localVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(localBin, { recursive: true });
+  writeFileSync(join(localBin, process.platform === 'win32' ? 'python.exe' : 'python'), 'x', {
+    mode: 0o700,
+  });
+  for (const [label, envPatch] of [
+    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }],
+    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }],
+  ] as const) {
+    const noExecHost = {
+      ...redWorld.host,
+      environment: { ...redWorld.host.environment, ...envPatch },
+      execution: () => assert.fail(`${label}: must refuse before starting listing or steps`),
+    };
+    assert.equal(
+      await run(['verify', 'run', ...redWorld.shared()], noExecHost),
+      EXIT.refused,
+      label,
+    );
+    const answer = redWorld.line();
+    assert.equal(answer.refusal, 'missing_python', label);
+    assert.match(answer.message, /python3 -m venv/u, label);
+    assert.match(answer.message, /--python/u, label);
+    assert.equal(String(answer.message).includes(redWorld.repository), false, label);
+  }
+
+  // Node project is unaffected even when an invalid in-checkout VIRTUAL_ENV is set in the shell.
+  const nodeWorld = verifyWorld(t, {
+    schemaVersion: 7,
+    evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
+  });
+  assert.equal(
+    await run(['verify', 'run', ...nodeWorld.shared()], {
+      ...nodeWorld.host,
+      environment: {
+        ...nodeWorld.host.environment,
+        VIRTUAL_ENV: join(nodeWorld.repository, '.venv'),
+      },
+    }),
+    EXIT.passed,
+    nodeWorld.lines.at(-1),
+  );
+});
