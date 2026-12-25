@@ -3,7 +3,10 @@
 // answers a request that holds the correction with its `corrected` text. The sample address is
 // invented and put together here, so no file holds one.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup } from './support/qa-world.ts';
 
@@ -62,6 +65,18 @@ test(
     assert.ok(!JSON.stringify(line).includes(address));
     assert.deepEqual(await w.records(), []);
     assert.equal(w.calls().length, 2);
+    // Both jobs ran and may have cost something: each keeps its job record and its result, without
+    // the plan's text.
+    const { routerResults } = placesOf(w.world.home);
+    const jobs = readdirSync(routerResults).map((job) => join(routerResults, job));
+    assert.equal(jobs.length, 2);
+    for (const job of jobs) {
+      assert.deepEqual(readdirSync(job).sort(), ['job-record.json', 'project.json', 'result.json']);
+      const kept = JSON.parse(readFileSync(join(job, 'result.json'), 'utf8'));
+      assert.deepEqual([kept.status, kept.attempts[0].usage.outputTokens], ['finished', 50]);
+      for (const name of readdirSync(job))
+        assert.ok(!readFileSync(join(job, name), 'utf8').includes(address), name);
+    }
     // A clean plan afterwards is recorded as the first one, with one call.
     w.stub.behave({ billing: 'subscription', answer: clean });
     await w.finish();

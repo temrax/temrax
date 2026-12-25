@@ -428,6 +428,11 @@ test('terminal grant uses the base list and a failed start still spends it', asy
   state.invalidPrompt = true;
   const refused = await invoke('run', EXIT.jobBlocked);
   assert.equal(refused.cause, 'request_refused', JSON.stringify(refused));
+  // The answer says where the refused text stands, never the text.
+  assert.equal(
+    refused.message,
+    'The prompt file holds a diff header, line 1. Remove it from that file.',
+  );
   state.invalidPrompt = false;
   assert.equal(state.calls, calls);
   assert.deepEqual(records(), [grant]);
