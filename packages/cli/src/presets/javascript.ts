@@ -2194,7 +2194,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   // `dist/`, or `tsconfig.json` `outDir`) when no `pre<script>` or inline build step runs first.
   const builtScopes = new Set<string>();
   for (const target of planned) {
-    if (targetBuildsScope(target, root, memberMap)) {
+    if (targetBuildsScope(target, paths, read, root, memberMap)) {
       builtScopes.add(target.scope);
       continue;
     }

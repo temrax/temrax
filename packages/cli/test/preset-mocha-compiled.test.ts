@@ -200,6 +200,64 @@ test('fast-glob shape: unbuilt compiled out/ refuses printing compile and test c
     'string',
     `tracked build/tests/a.spec.js beside outDir build/types must pass: ${String(siblingAns)}`,
   );
+
+  // 6. Codex 2 follow-up controls (20:08Z):
+  //    (a) explicit tracked literal `mocha lib/checks.js` passes, while only `lib/other.js` refuses;
+  //    (b) `pretest: "tsc"` with tsconfig `noEmit: true` or `emitDeclarationOnly: true` refuses.
+  const literalTrackedFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: { compile: 'tsc', test: 'mocha lib/checks.js' },
+      devDependencies: { mocha: '12.0.0', typescript: '6.0.3' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tsconfig.json': JSON.stringify({ compilerOptions: { rootDir: 'src', outDir: 'lib' } }),
+    'src/index.ts': 'export const ok = true;\n',
+    'lib/checks.js': 'it("smoke", () => {});\n',
+  };
+  const literalOk = jsCommands({
+    paths: Object.keys(literalTrackedFiles),
+    read: (p) => literalTrackedFiles[p] ?? null,
+  });
+  assert.notEqual(
+    typeof literalOk,
+    'string',
+    `tracked literal lib/checks.js must pass: ${String(literalOk)}`,
+  );
+
+  const literalMissingFiles: Files = {
+    'package.json': literalTrackedFiles['package.json']!,
+    'package-lock.json': NPM_LOCK_V3,
+    'tsconfig.json': literalTrackedFiles['tsconfig.json']!,
+    'src/index.ts': 'export const ok = true;\n',
+    'lib/other.js': 'export const other = true;\n',
+  };
+  const literalRefused = jsCommands({
+    paths: Object.keys(literalMissingFiles),
+    read: (p) => literalMissingFiles[p] ?? null,
+  });
+  assert.equal(
+    typeof literalRefused,
+    'string',
+    'only lib/other.js tracked must still refuse mocha lib/checks.js',
+  );
+
+  for (const [label, compilerOptions] of [
+    ['tsconfig noEmit: true', { rootDir: 'src', outDir: 'out', noEmit: true }],
+    [
+      'tsconfig emitDeclarationOnly: true',
+      { rootDir: 'src', outDir: 'out', declaration: true, emitDeclarationOnly: true },
+    ],
+  ] as const) {
+    const noEmitTsFiles: Files = {
+      ...fastGlobFiles({ pretest: 'tsc' }),
+      'tsconfig.json': JSON.stringify({ compilerOptions }),
+    };
+    const noEmitAns = jsCommands({
+      paths: Object.keys(noEmitTsFiles),
+      read: (p) => noEmitTsFiles[p] ?? null,
+    });
+    assert.equal(typeof noEmitAns, 'string', `${label}: plain pretest tsc must still refuse`);
+  }
 });
 
 test('chevrotain shape: workspace members running compiled lib/ via .mocharc.cjs refuse without build hook and pass with precoverage', async (t) => {
@@ -447,6 +505,52 @@ test('mochaCovers: unfiltered Mocha covers --grep/--fgrep/--invert/--exclude sub
     (sameExtAns as Exclude<typeof sameExtAns, string>).commands.length,
     1,
     'matching --extension with --grep should fold',
+  );
+
+  // Codex 2 follow-up control (20:08Z): `--no-config --grep slow` disables `.mocharc.json` and must NOT fold.
+  const noConfigFiles: Files = {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha',
+        'test:other': 'mocha --no-config --grep slow',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ spec: 'unit/*.js' }),
+    'unit/a.js': 'it("smoke", () => {});\n',
+    'test/b.js': 'it("slow", () => {});\n',
+  };
+  const noConfigAns = jsCommands({
+    paths: Object.keys(noConfigFiles),
+    read: (p) => noConfigFiles[p] ?? null,
+  });
+  assert.notEqual(typeof noConfigAns, 'string', String(noConfigAns));
+  assert.equal(
+    (noConfigAns as Exclude<typeof noConfigAns, string>).commands.length,
+    2,
+    '--no-config --grep must not fold into default config-backed mocha',
+  );
+
+  const sameConfigGrepFiles: Files = {
+    ...noConfigFiles,
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'mocha',
+        'test:other': 'mocha --grep slow',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+  };
+  const sameConfigGrepAns = jsCommands({
+    paths: Object.keys(sameConfigGrepFiles),
+    read: (p) => sameConfigGrepFiles[p] ?? null,
+  });
+  assert.notEqual(typeof sameConfigGrepAns, 'string', String(sameConfigGrepAns));
+  assert.equal(
+    (sameConfigGrepAns as Exclude<typeof sameConfigGrepAns, string>).commands.length,
+    1,
+    'same config with only --grep should still fold',
   );
 
   // Alphabetically earlier --grep script is still planned after its unfiltered sibling and deduplicated.

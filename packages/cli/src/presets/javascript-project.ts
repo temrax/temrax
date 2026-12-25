@@ -483,17 +483,25 @@ function normalizeScopeSubpath(scope: string, rel: string): string | null {
 }
 
 /**
- * Reads `compilerOptions.outDir` (and optional `rootDir`) from `<scope>/tsconfig.json`, following
- * relative `"extends"` chains up to 3 hops. Returns paths normalized relative to `scope`.
+ * Reads `compilerOptions.outDir`, optional `rootDir`, and whether `noEmit` / `emitDeclarationOnly`
+ * prevents JavaScript emission from `<scope>/tsconfig.json`, following relative `"extends"` chains
+ * up to 3 hops.
  */
-export function readTsConfigOutDir(
+export function readTsConfigInfo(
   paths: readonly string[],
   read: PresetProject['read'],
   scope: string,
-): { readonly outDir: string; readonly rootDir: string | null } | null {
+): {
+  readonly outDir: string | null;
+  readonly rootDir: string | null;
+  readonly noEmit: boolean;
+} | null {
   let currentPath: string | null = scope === '.' ? 'tsconfig.json' : `${scope}/tsconfig.json`;
+  if (!paths.includes(currentPath)) return null;
   let outDir: string | null = null;
   let rootDir: string | null = null;
+  let noEmitFlag: boolean | null = null;
+  let emitDeclOnlyFlag: boolean | null = null;
   const visited = new Set<string>();
 
   for (let hop = 0; hop < 4 && currentPath && !visited.has(currentPath); hop += 1) {
@@ -504,11 +512,14 @@ export function readTsConfigOutDir(
     const opts = isRecord(obj['compilerOptions']) ? obj['compilerOptions'] : null;
     if (opts) {
       if (outDir === null && typeof opts['outDir'] === 'string' && opts['outDir'].trim()) {
-        outDir = opts['outDir']
+        const clean = opts['outDir']
           .trim()
           .replaceAll('\\', '/')
           .replace(/^\.\//u, '')
           .replace(/\/+$/u, '');
+        if (clean && clean !== '.' && !clean.startsWith('..') && !clean.startsWith('/')) {
+          outDir = clean;
+        }
       }
       if (rootDir === null && typeof opts['rootDir'] === 'string' && opts['rootDir'].trim()) {
         rootDir = opts['rootDir']
@@ -516,6 +527,12 @@ export function readTsConfigOutDir(
           .replaceAll('\\', '/')
           .replace(/^\.\//u, '')
           .replace(/\/+$/u, '');
+      }
+      if (noEmitFlag === null && typeof opts['noEmit'] === 'boolean') {
+        noEmitFlag = opts['noEmit'];
+      }
+      if (emitDeclOnlyFlag === null && typeof opts['emitDeclarationOnly'] === 'boolean') {
+        emitDeclOnlyFlag = opts['emitDeclarationOnly'];
       }
     }
     const ext = typeof obj['extends'] === 'string' ? obj['extends'].trim() : null;
@@ -526,8 +543,16 @@ export function readTsConfigOutDir(
     currentPath = next;
   }
 
-  if (!outDir || outDir === '.' || outDir.startsWith('..') || outDir.startsWith('/')) return null;
-  return { outDir, rootDir };
+  return { outDir, rootDir, noEmit: Boolean(noEmitFlag) || Boolean(emitDeclOnlyFlag) };
+}
+
+export function readTsConfigOutDir(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+): { readonly outDir: string; readonly rootDir: string | null } | null {
+  const info = readTsConfigInfo(paths, read, scope);
+  return info?.outDir ? { outDir: info.outDir, rootDir: info.rootDir } : null;
 }
 
 function findMochaConfigPath(
@@ -707,15 +732,22 @@ function commandLinkRunsBuild(
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
   depth: number,
+  tsConfigNoEmit = false,
 ): boolean {
   if (depth > 3) return false;
   const link = rawLink.trim();
   if (!link) return false;
-  // `tsc --noEmit` and `tsc --emitDeclarationOnly` never emit runnable JS files.
+  // `tsc --noEmit`, `tsc --emitDeclarationOnly`, and plain `tsc` against a `noEmit`/`emitDeclarationOnly`
+  // tsconfig never emit runnable JS files.
   if (/\b(?:tsc|vue-tsc)\b/u.test(link)) {
-    const noEmit = /(?:^|\s)--noEmit(?:\s|$|=true\b)/u.test(link);
-    const declOnly = /(?:^|\s)--emitDeclarationOnly(?:\s|$|=true\b)/u.test(link);
-    if (!noEmit && !declOnly) return true;
+    const cliNoEmit = /(?:^|\s)--noEmit(?:\s|$|=true\b)/u.test(link);
+    const cliEmitOverride = /(?:^|\s)--noEmit(?:=false|\s+false)\b/u.test(link);
+    const cliDeclOnly = /(?:^|\s)--emitDeclarationOnly(?:\s|$|=true\b)/u.test(link);
+    const cliDeclOverride = /(?:^|\s)--emitDeclarationOnly(?:=false|\s+false)\b/u.test(link);
+    const usesOtherProject = /(?:^|\s)(?:-p|--project|-b|--build)(?:=|\s|$)/u.test(link);
+    const blockedByConfig =
+      tsConfigNoEmit && !usesOtherProject && !cliEmitOverride && !cliDeclOverride;
+    if (!cliNoEmit && !cliDeclOnly && !blockedByConfig) return true;
   }
   if (
     /\b(?:tsup|tsdown|esbuild|rollup|rolldown|webpack|swc|babel|vite\s+build|next\s+build)\b/u.test(
@@ -726,12 +758,19 @@ function commandLinkRunsBuild(
   }
   for (const m of link.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)/gu)) {
     const target = m[1]!;
-    if (target !== selfKey && scriptRunsBuild(target, scripts, depth + 1)) return true;
+    if (target !== selfKey && scriptRunsBuild(target, scripts, depth + 1, tsConfigNoEmit)) {
+      return true;
+    }
   }
   for (const m of link.matchAll(/\b(?:npm-run-all2?|run-[sp])\s+([^\n&|;]+)/gu)) {
     for (const token of m[1]!.trim().split(/\s+/u)) {
       if (token.startsWith('-') || token === selfKey) continue;
-      if (Object.hasOwn(scripts, token) && scriptRunsBuild(token, scripts, depth + 1)) return true;
+      if (
+        Object.hasOwn(scripts, token) &&
+        scriptRunsBuild(token, scripts, depth + 1, tsConfigNoEmit)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -741,28 +780,32 @@ function scriptRunsBuild(
   key: string,
   scripts: Readonly<Record<string, string>>,
   depth = 0,
+  tsConfigNoEmit = false,
 ): boolean {
   if (depth > 3) return false;
   const val = scripts[key];
   if (!val) return false;
   return val
     .split(/\s*(?:&&|;)\s*/u)
-    .some((link) => commandLinkRunsBuild(link, key, scripts, depth));
+    .some((link) => commandLinkRunsBuild(link, key, scripts, depth, tsConfigNoEmit));
 }
 
 function scriptBuildsBeforeRunner(
   scriptKey: string | undefined,
   scripts: Readonly<Record<string, string>>,
+  tsConfigNoEmit = false,
 ): boolean {
   if (!scriptKey) return false;
   const preKey = `pre${scriptKey}`;
-  if (Object.hasOwn(scripts, preKey) && scriptRunsBuild(preKey, scripts)) return true;
+  if (Object.hasOwn(scripts, preKey) && scriptRunsBuild(preKey, scripts, 0, tsConfigNoEmit)) {
+    return true;
+  }
   const raw = scripts[scriptKey];
   if (!raw || !raw.includes('&&')) return false;
   const beforeLast = raw.slice(0, raw.lastIndexOf('&&'));
   return beforeLast
     .split(/\s*(?:&&|;)\s*/u)
-    .some((link) => commandLinkRunsBuild(link, scriptKey, scripts, 0));
+    .some((link) => commandLinkRunsBuild(link, scriptKey, scripts, 0, tsConfigNoEmit));
 }
 
 function pickProjectBuildCommand(
@@ -821,8 +864,10 @@ export function findUnbuiltCompiledTarget(
   const scripts = scriptsOf(manifest);
   const rootScripts = scriptsOf(root);
   const directFallback = target.runner === 'node' && Boolean(target.nodePositional);
+  const tsInfo = readTsConfigInfo(paths, read, target.scope);
+  const tsOutDir = tsInfo?.outDir ?? null;
 
-  if (!directFallback && scriptBuildsBeforeRunner(target.scriptKey, scripts)) {
+  if (!directFallback && scriptBuildsBeforeRunner(target.scriptKey, scripts, tsInfo?.noEmit)) {
     return null;
   }
   if (scopeAlreadyBuilt.has(target.scope)) return null;
@@ -879,10 +924,9 @@ export function findUnbuiltCompiledTarget(
   }
   if (patterns.length === 0) return null;
 
-  const tsConfig = readTsConfigOutDir(paths, read, target.scope);
   const scopePrefix = target.scope === '.' ? '' : `${target.scope}/`;
   const hasTsFiles =
-    tsConfig !== null ||
+    tsInfo !== null ||
     paths.some(
       (p) =>
         p.startsWith(scopePrefix) &&
@@ -899,11 +943,11 @@ export function findUnbuiltCompiledTarget(
     if (!prefix) continue;
     const firstSeg = prefix.split('/')[0]!;
     const matchesTsOutDir =
-      tsConfig !== null && (prefix === tsConfig.outDir || prefix.startsWith(`${tsConfig.outDir}/`));
+      tsOutDir !== null && (prefix === tsOutDir || prefix.startsWith(`${tsOutDir}/`));
     const matchesStandardDir = STANDARD_COMPILED_DIR.test(firstSeg);
     if (!matchesTsOutDir && !matchesStandardDir) continue;
 
-    const compiledRootRel = matchesTsOutDir && tsConfig ? tsConfig.outDir : prefix;
+    const compiledRootRel = matchesTsOutDir && tsOutDir ? tsOutDir : prefix;
     const compiledFull = normalizeScopeSubpath(target.scope, compiledRootRel);
     if (!compiledFull) continue;
     const cleanPattern = pattern.trim().replaceAll('\\', '/').replace(/^\.\//u, '');
@@ -913,10 +957,10 @@ export function findUnbuiltCompiledTarget(
       if (target.scope !== '.' && !p.startsWith(scopePrefix)) return false;
       const rel = target.scope === '.' ? p : p.slice(scopePrefix.length);
       if (patternRx) return patternRx.test(rel);
+      // Explicit tracked file (e.g. `mocha lib/checks.js`) counts directly; directory targets require a test file.
+      if (rel === cleanPattern) return true;
       return (
-        (rel === cleanPattern || rel.startsWith(`${cleanPattern}/`)) &&
-        /\.[cm]?jsx?$/u.test(rel) &&
-        JS_TEST_FILE.test(rel)
+        rel.startsWith(`${cleanPattern}/`) && /\.[cm]?jsx?$/u.test(rel) && JS_TEST_FILE.test(rel)
       );
     });
     if (hasTrackedMatch) continue;
@@ -926,7 +970,7 @@ export function findUnbuiltCompiledTarget(
       compiledDir: compiledFull,
       pattern,
       scriptKey: target.scriptKey,
-      buildCommand: pickProjectBuildCommand(pm, scripts, rootScripts, tsConfig !== null),
+      buildCommand: pickProjectBuildCommand(pm, scripts, rootScripts, tsInfo !== null),
     };
   }
   return null;
@@ -935,12 +979,15 @@ export function findUnbuiltCompiledTarget(
 /** Whether a planned target already runs a build step before its runner in `scope`. */
 export function targetBuildsScope(
   target: PlannedTarget,
+  paths: readonly string[],
+  read: PresetProject['read'],
   root: Manifest | null,
   memberMap: ReadonlyMap<string, WorkspaceMember>,
 ): boolean {
   if (target.runner === 'node' && Boolean(target.nodePositional)) return false;
   const manifest = target.scope === '.' ? root : (memberMap.get(target.scope)?.manifest ?? null);
-  return scriptBuildsBeforeRunner(target.scriptKey, scriptsOf(manifest));
+  const tsInfo = readTsConfigInfo(paths, read, target.scope);
+  return scriptBuildsBeforeRunner(target.scriptKey, scriptsOf(manifest), tsInfo?.noEmit);
 }
 
 function checkMochaRecord(config: Record<string, unknown>, source: string): string | null {

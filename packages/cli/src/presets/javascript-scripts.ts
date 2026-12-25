@@ -539,6 +539,7 @@ function parseMochaSpecInfo(args: readonly string[]) {
   let hasNarrowingFilter = false;
   let hasSpecOrFileFlag = false;
   let recursive = false;
+  let noConfig = false;
   let config: string | null = null;
   let ui: string | null = null;
   let pkg: string | null = null;
@@ -547,6 +548,7 @@ function parseMochaSpecInfo(args: readonly string[]) {
     if (arg.startsWith('-')) {
       const [flag, inline] = splitFlag(arg);
       if (flag === '--recursive') recursive = true;
+      if (flag === '--no-config') noConfig = true;
       if (flag === '--config') config = inline ?? args[index + 1] ?? null;
       if (flag === '--extension') {
         const val = inline ?? args[index + 1];
@@ -583,6 +585,7 @@ function parseMochaSpecInfo(args: readonly string[]) {
     hasNarrowingFilter,
     hasSpecOrFileFlag,
     recursive,
+    noConfig,
     config,
   };
 }
@@ -606,6 +609,7 @@ export function mochaCovers(
   const cand = parseMochaSpecInfo(candidateArgs);
   if (exist.hasNarrowingFilter || exist.hasSpecOrFileFlag || cand.hasSpecOrFileFlag) return false;
   if (cand.recursive && !exist.recursive) return false;
+  if (exist.noConfig !== cand.noConfig) return false;
   const existCfg = exist.config ?? existingConfig ?? null;
   if (cand.config !== null && cand.config !== existCfg) return false;
   if (cand.config === null && exist.config !== null) return false;
