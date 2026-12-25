@@ -5684,7 +5684,7 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
   const difyShape = planPure({
     'package.json': JSON.stringify({ name: 'dify', private: true, packageManager: 'pnpm@10.0.0' }),
     'pnpm-lock.yaml': PNPM_LOCK_V9,
-    'pnpm-workspace.yaml': 'packages:\n  - cli\n  - web\n  - packages/*\n',
+    'pnpm-workspace.yaml': 'packages:\n  - cli\n  - web\n  - e2e\n  - packages/*\n',
     'cli/package.json': JSON.stringify({
       name: 'cli',
       scripts: {
@@ -5694,6 +5694,16 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
       },
       devDependencies: { 'vite-plus': '0.1.0' },
     }),
+    'e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      scripts: {
+        e2e: 'node ./scripts/run-cucumber.ts',
+        'test:unit': 'vp test run',
+      },
+      devDependencies: { '@playwright/test': '1.50.0', 'vite-plus': '0.1.0' },
+    }),
+    'e2e/tests/readiness.test.ts':
+      "import type { Page } from '@playwright/test';\nexport type P = Page;\n",
     'web/package.json': JSON.stringify({
       name: 'web',
       scripts: { test: 'vp test --project unit', 'test:browser': 'vp test --project browser' },
@@ -5709,7 +5719,7 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     }),
   });
   assert.ok(typeof difyShape !== 'string', String(difyShape));
-  assert.equal(difyShape.commands.length, 4, JSON.stringify(difyShape.commands));
+  assert.equal(difyShape.commands.length, 5, JSON.stringify(difyShape.commands));
   for (const scriptName of ['test:e2e', 'test:browser', 'test:visual']) {
     assert.ok(
       difyShape.notRun?.some(
