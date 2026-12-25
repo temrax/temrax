@@ -446,11 +446,16 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
   }));
   try {
     const result = recognizedCommands(root, paths, adapter, tracked);
+    const extraNotRun = result.notRun ?? [];
+    const extraKeys = new Set(extraNotRun.map((item) => `${item.technology}\0${item.folder}`));
     return {
       setup: result.setup,
       notCovered: result.notCovered,
       notes: result.notes,
-      notRun: [...notRun, ...(result.notRun ?? [])],
+      notRun: [
+        ...notRun.filter((item) => !extraKeys.has(`${item.technology}\0${item.folder}`)),
+        ...extraNotRun,
+      ],
     };
   } catch (error) {
     if (error instanceof CliRefusal && error.code === 'stack_unsupported') {
