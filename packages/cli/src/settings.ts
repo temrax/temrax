@@ -1,3 +1,4 @@
+import { usualGitPlaces } from '@temrax/vcs-local';
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Host } from './host.ts';
@@ -39,13 +40,6 @@ function linuxPath(value: string, name: string): string {
   return value;
 }
 
-// The usual places of Git, in order. On Windows the real executable comes first: the launcher in
-// `cmd` starts it as a child, so each call through the launcher costs a second process start.
-const USUAL_GIT: Readonly<Record<'win32' | 'other', readonly string[]>> = {
-  win32: ['C:\\Program Files\\Git\\mingw64\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe'],
-  other: ['/usr/bin/git'],
-};
-
 // The Git executable: the option as given, else the first usual place that exists. Git is never
 // looked up on the search path, which a candidate could steer, and no place is derived from the
 // environment. `exists` is the file check; tests replace it.
@@ -56,7 +50,7 @@ export function gitExecutable(
 ): string {
   const given = options.value('--git');
   if (given !== undefined) return hostPath(host, given, '--git');
-  const usual = USUAL_GIT[host.platform === 'win32' ? 'win32' : 'other'];
+  const usual = usualGitPlaces(host.platform);
   const found = usual.find((place) => exists(place));
   if (found === undefined)
     throw new CliRefusal(

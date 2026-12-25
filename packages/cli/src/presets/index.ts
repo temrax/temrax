@@ -1,6 +1,11 @@
 // The technologies `temrax init` recognizes beside a plain Node or a plain Python project: one
 // import and one entry each.
 import { posix } from 'node:path';
+import {
+  accountForRepositoryTests,
+  standaloneSuiteTitles,
+  type ObservedPreset,
+} from './account.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -14,7 +19,7 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
-import type { NotRun, Preset } from './types.ts';
+import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 export const presets: readonly Preset[] = [
   java,
@@ -34,7 +39,7 @@ export const presets: readonly Preset[] = [
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:\.github|node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
 
 export interface FoundProject {
   readonly preset: Preset;
@@ -42,33 +47,102 @@ export interface FoundProject {
   readonly folder: string;
 }
 
+const inTests = /^tests?\/[^/]*$/u;
 export interface TestsNotRun extends NotRun {
   readonly technology: string;
 }
 
-/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
+interface FoundMetadata {
+  readonly paths: readonly string[];
+  readonly standaloneOnly: boolean;
+}
+
+const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
+
+function standaloneSuitePreset(title: string): Preset {
+  return {
+    title,
+    markers: [],
+    commands: () =>
+      `Temrax has no preset for ${title} yet. Name the test command with --test-command and --test-reports.`,
+  };
+}
+
+function normalizeCommandCwd(folder: string, command: PresetCommand): PresetCommand {
+  if (folder === '.') return command;
+  return {
+    ...command,
+    cwd: command.cwd === undefined ? folder : posix.join(folder, command.cwd),
+  };
+}
+
+/**
+ * The same projects. Each notes in `notRun` what its answer leaves out, by its place in the
+ * repository, and after the last preset runs the unified end-of-presets repository test account.
+ */
 export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
-  return projects.map(({ preset, folder }): FoundProject => {
+  const meta = metadataByFound.get(projects);
+  const observed: ObservedPreset[] = [];
+  const fallbackPaths = new Set<string>();
+  let refused = false;
+  let repoRead: ((path: string) => string | null) | null = null;
+
+  return projects.map(({ preset, folder }, index): FoundProject => {
     const commands: Preset['commands'] = (project) => {
+      if (repoRead === null) {
+        repoRead =
+          folder === '.'
+            ? project.read
+            : (repoPath: string) => project.read(posix.relative(folder, repoPath));
+      }
+      if (meta === undefined) {
+        for (const path of project.paths) fallbackPaths.add(posix.join(folder, path));
+      }
       const answer = preset.commands(project);
-      if (typeof answer !== 'string') {
-        for (const { folder: module, file, reason } of answer.notRun ?? [])
+      if (typeof answer === 'string') {
+        refused = true;
+      } else {
+        for (const { folder: module, file, reason } of answer.notRun ?? []) {
           notRun.push({
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
             reason,
           });
-        if (folder !== '.' && answer.commands.some((command) => command.cwd !== undefined)) {
-          return {
-            ...answer,
-            commands: answer.commands.map((command) =>
-              command.cwd === undefined
-                ? command
-                : { ...command, cwd: posix.join(folder, command.cwd) },
-            ),
-          };
         }
+        observed.push({
+          folder,
+          technology: preset.title,
+          commands: answer.commands.map((command) => normalizeCommandCwd(folder, command)),
+          withoutTests: (answer.withoutTests ?? []).map((empty) => posix.join(folder, empty)),
+        });
+      }
+
+      if (index === projects.length - 1 && !refused) {
+        const allPaths = meta?.paths ?? [...fallbackPaths].sort();
+        const extra = accountForRepositoryTests({
+          paths: allPaths,
+          read: repoRead ?? (() => null),
+          observed,
+          notRun,
+          standaloneOnly: meta?.standaloneOnly ?? false,
+        });
+        for (const item of extra) notRun.push(item);
+      }
+
+      if (
+        typeof answer !== 'string' &&
+        folder !== '.' &&
+        answer.commands.some((command) => command.cwd !== undefined)
+      ) {
+        return {
+          ...answer,
+          commands: answer.commands.map((command) =>
+            command.cwd === undefined
+              ? command
+              : { ...command, cwd: posix.join(folder, command.cwd) },
+          ),
+        };
       }
       return answer;
     };
@@ -79,7 +153,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
 export function findProjects(paths: readonly string[]): readonly FoundProject[] {
   const own = paths.filter((path) => !passedOver.test(path));
-  return presets.flatMap((preset) => {
+  const found: FoundProject[] = presets.flatMap((preset) => {
     const markers = preset.markers.map(
       (marker) =>
         new RegExp(
@@ -92,6 +166,10 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     );
     const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
     let files = own.filter(matches);
+    if (files.length === 0 && preset.onlyInTests) {
+      const all = paths.filter(matches);
+      if (all.every((path) => inTests.test(path))) files = all;
+    }
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.
@@ -111,4 +189,14 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
+  let standaloneOnly = false;
+  if (found.length === 0) {
+    const titles = standaloneSuiteTitles(paths);
+    if (titles.length > 0) {
+      standaloneOnly = true;
+      for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
+    }
+  }
+  metadataByFound.set(found, { paths, standaloneOnly });
+  return found;
 }

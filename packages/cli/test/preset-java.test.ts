@@ -444,6 +444,168 @@ test('Gradle excludes modules omitted from static settings.gradle(.kts) and name
   ]);
 });
 
+test('V1.114 Maven: inherited <testSourceDirectory>, root <modules> omission, and Eclipse Tycho bundles', () => {
+  // google/guava shape: parent sets <testSourceDirectory>test</testSourceDirectory>, child inherits,
+  // and android/ sibling build is omitted from root <modules>.
+  const guava: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>guava-parent</artifactId>',
+      '<modules><module>guava</module><module>guava-tests</module></modules>',
+      '<build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    ].join('\n'),
+    'guava/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava</artifactId></project>',
+    'guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+    'android/pom.xml':
+      '<project><artifactId>guava-android-parent</artifactId><build><testSourceDirectory>test</testSourceDirectory></build></project>',
+    'android/guava-tests/pom.xml':
+      '<project><parent><artifactId>guava-android-parent</artifactId></parent><artifactId>guava-tests</artifactId></project>',
+    'android/guava-tests/test/com/google/common/ListsTest.java': '@Test void ok() {}',
+  };
+  const guavaAnswer = commands(project(guava));
+  assert.ok(typeof guavaAnswer !== 'string');
+  assert.equal(guavaAnswer.commands.length, 1);
+  assert.deepEqual(requiredBy(guava), [['guava-tests'], [], []]);
+  assert.deepEqual(guavaAnswer.notRun, [
+    { folder: 'android/guava-tests', file: 'pom.xml', reason: 'does not include this module' },
+  ]);
+
+  // Custom <testSourceDirectory> on one module never falsely requires a sibling module that uses
+  // the default directory and happens to hold a plain `test/` folder.
+  const noLeak: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'custom/pom.xml':
+      '<project><artifactId>custom</artifactId><build><testSourceDirectory>${project.basedir}/custom-tests</testSourceDirectory></build></project>',
+    'custom/custom-tests/CustomTest.java': '@Test void ok() {}',
+    'other/pom.xml': '<project><artifactId>other</artifactId></project>',
+    'other/src/test/java/OtherTest.java': '@Test void ok() {}',
+    'other/custom-tests/FixtureTest.java': '',
+  };
+  assert.deepEqual(requiredBy(noLeak), [['custom', 'other'], [], []]);
+
+  // dbeaver/dbeaver shape: Eclipse Tycho test bundles (eclipse-test-plugin) dominate profile-only
+  // standard Maven tests -> refuses cleanly instead of silently ignoring 488 Tycho classes.
+  const dbeaver: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>dbeaver</artifactId>',
+      '<modules><module>plugins</module></modules>',
+      '<profiles><profile><id>eclipse-babel</id><modules><module>tools/babel</module></modules></profile></profiles>',
+      '</project>',
+    ].join('\n'),
+    'tools/babel/pom.xml': '<project><artifactId>babel</artifactId></project>',
+    'tools/babel/src/test/java/BabelTest.java': '@Test void ok() {}',
+    'test/pom.xml': [
+      '<project><artifactId>test-parent</artifactId><modules><module>org.jkiss.dbeaver.model.test</module></modules>',
+      '<build><plugins><plugin><artifactId>tycho-surefire-plugin</artifactId></plugin></plugins></build></project>',
+    ].join('\n'),
+    'test/org.jkiss.dbeaver.model.test/pom.xml':
+      '<project><artifactId>model.test</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'test/org.jkiss.dbeaver.model.test/src/ModelTest.java': '@Test void ok() {}',
+    'test/org.jkiss.dbeaver.model.test/src/SqlTest.java': '@Test void ok() {}',
+  };
+  const dbeaverRefusal = refusalOf(dbeaver);
+  assert.match(
+    dbeaverRefusal,
+    /Eclipse Tycho \(1 eclipse-test-plugin bundle, such as "test\/org\.jkiss\.dbeaver\.model\.test"\)/u,
+  );
+  assert.match(dbeaverRefusal, /--test-command/u);
+  assert.match(dbeaverRefusal, /--test-folder/u);
+
+  // READING-597 M2: `<module>core/pom.xml</module>` is treated as folder `core`, an
+  // `<activeByDefault>true</activeByDefault>` profile module counts as required (matching main),
+  // an activation-conditioned profile module is named with unknown activation + optional reports,
+  // and a manual profile module is named with its profile id + optional reports.
+  const profileAndXml: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>root</artifactId>',
+      '<modules><module>core/pom.xml</module></modules>',
+      '<profiles>',
+      '<profile><id>default-on</id><activation><activeByDefault>true</activeByDefault></activation><modules><module>extras</module></modules></profile>',
+      '<profile><id>jdk17</id><activation><jdk>17</jdk></activation><modules><module>jdk17-mod</module></modules></profile>',
+      '<profile><id>manual-only</id><modules><module>manual-mod</module></modules></profile>',
+      '</profiles>',
+      '</project>',
+    ].join('\n'),
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extras/pom.xml': '<project><artifactId>extras</artifactId></project>',
+    'extras/src/test/java/BarTest.java': '@Test void ok() {}',
+    'jdk17-mod/pom.xml': '<project><artifactId>jdk17-mod</artifactId></project>',
+    'jdk17-mod/src/test/java/JdkTest.java': '@Test void ok() {}',
+    'manual-mod/pom.xml': '<project><artifactId>manual-mod</artifactId></project>',
+    'manual-mod/src/test/java/ManualTest.java': '@Test void ok() {}',
+  };
+  const profileAnswer = commands(project(profileAndXml));
+  assert.ok(typeof profileAnswer !== 'string');
+  assert.deepEqual(profileAnswer.notRun, [
+    {
+      folder: 'jdk17-mod',
+      file: 'pom.xml',
+      reason: 'is in profile "jdk17" whose activation cannot be determined from pom.xml',
+    },
+    { folder: 'manual-mod', file: 'pom.xml', reason: 'is in profile "manual-only"' },
+  ]);
+  const profileCmd = profileAnswer.commands[0]!;
+  assert.ok(profileCmd.reports !== 'stdout');
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'jdk17-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.ok(
+    profileCmd.reports.some(
+      (place) =>
+        place.files === 'manual-mod/target/surefire-reports/TEST-*.xml' && place.optional === true,
+    ),
+  );
+  assert.deepEqual(requiredBy(profileAndXml).slice(0, 3), [['core', 'extras'], [], []]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: profileAnswer.commands } },
+      }),
+    ),
+  );
+
+  // READING-597 S2: pomless Tycho (`.mvn/extensions.xml` with `tycho-build` + MANIFEST.MF) refuses
+  // with the Tycho message instead of "no test".
+  const pomlessTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>tycho-root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'bundles/demo.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: demo.tests\n',
+    'bundles/demo.tests/src/DemoTest.java': '@Test void ok() {}',
+  };
+  assert.match(refusalOf(pomlessTycho), /Eclipse Tycho.*pomless/u);
+
+  // Rule 1 counterpart: a side eclipse-test-plugin bundle beside a larger standard Maven suite
+  // sets up Maven and names the Tycho bundle under notRun.
+  const sideTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/OneTest.java': '@Test void ok() {}',
+    'core/src/test/java/TwoTest.java': '@Test void ok() {}',
+    'ide/pom.xml':
+      '<project><artifactId>ide</artifactId><packaging>eclipse-test-plugin</packaging></project>',
+    'ide/src/IdeTest.java': '@Test void ok() {}',
+  };
+  const sideAnswer = commands(project(sideTycho));
+  assert.ok(typeof sideAnswer !== 'string');
+  assert.equal(sideAnswer.commands.length, 1);
+  assert.deepEqual(sideAnswer.notRun, [
+    {
+      folder: 'ide',
+      file: 'ide/pom.xml',
+      reason:
+        'uses Eclipse Tycho (eclipse-test-plugin), which the standard Maven preset does not cover',
+    },
+  ]);
+});
+
 test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/chars (F2), parent-of-running-child (F3), dotted/setProjectDir/regex (F4), and capped notes (F7)', () => {
   // F1: hiero-consensus-node (unknown settings plugin + unknown top-level block) and
   // gradle-project-setup-howto (unknown settings plugin) stay dynamic and keep all modules required.
@@ -617,4 +779,132 @@ test('Gradle settings safety guards: unknown plugins/blocks (F1), schema limits/
   );
   assert.equal(dynNotes.length, 1);
   assert.match(dynNotes[0]!, /"mod-1", "mod-2", "mod-3", "mod-4", "mod-5" and 3 more/u);
+});
+
+test('V1.125 S2: Maven resolves <testSourceDirectory> properties, names unresolved properties, and handles mixed pomless Tycho', () => {
+  // Resolved property in own POM and inherited chained property from parent POM.
+  const resolvedProp: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>root</artifactId>',
+      '<properties><tests.root>src/custom</tests.root><tests.leaf>java</tests.leaf></properties>',
+      '<modules><module>a</module><module>b</module></modules>',
+      '</project>',
+    ].join('\n'),
+    'a/pom.xml': [
+      '<project>',
+      '<parent><artifactId>root</artifactId><relativePath>../pom.xml</relativePath></parent>',
+      '<artifactId>a</artifactId>',
+      '<properties><a.tests>custom-tests</a.tests></properties>',
+      '<build><testSourceDirectory>${project.basedir}/${a.tests}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'a/custom-tests/AlphaTest.java': '@Test void ok() {}',
+    'b/pom.xml': [
+      '<project>',
+      '<parent><artifactId>root</artifactId><relativePath>../pom.xml</relativePath></parent>',
+      '<artifactId>b</artifactId>',
+      '<build><testSourceDirectory>${tests.root}/${tests.leaf}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'b/src/custom/java/BetaTest.java': '@Test void ok() {}',
+  };
+  const resolvedAnswer = commands(project(resolvedProp));
+  assert.ok(typeof resolvedAnswer !== 'string');
+  assert.equal(resolvedAnswer.commands.length, 1);
+  assert.equal(resolvedAnswer.notRun, undefined);
+  assert.deepEqual(requiredBy(resolvedProp), [['a', 'b'], [], []]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: { stack: { adapter: 'command', commands: resolvedAnswer.commands } },
+      }),
+    ),
+  );
+
+  // Unresolvable property alone refuses clearly instead of claiming "no test".
+  const soloUnresolved: Readonly<Record<string, string>> = {
+    'pom.xml': [
+      '<project><artifactId>solo</artifactId>',
+      '<build><testSourceDirectory>${external.tests.dir}</testSourceDirectory></build>',
+      '</project>',
+    ].join('\n'),
+    'alt/SoloTest.java': '@Test void ok() {}',
+  };
+  const soloMsg = refusalOf(soloUnresolved);
+  assert.match(soloMsg, /<testSourceDirectory> to "\$\{external\.tests\.dir\}"/u);
+  assert.match(soloMsg, /--test-command/u);
+
+  // Unresolvable property on a side module beside a covered standard module -> Maven runs and
+  // names the side module under notRun.
+  const mixedUnresolved: Readonly<Record<string, string>> = {
+    'pom.xml':
+      '<project><artifactId>root</artifactId><modules><module>core</module><module>extra</module></modules></project>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'extra/pom.xml':
+      '<project><artifactId>extra</artifactId><build><testSourceDirectory>${cli.tests.dir}</testSourceDirectory></build></project>',
+    'extra/other/ExtraTest.java': '@Test void ok() {}',
+  };
+  const mixedAnswer = commands(project(mixedUnresolved));
+  assert.ok(typeof mixedAnswer !== 'string');
+  assert.equal(mixedAnswer.commands.length, 1);
+  assert.deepEqual(mixedAnswer.notRun, [
+    {
+      folder: 'extra',
+      file: 'extra/pom.xml',
+      reason: 'sets <testSourceDirectory> to "${cli.tests.dir}", which setup cannot evaluate',
+    },
+  ]);
+
+  // Mixed Maven + smaller pomless Tycho bundle -> sets up Maven and names pomless bundle in notRun.
+  const sidePomless: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/OneTest.java': '@Test void ok() {}',
+    'core/src/test/java/TwoTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: ui.tests\n',
+    'bundles/ui.tests/src/UiTest.java': '@Test void ok() {}',
+  };
+  const sidePomlessAnswer = commands(project(sidePomless));
+  assert.ok(typeof sidePomlessAnswer !== 'string');
+  assert.equal(sidePomlessAnswer.commands.length, 1);
+  assert.deepEqual(sidePomlessAnswer.notRun, [
+    {
+      folder: 'bundles/ui.tests',
+      file: 'bundles/ui.tests/META-INF/MANIFEST.MF',
+      reason: 'uses pomless Eclipse Tycho, which the standard Maven preset does not cover',
+    },
+  ]);
+
+  // Larger pomless Tycho suite beside 1 standard Maven test -> refuses naming the pomless bundle.
+  const majorPomless: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml':
+      '<extensions><extension><groupId>org.eclipse.tycho</groupId><artifactId>tycho-build</artifactId></extension></extensions>',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: ui.tests\n',
+    'bundles/ui.tests/src/OneTest.java': '@Test void ok() {}',
+    'bundles/ui.tests/src/TwoTest.java': '@Test void ok() {}',
+  };
+  assert.match(
+    refusalOf(majorPomless),
+    /Eclipse Tycho \(1 pomless OSGi bundle, such as "bundles\/ui\.tests"\)/u,
+  );
+
+  // Commented-out tycho-build in .mvn/extensions.xml does not trigger a false Tycho refusal or notRun.
+  const commentedTycho: Readonly<Record<string, string>> = {
+    'pom.xml': '<project><artifactId>root</artifactId></project>',
+    '.mvn/extensions.xml': '<!-- <artifactId>tycho-build</artifactId> --><extensions/>',
+    'bundles/lib/META-INF/MANIFEST.MF': 'Bundle-SymbolicName: lib\n',
+    'bundles/lib/src/LibTest.java': '@Test void ok() {}',
+    'core/pom.xml': '<project><artifactId>core</artifactId></project>',
+    'core/src/test/java/CoreTest.java': '@Test void ok() {}',
+  };
+  const commentedAnswer = commands(project(commentedTycho));
+  assert.ok(typeof commentedAnswer !== 'string');
+  assert.equal(commentedAnswer.notRun, undefined);
 });
