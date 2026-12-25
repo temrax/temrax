@@ -149,9 +149,16 @@ test('only a command that did not pass leaves its output, in one private file', 
     const { output } = line.commands[0];
     const state = join(world.home, '.temrax', 'state');
     // Nothing else of the private state holds it, neither a record nor a journal.
+    const compileError = tool.exit !== undefined && tool.exit !== 0 && tool.write === undefined;
     for (const text of [PRINTED, COMPLAINT]) {
       assert.deepEqual(holding(state, text), output === undefined ? [] : [output]);
-      assert.ok(!JSON.stringify(line).includes(text.trim()));
+      if (!compileError) assert.ok(!JSON.stringify(line).includes(text.trim()));
+    }
+    if (compileError) {
+      assert.deepEqual(line.commands[0].problems, [
+        `The command ended with exit code ${tool.exit} before writing any test report.`,
+        (PRINTED + COMPLAINT).trim(),
+      ]);
     }
     assert.equal(git(world.repository, ['status', '--porcelain', '--ignored=no']), '');
     assert.deepEqual(holding(world.repository, COMPLAINT.trim()), [

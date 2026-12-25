@@ -169,9 +169,10 @@ Temrax therefore keeps the output of a command that ended red or blocked, or tha
 - Each report that names a failed test lies beside it as `report-<name>-<number>`, with the bytes the
   command wrote. At most 20 are kept, and the answer names them under `reports`.
 
-Test output can contain private data, such as paths, names or values from a test database. The files
-stay on this computer. Temrax names their paths in the answer and copies the content nowhere: not into
-a record, the observer journal, a pull request or a comment. Look at the file before you pass it on.
+Test output can contain private data, such as paths, names or values from a test database. The full
+files stay on this computer and are never copied into a record, the observer journal, a pull request
+or a comment; the answer itself carries only bounded, control-stripped, secret-checked excerpts for
+failed tests (`reasons`) and compile errors (`problems`). Look at the file before you pass it on.
 Temrax does not delete it. You can delete the output and the reports at any time. Leave
 `verify-result.json` beside them, which `temrax observe` reads.
 
