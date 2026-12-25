@@ -102,6 +102,38 @@ test('owner-check names explicit write grants at both elevations without assumin
   }
 });
 
+test('only a missing runtime on Windows ARM64 calls for x64 Node.js', () => {
+  const step = (
+    platform: NodeJS.Platform,
+    arch: NodeJS.Architecture,
+    detail = 'helper-runtime-missing',
+  ) =>
+    helperDiagnosis(
+      [
+        {
+          outcome: 'helper_start_failed',
+          cause: {
+            call: 'provision',
+            executable: 'fixture',
+            code: null,
+            errno: null,
+            status: null,
+            signal: null,
+            detail,
+          },
+          evidence: 'not_queried',
+          policy: null,
+        },
+      ],
+      'unknown',
+      { platform, arch },
+    ).steps[0]!;
+  assert.match(step('win32', 'arm64'), /x64 Node\.js/u);
+  assert.match(step('win32', 'x64'), /keeper-runtime\.ts install/u);
+  assert.doesNotMatch(step('linux', 'arm64'), /x64 Node\.js/u);
+  assert.match(step('win32', 'arm64', 'helper-runtime-changed'), /differs from the pins/u);
+});
+
 function firstRun(t: test.TestContext) {
   const world = makeWorld(t, 'fresh');
   const state = join('home', '.temrax', 'state');
