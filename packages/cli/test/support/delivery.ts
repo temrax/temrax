@@ -53,8 +53,11 @@ if (existsSync('build/bad')) process.exitCode = 1;
   ),
 });
 
+let cachedCommandConfig: string | undefined;
+
 /** The configuration `temrax init` writes for a project whose test command the caller names. */
 async function setUp(t: TestContext, files: Files): Promise<string> {
+  if (cachedCommandConfig !== undefined) return cachedCommandConfig;
   const { root, host, lines } = makeHost(t);
   const folder = makeRepository(root, files);
   const command = ['unit', 'slow'].flatMap((name) => [
@@ -64,7 +67,12 @@ async function setUp(t: TestContext, files: Files): Promise<string> {
   assert.equal(await run(['init', '--repository', folder, ...command], host), 0, lines.at(-1));
   const config = JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8'));
   // This project wants no collection after a delivery.
-  return JSON.stringify({ ...config, observation: { collectAfterDelivery: false } }, null, 2);
+  cachedCommandConfig = JSON.stringify(
+    { ...config, observation: { collectAfterDelivery: false } },
+    null,
+    2,
+  );
+  return cachedCommandConfig;
 }
 
 export async function setup(

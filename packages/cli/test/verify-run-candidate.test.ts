@@ -58,42 +58,51 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
         }),
       },
     );
-  const rule = project(['other.ts']);
-  assert.equal(await run(['verify', 'plan', ...rule.shared()], rule.host), EXIT.passed);
-  assert.deepEqual(rule.line().plan.checks, []);
-  assert.equal(
-    await run(['verify', 'approve', ...rule.shared(), ...APPROVE], rule.host),
-    EXIT.passed,
-  );
-  const valid = await priorApproval(rule);
-  assert.equal(
-    await run(['verify', 'run', ...rule.shared(), '--approval', valid], rule.host),
-    EXIT.passed,
-    JSON.stringify(rule.line()),
-  );
-  assert.equal(rule.line().mode, 'required');
+  const checkRule = async () => {
+    const rule = project(['other.ts']);
+    assert.equal(await run(['verify', 'plan', ...rule.shared()], rule.host), EXIT.passed);
+    assert.deepEqual(rule.line().plan.checks, []);
+    assert.equal(
+      await run(['verify', 'approve', ...rule.shared(), ...APPROVE], rule.host),
+      EXIT.passed,
+    );
+    const valid = await priorApproval(rule);
+    assert.equal(
+      await run(['verify', 'run', ...rule.shared(), '--approval', valid], rule.host),
+      EXIT.passed,
+      JSON.stringify(rule.line()),
+    );
+    assert.equal(rule.line().mode, 'required');
+  };
 
-  const world = project(['example.ts']);
-  for (const args of [['plan'], ['approve', ...APPROVE]]) {
-    assert.equal(await run(['verify', ...args, ...world.shared()], world.host), EXIT.domainBlocked);
-    assert.deepEqual(world.line().admission, {
-      outcome: 'refused',
-      reason: 'mixed_change',
-      rules: ['temrax.config.json'],
-      product: ['example.ts'],
-    });
-  }
-  // The full-selection path stores a counted scaffold but cannot run a mixed step.
-  assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.domainBlocked);
-  assert.equal(world.line().admission.reason, 'mixed_change');
-  const approval = await priorApproval(world);
-  const line = ['verify', 'run', ...world.shared(), '--approval', approval];
-  assert.equal(await run(line, world.host), EXIT.domainBlocked);
-  const ran = world.line();
-  assert.deepEqual(
-    [ran.outcome, ran.reason, ran.mode, ran.blocks, ran.admission.reason],
-    ['blocked', 'unbound_plan', 'required', true, 'mixed_change'],
-  );
-  assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
-  assert.equal(ran.counts.fresh, 0);
+  const checkMixed = async () => {
+    const world = project(['example.ts']);
+    for (const args of [['plan'], ['approve', ...APPROVE]]) {
+      assert.equal(
+        await run(['verify', ...args, ...world.shared()], world.host),
+        EXIT.domainBlocked,
+      );
+      assert.deepEqual(world.line().admission, {
+        outcome: 'refused',
+        reason: 'mixed_change',
+        rules: ['temrax.config.json'],
+        product: ['example.ts'],
+      });
+    }
+    // The full-selection path stores a counted scaffold but cannot run a mixed step.
+    assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.domainBlocked);
+    assert.equal(world.line().admission.reason, 'mixed_change');
+    const approval = await priorApproval(world);
+    const line = ['verify', 'run', ...world.shared(), '--approval', approval];
+    assert.equal(await run(line, world.host), EXIT.domainBlocked);
+    const ran = world.line();
+    assert.deepEqual(
+      [ran.outcome, ran.reason, ran.mode, ran.blocks, ran.admission.reason],
+      ['blocked', 'unbound_plan', 'required', true, 'mixed_change'],
+    );
+    assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
+    assert.equal(ran.counts.fresh, 0);
+  };
+
+  await Promise.all([checkRule(), checkMixed()]);
 });
