@@ -485,7 +485,7 @@ test('the page says whose sessions give model and cost, and nothing about a chan
   for (const sentence of Object.values(words)) assert.doesNotMatch(sentence, /verified/iu);
 });
 
-test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cannot run yet:" and omits observation config note', async (t) => {
+test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot run yet:" on first and repeat runs and omits observation config note', async (t) => {
   const locked = (name: string, bin: Record<string, string>) => ({
     version: '4.1.4',
     resolved: `https://registry.npmjs.org/${name}/-/${name}-4.1.4.tgz`,
@@ -517,12 +517,22 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   missingPkgs.commit('Add Node + TypeScript project without node_modules');
   assert.equal(await missingPkgs.init(), EXIT.passed, JSON.stringify(missingPkgs.answer()));
   const pkgTerminal = missingPkgs.shown.join('\n');
-  assert.match(pkgTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
+  assert.match(pkgTerminal, /^Setup is in place\. The tests cannot run yet: /u);
   assert.match(pkgTerminal, /typescript.*npm ci/u);
-  assert.doesNotMatch(pkgTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(pkgTerminal, /Setup wrote its files|Temrax cannot verify this project yet/u);
   assert.doesNotMatch(pkgTerminal, /schemaVersion|collectAfterDelivery/u);
 
-  // 1b. Missing test file also opens with the plain-language sentence.
+  // 1b. Second `temrax init` (nothing written) keeps the truthful "Setup is in place." wording.
+  missingPkgs.commit('Commit setup files');
+  missingPkgs.shown.length = 0;
+  assert.equal(await missingPkgs.init(), EXIT.passed, JSON.stringify(missingPkgs.answer()));
+  assert.deepEqual(missingPkgs.answer().changed, []);
+  const repeatTerminal = missingPkgs.shown.join('\n');
+  assert.match(repeatTerminal, /^Setup is in place\. The tests cannot run yet: /u);
+  assert.match(repeatTerminal, /Already set up\./u);
+  assert.doesNotMatch(repeatTerminal, /Setup wrote its files/u);
+
+  // 1c. Missing test file also opens with the plain-language sentence.
   const noTests = repository(t, 'no-tests');
   writeFileSync(
     noTests.path('package.json'),
@@ -531,8 +541,11 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   noTests.commit('Add script with no test files');
   assert.equal(await noTests.init(), EXIT.passed, JSON.stringify(noTests.answer()));
   const blockerTerminal = noTests.shown.join('\n');
-  assert.match(blockerTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
-  assert.doesNotMatch(blockerTerminal, /Temrax cannot verify this project yet/u);
+  assert.match(blockerTerminal, /^Setup is in place\. The tests cannot run yet: /u);
+  assert.doesNotMatch(
+    blockerTerminal,
+    /Setup wrote its files|Temrax cannot verify this project yet/u,
+  );
   assert.doesNotMatch(blockerTerminal, /schemaVersion|collectAfterDelivery/u);
 
   // 2. Valid counterpart without any setup hint: no warning sentence and still no observation config note.
@@ -546,8 +559,11 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   ready.commit('Add runnable Node project with test file');
   assert.equal(await ready.init(), EXIT.passed, JSON.stringify(ready.answer()));
   const readyTerminal = ready.shown.join('\n');
-  assert.doesNotMatch(readyTerminal, /Setup wrote its files\. The tests cannot run yet:/u);
-  assert.doesNotMatch(readyTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(readyTerminal, /Setup is in place\. The tests cannot run yet:/u);
+  assert.doesNotMatch(
+    readyTerminal,
+    /Setup wrote its files|Temrax cannot verify this project yet/u,
+  );
   assert.doesNotMatch(readyTerminal, /schemaVersion|collectAfterDelivery/u);
   assert.match(
     readyTerminal,

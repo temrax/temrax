@@ -831,7 +831,7 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
-    ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
+    ...(hint === null ? [] : [`Setup is in place. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(
           ({ technology, folder }) =>
