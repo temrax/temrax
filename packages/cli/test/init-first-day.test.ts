@@ -276,7 +276,7 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
   await inFolder(gitlab.dir, async () => {
     assert.equal(await run(['init'], gitlab.client), EXIT.refused);
     assert.equal(gitlab.answer().refusal, 'checkout_refused');
-    assert.match(gitlab.answer().message, /not on github\.com.*temrax verify run/u);
+    assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
   });
 
   // READING-602 Should 2: existing 1.0.0 standard node config stays untouched and prints one note when preset now emits commands.

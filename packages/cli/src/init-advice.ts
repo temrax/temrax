@@ -111,7 +111,7 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   if (
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
   )
-    return 'The "origin" remote is not on github.com. Temrax works with GitHub repositories on github.com; use "temrax verify run" for local verification, or point "origin" to github.com.';
+    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com; use "temrax verify run" for local verification, or point "origin" to github.com.';
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
     return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
   return fallback;

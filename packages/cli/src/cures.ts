@@ -13,9 +13,11 @@ const OWN_COMMAND =
 const ENVIRONMENT_FAILURE =
   /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
 
+const RUST_BACKTRACE_LINE = /^[^\n]*\bRUST_BACKTRACE\b[^\n]*$/gmu;
+
 /** Whether failure text looks like a test that could depend on a shell environment variable. */
 export function mayNeedEnvironment(text: string): boolean {
-  return ENVIRONMENT_FAILURE.test(text);
+  return ENVIRONMENT_FAILURE.test(text.replaceAll(RUST_BACKTRACE_LINE, ''));
 }
 
 /** One-sentence summary placed first in a merged delivery answer. */

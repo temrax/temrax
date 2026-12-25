@@ -1,6 +1,133 @@
+// Which sentence stands beside which stop. A wrong one sends a user the wrong way, so each reason is
+// checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { cures, deliveryMergedMessage, mayNeedEnvironment } from '../src/cures.ts';
+import { test } from 'node:test';
+import {
+  baseCure,
+  cures,
+  deliveryMergedMessage,
+  mayNeedEnvironment,
+  passedOnSecond,
+  runCure,
+} from '../src/cures.ts';
+
+const command = (failed: readonly string[], output?: string) => ({
+  ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
+  ...(output === undefined ? {} : { output }),
+});
+const typecheck = { step: 'typecheck', failed: [] };
+const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
+
+test('each stop of a run names its own cure, and an unknown one names none', () => {
+  type Row = readonly [
+    string | null,
+    readonly string[],
+    Parameters<typeof runCure>[2],
+    RegExp | null,
+    Parameters<typeof runCure>[3]?,
+    Parameters<typeof runCure>[5]?,
+  ];
+  const rows: readonly Row[] = [
+    ['inventory_missing', ['vitest'], undefined, /^The test tool vitest is not installed/u],
+    ['runner_unqualified', ['vitest'], undefined, /^The test tool vitest is not installed/u],
+    // Every tool is there, so nobody is told to install one again.
+    ['inventory_missing', [], undefined, /^Temrax could not list the tests/u],
+    ['runner_unqualified', [], undefined, null],
+    ['no_results', [], undefined, /^The run gave no test result/u],
+    ['no_results', [], [command([])], /"problems" says why/u],
+    ['red_evidence', [], undefined, /^A test failed; .* under "failures"/u, [typecheck, tests]],
+    // No test ran, and nothing holds the message of the compiler.
+    [
+      'red_evidence',
+      [],
+      undefined,
+      /^The step typecheck failed .* Run the same tool/u,
+      [typecheck],
+    ],
+    ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
+    ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
+    ['red_evidence', [], [command([])], /before .* printed nothing/u],
+    // What a green neighbour printed says nothing about the red one.
+    [
+      'red_evidence',
+      [],
+      [command([]), { ...command([], '/state/output'), exit: 0 }],
+      /before .* printed nothing/u,
+    ],
+    ['end_unconfirmed', [], undefined, null],
+    [
+      'interrupted',
+      [],
+      undefined,
+      /one run may take 60 minutes\..* "runtimeLimitMs"/u,
+      [],
+      3_600_000,
+    ],
+    ['interrupted', [], undefined, /one run may take 1\.5 seconds\./u, [], 1500],
+    // Somebody stopped it, or it did not start: more time is no cure.
+    ['interrupted', [], undefined, null],
+    [null, [], undefined, null],
+  ];
+  for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
+    const cure = runCure(reason, uninstalled, commands, failures, [], limitMs);
+    const what = JSON.stringify([reason, uninstalled, commands, failures]);
+    if (expected === null) assert.equal(cure, null, what);
+    else assert.match(cure ?? '', expected, what);
+  }
+  // Separate environment hints keep the configuration advice where a failure looks env-dependent.
+  assert.match(
+    cures.redTestEnvironment,
+    /only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
+  );
+  assert.match(
+    cures.redTestOfCommandEnvironment,
+    /"evidence\.stack\.environment" .* on the default branch\.$/u,
+  );
+});
+
+test('each stop at the base names what is wrong there, and an unknown one nothing', () => {
+  for (const [stop, detail, expected] of [
+    ['configuration_refused', { code: 'source_unavailable' }, /has no temrax\.config\.json/u],
+    ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)/u],
+    ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
+    ['format_unknown', {}, /does not know \(format_unknown\)/u],
+    ['base_unresolved', {}, /no commit with the ID/u],
+    [
+      'unsafe_git_configuration',
+      { keys: ['core.pager', 'pull.twohead'] },
+      /"core\.pager", "pull\.twohead"\. Remove them with "git config --unset-all", or set them .* "git config --global"/u,
+    ],
+  ] as const)
+    assert.match(baseCure(stop, detail) ?? '', expected, stop);
+  assert.equal(baseCure('head_unresolved', {}), null);
+});
+
+test('the sentence about a second attempt names the tests and carries nothing into the terminal', () => {
+  const bell = String.fromCharCode(7);
+  const escape = String.fromCharCode(0x9b);
+  assert.match(
+    passedOnSecond([
+      { step: 'node', failed: ['adds', `red${escape}31m${bell}`] },
+      { step: 'types', failed: [] },
+    ]),
+    /^Failed on the first attempt and passed on the second: "adds \(node\)", "red\?31m\\u0007 \(node\)", "the step types"\. /u,
+  );
+});
+
+test('a project that cannot be planned hears what to add or to change', () => {
+  assert.match(
+    cures.scriptUnread,
+    /"test" script in package\.json: use "node --test" .* --test-command/u,
+  );
+  assert.match(
+    cures.noNodeTest,
+    /found no test: add a test file .* "test" script in package\.json\.$/u,
+  );
+  assert.match(
+    cures.notFound(['vitest']),
+    /find the test tool vitest: install .*lock.* has to name the tool/u,
+  );
+});
 
 test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
   assert.equal(
@@ -55,6 +182,7 @@ test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separa
     'Error: failed',
     "TypeError: Cannot read properties of undefined (reading 'total')",
     'expected 0 to strictly equal 1',
+    "thread 'tests::parses_flag' panicked at src/lib.rs:42:5:\nassertion `left == right` failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
   ]) {
     assert.equal(mayNeedEnvironment(plain), false, plain);
   }
@@ -65,6 +193,7 @@ test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separa
     "KeyError: 'REDIS_HOST'",
     'Error: connect ECONNREFUSED 127.0.0.1:5432',
     'Missing environment variable for test database',
+    "thread 'tests::needs_key' panicked at src/lib.rs:10:5:\ncalled `Result::unwrap()` on an `Err` value: NotPresent (std::env::var)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
   ]) {
     assert.equal(mayNeedEnvironment(envError), true, envError);
   }
