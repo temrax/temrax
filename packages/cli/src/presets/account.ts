@@ -947,18 +947,24 @@ export function accountForRepositoryTests({
   }
 
   // 1d. Playwright (`playwright.config.*` + specs, `playwright/*.spec.*`, or `@playwright/test` imports).
-  const playwrightConfigs: { readonly dir: string; readonly testDirs: readonly string[] | null }[] =
-    [];
+  const playwrightConfigs: {
+    readonly dir: string;
+    readonly testDirs: readonly string[] | null;
+    readonly claimSpecs: boolean;
+  }[] = [];
   for (const path of paths) {
     if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !PLAYWRIGHT_CONFIG.test(path)) continue;
     if (!hasPlaywrightSpecBelow(paths, path)) continue;
     const dir = posix.dirname(path);
-    playwrightConfigs.push({ dir, testDirs: readPlaywrightTestDirs(path, read) });
+    const runByCommand = commandCoversTool(observed, dir, isPlaywrightCommand);
+    const namedNotRun = notRunMentions(notRun, dir, 'Playwright', /\bplaywright\b/iu);
+    playwrightConfigs.push({
+      dir,
+      testDirs: readPlaywrightTestDirs(path, read),
+      claimSpecs: !runByCommand,
+    });
     claimedFiles.add(path);
-    const covered =
-      commandCoversTool(observed, dir, isPlaywrightCommand) ||
-      notRunMentions(notRun, dir, 'Playwright', /\bplaywright\b/iu);
-    if (!covered) {
+    if (!runByCommand && !namedNotRun) {
       emit(
         {
           technology: 'Playwright',
@@ -975,10 +981,12 @@ export function accountForRepositoryTests({
     if (SUITE_IGNORED.test(path) || isTestDataPath(path) || !JS_TEST_NAME.test(path)) continue;
     const dir = posix.dirname(path);
     if (
-      playwrightConfigs.some((cfg) =>
-        cfg.testDirs !== null
-          ? cfg.testDirs.some((td) => isWithin(dir, td))
-          : isWithin(dir, cfg.dir),
+      playwrightConfigs.some(
+        (cfg) =>
+          cfg.claimSpecs &&
+          (cfg.testDirs !== null
+            ? cfg.testDirs.some((td) => isWithin(dir, td))
+            : isWithin(dir, cfg.dir)),
       )
     ) {
       claimedFiles.add(path);

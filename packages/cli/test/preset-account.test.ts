@@ -1563,3 +1563,342 @@ test('V1.148 Codex 2 follow-up: CLI-filtered Jest, Vitest, Mocha, and Bun name u
   assert.equal(jestPlain.exit, EXIT.passed, JSON.stringify(jestPlain.answer));
   assert.equal(jestPlain.answer.notRun, undefined, JSON.stringify(jestPlain.answer.notRun));
 });
+
+test('V1.148 runner roots and configuration exclusions: Jest, Vitest, Mocha, Bun, and Playwright name omitted folders while unfiltered controls stay silent', async (t) => {
+  const twoFiles: Files = {
+    'test/unit/one.test.js': 'test("one", () => {});\n',
+    'test/runtime/two.test.js': 'test("two", () => {});\n',
+  };
+  const runtimeOnly = [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']];
+  const entries = (res: Awaited<ReturnType<typeof runInit>>) =>
+    ((res.answer.notRun ?? []) as AccountNotRun[]).map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]);
+
+  // 1. Codex 2 exact CLI root cases + unfiltered controls (Jest and Vitest).
+  for (const [label, files] of [
+    [
+      'jest --roots test/unit',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest --roots test/unit' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'jest --rootDir test/unit',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest --rootDir test/unit' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'vitest run --root test/unit',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run --root test/unit' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest run -r test/unit',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run -r test/unit' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'jest.config.js rootDir',
+      {
+        ...twoFiles,
+        'jest.config.js': "module.exports = { rootDir: './test/unit' };\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'jest.config.js path.resolve roots',
+      {
+        ...twoFiles,
+        'jest.config.js':
+          "const path = require('node:path');\nconst cfg = { roots: [path.resolve(__dirname, 'test/unit')] };\nmodule.exports = cfg;\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'jest.config.js literal projects',
+      {
+        ...twoFiles,
+        'jest.config.js': "module.exports = { projects: ['<rootDir>/test/unit'] };\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'vitest.config.ts test.root',
+      {
+        ...twoFiles,
+        'vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { root: 'test/unit' } });\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest.config.ts test.dir',
+      {
+        ...twoFiles,
+        'vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { dir: 'test/unit' } });\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest.config.ts arrow callback top-level root',
+      {
+        ...twoFiles,
+        'vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig(({ mode }) => ({ root: './test/unit', test: { globals: true } }));\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest.config.ts test.include with Vitest default extglob',
+      {
+        ...twoFiles,
+        'vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { include: ['test/unit/**/*.{test,spec}.?(c|m)[jt]s?(x)'] } });\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest.config.ts test.exclude alongside spread and coverage.exclude',
+      {
+        ...twoFiles,
+        'vitest.config.ts': [
+          "import { configDefaults, defineConfig } from 'vitest/config';",
+          'export default defineConfig({',
+          '  test: {',
+          "    exclude: [...configDefaults.exclude, 'test/runtime/**'],",
+          "    coverage: { exclude: ['test/unit/**'] },",
+          '  },',
+          '});',
+          '',
+        ].join('\n'),
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      '.mocharc.json spec',
+      {
+        ...twoFiles,
+        '.mocharc.json': JSON.stringify({ spec: ['test/unit/*.test.js'] }),
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha' },
+          devDependencies: { mocha: '11.1.0' },
+        }),
+      },
+    ],
+    [
+      '.mocharc.json exclude',
+      {
+        ...twoFiles,
+        '.mocharc.json': JSON.stringify({ exclude: ['test/runtime/**'] }),
+        'package.json': JSON.stringify({
+          scripts: { test: 'mocha --recursive test' },
+          devDependencies: { mocha: '11.1.0' },
+        }),
+      },
+    ],
+    [
+      'bun test --root test/unit',
+      {
+        ...twoFiles,
+        'bun.lock': '',
+        'package.json': JSON.stringify({
+          scripts: { test: 'bun test --root test/unit' },
+        }),
+      },
+    ],
+    [
+      'bunfig.toml [test] root',
+      {
+        ...twoFiles,
+        'bun.lock': '',
+        'bunfig.toml': '[test]\nroot = "test/unit"\n',
+        'package.json': JSON.stringify({
+          scripts: { test: 'bun test' },
+        }),
+      },
+    ],
+  ] as const) {
+    const res = await runInit(t, files);
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.deepEqual(entries(res), runtimeOnly, label);
+  }
+
+  // 2. Unfiltered controls (Jest, Vitest, Bun, and Vitest with coverage.exclude only) stay quiet.
+  for (const [label, files] of [
+    [
+      'unfiltered jest',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+    [
+      'unfiltered vitest',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'vitest with coverage.exclude only',
+      {
+        ...twoFiles,
+        'vitest.config.ts':
+          "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { coverage: { exclude: ['test/runtime/**'] } } });\n",
+        'package.json': JSON.stringify({
+          scripts: { test: 'vitest run' },
+          devDependencies: { vitest: '4.1.12' },
+        }),
+      },
+    ],
+    [
+      'unfiltered bun test',
+      {
+        ...twoFiles,
+        'bun.lock': '',
+        'package.json': JSON.stringify({
+          scripts: { test: 'bun test' },
+        }),
+      },
+    ],
+    [
+      'jest --roots covering both folders',
+      {
+        ...twoFiles,
+        'package.json': JSON.stringify({
+          scripts: { test: 'jest --roots test/unit test/runtime' },
+          devDependencies: { jest: '29.7.0' },
+        }),
+      },
+    ],
+  ] as const) {
+    const res = await runInit(t, files);
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.notRun, undefined, `${label}: ${JSON.stringify(res.answer.notRun)}`);
+  }
+
+  // 3. Playwright testIgnore and chained Jest roots cover their targets and name omitted siblings.
+  const pwIgnored = accountForRepositoryTests({
+    paths: [
+      'package.json',
+      'playwright.config.ts',
+      'test/unit/one.spec.ts',
+      'test/runtime/two.spec.ts',
+    ],
+    read: (p) =>
+      p === 'playwright.config.ts'
+        ? "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: './test', testIgnore: '**/runtime/**' });\n"
+        : JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }),
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'playwright',
+            tool: 'npx',
+            args: ['--no-install', 'playwright', 'test'],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/pw.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    pwIgnored.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'test/runtime', 'test/runtime/two.spec.ts']],
+  );
+
+  const chainedJest = accountForRepositoryTests({
+    paths: [
+      'package.json',
+      'test/unit/one.test.js',
+      'test/integration/mid.test.js',
+      'test/runtime/two.test.js',
+    ],
+    read: (p) =>
+      p === 'package.json'
+        ? JSON.stringify({
+            scripts: { test: 'jest --roots test/unit && jest --roots test/integration' },
+            devDependencies: { jest: '29.7.0' },
+          })
+        : null,
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'jest',
+            tool: 'npm',
+            args: ['run', 'test'],
+            format: 'jest-json',
+            reports: [{ files: '{reports}/jest.json' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    chainedJest.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']],
+  );
+});
