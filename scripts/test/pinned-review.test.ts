@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
@@ -1694,8 +1694,9 @@ test('a Google review gets an empty temporary folder of its own, removed with wh
   );
   const [folder] = temporaryOf(only!);
   assert.deepEqual(temporaryOf(only!), [folder, folder, folder]);
-  assert.equal(dirname(folder!), shared.own);
+  assert.equal(realpathSync.native(dirname(folder!)), realpathSync.native(shared.own));
   assert.notEqual(folder, shared.own);
+  assert.ok(!['kept', 'kept.txt'].includes(basename(folder!)));
   assert.deepEqual(only!.held, []);
   // The invented review wrote its file and its folder there before it ended.
   assert.equal(readFileSync(record + '.left', 'utf8'), folder);
@@ -1781,9 +1782,12 @@ test(
       assert.ok(existsSync(first!));
     } finally {
       // Take the block away, so that the fixture can be removed.
+      // Also when the run failed before the folder was known.
       if (existsSync(holder)) process.kill(Number(readFileSync(holder, 'utf8')));
-      else if (first !== undefined && existsSync(join(first, 'nested')))
-        chmodSync(join(first, 'nested'), 0o700);
+      for (const entry of readdirSync(shared.own)) {
+        const nested = join(shared.own, entry, 'nested');
+        if (process.platform !== 'win32' && existsSync(nested)) chmodSync(nested, 0o700);
+      }
     }
   },
 );
@@ -1869,9 +1873,17 @@ test('review path: an older base is refused before a slot or a client, for a rev
   };
   const f = fixture(t, JSON.stringify(base), { tool, pin: 'pin-8', origin: GITHUB_ORIGIN });
   assert.equal(prepare(f.input(reviewInput), STARTER).slots, 'observing');
-  moveMain(f);
   const record = join(f.root, 'calls.jsonl');
   const home = join(f.root, 'home');
+  // The twin: with the current base a check takes a slot, and its state lies below this home.
+  const twinHome = join(f.root, 'twin-home');
+  const twin = await starter(f.args(join(f.root, 'twin'), ...reviewArgs, '--check'), twinHome, '', {
+    FIXTURE_CALLS: join(f.root, 'twin-calls.jsonl'),
+  });
+  assert.equal(twin.status, 0, twin.stdout + twin.stderr);
+  assert.ok(existsSync(placesOf(twinHome).state));
+  const tip = moveMain(f);
+  assert.notEqual(tip, f.base);
   for (const mode of ['review', 'check']) {
     const args = f.args(join(f.root, mode), ...reviewArgs);
     if (mode === 'check') args.push('--check');
@@ -1883,7 +1895,7 @@ test('review path: an older base is refused before a slot or a client, for a rev
       mode,
     );
     assert.ok(!existsSync(record), mode);
-    assert.ok(!existsSync(join(home, '.temrax')), mode);
+    assert.ok(!existsSync(placesOf(home).state), mode);
     assert.ok(!existsSync(join(f.root, mode)), mode);
   }
 });
@@ -1943,7 +1955,9 @@ test('route path: a review with an older base runs as before, because the tool r
     (stage: { component: string }) => stage.component !== 'review',
   );
   const f = reviewFixture(t, JSON.stringify(base));
-  moveMain(f);
+  const tip = moveMain(f);
+  assert.notEqual(tip, f.base);
+  assert.equal(git(f.candidate, 'rev-parse', 'refs/remotes/origin/main'), tip);
   const record = join(f.root, 'calls.jsonl');
   const run = await starter(f.args(join(f.root, 'out')), join(f.root, 'home'), '', {
     FIXTURE_CALLS: record,
