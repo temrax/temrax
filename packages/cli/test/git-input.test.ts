@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,15 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
   const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
   git(...identity, 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Initial');
   const head = git('rev-parse', 'HEAD');
+  // Two changes of one new file that do not fit together.
+  const changed = (text: string) => {
+    git('checkout', '--quiet', '--detach', head);
+    writeFileSync(join(repository, 'a.txt'), text);
+    git('add', 'a.txt');
+    git(...identity, 'commit', '--quiet', '--no-gpg-sign', '-m', 'Change');
+    return git('rev-parse', 'HEAD');
+  };
+  const [left, right] = [changed('left\n'), changed('right\n')];
 
   const original = childProcess.execFile;
   const ends: Promise<unknown>[] = [];
@@ -40,16 +49,29 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
   });
 
   const target = { repository, git: gitPath() };
-  const calls = {
-    verify: async () => (await verifyGit(target, ['rev-parse', 'HEAD'])).code,
-    'vcs-github': async () => ('tree' in (await mergeTree(target, head, head)) ? 0 : 1),
-    observer: async () => (await observerGit(repository, ['cat-file', '-t', head])).code,
+  const missing = '0'.repeat(head.length);
+  // Each place once with a Git that ends with 0 and once with one that ends with 1.
+  const calls: Readonly<Record<string, readonly [() => Promise<unknown>, unknown][]>> = {
+    verify: [
+      [async () => (await verifyGit(target, ['rev-parse', '--verify', head])).code, 0],
+      [async () => (await verifyGit(target, ['rev-parse', '--verify', '--quiet', 'none'])).code, 1],
+    ],
+    'vcs-github': [
+      [async () => 'tree' in (await mergeTree(target, head, head)), true],
+      [() => mergeTree(target, left, right), { conflict: true }],
+    ],
+    observer: [
+      [async () => (await observerGit(repository, ['cat-file', '-e', head])).code, 0],
+      [async () => (await observerGit(repository, ['cat-file', '-e', missing])).code, 1],
+    ],
   };
-  for (const [place, call] of Object.entries(calls)) {
-    for (name of ['EPIPE', 'ENOTCONN']) assert.equal(await call(), 0, `${place} ${name}`);
-    name = 'ECONNRESET';
-    await assert.rejects(call, `${place} ${name}`);
-  }
+  for (const [place, ways] of Object.entries(calls))
+    for (const [call, expected] of ways) {
+      for (name of ['EPIPE', 'ENOTCONN'])
+        assert.deepEqual(await call(), expected, `${place} ${name}`);
+      name = 'ECONNRESET';
+      await assert.rejects(call, `${place} ${name}`);
+    }
   // A refused call does not wait for its Git, which still stands in the folder.
   await Promise.all(ends);
 });
