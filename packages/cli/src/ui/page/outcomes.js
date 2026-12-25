@@ -61,7 +61,7 @@ const REFUSALS = {
   kinds_mixed: 'The records of one reviewer contradict each other.',
   non_strict_review: 'Its review ran with fewer limits than the project allows.',
   qa_order_unreadable: 'The text of the pull request could not be read.',
-  record_stale: 'It was changed after its review.',
+  record_stale: 'After its review the change, the main branch or the rules changed.',
   result_blocked: 'A required check could not finish.',
   result_owner_needed: 'A required check left a question that a person has to answer.',
   role_unconfigured: 'The project names no reviewer for a required review.',
@@ -71,7 +71,8 @@ const REFUSALS = {
   verify_contract_mismatch: 'The tests ran for another order.',
   verify_missing: 'No passed test run is recorded for it.',
   verify_observing: 'The project only watches its tests and does not require them.',
-  verify_stale: 'It has to be tested again, because the main branch moved.',
+  verify_stale:
+    'It has to be tested again: the main branch moved, or the record of the test run cannot be read.',
 };
 const UNPRICED = {
   model_not_in_catalog: 'no list price for the model',
@@ -207,6 +208,8 @@ function reasonOf(name, item) {
     ? 'The recorded review asked for changes; no approving one is recorded.'
     : `All ${reviews.length} recorded reviews asked for changes; no approving one is recorded.`;
 }
+/** Why a change was refused. A newer gate can give a reason that has no sentence here, so its code stands there. */
+const whyRefused = (item) => item.reasons.map((name) => reasonOf(name, item) ?? name);
 /** The first columns of every area: which outcome, whether it is verified, and when it landed. */
 const COLUMNS = [
   {
@@ -223,7 +226,7 @@ const COLUMNS = [
           : h('span', { class: 'ui-own-id' }, item.id),
         state(item.state),
         item.state === 'refused'
-          ? item.reasons.map((name) => h('span', { class: 'ui-reason' }, reasonOf(name, item)))
+          ? whyRefused(item).map((why) => h('span', { class: 'ui-reason' }, why))
           : null,
       ),
   },

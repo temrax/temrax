@@ -1277,7 +1277,9 @@ experimental.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
   `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
 - **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
-  as part of the all-in cost. The row stays until the change lands. What refused it has to be recorded on
+  as part of the all-in cost. The row stays until the change lands. When
+  somebody merges it by hand under a title without its number after the main branch had moved, nothing shows that
+  landing, and the row stays. What refused it has to be recorded on
   this computer, as a test run or a decision of the gate. After a failed test only the collection that
   `temrax deliver` starts knows the pull request, so with `collectAfterDelivery` off the work stays without an
   outcome.

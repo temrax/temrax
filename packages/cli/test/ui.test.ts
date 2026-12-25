@@ -302,6 +302,15 @@ test('the page has plain words for every reason to refuse a delivery', () => {
   assert.equal(ofTests.length, 14);
   for (const [name, text] of Object.entries(words))
     assert.ok(/^[A-Z][^_]+\.$/u.test(text), `${name}: ${text}`);
+
+  const why = runInNewContext(`${read('figures.js')};${read('outcomes.js')};whyRefused`, {
+    DATA: { cost: null },
+  }) as (item: object) => readonly string[];
+  const reasons = ['red_evidence', 'a_reason_of_a_newer_gate'];
+  assert.deepEqual(
+    [...why({ state: 'refused', reasons })],
+    ['A test failed.', 'a_reason_of_a_newer_gate'],
+  );
 });
 
 test('a sum is an upper bound only when nothing in it is unknown', () => {
