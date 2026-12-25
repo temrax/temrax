@@ -378,6 +378,11 @@ export async function ownCheckout<T>(
     if (error instanceof CliRefusal) throw error;
     // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
+    if (code === 'identity_unavailable' && host.platform === 'win32' && process.arch === 'arm64')
+      throw new CliRefusal(
+        code,
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
     throw new CliRefusal(
       code,
       `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
