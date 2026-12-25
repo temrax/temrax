@@ -110,38 +110,42 @@ test('results of another host are never taken over', async (t) => {
   assert.equal(world.witnessed.length, 6);
 });
 
-test('a newer open start of another run refuses the original; a torn journal refuses all reuse', async (t) => {
-  const world = await executionWorld(t);
-  const first = executed(await executePlan(withReuse(world, allGreen, 1)));
-  const beta = resultOf(first, world, 'beta');
-  assert.ok(beta.outcome === 'passed');
-  // Another run started the beta step again, later, and never ended it: an open start.
-  const original = parseVerifyRecord(
-    Buffer.from((await world.store.get(beta.attempts[0]!.dispatch))!).toString('utf8'),
-    'dispatch',
-  );
-  const open = await world.store.put(
-    Buffer.from(
-      canonicalJson({
-        ...original,
-        run: runId(7),
-        sequence: 1,
-        startedAt: '2026-12-04T11:00:00.000Z',
-      }),
-    ),
-  );
-  const writer = createJournal(world.journalRoot, runId(7));
-  writer.append({ entry: 'start', sequence: 1, dispatch: open });
-  writer.close();
-  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
-  assert.equal(second.reuse.state, 'granted');
-  assert.equal(reasonOf(second, world, 'beta'), 'newer_failure');
-  assert.ok(reusedOf(second, world, 'alpha'));
-  // A journal whose last line lost its line end may hide a start: every reuse refuses.
-  const torn = createJournal(world.journalRoot, runId(8));
-  torn.close();
-  appendFileSync(join(world.journalRoot, runId(8), 'journal'), '{"dispatch"');
-  const third = executed(await executePlan(withReuse(world, allGreen, 3)));
-  assert.equal(third.reuse.state, 'journal_unreadable');
-  assert.ok(third.obligations.every((entry) => entry.outcome === 'passed' && !entry.reused));
-});
+for (const place of ['the same tree', 'another tree'])
+  test(`a newer open start on ${place} refuses the original; a torn journal refuses all reuse`, async (t) => {
+    const world = await executionWorld(t);
+    const first = executed(await executePlan(withReuse(world, allGreen, 1)));
+    const beta = resultOf(first, world, 'beta');
+    assert.ok(beta.outcome === 'passed');
+    // Another run started the beta step again, later, and never ended it: an open start.
+    const original = parseVerifyRecord(
+      Buffer.from((await world.store.get(beta.attempts[0]!.dispatch))!).toString('utf8'),
+      'dispatch',
+    );
+    const open = await world.store.put(
+      Buffer.from(
+        canonicalJson({
+          ...original,
+          ...(place === 'another tree' && {
+            binding: { ...original.binding, tree: 'd'.repeat(40) },
+          }),
+          run: runId(7),
+          sequence: 1,
+          startedAt: '2026-12-04T11:00:00.000Z',
+        }),
+      ),
+    );
+    const writer = createJournal(world.journalRoot, runId(7));
+    writer.append({ entry: 'start', sequence: 1, dispatch: open });
+    writer.close();
+    const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+    assert.equal(second.reuse.state, 'granted');
+    assert.equal(reasonOf(second, world, 'beta'), 'newer_failure');
+    assert.ok(reusedOf(second, world, 'alpha'));
+    // A journal whose last line lost its line end may hide a start: every reuse refuses.
+    const torn = createJournal(world.journalRoot, runId(8));
+    torn.close();
+    appendFileSync(join(world.journalRoot, runId(8), 'journal'), '{"dispatch"');
+    const third = executed(await executePlan(withReuse(world, allGreen, 3)));
+    assert.equal(third.reuse.state, 'journal_unreadable');
+    assert.ok(third.obligations.every((entry) => entry.outcome === 'passed' && !entry.reused));
+  });

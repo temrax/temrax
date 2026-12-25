@@ -14,6 +14,7 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
+import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
@@ -149,7 +150,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
       throw new PlanStopped('tool_missing', {
         command: name,
         tool,
-        hint: `Install "${tool}" and make sure that PATH names its folder.`,
+        hint: cures.notOnPath(tool),
       });
     const start =
       program?.found ?? wrapperScript(host.platform, candidate.repository, command, own);
