@@ -1637,10 +1637,11 @@ test('filterMembers matches scoped package names and globs before folders, and r
   assert.equal(rtkRes.exit, EXIT.passed, JSON.stringify(rtkRes.answer));
   assert.equal(rtk.stack().commands!.length, 4);
   assert.deepEqual(
-    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 6)),
+    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 7)),
     [
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-codemods',
@@ -1649,6 +1650,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-query-codegen-openapi',
@@ -1657,6 +1659,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-query-graphql-request-base-query',
@@ -1665,6 +1668,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/toolkit',
@@ -3663,6 +3667,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
       tool: 'pnpm',
       args: [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         'run',
         'test:spec',
@@ -3721,6 +3726,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(vue.stack().commands!.length, 1);
   assert.deepEqual(vue.stack().commands![0]!.args, [
     '--config.manage-package-manager-versions=false',
+    '--config.verify-deps-before-run=false',
     '--silent',
     'run',
     'test-unit',
@@ -3801,6 +3807,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   const memosJs = memos.stack().commands!.find((cmd) => cmd.cwd === 'web');
   assert.ok(memosJs);
   assert.equal(memosJs.args![0], '--config.manage-package-manager-versions=false');
+  assert.equal(memosJs.args![1], '--config.verify-deps-before-run=false');
   assert.equal(
     memos.stack().commands!.filter((cmd) => cmd.cwd === 'web').length,
     1,
@@ -6298,12 +6305,52 @@ test('devEngines.packageManager classifies the package manager and disables pnpm
   assert.equal(sqlRes.answer.stack, 'command');
   const [sqlCmd] = sqlFormatter.stack().commands!;
   assert.equal(sqlCmd!.tool, 'pnpm');
-  assert.deepEqual(sqlCmd!.args?.slice(0, 4), [
+  assert.deepEqual(sqlCmd!.args?.slice(0, 5), [
     '--config.manage-package-manager-versions=false',
+    '--config.verify-deps-before-run=false',
     '--silent',
     'run',
     'test',
   ]);
+
+  // pnpm 10 disables version self-management only; pnpm 11 also disables verify-deps-before-run.
+  const pnpm10DevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'pnpm', version: '10.12.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof pnpm10DevEngine, 'string');
+  assert.deepEqual(
+    (
+      pnpm10DevEngine as { readonly commands: readonly { readonly args?: readonly string[] }[] }
+    ).commands[0]!.args?.slice(0, 4),
+    ['--config.manage-package-manager-versions=false', '--silent', 'run', 'test'],
+  );
+
+  const pnpm11TopLevel = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@11.9.0+sha512.0123456789abcdef',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof pnpm11TopLevel, 'string');
+  assert.deepEqual(
+    (
+      pnpm11TopLevel as { readonly commands: readonly { readonly args?: readonly string[] }[] }
+    ).commands[0]!.args?.slice(0, 5),
+    [
+      '--config.manage-package-manager-versions=false',
+      '--config.verify-deps-before-run=false',
+      '--silent',
+      'run',
+      'test',
+    ],
+  );
 
   // Range and array forms of devEngines.packageManager that require pnpm >= 10 enable the flag;
   // versions allowing pnpm < 10 or malformed values leave it off.

@@ -389,6 +389,7 @@ export function classifyPackageManager(
       readonly pm: PackageManager;
       readonly ignoredLockfiles: readonly NotRun[];
       readonly disablePnpmVersionManage?: boolean;
+      readonly disablePnpmDepsVerify?: boolean;
     }
   | string {
   const has = (path: string) => paths.includes(path);
@@ -499,16 +500,20 @@ export function classifyPackageManager(
     }
   }
   const devEnginePnpmSpecs = devEngine.entries.filter((entry) => entry.name === 'pnpm');
-  const pnpmMajor = pm === 'pnpm' ? /^pnpm@(\d+)\./u.exec(declared)?.[1] : undefined;
-  const disablePnpmVersionManage =
+  const pnpmMajorAtLeast = (minMajor: number) =>
     pm === 'pnpm' &&
     (declaredPmMatch !== null
-      ? pnpmMajor !== undefined && Number(pnpmMajor) >= 10
+      ? declaredPmMatch[1] === 'pnpm' && versionMajorAtLeast(declaredPmMatch[2]!, minMajor)
       : devEnginePnpmSpecs.length > 0 &&
-        devEnginePnpmSpecs.every((entry) => versionMajorAtLeast(entry.version, 10)));
-  return disablePnpmVersionManage
-    ? { pm, ignoredLockfiles, disablePnpmVersionManage: true }
-    : { pm, ignoredLockfiles };
+        devEnginePnpmSpecs.every((entry) => versionMajorAtLeast(entry.version, minMajor)));
+  const disablePnpmVersionManage = pnpmMajorAtLeast(10);
+  const disablePnpmDepsVerify = pnpmMajorAtLeast(11);
+  return {
+    pm,
+    ignoredLockfiles,
+    ...(disablePnpmVersionManage ? { disablePnpmVersionManage: true } : {}),
+    ...(disablePnpmDepsVerify ? { disablePnpmDepsVerify: true } : {}),
+  };
 }
 
 function stripJsonComments(text: string): string {
