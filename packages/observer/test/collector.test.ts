@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import {
   acquireLock,
   DestinationConflict,
@@ -388,36 +389,34 @@ test('a gap in a session file retires when a reader names it, and its neighbour 
   assert.equal((await observer.collect({ readable })).appended, 0);
 });
 
-test('inbox links are disclosed once without changing their targets', async (t) => {
-  const root = world(t, { repository: false });
-  const observer = observation(root);
-  const folder = join(root, 'target');
-  mkdirSync(folder);
-  writeFileSync(join(folder, 'keep'), 'unchanged');
-  observer.emit(intervention());
-  const inbox = observer.inbox();
-  for (const target of [join(root, 'absent'), folder]) {
-    const known = new Set(inboxFiles(inbox));
+for (const kind of ['missing', 'populated'] as const) {
+  test(`an inbox link to a ${kind} directory is disclosed once`, async (t) => {
+    const observer = observation(world(t, { repository: false }));
     observer.emit(intervention());
-    const name = inboxFiles(inbox).find((file) => !known.has(file));
+    const inbox = observer.inbox();
+    const [name] = inboxFiles(inbox);
     assert.ok(name);
     const entry = join(inbox, name);
     rmSync(entry);
-    symlinkSync(target, entry, 'junction');
-  }
-  const first = await observer.collect();
-  assert.deepEqual([first.status, first.appended, first.refused], ['collected', 3, 2]);
-  assert.deepEqual(inboxFiles(inbox), []);
-  assert.equal(readFileSync(join(folder, 'keep'), 'utf8'), 'unchanged');
-  const again = await observer.collect();
-  assert.deepEqual([again.status, again.appended, again.refused], ['collected', 0, 0]);
-  const journal = await journalOf(observer.destination);
-  const gaps = journal.entries.filter((entry) => entry.event.kind === 'gap');
-  assert.equal(gaps.length, 2);
-  for (const gap of gaps)
-    assert.deepEqual(gap.event.payload, {
-      dimension: 'source',
-      reason: 'invalid_record',
-      records: 1,
-    });
-});
+    plantLink(t, kind, entry);
+    observer.emit(intervention());
+    const folder = inboxFiles(inbox).find((file) => file !== name);
+    assert.ok(folder);
+    rmSync(join(inbox, folder));
+    mkdirSync(join(inbox, folder));
+    const first = await observer.collect();
+    assert.deepEqual([first.status, first.appended, first.refused], ['collected', 1, 1]);
+    assert.deepEqual(inboxFiles(inbox), [folder]);
+    const again = await observer.collect();
+    assert.deepEqual([again.status, again.appended, again.refused], ['collected', 0, 0]);
+    const journal = await journalOf(observer.destination);
+    const gaps = journal.entries.filter((entry) => entry.event.kind === 'gap');
+    assert.equal(gaps.length, 1);
+    for (const gap of gaps)
+      assert.deepEqual(gap.event.payload, {
+        dimension: 'source',
+        reason: 'invalid_record',
+        records: 1,
+      });
+  });
+}

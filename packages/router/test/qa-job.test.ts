@@ -4,12 +4,11 @@
 // a halt).
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { linkTarget } from '../../core/test/support/link-target.ts';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
   readdirSync,
-  symlinkSync,
   statSync,
   existsSync,
   linkSync,
@@ -515,13 +514,15 @@ for (const kind of ['missing', 'populated'] as const) {
     const write = space.write();
     const guard = fileWorkspaceGuard(write);
     guard.save();
-    symlinkSync(linkTarget(t, kind), join(write.stateDirectory, '.halt.tmp'), 'junction');
+    plantLink(t, kind, join(write.stateDirectory, '.halt.tmp'));
     writeFileSync(space.target, 'partial');
     guard.keepPartial();
     assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
     const halt = join(write.stateDirectory, 'halt');
     assert.ok(lstatSync(halt).isDirectory());
     assert.equal(read(join(halt, '0')), 'partial');
+    assert.equal(read(join(write.stateDirectory, 'before', '0')), ORIGINAL);
+    assert.equal(read(space.target), 'partial');
     assert.deepEqual(JSON.parse(read(join(halt, 'manifest.json'))), {
       files: [{ path: space.target, sha256: createHash('sha256').update('partial').digest('hex') }],
     });

@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 
 // Keep the target outside the workspace so its own cleanup cannot mask a change.
-export function linkTarget(t: TestContext, kind: 'missing' | 'populated'): string {
+export function plantLink(t: TestContext, kind: 'missing' | 'populated', entry: string): void {
   const root = mkdtempSync(join(tmpdir(), 'temrax-link-'));
   const target = join(root, 'target');
   t.after(() => {
@@ -33,5 +34,6 @@ export function linkTarget(t: TestContext, kind: 'missing' | 'populated'): strin
     mkdirSync(target);
     writeFileSync(join(target, 'keep'), 'unchanged');
   }
-  return target;
+  symlinkSync(target, entry, 'junction');
+  assert.ok(lstatSync(entry).isSymbolicLink());
 }

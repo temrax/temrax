@@ -5,7 +5,7 @@
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import { injected } from './support/inject.ts';
 import assert from 'node:assert/strict';
-import { linkTarget } from '../../core/test/support/link-target.ts';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -1110,7 +1110,7 @@ for (const kind of ['missing', 'populated'] as const) {
     const current = provisionHelper(invented('invented current').builder);
     const variant = variantFolder(invented().builder);
     const old = '0'.repeat(64);
-    symlinkSync(linkTarget(t, kind), join(variant, old), 'junction');
+    plantLink(t, kind, join(variant, old));
     assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), [old]);
     assert.ok(!readdirSync(variant).some((name) => name.includes(old)));
     assert.ok(readdirSync(variant).includes(current.key));

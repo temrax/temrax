@@ -34,6 +34,17 @@ test('removeEntry acts on the final link and recurses only into real directories
   }
   assert.throws(() => removeEntry(target), { code: 'ERR_FS_EISDIR' });
   assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'unchanged');
+  if (process.platform !== 'win32') {
+    symlinkSync(join(target, 'keep'), entry);
+    removeEntry(entry);
+    assert.deepEqual(readdirSync(root), ['target']);
+    assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'unchanged');
+  }
+  mkdirSync(entry);
+  symlinkSync(target, join(entry, 'nested'), 'junction');
+  removeEntry(entry, { recursive: true });
+  assert.deepEqual(readdirSync(root), ['target']);
+  assert.equal(readFileSync(join(target, 'keep'), 'utf8'), 'unchanged');
   removeEntry(target, { recursive: true });
   assert.deepEqual(readdirSync(root), []);
 });

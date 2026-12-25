@@ -1,15 +1,8 @@
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { linkTarget } from '../../core/test/support/link-target.ts';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -949,9 +942,11 @@ for (const kind of ['missing', 'populated'] as const) {
     const hold = await api.acquire(load, label);
     const parent = slotJobRoot(root, effective.slots.stateDir);
     mkdirSync(parent, { recursive: true });
-    symlinkSync(linkTarget(t, kind), join(parent, hold.acquisition), 'junction');
+    plantLink(t, kind, join(parent, hold.acquisition));
     await hold.release();
     assert.equal((await api.status()).holds.length, 0);
     assert.ok(!readdirSync(parent).includes(hold.acquisition));
+    const next = await api.acquire(load, label);
+    await next.release();
   });
 }
