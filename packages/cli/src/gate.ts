@@ -59,6 +59,7 @@ import { pairViews } from './gate-views.ts';
 import { cures, untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
+import { printedPath } from './printed-path.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -353,10 +354,15 @@ function decisionSummary(answer: Decided, main?: string) {
 }
 
 /**
- * What is left when the rules of the branch keep the landing for GitHub: the command that merges
- * exactly the checked head in a way the rules allow, and the one that collects what landed.
+ * What is left when the rules of the branch keep the landing for GitHub: the command that merges the
+ * pull request at the checked head in a way the rules allow, and the one that collects what landed.
+ * `folder` names the project when the caller need not be in it.
  */
-function handOver(repository: string, { pull, target, methods: [method] }: HandOver) {
+function handOver(
+  repository: string,
+  { pull, target, methods: [method] }: HandOver,
+  folder: string | null,
+) {
   const { id, base, head } = pull;
   const merge = method
     ? `gh pr merge ${id} --repo ${repository} --${method} --match-head-commit ${head}`
@@ -366,7 +372,7 @@ function handOver(repository: string, { pull, target, methods: [method] }: HandO
     next: {
       merge,
       // As the collection in the background does: without its name the main line would be guessed.
-      collect: `temrax observe --fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
+      collect: `temrax observe ${folder === null ? '' : `--repository ${folder} `}--fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
     },
   };
 }
@@ -829,7 +835,13 @@ async function decide(
         command: expected ? 'deliver' : 'gate',
         exit,
         // Before everything else: this exit of 0 is no landing.
-        ...(landing ? handOver(delivery.name, landing) : {}),
+        ...(landing
+          ? handOver(
+              delivery.name,
+              landing,
+              expected ? null : printedPath(delivery.repository.repository, host.platform),
+            )
+          : {}),
         pullRequest: delivery.number,
         base: pull.base,
         head: pull.head,
