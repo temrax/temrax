@@ -178,5 +178,11 @@ export {
 export type { Binding, DispatchedInput, ResultHead, WorkResultInput } from './result.ts';
 export { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 export type { WorkAttempt, WorkResult } from '@temrax/schema/work-result';
-export { countFindings, findingLines, parseReportState, parseVerdict } from './verdict.ts';
+export {
+  countFindings,
+  findingLines,
+  parseReportState,
+  parseVerdict,
+  STATE_FORMAT,
+} from './verdict.ts';
 export type { FindingCounts, FindingLine, Severity, Verdict, VerdictReading } from './verdict.ts';

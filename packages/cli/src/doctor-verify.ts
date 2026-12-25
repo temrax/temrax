@@ -2,9 +2,10 @@
 // commit of the repository, the installed stack adapter's own answers through the supervisor and
 // the runners' qualification of the whole suite, and the reuse grants. Each check reports what it
 // read; one that could not run is `not_run` with its cause, never `passed`.
-import { identifyStep, stackAdapter, type StackAdapter } from '@temrax/core/evidence';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { identifyStep, type StackAdapter } from '@temrax/core/evidence';
 import { verifyExecutionSettings } from '@temrax/core/execution';
-import type { Execution } from '@temrax/supervisor/execution';
 import {
   baseConfiguration,
   canonicalJson,
@@ -19,13 +20,14 @@ import {
 import { ConfigRefusal, type EffectiveConfig } from '@temrax/core/config';
 import type { Check, CheckStatus } from './doctor.ts';
 import { roleListCheck } from './doctor-review.ts';
-import { commandsOf, settingsProblem } from './commands/settings.ts';
+import { ownCheckout, unconfirmedCure } from './checkout-owner.ts';
+import { settingsProblem } from './commands/settings.ts';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { isInstalledStack, supervisedStackTransport, type InstalledStack } from './stacks.ts';
-import { stepEnvironment } from './verify-plan.ts';
+import { isInstalledStack } from './stacks.ts';
+import { installedAdapter, stepEnvironment } from './verify-plan.ts';
 
 export const VERIFY_DOCTOR_OPTIONS = {
   '--verify-repository': 'value',
@@ -140,17 +142,16 @@ export async function configurationCheck(request: VerifyDoctorRequest): Promise<
 /**
  * The verify checks for the repository the request names: the configuration at its commit, the
  * installed adapter's `describe`, the runners' qualification of the whole suite and the reuse
- * grants. The adapter runs in the disposable job directory `slot` gives, only when the native
- * launcher passed. The role lists of the configuration read at the commit are checked as
- * `review.roles.base`, also when verify refuses that configuration for a reason of its own; without
- * a configuration read the check is not run, with the reason of `verify.configuration`. Its
- * operator steps go to `steps`.
+ * grants. The adapter works in the checkout, so it runs only when the native launcher passed and
+ * nothing else owns the checkout (`checkout-owner.ts`). The role lists of the configuration read at
+ * the commit are checked as `review.roles.base`, also when verify refuses that configuration for a
+ * reason of its own; without a configuration read the check is not run, with the reason of
+ * `verify.configuration`. Its operator steps go to `steps`.
  */
 export async function verifyChecks(
   host: Host,
   request: VerifyDoctorRequest,
   launcherPassed: boolean,
-  slot: (name: string) => Execution,
   steps: string[],
   base?: Awaited<ReturnType<typeof configurationCheck>>,
 ): Promise<{ checks: Check[]; config: EffectiveConfig | null }> {
@@ -176,8 +177,6 @@ export async function verifyChecks(
   else if (!launcherPassed) checks.push(...notRun('launcher_unqualified'));
   else if (environment === null) checks.push(...notRun('environment_ambiguous'));
   else {
-    const settings = configuration.settings;
-    const adapterName = settings.stack.adapter as InstalledStack;
     let tree: string;
     let paths: string[];
     try {
@@ -188,45 +187,59 @@ export async function verifyChecks(
       checks.push(...notRun('git_failed'));
       return result();
     }
-    let lane = 0;
-    const adapter: StackAdapter = stackAdapter(
-      {
-        exchange: (text) =>
-          supervisedStackTransport({
-            execution: slot(`verify-adapter-${(lane += 1)}`),
-            node: host.node,
-            adapter: adapterName,
-            checks: [...(settings.stack.checks ?? [])],
-            commands: commandsOf(settings.stack),
-            cwd: request.candidate.repository,
-            environment,
-          }).exchange(text),
-      },
-      tree,
-    );
-    const described = await adapter.describe();
-    if (described.outcome !== 'answered') {
+    let jobs = '';
+    try {
       checks.push(
-        check('verify.adapter', 'blocked', answerReason(described), {
-          outcome: described.outcome,
-          cause: described.reason,
-        }),
-        check('verify.runners', 'not_run', 'adapter_refused'),
+        ...(await ownCheckout(host, request.candidate.repository, (places) => {
+          jobs = join(places.jobs, 'adapter');
+          return adapterChecks(
+            installedAdapter(host, request.candidate, configuration, tree, {
+              profile: { environment },
+              places,
+            }),
+            paths,
+          );
+        })),
       );
-    } else {
-      const output = described.output;
-      checks.push(
-        check('verify.adapter', 'passed', null, {
-          adapter: output.adapter,
-          adapterVersion: output.adapterVersion,
-          runners: output.runners,
-          fixed: output.fixed.length,
-        }),
-      );
-      checks.push(await runnersCheck(adapter, paths));
+    } catch (error) {
+      if (!(error instanceof CliRefusal)) throw error;
+      if (error.code === 'checkout_busy') checks.push(...notRun(error.code));
+      else {
+        // What stops the next verification of this checkout as well.
+        steps.push(error.message);
+        checks.push(
+          check('verify.adapter', 'blocked', error.code),
+          check('verify.runners', 'not_run', error.code),
+        );
+      }
     }
+    if (existsSync(jobs))
+      steps.push(`The stack adapter has no confirmed end. ${unconfirmedCure(jobs)}`);
   }
   return result();
+}
+
+/** What the adapter says about itself and about the runners of the whole tree. */
+async function adapterChecks(adapter: StackAdapter, paths: readonly string[]): Promise<Check[]> {
+  const described = await adapter.describe();
+  if (described.outcome !== 'answered')
+    return [
+      check('verify.adapter', 'blocked', answerReason(described), {
+        outcome: described.outcome,
+        cause: described.reason,
+      }),
+      check('verify.runners', 'not_run', 'adapter_refused'),
+    ];
+  const output = described.output;
+  return [
+    check('verify.adapter', 'passed', null, {
+      adapter: output.adapter,
+      adapterVersion: output.adapterVersion,
+      runners: output.runners,
+      fixed: output.fixed.length,
+    }),
+    await runnersCheck(adapter, paths),
+  ];
 }
 
 // A failed transport is an answer the supervisor did not confirm; anything else the adapter refused.

@@ -9,6 +9,7 @@ import {
   runWork,
   workGitExecutable,
   writeResultFile,
+  STATE_FORMAT,
 } from '@temrax/router';
 import { ROUTED_WORKER } from '@temrax/telemetry';
 import { commonDirectory, resolveCommit, VerifyRefusal } from '@temrax/verify';
@@ -103,7 +104,7 @@ function inputs(argv: readonly string[], host: Host) {
     role: requiredValue(options, '--role'),
     delivery: requiredValue(options, '--delivery'),
     conversation: options.value('--conversation') ?? null,
-    brief: readBrief(worktree, path('--prompt-file')),
+    brief: `${readBrief(worktree, path('--prompt-file'))}\n\n${STATE_FORMAT}`,
     executable,
     agy,
     home: codexHome,

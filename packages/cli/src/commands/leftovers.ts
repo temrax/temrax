@@ -10,8 +10,16 @@ export interface ListedProcess {
   readonly pid: number;
   readonly parent: number;
   readonly name: string;
-  /** When it started, in milliseconds; `null` where the platform's listing does not say. */
-  readonly startedAt: number | null;
+  /** Its process group on macOS. */
+  readonly group?: number;
+}
+
+/** A step of the plan at its work. */
+export interface RunningStep {
+  /** Its first process: the runner of the command. */
+  readonly root: number;
+  /** Every process it holds, or `null` where the platform does not list them. */
+  readonly processes: () => readonly number[] | null;
 }
 
 /** The file a process runs. A program may give itself a title that says nothing to the user. */
@@ -31,14 +39,7 @@ function linuxProcesses(): ListedProcess[] {
       const [state, parent] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       if (state === 'Z') return [];
       const title = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
-      return [
-        {
-          pid: Number(entry),
-          parent: Number(parent),
-          name: programOf(entry, title),
-          startedAt: null,
-        },
-      ];
+      return [{ pid: Number(entry), parent: Number(parent), name: programOf(entry, title) }];
     } catch {
       return [];
     }
@@ -46,7 +47,7 @@ function linuxProcesses(): ListedProcess[] {
 }
 
 const WINDOWS_QUERY =
-  'Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()) $($_.Name)" } }';
+  'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) 0 $($_.Name)" }';
 
 function output(file: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve) => {
@@ -70,66 +71,47 @@ export async function listProcesses(): Promise<readonly ListedProcess[]> {
         ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_QUERY],
         process.env,
       )
-    : await output('/bin/ps', ['-x', '-o', 'pid=,ppid=,lstart=,comm='], {
+    : await output('/bin/ps', ['-x', '-o', 'pid=,ppid=,pgid=,comm='], {
         ...process.env,
         LC_ALL: 'C',
       });
-  const line = windows
-    ? /^\s*(\d+) (\d+) (\d+) (.+?)\s*$/u
-    : /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+?)\s*$/u;
+  const line = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/u;
   return text.split('\n').flatMap((row) => {
-    const [, pid, parent, started, name] = line.exec(row) ?? [];
+    const [, pid, parent, group, name] = line.exec(row) ?? [];
     if (name === undefined) return [];
     return [
       {
         pid: Number(pid),
         parent: Number(parent),
         name: name.slice(name.lastIndexOf('/') + 1),
-        startedAt: windows ? Number(started) : Date.parse(started!),
+        ...(windows ? {} : { group: Number(group) }),
       },
     ];
   });
 }
 
 /**
- * The processes of `all` that the command of `index` started and that outlived it. Linux hands an
- * orphan to the runner's own parent, the supervisor's helper, so everything below that helper
- * belongs to the command. Elsewhere an orphan has lost its parent; one that started while the
- * command ran counts.
+ * The processes of `all` that belong to a step and are not its runner. Windows knows them by the job
+ * object. Linux hands an orphan to the supervisor's helper, so everything below that helper belongs
+ * to the step. macOS hands it to the system. It keeps the group of the runner there, unless it left
+ * that on purpose: then nobody can tell whose it is, and it is not named.
  */
 export function leftoversOf(
-  index: ReportIndex,
+  { runner, parent }: Pick<ReportIndex['process'], 'runner' | 'parent'>,
+  step: RunningStep,
   all: readonly ListedProcess[],
   platform: NodeJS.Platform = process.platform,
 ): readonly ListedProcess[] {
-  const { runner, parent, command, startedAt, endedAt } = index.process;
-  const alive = new Set(all.map((entry) => entry.pid));
-  // The clock of a process listing is only as fine as a second on macOS.
-  const during = (entry: ListedProcess) =>
-    entry.startedAt !== null &&
-    entry.startedAt >= startedAt - 1000 &&
-    entry.startedAt <= endedAt + 1000;
-  const own = new Set(
-    platform === 'linux'
-      ? [parent]
-      : [
-          runner,
-          ...(command === null ? [] : [command]),
-          ...all
-            .filter((entry) => (!alive.has(entry.parent) || entry.parent === 1) && during(entry))
-            .map((entry) => entry.pid),
-        ],
-  );
-  for (let size = -1; size !== own.size;) {
-    size = own.size;
-    for (const entry of all) if (own.has(entry.parent)) own.add(entry.pid);
-  }
+  const held = step.processes();
+  const own = new Set(held ?? []);
+  if (platform === 'linux') own.add(parent);
+  else if (held === null) for (const { pid, group } of all) if (group === runner) own.add(pid);
+  if (platform === 'linux')
+    for (let size = -1; size !== own.size;) {
+      size = own.size;
+      for (const entry of all) if (own.has(entry.parent)) own.add(entry.pid);
+    }
   return all.filter(
-    (entry) =>
-      own.has(entry.pid) &&
-      entry.pid !== runner &&
-      !(platform === 'linux' && entry.pid === parent) &&
-      // A number the system gave to a new process after the command had ended.
-      (platform === 'linux' || during(entry)),
+    ({ pid }) => own.has(pid) && pid !== runner && !(platform === 'linux' && pid === parent),
   );
 }
