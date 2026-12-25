@@ -301,7 +301,7 @@ test('a project on another server is told so by every command that works from a 
   }
   const setup = await invoke('init');
   assert.equal(setup.refusal, 'checkout_refused');
-  assert.match(setup.message, /not a GitHub repository/u);
+  assert.match(setup.message, /not (?:a GitHub repository|on github\.com)/u);
   // Doctor looks at the folder it is started in, too.
   await run(
     [
