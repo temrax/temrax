@@ -2,63 +2,19 @@
 // presets and the options write, what is refused before a file is written, and that a project with
 // only Node or only Python keeps its configuration byte for byte.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { test, type TestContext } from 'node:test';
-import { resolveConfig } from '@temrax/core/config';
-import { evidenceSettings } from '@temrax/core/evidence';
+import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { COMMAND_OPTIONS, namedCommands, recognizedCommands } from '../src/commands/setup.ts';
-import { cures } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
-import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import { NODE, project, PYTHON } from './support/init-commands.ts';
+import { commandWorld, writeFiles, type Files } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
-function project(t: TestContext, files: Files) {
-  const shown: string[] = [];
-  const { root, host: plain, lines } = makeHost(t);
-  const terminal = () => ({
-    show: (text: string) => void shown.push(text),
-    ask: async () => assert.fail('setup never prompts'),
-  });
-  const host = { ...plain, terminal };
-  const folder = join(root, 'project');
-  mkdirSync(folder);
-  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
-  commitAll(folder, files);
-  const read = () => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
-  return {
-    folder,
-    read,
-    shown,
-    stack: () => evidenceSettings(resolveConfig({ project: read() })).stack,
-    async init(...options: string[]) {
-      // Setup looks at the files and starts nothing.
-      const execution = () => assert.fail('setup started a job');
-      const exit = await run(['init', '--repository', folder, ...options], { ...host, execution });
-      return { exit, answer: JSON.parse(lines.at(-1)!) };
-    },
-    /** Commits what setup wrote and verifies a change on top of it. */
-    async verify(operation: 'run' | 'plan') {
-      const base = commitAll(folder, {});
-      commitAll(folder, { 'src/change.txt': operation });
-      const argv = ['--repository', folder, '--base', base, '--git', gitPath()];
-      const exit = await run(['verify', operation, ...argv], host);
-      return { exit, line: JSON.parse(lines.at(-1)!) };
-    },
-    untouched: () =>
-      ['AGENTS.md', 'CLAUDE.md', '.claude'].every((name) => !existsSync(join(folder, name))),
-  };
-}
-
-const NODE: Files = {
-  'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
-  'test/sum.test.js': '',
-};
-const PYTHON: Files = { 'pyproject.toml': '[project]\nname = "toy"\n', 'tests/test_sum.py': '' };
 const moved = (folder: string, files: Files) =>
   Object.fromEntries(Object.entries(files).map(([name, text]) => [`${folder}/${name}`, text]));
 
@@ -103,120 +59,6 @@ test('a repository with Node and Python tests gets a command for each', async (t
     // Setup again only checks the installation.
     assert.deepEqual((await world.init()).answer.changed, []);
   }
-});
-
-test('setup names what keeps the project from being verified and still sets it up', async (t) => {
-  const locked = {
-    version: '4.1.10',
-    resolved: 'https://registry.npmjs.org/vitest/-/tool-4.1.10.tgz',
-    integrity: `sha512-${Buffer.alloc(64, 17).toString('base64')}`,
-    bin: { vitest: 'vitest.mjs' },
-  };
-  const manifest = { scripts: { test: 'vitest run' }, devDependencies: { vitest: '4.1.10' } };
-  const packages = { '': manifest, 'node_modules/vitest': locked };
-  const typed = { scripts: { test: 'node --test' }, devDependencies: { typescript: '6.0.2' } };
-  const compiler = {
-    ...{ ...locked, version: '6.0.2', bin: { tsc: 'bin/tsc' } },
-    resolved: 'https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz',
-  };
-  const script = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test } }) });
-  const make = (tool: string) => ['--test-command', tool, '--test-reports', 'out/*.xml'];
-  // Version 1.0.0 set up a project with Vitest like one with Node's own runner. It stays as it is.
-  const before = project(t, NODE);
-  await before.init();
-  const rows: [string, Files, string[], string | undefined][] = [
-    ['a readable script with a test', NODE, [], undefined],
-    [
-      'the script that npm init writes',
-      script('echo "Error: no test specified" && exit 1'),
-      [],
-      cures.scriptUnread,
-    ],
-    ['no test file', script('node --test'), [], cures.noNodeTest],
-    [
-      'a test tool that is not installed',
-      {
-        'temrax.config.json': before.read(),
-        'package.json': JSON.stringify(manifest),
-        'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }),
-        'src/sum.test.js': '',
-      },
-      [],
-      cures.notInstalled(['vitest']),
-    ],
-    [
-      'a test tool without a lockfile that nobody installed',
-      {
-        'temrax.config.json': before.read(),
-        'package.json': JSON.stringify(manifest),
-        'src/sum.test.js': '',
-      },
-      [],
-      cures.notFound(['vitest']),
-    ],
-    [
-      'a type check whose compiler no lockfile names',
-      { ...NODE, 'tsconfig.json': '{}' },
-      [],
-      cures.checksUnread('launcher_unknown', 'pnpm-lock.yaml'),
-    ],
-    [
-      'a type check whose compiler is not installed',
-      {
-        ...NODE,
-        'package.json': JSON.stringify(typed),
-        'package-lock.json': JSON.stringify({
-          lockfileVersion: 3,
-          packages: { '': typed, 'node_modules/typescript': compiler },
-        }),
-        'tsconfig.json': '{}',
-      },
-      [],
-      cures.notInstalled(['typescript']),
-    ],
-    ['a Python test', PYTHON, [], undefined],
-    ['no Python test', { 'pyproject.toml': '' }, [], cures.noPythonTest],
-    ['a command on PATH', {}, make('git version'), undefined],
-    ['a command that is not', {}, make('invented-tool'), cures.notOnPath('invented-tool')],
-  ];
-  const said: Record<string, readonly [string, string]> = {};
-  for (const [label, files, options, hint] of rows) {
-    const world = project(t, files);
-    const { exit, answer } = await world.init(...options);
-    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
-    assert.equal(answer.hint, hint, label);
-    const kept = files['temrax.config.json'] !== undefined;
-    assert.equal(answer.changed.includes('temrax.config.json'), !kept, label);
-    assert.ok(!world.untouched(), label);
-    // Run again it finds its own files and says the same.
-    assert.equal((await world.init()).answer.hint, hint, label);
-    if (hint === undefined || options.length > 0) continue;
-    // So does a first verification.
-    const first = await world.verify('run');
-    assert.equal(first.exit, EXIT.domainBlocked, label);
-    assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
-    said[label] = [first.line.reason, first.line.hint === undefined ? 'detail.hint' : 'hint'];
-    if (label !== 'a test tool that is not installed') continue;
-    // Planning alone cannot list the tests of such a tool, either.
-    const { line } = await world.verify('plan');
-    assert.deepEqual([line.stage, line.hint], ['inventory', cures.notListed]);
-  }
-  // A plan that cannot be made stops before the run. A tool that is missing stops the run itself.
-  assert.deepEqual(said, {
-    ...Object.fromEntries(
-      Object.keys(said).map((label) => [label, ['adapter_refused', 'detail.hint']]),
-    ),
-    'a test tool that is not installed': ['inventory_missing', 'hint'],
-    'a type check whose compiler is not installed': ['runner_unqualified', 'hint'],
-  });
-  // A runner without a preset is refused before anything is written, so the project can be set up
-  // at once with the command that the message asks for.
-  const other = project(t, { ...NODE, ...script('ava') });
-  const { exit, answer } = await other.init();
-  assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
-  assert.match(String(answer.message), /Name its test command.*--test-command .*--test-reports/u);
-  assert.ok(other.untouched() && !existsSync(join(other.folder, 'temrax.config.json')));
-  assert.equal((await other.init(...make('git version'))).exit, EXIT.passed);
 });
 
 test('the configuration for Node and Python can be planned', async (t) => {

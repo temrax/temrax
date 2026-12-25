@@ -1,4 +1,5 @@
-// Delivery reuse across tree-equivalent commits, test-neutral advances, and clone isolation.
+// Delivery reuse across tree-equivalent commits and test-neutral advances. Clone isolation is in
+// deliver-reuse-clone.test.ts.
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { deliverProject, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
 import { greenDigests, setup } from './support/delivery.ts';
-import { git, NAME } from './support/gate-world.ts';
+import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 test('delivery keeps the original result for identical trees and a test-neutral advance', async (t) => {
@@ -166,36 +167,4 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   assert.deepEqual(greens().sort(), [digest, fresh].sort());
   assert.equal(starts(), initial + initial);
   assert.equal(listings(), 2);
-});
-
-test('a second clone cannot use the first journal even with the same approvals and evidence', async (t) => {
-  const { world, hostFor, row, service, target, listings } = await setup(t, 'counted');
-  const { work } = world;
-  const host = hostFor([row]);
-  const starts = () => readFileSync(join(world.world.root, 'starts'), 'utf8').length;
-  assert.equal(await deliverProject(host, target), EXIT.passed);
-  const first = world.last().green;
-  const count = starts();
-  assert.equal(count, 1);
-  assert.equal(listings(), 1);
-  const foreign = join(work, 'foreign-file');
-  writeFileSync(foreign, 'untracked');
-  assert.equal(await deliverProject(host, target), EXIT.domainBlocked);
-  assert.equal(world.last().reason, 'dirty_tree');
-  assert.equal(service.advances().length, 1);
-  assert.equal(starts(), count);
-  rmSync(foreign);
-  const beforeClone = listings();
-  const clone = join(world.world.root, 'second');
-  git(work, ['clone', '--no-local', '--quiet', work, clone]);
-  const ref = 'refs/temrax/approvals';
-  git(clone, ['fetch', '--quiet', work, ref + ':' + ref]);
-  git(clone, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
-  assert.equal(git(clone, ['rev-parse', 'HEAD']), row.head);
-  const next = await deliverProject(host, await project(host, clone, gitPath()));
-  assert.equal(next, EXIT.passed, JSON.stringify(world.last()));
-  assert.notEqual(world.last().green, first);
-  assert.equal(starts(), count * 2);
-  assert.equal(listings() - beforeClone, 1);
-  assert.equal(service.advances().length, 2);
 });

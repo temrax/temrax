@@ -1,4 +1,5 @@
-// Clones that carry old approvals along and worktrees of one clone share their runs.
+// Clones that carry old approvals along share their runs and failures. Worktree takeover is in
+// deliver-clone-worktree.test.ts.
 import assert from 'node:assert/strict';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,25 +59,4 @@ test('does as it is told', () => {
   cloneAnew();
   assert.notEqual(await deliver(), first);
   assert.deepEqual([world.last().outcome, starts()], ['merged', before + 1]);
-});
-
-test('a green run of one worktree is taken over in another one of the same clone', async (t) => {
-  const { world, hostFor, row } = await setup(t);
-  const host = hostFor([row]);
-  const deliver = async (folder: string) => {
-    assert.equal(
-      await deliverProject(host, await project(host, folder, gitPath())),
-      EXIT.passed,
-      JSON.stringify(world.last()),
-    );
-    return world.last().green;
-  };
-  const [one, other] = ['one', 'other'].map((name) => join(world.world.root, name));
-  const add = (folder: string) =>
-    git(world.work, ['worktree', 'add', '--quiet', '--force', folder, 'feature/first']);
-  add(one!);
-  const green = await deliver(one!);
-  git(world.work, ['worktree', 'remove', '--force', one!]);
-  add(other!);
-  assert.equal(await deliver(other!), green);
 });

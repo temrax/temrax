@@ -7,7 +7,7 @@ import { removeWorkFixtures, workFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
 
-describe('Saving worker changes', () => {
+describe('Saving worker changes', { concurrency: 2 }, () => {
   test('a different branch or disabled hooks at the end prevent staging', async () => {
     for (const change of ['branch', 'hooks']) {
       const f = workFixture();

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { delivered, sha256 } from './support/qa-usage.ts';
 import { setup } from './support/qa-world.ts';
 
 for (const policy of ['warn', 'default', 'stop'] as const)
@@ -70,5 +71,44 @@ test(
     for (const part of ['nobody checked', 'invented/place']) assert.ok(!seen.includes(part), seen);
     const kept = join(w.world.home, '.temrax', 'state', 'router', 'results', record!.job.id);
     assert.equal(existsSync(kept), false);
+  },
+);
+
+test(
+  'a QA run refused before its first call keeps a result that says it cost nothing',
+  compiledToyOptions(),
+  async (t) => {
+    const { w, plans, observe, results } = await delivered(t, async (w) => {
+      const elsewhere = join(w.world.root, 'client');
+      renameSync(w.stub.executable, elsewhere);
+      const { exit, line } = await w.invoke('qa');
+      assert.equal(exit, 2);
+      const { cause, message } = line.results[0];
+      assert.match(message, /^Install Claude Code .* looks for it in ~\/\.local\/bin/u);
+      assert.deepEqual([cause, message], ['missing_client', message]);
+      renameSync(elsewhere, w.stub.executable);
+      await w.finish();
+    });
+    const refused = join(results, plans[1]!.job.id);
+    assert.deepEqual(readdirSync(refused).sort(), [
+      'job-record.json',
+      'project.json',
+      'result.json',
+    ]);
+    assert.equal(sha256(join(refused, 'result.json')), plans[1]!.job.result);
+    const { status, cause, attempts } = JSON.parse(
+      readFileSync(join(refused, 'result.json'), 'utf8'),
+    );
+    assert.deepEqual([status, cause, attempts], ['blocked', 'missing_client', []]);
+
+    // Without it the cost of that run stays open. With it the change has the cost of the other run.
+    const elsewhere = join(w.world.root, 'refused');
+    renameSync(refused, elsewhere);
+    const open = (await observe()).change.costByPart.qa!;
+    assert.deepEqual(open.gaps, { missing_usage: 1 });
+    renameSync(elsewhere, refused);
+    const known = (await observe()).change.costByPart.qa!;
+    assert.deepEqual([known.state, known.gaps], ['known', {}]);
+    assert.equal(known.maxUsd, open.maxUsd);
   },
 );

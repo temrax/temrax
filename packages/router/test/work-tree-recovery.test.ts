@@ -10,7 +10,7 @@ import { removeWorkFixtures, workFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
 
-describe('Worker recovery', () => {
+describe('Worker recovery', { concurrency: 2 }, () => {
   test('unconfirmed end retains changes and lock until reap proves this job ended', async () => {
     const f = workFixture();
     const request = f.request();

@@ -9,7 +9,7 @@ import { removeWorkFixtures, workFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
 
-describe('Worker recovery', () => {
+describe('Worker recovery', { concurrency: 2 }, () => {
   test('a preflight exception releases both reservations without a receipt', async () => {
     const f = workFixture();
     const request = f.request();

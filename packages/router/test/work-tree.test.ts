@@ -8,7 +8,7 @@ import { removeWorkFixtures, workFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
 
-describe('Saving worker changes', () => {
+describe('Saving worker changes', { concurrency: 2 }, () => {
   test('one tool commit includes new and deleted files through both hooks', async () => {
     const f = workFixture();
     const lookup = join(f.root, 'hook-lookup');
