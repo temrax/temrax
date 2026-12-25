@@ -41,8 +41,10 @@ configured on test commands, `skippedCommands` lists commands whose paths were n
 - **`notCovered` (folders with no runnable tests):** Setup found a project folder (such as a helper
   module or benchmark-only package) with no tests it could run.
 - **`stack_unsupported` or `stack_unknown`:** Temrax does not have an automatic preset for that
-  build layout yet. Delete any partial config if present and run `temrax init` with `--test-command`
-  and `--test-reports` (see [Project test commands](../design/test-commands.md)).
+  build layout yet. Delete any partial config if present and run `npx temrax init` with
+  `--test-command` and `--test-reports` (if setup printed a bare `temrax ...` command, prefix it
+  with `npx` when Temrax is not installed globally; see
+  [Project test commands](../design/test-commands.md)).
 - **`init_conflict`:** A file setup manages (`AGENTS.md`, `temrax.config.json`, or a skill file)
   was edited by hand or has uncommitted changes. Restore it from Git (or delete the section between
   `<!-- temrax:start -->` and `<!-- temrax:end -->` in `AGENTS.md`) and run setup again.
