@@ -506,8 +506,10 @@ async function readAims(repository: string, input: MarkInput) {
       if (holds(next.head, head, (commit) => offGraph.get(commit)?.parents)) return true;
       if (holds(next.head, head, parentsOf)) return 'perhaps';
     }
-    // It can have been the tip of main, until a push by hand led the first parents along another branch.
-    return mainHas(head) && !landings.has(head) && 'perhaps';
+    // It can have been the tip of main, until a push by hand led the first parents along another branch. And
+    // nobody works on a branch any more that had landed by then.
+    const over = landings.get(head)?.merges.every((merge) => before(merge.mergedAt, at));
+    return (over ?? mainHas(head)) && 'perhaps';
   };
   const holds = (
     head: string,
@@ -553,7 +555,11 @@ async function readAims(repository: string, input: MarkInput) {
   /** The changes with the files of a commit whose head turned out to be another one. */
   const onlyAlike = ({ head }: PlacedMark) =>
     landings.has(head) ? [] : (alike.get(head) ?? []).map(({ delivery }) => delivery);
-  return { aimOf, branchOf, folderOf, doubtsOf, beganOn, dividedAt, perhapsOwn, wentOn, onlyAlike };
+  /** Whether the session stood on a commit of somebody else. The work before can still be for its next change. */
+  const borrowed = (mark: PlacedMark) =>
+    !mark.elsewhere && mark.pullRequest == null && madeOf(mark) === false;
+  const signs = { doubtsOf, perhapsOwn, wentOn, onlyAlike, borrowed };
+  return { aimOf, branchOf, folderOf, beganOn, dividedAt, ...signs };
 }
 
 /** Those of the commits that main holds. One that Git does not know any more is none of them. */
@@ -755,18 +761,8 @@ interface TimedMark {
 
 // A session keeps the role it named until it names another one. Its work before the first name was
 // in that role, unless a command of its own shows that it was writing a change by then.
-function withRoles(
-  marks: readonly PlacedMark[],
-  {
-    aimOf,
-    doubtsOf,
-    beganOn,
-    dividedAt,
-    perhapsOwn,
-    wentOn,
-    onlyAlike,
-  }: Awaited<ReturnType<typeof readAims>>,
-) {
+function withRoles(marks: readonly PlacedMark[], aims: Awaited<ReturnType<typeof readAims>>) {
+  const { aimOf, beganOn, dividedAt, doubtsOf, perhapsOwn, wentOn, onlyAlike, borrowed } = aims;
   let current: string | undefined;
   /** Where the session began since its last work, and the change of that commit. */
   let began: { readonly mark: PlacedMark; readonly aim: Aim; readonly unsure: boolean }[] = [];
@@ -789,7 +785,7 @@ function withRoles(
       );
       if (aim && (other || only === 'perhaps')) doubts.add(aim.delivery);
       if (aim === null && doubts.size === 0) wentOn(mark).forEach((name) => doubts.add(name));
-      began = [];
+      began = aim === null && borrowed(mark) ? [{ mark, aim, unsure: true }] : [];
     }
     const against = aim === null ? onlyAlike(mark).filter((name) => doubts.has(name)) : [];
     return { mark, at: mark.at, aim, doubts: [...doubts], against, role, next: current, runsOn };
