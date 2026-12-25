@@ -2,6 +2,7 @@
 // product's own code and the next step. Pure.
 import { bundledCatalog, modelProvider } from '@temrax/pricing';
 import { enforcingCovers } from '@temrax/verify';
+import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf } from './computer.ts';
 import type { Computer } from './computer.ts';
 import type { Hint, Pairing, AgentEntry, AgentMatrix } from './matrix.ts';
@@ -29,14 +30,24 @@ function releaseHint(provider: string, operation: string): Pick<Hint, 'cause' | 
   };
 }
 
+const sideHint = (provider: string, side: 'base' | 'candidate', result: string) => ({
+  cause: `${labelOf(provider)} may receive the ${side === 'base' ? 'candidate' : 'base'} alone, so ${result}.`,
+  next: `Add "${side}" to the sides of ${provider} in security.providerData in ${FILE}.`,
+});
+
 /** `command` makes the author of this pairing known and finds a reviewer. */
-function refusalOf(pairing: Pairing, command: string | null): Pick<Hint, 'cause' | 'next'> {
+function refusalOf(
+  pairing: Pairing,
+  command: string | null,
+  shares: AgentMatrix['shares'],
+): Pick<Hint, 'cause' | 'next'> {
   const { agent, author, code, reviewer } = pairing;
-  if (reviewer && code === 'view_incomplete')
-    return {
-      cause: `${labelOf(reviewer.provider)} may receive the base alone, so a review sees no change and is refused.`,
-      next: `Add "candidate" to the sides of ${reviewer.provider} in security.providerData in ${FILE}.`,
-    };
+  if (reviewer && code === 'view_incomplete') {
+    const { sides } = shares.find(({ provider }) => provider === reviewer.provider)!;
+    return sides.includes('candidate')
+      ? sideHint(reviewer.provider, 'base', 'the gate counts no review of a changed file')
+      : sideHint(reviewer.provider, 'candidate', 'a review sees no change and is refused');
+  }
   if (reviewer) return releaseHint(reviewer.provider, 'review');
   switch (code) {
     case 'role_without_policy':
@@ -113,7 +124,9 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>, hasSetup: boolean): Hin
         if (!writer) return null;
         // The list of an author wins over what a setup writes.
         if (row.chosenBy !== null) {
-          const author = `temrax agents review --written-by ${row.author.model ?? row.author.provider}`;
+          const { model, provider } = row.author;
+          const work = model === null ? provider : (shellWord(model) ?? '<model>');
+          const author = `temrax agents review --written-by ${work}`;
           return isRequired(matrix, agent)
             ? `${author} --by <another vendor>`
             : `${author} --by <vendor> --second <another vendor>`;
@@ -131,13 +144,19 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>, hasSetup: boolean): Hin
           .map((row) => ({
             level: row.author.named || row.reviewer ? 'warning' : 'info',
             code: row.code,
-            ...refusalOf(row, commandFor(row)),
+            ...refusalOf(row, commandFor(row), matrix.shares),
           }));
       const leading =
         LEADING.flatMap((code) => stopped.find((row) => row.code === code) ?? [])[0] ??
         stopped.find(({ author, code }) => author.named && !OF_THE_MODEL.has(code));
       if (leading)
-        return [{ level, code: leading.code, ...refusalOf(leading, commandFor(leading)) }];
+        return [
+          {
+            level,
+            code: leading.code,
+            ...refusalOf(leading, commandFor(leading), matrix.shares),
+          },
+        ];
       if (stopped.some(({ code }) => OF_THE_MODEL.has(code))) return [];
       // Reviewers alone: the family that writes has no profile. Temrax never calls that profile.
       return [
@@ -167,7 +186,13 @@ function planFault(matrix: Omit<AgentMatrix, 'hints'>, agent: string): Omit<Hint
       next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
     };
   const share = matrix.shares.find(({ provider }) => provider === planner.provider);
-  if (share?.operations.includes('qa')) return null;
+  if (share?.operations.includes('qa'))
+    return share.sides.includes('base')
+      ? null
+      : {
+          code: 'view_incomplete',
+          ...sideHint(planner.provider, 'base', 'no plan can be written'),
+        };
   const code = matrix.shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing';
   return { code, ...releaseHint(planner.provider, 'qa') };
 }

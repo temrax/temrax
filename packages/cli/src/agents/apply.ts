@@ -16,10 +16,9 @@ import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
-import { skillPaths } from '../init.ts';
-import { cmakeScripts } from '../presets/cpp.ts';
-import { nextestProfiles } from '../presets/rust.ts';
+import { setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
+import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
@@ -54,36 +53,28 @@ const APPLY_OPTIONS = {
   ...WRITE_OPTIONS,
 } as const;
 
-/** What `temrax init` writes in every project, beside the skills. */
-const INIT_FILES = [OWN_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
-
 /**
  * What `temrax init` left here: what Git takes, and what it ignores. File by file, because a folder
  * can hold what somebody else put there.
  */
-function setupFilesIn(
+function setupFilesFor(
   root: string,
   git: string,
   host: Host,
   commands: readonly TestCommandConfig[],
 ) {
-  const all = [
-    ...INIT_FILES,
-    ...skillPaths(host, root),
-    // Some test commands need a file beside them.
-    ...[...nextestProfiles(commands, []), ...cmakeScripts(commands)].map(({ name }) => name),
-  ];
-  const present = all.filter((path) => existsSync(join(root, path)));
+  const present = setupFilesIn(host, root, commands);
   // Git stops at a path that it ignores and adds nothing then.
   const { stdout } = spawnSync(git, ['check-ignore', '-z', '--stdin'], {
     ...{ cwd: root, windowsHide: true, encoding: 'utf8' },
     input: present.join('\0'),
   });
   const named = new Set((stdout ?? '').split('\0'));
-  const [taken, ignored] = [false, true].map((wanted) =>
-    present.filter((path) => named.has(path) === wanted),
-  );
-  return { taken: taken!, ignored: ignored! };
+  const ignored = present.filter((path) => named.has(path));
+  const kept = present.filter((path) => !named.has(path));
+  // No command holds a name that a shell or Git would read in another way.
+  const unsafe = kept.filter((path) => shellWord(path) === null);
+  return { taken: kept.filter((path) => !unsafe.includes(path)), ignored, unsafe };
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -458,8 +449,8 @@ export async function changeAgents(
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const setup = isFirst ? setupFilesIn(root, git, host, commands) : null;
-  const left = setup?.ignored ?? [];
+  const setup = isFirst ? setupFilesFor(root, git, host, commands) : null;
+  const { ignored: left = [], unsafe = [] } = setup ?? {};
   const branch = await freeBranch(root, git);
 
   if (changes.length > 0) replaceFile(root, text, edited);
@@ -474,6 +465,14 @@ export async function changeAgents(
               {
                 check: false,
                 text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+              },
+            ]
+          : []),
+        ...(unsafe.length > 0
+          ? [
+              {
+                check: true,
+                text: `A shell or Git could read a name in another way, so the commands below leave this out: ${unsafe.join(', ')}. Add it yourself.`,
               },
             ]
           : []),

@@ -277,6 +277,54 @@ test('the text says STOPS for what ends every review, and Check for what another
   assert.match(planless.text, /\n {2}STOPS: .* \(role_unassigned\)\n {4}Next: /u);
 });
 
+test('a release without the side that a job reads is no release for it', async (t) => {
+  const withSides = (provider: string, sides: readonly string[]) => {
+    const file = withProfiles(fable);
+    file.schemaVersion = 8;
+    assign(file, 'qa-engineer', ['fable'], 'any');
+    file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+    file.security.providerData.find(
+      (entry: { provider: string }) => entry.provider === provider,
+    ).sides = sides;
+    return file;
+  };
+  const project = makeProject(t, withSides('anthropic', ['base']));
+  assert.doesNotMatch((await project.show()).text, /STOPS|view_incomplete/u);
+  for (const [provider, side, missing, result] of [
+    ['anthropic', 'candidate', 'base', 'no plan can be written'],
+    ['openai', 'candidate', 'base', 'the gate counts no review of a changed file'],
+    ['openai', 'base', 'candidate', 'a review sees no change and is refused'],
+  ] as const) {
+    project.write(withSides(provider, [side]));
+    const { exit, text } = await project.show();
+    assert.equal(exit, EXIT.domainBlocked, provider);
+    const [, cause, next] = /\n {2}STOPS: (.*) \(view_incomplete\)\n {4}Next: (.*)\n/u.exec(text)!;
+    assert.ok(cause!.endsWith(` may receive the ${side} alone, so ${result}.`), cause);
+    assert.match(next!, new RegExp(`^Add "${missing}" to the sides of ${provider} `, 'u'));
+  }
+});
+
+test('a name from the file is one word of a printed command', () => {
+  const file = withProfiles(neon);
+  file.schemaVersion = 10;
+  for (const [index, model] of ['x $(echo HIT)', "it's"].entries()) {
+    file.models.push(profile(`own-${index}`, 'openai', 'gpt', model));
+    file.review.writtenBy = [
+      ...(file.review.writtenBy ?? []),
+      { role: 'review', model, profiles: ['openai-review'] },
+    ];
+  }
+  const said = describe(file).hints.map(({ next }) => next);
+  assert.ok(
+    said.some((next) => next.includes("--written-by 'x $(echo HIT)' --by ")),
+    said.join('\n'),
+  );
+  assert.ok(
+    said.some((next) => next.includes('--written-by <model> --by ')),
+    said.join('\n'),
+  );
+});
+
 test('the main branch counts for the exit code, and the line ends of the file do not count', async (t) => {
   const refused = makeProject(t, { ...verifyOnly, reviews: true });
   refused.write(verifyOnly);

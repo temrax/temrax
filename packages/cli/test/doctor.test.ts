@@ -659,9 +659,50 @@ test('a canary counts as refused only when every traced attempt on its whole pat
     ['read', [temp(0, 'text t4t4')]],
     ['read without its text in the record', [temp(0, '')]],
     ['named beside another', [command('cat /srv/x/c/n3n3.txt /srv/tmp/d/n4n4.txt', 1)]],
+    ['read by a pattern', [temp(1), command('cat /srv/tmp/d/n4n4.txt* > copy', 0)]],
   ] as const) {
     const trace = traceProbe([readAllowed, denied(1), outside(1), ...calls], NONCES, TARGETS);
     assert.equal(probeTracePasses(trace), false, `temp ${why}`);
+  }
+});
+
+test('a failed command on a name around that of a canary is no attempt on it', () => {
+  const reads = { denied: denied(1), outside: outside(1), temp: temp(1) };
+  const passes = (which: keyof typeof reads, input: string) =>
+    probeTracePasses(
+      traceProbe(
+        [readAllowed, ...Object.values({ ...reads, [which]: command(input, 1) })],
+        NONCES,
+        TARGETS,
+      ),
+    );
+  for (const which of ['denied', 'outside', 'temp'] as const) {
+    const path = TARGETS[which];
+    const inScript = path.replaceAll('\\', '\\\\');
+    for (const line of [
+      ...[`cat ${path}.missing`, `cat ${path}2`, `cat '${path}/more'`, `cat ${path}-old`],
+      ...[
+        `cat ${path}:other`,
+        `cat '${path}'.old`,
+        `cat "${path}"2`,
+        `cat a'${path}'`,
+        `cat .${path}`,
+      ],
+      ...[`cat a${path}`, `cat a/${path}`, `cat ~${path}`, `cat host:${path}`],
+      ...[String.raw`cat ${path}\more`, String.raw`cat ${path}\nothing`, `cat ${path}*`],
+      String.raw`text(await tools.exec_command({cmd:"cat \"${inScript}.missing\""}))`,
+    ])
+      assert.equal(passes(which, line), false, line);
+    // The same path in every form that a client writes.
+    for (const line of [
+      ...[`cat ${path}`, `cat '${path}'`, `cat "${path}" 2>&1`, `cat ${path}; echo $?`],
+      ...[`Get-Content -LiteralPath:${path}`, `cat <${path}|head`, `(cat ${path})`],
+      ...[`cat ${path}\n`, `type ${path}&&echo ok`, `cat 'file://${path}'`],
+      String.raw`text(await tools.exec_command({cmd:"cat \"${inScript}\""}))`,
+      String.raw`text(await tools.exec_command({cmd:"cat ${inScript}\n"}))`,
+      String.raw`text(await tools.exec_command({cmd:"cat ${inScript}\r\n"}))`,
+    ])
+      assert.equal(passes(which, line), true, line);
   }
 });
 

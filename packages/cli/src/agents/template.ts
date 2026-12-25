@@ -83,6 +83,9 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
     .flatMap(({ profiles }) => profiles)
     .map((id) => file.models!.find((profile) => profile.id === id)!);
 
+/** The one that writes the plans. `temrax qa` never starts the others of the list. */
+const plannerIn = (file: ConfigFile, role: string) => profilesOf(file, role).slice(0, 1);
+
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
 /** The second review, if there is one: a review by hand may have its name, and its policy says so. */
@@ -387,6 +390,8 @@ function releasesOf(
     review: providers(after, 'review', usableProfilesOf),
     qa: providers(after, 'qa'),
   };
+  // Nobody gets a release for a job that it never does. What the project released stays while it is listed.
+  const needed = { review: now.review, qa: providers(after, 'qa', plannerIn) };
   const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
     const { provider } = release;
     const ended = (['review', 'qa'] as const).filter(
@@ -425,8 +430,8 @@ function releasesOf(
       sides: joined(release.sides, sides),
     };
   };
-  for (const provider of now.review) need(provider, 'review', ['base', 'candidate']);
-  for (const provider of now.qa) need(provider, 'qa', ['base']);
+  for (const provider of needed.review) need(provider, 'review', ['base', 'candidate']);
+  for (const provider of needed.qa) need(provider, 'qa', ['base']);
   return releases.length > 0 ? releases : undefined;
 }
 
@@ -547,7 +552,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   );
   const jobs = [
     ...[roles.review, ...secondRolesOf(next)].flatMap((role) => allProfilesOf(next, role)),
-    ...(plans ? profilesOf(next, roles.qa) : []),
+    ...(plans ? plannerIn(next, roles.qa) : []),
   ];
   const reviewed = withRole<FamilyPolicyEntry>(file.review?.familyPolicy, roles.review, {
     role: roles.review,

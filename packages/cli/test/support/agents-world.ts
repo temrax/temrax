@@ -2,7 +2,7 @@
 // and a clone whose main branch is not called main.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { assignReview } from '@temrax/review';
@@ -36,6 +36,27 @@ export function chosenBy(
   const answer = assignReview(inputOf({ role, authors: { candidate, entries: [author] } }), config);
   const chosen = answer.status === 'assigned' ? jobProfiles(answer.eligible, null) : [];
   return [chosen[0]?.id, chosen[1]?.id, answer.status === 'blocked' ? answer.reason.code : null];
+}
+
+/** Runs a printed command in the shell of this system, as somebody who copies it does. */
+export function runPrinted(folder: string, line: string) {
+  const [shell, ...args] =
+    process.platform === 'win32'
+      ? [
+          'powershell.exe',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `${line}; exit $LASTEXITCODE`,
+        ]
+      : ['/bin/sh', '-c', line];
+  const { PATH, Path, ...others } = process.env;
+  execFileSync(shell!, args, {
+    cwd: folder,
+    env: { ...others, PATH: [dirname(gitPath()), PATH ?? Path].join(delimiter) },
+    stdio: 'pipe',
+    windowsHide: true,
+  });
 }
 
 /** What `temrax init` writes for a project of Node.js. */

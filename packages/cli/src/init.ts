@@ -357,20 +357,27 @@ function resolveSkillsFolder(
   return { kind: 'follow', folder };
 }
 
-/** Where `temrax init` writes the files of its skills: below the usual folders, or below what they link to. */
-export function skillPaths(host: Host, root: string): string[] {
-  const paths = [
-    [CLAUDE_SKILLS, AGENTS_SKILLS],
-    [AGENTS_SKILLS, CLAUDE_SKILLS],
-  ].flatMap(([own, other]) => {
-    const found = resolveSkillsFolder(host, root, own!, other!);
-    if (found.kind === 'skip' || found.kind === 'conflict') return [];
-    const folder = found.kind === 'follow' ? found.folder : own!;
-    return skillFiles
-      .filter(({ name }) => name.startsWith(`${own}/`))
-      .map(({ name }) => posix.join(folder, name.slice(own!.length + 1)));
+/**
+ * The files of the skills and where each of them belongs: below its usual folder, or below what a link there
+ * leads to. `target` is `null` where the link takes none.
+ */
+function skillsIn(host: Host, root: string) {
+  const folders = {
+    [CLAUDE_SKILLS]: resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS),
+    [AGENTS_SKILLS]: resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS),
+  } as const;
+  const files = skillFiles.map(({ name, text }) => {
+    const usual = name.startsWith(`${CLAUDE_SKILLS}/`) ? CLAUDE_SKILLS : AGENTS_SKILLS;
+    const found = folders[usual];
+    const target =
+      found.kind === 'default'
+        ? name
+        : found.kind === 'follow'
+          ? posix.join(found.folder, name.slice(usual.length + 1))
+          : null;
+    return { name, text, usual, target };
   });
-  return [...new Set(paths)];
+  return { folders, files };
 }
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
@@ -444,6 +451,46 @@ function needsGeminiImport(root: string, clients: readonly string[], agents: str
     entry(GEMINI_FOLDER) !== undefined;
   if (!used || agents !== 'AGENTS.md') return false;
   return !entry(GEMINI_FILE)?.isSymbolicLink() && !geminiReadsAgents(root);
+}
+
+/** The file that holds the procedure, and those that import it for a client that reads another one. */
+function instructionsIn(host: Host, root: string, clients: readonly string[]) {
+  const agents = instructionFile(host.platform, root, 'AGENTS.md');
+  const claude = instructionFile(host.platform, root, 'CLAUDE.md');
+  const imports = [
+    // One text for all clients needs no import.
+    ...(claude === agents ? [] : [{ name: claude, text: '@AGENTS.md' }]),
+    ...(needsGeminiImport(root, clients, agents)
+      ? [{ name: GEMINI_FILE, text: '@./AGENTS.md' }]
+      : []),
+  ];
+  return { agents, imports };
+}
+
+const installedClients = (host: Host) =>
+  ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
+
+/**
+ * Every file of the setup in this project, whoever wrote it first. Setup and each command that names its files
+ * read them here, so none of them can miss one.
+ */
+export function setupFilesIn(
+  host: Host,
+  root: string,
+  commands: readonly TestCommandConfig[],
+): readonly string[] {
+  const { agents, imports } = instructionsIn(host, root, installedClients(host));
+  const names = [
+    ...['temrax.config.json', agents, ...imports.map(({ name }) => name)],
+    CLAUDE_SETTINGS,
+    ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
+    ...helpersOf(commands),
+  ];
+  const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
+  return [...new Set(names)].filter(
+    // Settings that setup cannot read stay as somebody else has them.
+    (name) => isThere(name) && (name !== CLAUDE_SETTINGS || prepareSettings(root) !== null),
+  );
 }
 
 function stackOf(root: string) {
@@ -667,7 +714,7 @@ export async function init(argv: readonly string[], host: Host) {
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
-  const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
+  const clients = installedClients(host);
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
@@ -697,60 +744,24 @@ export async function init(argv: readonly string[], host: Host) {
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepareProcedure(
-    root,
-    instructionFile(host.platform, root, 'AGENTS.md'),
-    style.eol,
-    style.licenceHeader,
-  );
-  const claude = instructionFile(host.platform, root, 'CLAUDE.md');
+  const instructions = instructionsIn(host, root, clients);
+  const agents = prepareProcedure(root, instructions.agents, style.eol, style.licenceHeader);
   const restrictions = prepareSettings(root, style.eol);
-  const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
-  if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
-  const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
-  if (agentsSkills.kind === 'conflict') conflict(AGENTS_SKILLS);
-  const notInstalled: string[] = [];
-  const skippedClaude: string[] = [];
-  const skippedAgents: string[] = [];
-  const preparedSkills: PreparedChange[] = [];
-  for (const { name, text } of skillFiles) {
-    if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
-      if (claudeSkills.kind === 'skip') {
-        notInstalled.push(name);
-        skippedClaude.push(name);
-        continue;
-      }
-      if (claudeSkills.kind === 'follow') {
-        const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
-        continue;
-      }
-    } else if (name.startsWith(`${AGENTS_SKILLS}/`)) {
-      if (agentsSkills.kind === 'skip') {
-        notInstalled.push(name);
-        skippedAgents.push(name);
-        continue;
-      }
-      if (agentsSkills.kind === 'follow') {
-        const targetName = posix.join(agentsSkills.folder, name.slice(AGENTS_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
-        continue;
-      }
-    }
-    preparedSkills.push(prepare(root, name, text, false, style.eol));
-  }
+  const skills = skillsIn(host, root);
+  for (const usual of [CLAUDE_SKILLS, AGENTS_SKILLS] as const)
+    if (skills.folders[usual].kind === 'conflict') conflict(usual);
+  const skipped = skills.files.filter(({ target }) => target === null);
+  const notInstalled = skipped.map(({ name }) => name);
   const wanted = [
     prepareConfiguration(root, settings, stack, style.eol),
     agents,
-    // One text for all clients needs no import.
-    ...(claude === agents.name
-      ? []
-      : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
-    ...(needsGeminiImport(root, clients, agents.name)
-      ? [prepare(root, GEMINI_FILE, '@./AGENTS.md', true, style.eol, style.licenceHeader)]
-      : []),
+    ...instructions.imports.map(({ name, text }) =>
+      prepare(root, name, text, true, style.eol, style.licenceHeader),
+    ),
     ...(restrictions ? [restrictions] : []),
-    ...preparedSkills,
+    ...skills.files.flatMap(({ text, target }) =>
+      target === null ? [] : [prepare(root, target, text, false, style.eol)],
+    ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
   const planned = wanted.filter((change) => change.write);
@@ -798,11 +809,7 @@ export async function init(argv: readonly string[], host: Host) {
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
-  const helpers = helpersOf(configured).filter((name) =>
-    lstatSync(join(root, name), { throwIfNoEntry: false }),
-  );
-  const setupFiles = [...new Set([...wanted.map(({ name }) => name), ...helpers])];
-  const ignored = ignoredFiles(host, root, setupFiles);
+  const ignored = ignoredFiles(host, root, setupFilesIn(host, root, configured));
   const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
@@ -844,12 +851,13 @@ export async function init(argv: readonly string[], host: Host) {
           ]
         : []),
     ...notRun.map(notRunText),
-    ...(skippedClaude.length > 0 && claudeSkills.kind === 'skip'
-      ? [`Temrax did not install ${skippedClaude.join(', ')}: ${claudeSkills.reason}.`]
-      : []),
-    ...(skippedAgents.length > 0 && agentsSkills.kind === 'skip'
-      ? [`Temrax did not install ${skippedAgents.join(', ')}: ${agentsSkills.reason}.`]
-      : []),
+    ...([CLAUDE_SKILLS, AGENTS_SKILLS] as const).flatMap((usual) => {
+      const found = skills.folders[usual];
+      const names = skipped.flatMap((file) => (file.usual === usual ? [file.name] : []));
+      return found.kind === 'skip'
+        ? [`Temrax did not install ${names.join(', ')}: ${found.reason}.`]
+        : [];
+    }),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
     ...(scripts.length > 0
@@ -868,7 +876,9 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(ignored.length > 0 ? [ignoredNote(ignored, ['temrax.config.json', ...helpers])] : []),
+    ...(ignored.length > 0
+      ? [ignoredNote(ignored, ['temrax.config.json', ...helpersOf(configured)])]
+      : []),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(changed.includes(agents.name)

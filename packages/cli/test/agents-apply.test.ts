@@ -107,6 +107,8 @@ test('the commands of a first setup bring every file of init to the main branch'
     join(project.folder, 'CMakeLists.txt'),
     'project(toy)\nenable_testing()\nadd_test(NAME toy COMMAND toy)\n',
   );
+  // Somebody uses Gemini CLI, so init adds its line to this file.
+  writeFileSync(join(project.folder, 'GEMINI.md'), '# Rules\n');
   git('add', '--all');
   git('config', 'user.name', 'Example');
   git('config', 'user.email', 'e@example.invalid');
@@ -144,7 +146,8 @@ test('the commands of a first setup bring every file of init to the main branch'
   );
   const { changed } = JSON.parse(init.text) as { changed: string[] };
   const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
-  assert.ok(changed.includes('.cmake/temrax-ctest.cmake'), init.text);
+  for (const name of ['.cmake/temrax-ctest.cmake', 'GEMINI.md'])
+    assert.ok(changed.includes(name), init.text);
   assert.deepEqual(inCommit.toSorted(), changed.toSorted());
 
   // The last command, in a clone that knows its branch there.
@@ -216,6 +219,46 @@ test('a provider receives no more than its agent needs, and a narrower scope is 
     await apply(project, '--setup', 'review-and-qa', '--scope', 'docs/a.md'),
     /Check: Review turns off for src\/\.\n {2}Check: The QA plan turns off for every change outside docs\/a\.md, temrax/u,
   );
+});
+
+test('of several models for the QA plans only the first gets what a job needs', async (t) => {
+  const planners = (file: ReturnType<typeof example>) => {
+    file.schemaVersion = 10;
+    file.models.push(
+      { ...file.models[1], id: 'fable', model: 'claude-fable-5-2' },
+      { id: 'neon', provider: 'google', family: 'gemini', model: 'gemini-4-neon', effort: 'xhigh' },
+    );
+    file.models[0].effort = 'high';
+    file.router.timeoutMs = 300_000;
+    file.router.assignments.push({ role: 'qa-engineer', profiles: ['fable', 'neon'] });
+    return file;
+  };
+  const project = makeProject(t, planners(example()));
+  const text = await apply(project, '--setup', 'review-and-qa', '--pay', 'api');
+  const releases = () =>
+    (fileOf(project).security?.providerData ?? []).map(
+      ({ provider, operations }: { provider: string; operations: string[] }) =>
+        `${provider}: ${operations.join('+')}`,
+    );
+  const names = ({ provider }: { provider: string }) => provider;
+  assert.deepEqual(releases(), ['openai: review', 'anthropic: qa']);
+  assert.deepEqual(fileOf(project).credentials.names.map(names), ['openai', 'anthropic']);
+  assert.equal(fileOf(project).router.timeoutMs, 300_000);
+  assert.doesNotMatch(text, /Google +(?:qa|may)/u);
+  // The list itself stays as the project wrote it.
+  assert.deepEqual(fileOf(project).router.assignments[1].profiles, ['fable', 'neon']);
+
+  // What the project has released itself stays with the list, and leaves with it.
+  const own = planners(example());
+  own.security.providerData.push({
+    ...own.security.providerData[0],
+    ...{ provider: 'google', operations: ['qa'], sides: ['base'] },
+  });
+  project.write(own);
+  await apply(project, '--setup', 'review-and-qa');
+  assert.deepEqual(releases(), ['openai: review', 'google: qa', 'anthropic: qa']);
+  await apply(project, '--setup', 'review');
+  assert.deepEqual(releases(), ['openai: review']);
 });
 
 test('a change can be reviewed again after its correction, unless the project says otherwise', async (t) => {

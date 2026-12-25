@@ -9,7 +9,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { describeAgents } from '../src/agents/matrix.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { example, makeProject, READY, runPrinted, verifyOnly } from './support/agents-world.ts';
 import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
@@ -318,17 +318,18 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     const { exit, text } = await project.run('init', '--repository', folder);
     assert.equal(exit, EXIT.passed, text);
     const answer = await apply(project, ...review, '--writers', 'claude');
-    const [, files, committed] =
-      /\n {2}git add (.*)\n {2}git commit -m "Set up Temrax" (.*)\n/u.exec(answer)!;
-    const pathsOf = (list: string) =>
-      list.match(/"[^"]+"|\S+/gu)!.map((name) => name.replaceAll('"', ''));
-    git('add', ...pathsOf(files!));
-    git('commit', '--quiet', '--message', 'Set up Temrax', ...pathsOf(committed!));
+    const [, add, commit] = /\n {2}(git add .*)\n {2}(git commit -m "Set up Temrax" .*)\n/u.exec(
+      answer,
+    )!;
+    runPrinted(folder, add!);
+    runPrinted(folder, commit!);
     const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
     const { changed } = JSON.parse(text) as { changed: string[] };
     return { answer, changed: changed.toSorted(), inCommit: inCommit.toSorted() };
   };
   const start = () => {
+    git('config', 'user.name', 'Example');
+    git('config', 'user.email', 'e@example.invalid');
     rmSync(place(project));
     writeFileSync(join(folder, 'package.json'), '{}');
     git('add', '--all');
@@ -359,13 +360,41 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   symlinkSync(join(folder, 'shared/agents'), join(folder, '.agents/skills'), 'junction');
   const linked = await setUp();
   // Without the quotes a shell would take the name apart.
-  assert.match(linked.answer, /git add .*"shared\/our skills\/temrax-ship\/SKILL\.md"/u);
+  assert.match(linked.answer, /git add .*'shared\/our skills\/temrax-ship\/SKILL\.md'/u);
   assert.deepEqual(linked.inCommit, linked.changed);
   for (const skills of ['shared/our skills', 'shared/agents'])
     assert.ok(
       linked.inCommit.includes(`${skills}/temrax-ship/SKILL.md`),
       linked.inCommit.join(' '),
     );
+
+  // A shell would run a part of this name. In single quotes it is a name.
+  const linkSkills = (target: string) => {
+    git('reset', '--quiet', '--hard', without);
+    git('clean', '--quiet', '-dfx');
+    mkdirSync(join(folder, target), { recursive: true });
+    mkdirSync(join(folder, '.claude'));
+    symlinkSync(join(folder, target), join(folder, '.claude/skills'), 'junction');
+  };
+  linkSkills('of $(git tag HIT) and `git tag HIT`');
+  const named = await setUp();
+  assert.deepEqual(named.inCommit, named.changed);
+  assert.ok(named.inCommit.some((path) => path.startsWith('of $(git tag HIT)')));
+  assert.equal(git('tag'), '');
+  // No quotes hold this one in both shells, so no command names it.
+  linkSkills("it's ours");
+  const odd = await setUp();
+  assert.match(
+    odd.answer,
+    /Check: A shell or Git could read .*: it's ours\/temrax-spec\/SKILL\.md, /u,
+  );
+  assert.doesNotMatch(odd.answer, /git (?:add|commit) .*it's/u);
+  assert.deepEqual(
+    odd.inCommit,
+    odd.changed.filter((path) => !path.startsWith("it's ours/")),
+  );
+  linkSkills('shared/last');
+  await setUp();
 
   // The next setup finds the branch of the last one.
   assert.match(

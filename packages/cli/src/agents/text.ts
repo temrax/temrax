@@ -1,6 +1,7 @@
 // The matrix as text for a terminal. Model and effort stand right behind the agent as one word, in
 // the form `temrax agents` reads them too: `<model>:<effort>`.
 import type { ExitCode } from '../outcome.ts';
+import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
 import { minutesOf } from './hints.ts';
@@ -287,13 +288,11 @@ const delivery = (branch: string) => [
   'temrax deliver',
 ];
 
-const quoted = (path: string) => (/^[\w./*@+-]+$/u.test(path) ? path : `"${path}"`);
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
-const setup = (files: readonly string[]) => [
-  `git add ${files.map(quoted).join(' ')}`,
-  `git commit -m "Set up Temrax" ${files.map(quoted).join(' ')}`,
-  'git push',
-];
+const setup = (files: readonly string[]) => {
+  const words = files.flatMap((path) => shellWord(path) ?? []).join(' ');
+  return [`git add ${words}`, `git commit -m "Set up Temrax" ${words}`, 'git push'];
+};
 
 function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Applied): string[] {
   const place = main ?? 'the main branch';

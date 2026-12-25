@@ -370,7 +370,8 @@ experimental.
   one of the same vendor when its model is unavailable. On your subscription a model without a
   known price is accepted, and its cost is shown as unknown. Over an API key its jobs never start, so
   it is refused (`budget_exceeded`).
-- `--qa` takes a model of Anthropic. Only those write a QA plan.
+- `--qa` takes a model of Anthropic. Only those write a QA plan. The first model of the list writes every plan, so
+  no other one gets a release for it.
 - `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
   of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.

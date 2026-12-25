@@ -408,7 +408,7 @@ function pairingOf(config: EffectiveConfig, role: string, author: Author): Pairi
   const release = releaseFor(providerDataOf(config.security), reviewer.provider, 'review');
   const withheld = !release.released
     ? release.refusal
-    : release.release.sides.includes('candidate')
+    : ['base', 'candidate'].every((side) => release.release.sides.some((name) => name === side))
       ? null
       : 'view_incomplete';
   const ahead = fallback ? refusalOf(config, fallback, 'review') : null;
