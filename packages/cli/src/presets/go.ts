@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Go';
@@ -307,6 +308,18 @@ function fallbackEmbedTags(
     .map(([tag, pattern]) => ({ tag, pattern }));
 }
 
+/** The shell removes the outer quotes before setup reads the individual Go arguments. */
+function suiteAdvice(folder: string, root: string, kind: string): string {
+  const why = `is left out because the folder is named ${kind}`;
+  const directory = shellWord(folder);
+  const pattern = shellWord(`./${root}/...`);
+  // Single quotes inside a double-quoted option do not prevent expansion by the outer shell.
+  if (directory === null || pattern === null || /[$`%!{}\u201c-\u201f]/u.test(folder + root))
+    return `${why}. To include ${JSON.stringify(posix.join(folder, root))}, name its Go test command and use go-json reports on stdout.`;
+  const change = folder === '.' ? '' : ` -C ${directory}`;
+  return `${why}; to run it too, add \`--test-command "go${change} test -json ${pattern}" --test-format go-json --test-reports stdout\``;
+}
+
 const excludedSuiteRootOf = (
   relPath: string,
 ): { readonly root: string; readonly kind: 'e2e' | 'integration' | 'bench' } | null => {
@@ -464,14 +477,10 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       for (const [suiteRoot, { kind, files: list }] of [...excludedSuitesByRoot.entries()].sort(
         ([a], [b]) => a.localeCompare(b),
       )) {
-        const suiteCmd =
-          folder === '.'
-            ? `go test -json ./${suiteRoot}/...`
-            : `go -C ${folder} test -json ./${suiteRoot}/...`;
         notRun.push({
           folder: posix.join(folder, suiteRoot),
           file: list[0]!,
-          reason: `is left out because the folder is named ${kind}; to run it too, add \`--test-command "${suiteCmd}" --test-format go-json --test-reports stdout\``,
+          reason: suiteAdvice(folder, suiteRoot, kind),
         });
       }
       summaries.push({
