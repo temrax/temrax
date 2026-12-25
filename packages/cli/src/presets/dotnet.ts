@@ -806,6 +806,170 @@ function sourceCountsByProjectDir(
   return counts;
 }
 
+const workflowFilePattern = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
+const dotnetTestInvocation = /(?:^|[\s;&|]|run:\s*)dotnet\s+test(?=\s|$)(.*)$/iu;
+const dotnetValueFlags = new Set([
+  '-a',
+  '--arch',
+  '--artifacts-path',
+  '--blame-crash-dump-type',
+  '--blame-hang-dump-type',
+  '--blame-hang-timeout',
+  '-c',
+  '--collect',
+  '--configuration',
+  '-d',
+  '--diag',
+  '-e',
+  '--environment',
+  '-f',
+  '--filter',
+  '--framework',
+  '-l',
+  '--logger',
+  '-o',
+  '--os',
+  '--output',
+  '-r',
+  '--results-directory',
+  '--runtime',
+  '-s',
+  '--settings',
+  '--test-adapter-path',
+  '-v',
+  '--verbosity',
+]);
+const nonRootWorkingDir = /^\s*(?:-\s+)?working-directory\s*:\s*(.+)$/u;
+
+function tokenizeShellArgs(rest: string): readonly string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && current === '') break;
+    if (ch === '&' || ch === '|' || ch === ';' || ch === '>' || ch === '<') break;
+    if (/\s/u.test(ch)) {
+      if (current !== '') {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== '') tokens.push(current);
+  return tokens;
+}
+
+function dotnetTestTarget(tokens: readonly string[]): 'whole' | 'dynamic' | string {
+  let positional: string | null = null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === '--') break;
+    const lower = token.toLowerCase();
+    if (lower === '--solution') return 'whole';
+    if (lower.startsWith('--solution=')) return 'whole';
+    if (lower === '--project') {
+      const value = tokens[i + 1];
+      if (!value) return 'dynamic';
+      i += 1;
+      if (/[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (lower.startsWith('--project=')) {
+      const value = token.slice('--project='.length);
+      if (!value || /[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (dotnetValueFlags.has(lower)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-') || token.startsWith('/')) continue;
+    if (/[$*%]/u.test(token)) return 'dynamic';
+    if (positional === null) positional = token;
+  }
+  if (positional === null) return 'whole';
+  if (/\.slnx?$/iu.test(positional)) return 'whole';
+  return positional;
+}
+
+/**
+ * When GitHub Actions workflows explicitly run `dotnet test` only on specific test projects
+ * (and never on the root/solution or a dynamic target), returns that selected project set so
+ * projects CI intentionally omits or comments out are named in `notRun` rather than run.
+ */
+function workflowSelectedProjects(
+  project: PresetProject,
+  candidates: readonly string[],
+): { readonly selected: ReadonlySet<string>; readonly file: string } | null {
+  const workflows = project.paths.filter((path) => workflowFilePattern.test(path)).sort();
+  if (workflows.length === 0) return null;
+  const candidateLowers = candidates.map((file) => ({
+    lower: file.toLowerCase(),
+    dirLower: posix.dirname(file).toLowerCase(),
+  }));
+  const selected = new Set<string>();
+  let sourceFile: string | null = null;
+
+  for (const workflow of workflows) {
+    const text = project.read(workflow);
+    if (text === null) continue;
+    const rawLines = text.split(/\r\n|\n|\r/u);
+    let hasCustomWorkingDir = false;
+    let foundInWorkflow = false;
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const trimmed = rawLines[i]!.trim();
+      if (trimmed === '' || trimmed.startsWith('#')) continue;
+      const wd = nonRootWorkingDir.exec(trimmed);
+      if (wd) {
+        const val = wd[1]!.replace(/^['"]|['"]$/gu, '').trim();
+        if (val !== '.' && val !== './') hasCustomWorkingDir = true;
+      }
+      const match = dotnetTestInvocation.exec(trimmed);
+      if (!match) continue;
+      foundInWorkflow = true;
+      let rest = match[1]!;
+      while (/[`\\]$/u.test(rest.trimEnd()) && i + 1 < rawLines.length) {
+        rest = `${rest.trimEnd().slice(0, -1)} ${rawLines[i + 1]!.trim()}`;
+        i += 1;
+      }
+      const target = dotnetTestTarget(tokenizeShellArgs(rest));
+      if (target === 'whole' || target === 'dynamic') return null;
+      const norm = target
+        .replaceAll('\\', '/')
+        .replace(/^\.\/+/u, '')
+        .replace(/\/+$/u, '')
+        .toLowerCase();
+      if (norm === '' || norm === '.') return null;
+      let matchedAny = false;
+      for (const { lower, dirLower } of candidateLowers) {
+        if (lower === norm || dirLower === norm || lower.startsWith(`${norm}/`)) {
+          selected.add(lower);
+          matchedAny = true;
+        }
+      }
+      if (!matchedAny) return null;
+      if (sourceFile === null) sourceFile = workflow;
+    }
+    if (foundInWorkflow && hasCustomWorkingDir) return null;
+  }
+
+  return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const pathByLower = new Map<string, string>();
   for (const path of project.paths) {
@@ -822,6 +986,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const candidates = project.paths.filter(
     (file) => /\.(?:cs|fs|vb)proj$/iu.test(file) && nonTemplateProjectPath(file),
   );
+  const workflow = workflowSelectedProjects(project, candidates);
   const sourceCounts = sourceCountsByProjectDir(
     project.paths,
     new Set(candidates.map((file) => posix.dirname(file))),
@@ -856,6 +1021,16 @@ export function commands(project: PresetProject): PresetAnswer {
           folder,
           file: solution.file,
           reason: `does not include "${file}"`,
+        });
+      }
+      continue;
+    }
+    if (workflow !== null && !workflow.selected.has(file.toLowerCase())) {
+      if (isTestProjectCandidate(project, file, index)) {
+        notRun.push({
+          folder,
+          file: workflow.file,
+          reason: `does not run "${file}"`,
         });
       }
       continue;

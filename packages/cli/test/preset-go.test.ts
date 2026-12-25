@@ -585,3 +585,55 @@ test('V1.125 S9: Go build tags collapse to one notRun line per tag across 64 fol
     },
   ]);
 });
+
+test('V1.148: Go excludes e2e* and test/integration suites while keeping normal integration packages and integration-only modules', () => {
+  // kubernetes shape: test/e2e, test/e2e_node, test/e2e_kubeadm, test/e2e_dra, and test/integration
+  // are excluded and named in notRun, while pkg/unit and pkg/integration remain in the command.
+  const k8s = setupFiles({
+    'go.mod': 'module k8s.io/kubernetes\n',
+    'pkg/api/api_test.go': goTest,
+    'pkg/core/core_test.go': goTest,
+    'pkg/util/util_test.go': goTest,
+    'pkg/sched/sched_test.go': goTest,
+    'pkg/net/net_test.go': goTest,
+    'pkg/integration/helper_test.go': goTest,
+    'test/e2e/cluster_test.go': goTest,
+    'test/e2e_node/node_test.go': goTest,
+    'test/e2e_kubeadm/kubeadm_test.go': goTest,
+    'test/e2e_dra/dra_test.go': goTest,
+    'test/integration/apiserver_test.go': goTest,
+  });
+  if (typeof k8s === 'string') assert.fail(k8s);
+  assert.equal(k8s.commands.length, 1);
+  assert.deepEqual(k8s.commands[0]!.args, [
+    'test',
+    '-json',
+    '-count=1',
+    '-run=.',
+    '-skip=',
+    '-short=false',
+    './pkg/...',
+  ]);
+  assert.deepEqual(
+    k8s.notRun?.map((entry) => [
+      entry.folder,
+      entry.reason.includes('named integration') ? 'integration' : 'e2e',
+    ]),
+    [
+      ['test/e2e', 'e2e'],
+      ['test/e2e_dra', 'e2e'],
+      ['test/e2e_kubeadm', 'e2e'],
+      ['test/e2e_node', 'e2e'],
+      ['test/integration', 'integration'],
+    ],
+  );
+
+  // Counterpart: a module whose ONLY tests live under test/integration still runs `./...`.
+  const integrationOnly = setupFiles({
+    'go.mod': 'module example.com/itonly\n',
+    'test/integration/server_test.go': goTest,
+  });
+  if (typeof integrationOnly === 'string') assert.fail(integrationOnly);
+  assert.deepEqual(integrationOnly.commands[0]!.args?.at(-1), './...');
+  assert.equal(integrationOnly.notRun, undefined);
+});

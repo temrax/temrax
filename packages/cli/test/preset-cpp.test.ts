@@ -805,3 +805,74 @@ test('init writes the CMake helper script once, keeps existing commands untouche
   assert.match(JSON.parse(conflictHost.lines.at(-1)!).message, /temrax-ctest\.cmake/u);
   assert.ok(!existsSync(join(conflictRepo, 'temrax.config.json')));
 });
+
+test('V1.148: CMake projects expecting undefined external path variables refuse cleanly while defined or guarded paths pass', () => {
+  // react-native Fantom shape: Deps.cmake normalizes caller-supplied paths in-place and passes
+  // them to add_subdirectory with an explicit binary_dir.
+  const fantomShape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.22)',
+      'project(fantom_tester)',
+      'list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/")',
+      'include(Deps)',
+      'add_subdirectory(${FANTOM_CODEGEN_DIR} codegen)',
+      'add_react_common_subdir(callinvoker)',
+      'add_subdirectory(react-common-tests)',
+    ].join('\n'),
+    'cmake/modules/Deps.cmake': [
+      'file(TO_CMAKE_PATH "${REACT_COMMON_DIR}" REACT_COMMON_DIR)',
+      'file(TO_CMAKE_PATH "${FANTOM_CODEGEN_DIR}" FANTOM_CODEGEN_DIR)',
+      'function(add_react_common_subdir relative_path)',
+      '  add_subdirectory(${REACT_COMMON_DIR}/${relative_path} ReactCommon/${relative_path})',
+      'endfunction()',
+    ].join('\n'),
+    'react-common-tests/CMakeLists.txt': 'enable_testing()\ngtest_discover_tests(common_test)\n',
+  };
+  const refused = refusalOf(fantomShape);
+  assert.match(refused, /expects external paths.*FANTOM_CODEGEN_DIR, REACT_COMMON_DIR/u);
+  assert.deepEqual(linesOf(refused), [
+    [
+      'ctest',
+      ...buildWith(
+        'Ninja',
+        '-DFANTOM_CODEGEN_DIR=/path/to/fantom_codegen_dir',
+        '-DREACT_COMMON_DIR=/path/to/react_common_dir',
+      ),
+      ...END,
+    ],
+  ]);
+
+  // Explicit FATAL_ERROR guard on an undefined external variable also refuses.
+  const fatalGuard = refusalOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}if(NOT DEFINED EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\n`,
+  });
+  assert.match(fatalGuard, /EXTERNAL_SDK_DIR/u);
+
+  // Pure add_subdirectory with explicit binary_dir (without file(TO_CMAKE_PATH)) refuses.
+  const subdirOnly = refusalOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}add_subdirectory(\${EXT_SUBDIR} ext_bin)\n`,
+  });
+  assert.match(subdirOnly, /EXT_SUBDIR/u);
+
+  // Pure in-place TO_CMAKE_PATH normalization used by include_directories refuses.
+  const normOnly = refusalOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}file(TO_CMAKE_PATH "\${NORM_SDK_DIR}" NORM_SDK_DIR)\ninclude_directories(\${NORM_SDK_DIR}/include)\n`,
+  });
+  assert.match(normOnly, /NORM_SDK_DIR/u);
+
+  // Valid counterparts: locally defined variable OR guarded optional external path passes cleanly.
+  const definedLocal = commandOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}set(EXTRA_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/extra")\nadd_subdirectory(\${EXTRA_DIR} extra_bin)\n`,
+  });
+  assert.deepEqual(definedLocal.args, common);
+
+  const guardedOptional = commandOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}if(DEFINED OPT_EXT_DIR)\n  add_subdirectory(\${OPT_EXT_DIR} opt_bin)\nendif()\n`,
+  });
+  assert.deepEqual(guardedOptional.args, common);
+});
