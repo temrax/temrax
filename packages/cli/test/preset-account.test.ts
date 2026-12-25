@@ -1466,3 +1466,97 @@ test('V1.148 Cause D, E, F: .github explicit tests, nested test-folder package.j
     [['PowerShell', 'scripts', 'scripts/test-integrity.ps1']],
   );
 });
+
+test('V1.148 Codex 2 follow-up: CLI-filtered Jest, Vitest, Mocha, and Bun name uncovered sibling folders while plain Jest stays silent', async (t) => {
+  const twoFiles: Files = {
+    'test/unit/one.test.js': 'test("one", () => {});\n',
+    'test/runtime/two.test.js': 'test("two", () => {});\n',
+  };
+
+  // 1. Jest restricted by --runTestsByPath to the first file names test/runtime.
+  const jestFiltered = await runInit(t, {
+    ...twoFiles,
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest --runTestsByPath test/unit/one.test.js' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+  });
+  assert.equal(jestFiltered.exit, EXIT.passed, JSON.stringify(jestFiltered.answer));
+  assert.deepEqual(
+    (jestFiltered.answer.notRun as AccountNotRun[]).map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]),
+    [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']],
+  );
+
+  // 2. Vitest run restricted to test/unit names test/runtime.
+  const vitestFiltered = await runInit(t, {
+    ...twoFiles,
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run test/unit' },
+      devDependencies: { vitest: '3.2.4' },
+    }),
+  });
+  assert.equal(vitestFiltered.exit, EXIT.passed, JSON.stringify(vitestFiltered.answer));
+  assert.deepEqual(
+    (vitestFiltered.answer.notRun as AccountNotRun[]).map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]),
+    [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']],
+  );
+
+  // 3. Mocha restricted to immediate test/unit/*.test.js files names test/runtime (and deeper nested files).
+  const mochaFiltered = await runInit(t, {
+    ...twoFiles,
+    'test/unit/nested/deep.test.js': 'test("deep", () => {});\n',
+    'package.json': JSON.stringify({
+      scripts: { test: 'mocha "test/unit/*.test.js"' },
+      devDependencies: { mocha: '11.1.0' },
+    }),
+  });
+  assert.equal(mochaFiltered.exit, EXIT.passed, JSON.stringify(mochaFiltered.answer));
+  assert.deepEqual(
+    (mochaFiltered.answer.notRun as AccountNotRun[]).map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]),
+    [
+      ['JavaScript', 'test/runtime', 'test/runtime/two.test.js'],
+      ['JavaScript', 'test/unit/nested', 'test/unit/nested/deep.test.js'],
+    ],
+  );
+
+  // 4. Bun test restricted to test/unit names test/runtime.
+  const bunFiltered = await runInit(t, {
+    ...twoFiles,
+    'bun.lock': '',
+    'package.json': JSON.stringify({
+      scripts: { test: 'bun test test/unit' },
+    }),
+  });
+  assert.equal(bunFiltered.exit, EXIT.passed, JSON.stringify(bunFiltered.answer));
+  assert.deepEqual(
+    (bunFiltered.answer.notRun as AccountNotRun[]).map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]),
+    [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']],
+  );
+
+  // 5. Plain Jest counterpart covers both folders and emits zero notRun lines.
+  const jestPlain = await runInit(t, {
+    ...twoFiles,
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+  });
+  assert.equal(jestPlain.exit, EXIT.passed, JSON.stringify(jestPlain.answer));
+  assert.equal(jestPlain.answer.notRun, undefined, JSON.stringify(jestPlain.answer.notRun));
+});

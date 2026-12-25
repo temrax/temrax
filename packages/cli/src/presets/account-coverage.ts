@@ -98,6 +98,30 @@ const SCOPED_SRC_SET_REASON =
 const NODE_VALUE_FLAG =
   /^-(?:r|C)$|^--(?:import|require|loader|conditions|test-reporter(?:-destination)?|test-(?:global-setup|name-pattern|skip-pattern|concurrency|timeout|shard|isolation))$/u;
 
+const JEST_VALUE_FLAG =
+  /^-(?:c|t|w)$|^--(?:config|outputFile|rootDir|roots|testMatch|testRegex|testPathPatterns?|testPathIgnorePatterns|testNamePattern|selectProjects|projects|env|testEnvironment|reporters|coverageDirectory|maxWorkers|testTimeout|setupFiles|setupFilesAfterEnv|preset|cacheDirectory|moduleNameMapper|transform|testRunner|shard|changedSince|filter|globals|haste|moduleDirectories|moduleFileExtensions|modulePathIgnorePatterns|resolver|snapshotSerializers|testLocationInResults|transformIgnorePatterns|unmockedModulePathPatterns|watchPathIgnorePatterns)$/u;
+
+const VITEST_VALUE_FLAG =
+  /^-(?:c|r|t)$|^--(?:config|root|dir|reporter|outputFile|testNamePattern|project|environment|pool|mode|maxWorkers|minWorkers|maxConcurrency|testTimeout|hookTimeout|teardownTimeout|shard|retry|bail|exclude|include|setupFiles|sequence\.seed|api|browser\.name)$/u;
+const VITEST_SUBCOMMANDS = new Set([
+  'run',
+  'watch',
+  'dev',
+  'related',
+  'bench',
+  'typecheck',
+  'list',
+]);
+
+const MOCHA_VALUE_FLAG =
+  /^-(?:r|R|O|t|s|g|f|u|j)$|^--(?:require|reporter|reporter-options?|timeout|slow|grep|fgrep|ui|jobs|config|spec|file|extension|node-option|retries|globals|ignore|exclude|loader|import|package)$/u;
+
+const BUN_TEST_VALUE_FLAG =
+  /^-(?:r|t)$|^--(?:reporter|reporter-outfile|timeout|rerun-each|preload|env-file|cwd|root|test-name-pattern|bail|concurrency|max-concurrency|coverage-dir|coverage-reporter)$/u;
+
+const PLAYWRIGHT_VALUE_FLAG =
+  /^-(?:c|g|j)$|^--(?:config|reporter|output|project|grep|grep-invert|workers|retries|timeout|max-failures|shard|update-snapshots|repeat-each|global-timeout|pass-with-no-tests)$/u;
+
 export const isWithin = (folder: string, parent: string) =>
   parent === '.' || folder === parent || folder.startsWith(`${parent}/`);
 
@@ -773,6 +797,299 @@ function jestRulesMatchFile(rules: JestLiteralRules, filePath: string): boolean 
   return true;
 }
 
+function compileSafeRegex(raw: string): RegExp | null {
+  try {
+    return new RegExp(raw, 'u');
+  } catch {
+    return null;
+  }
+}
+
+function vitestOrBunPositionalMatches(pattern: string, relPath: string): boolean {
+  const clean = pattern.replaceAll('\\', '/').replace(/^\.\/|\/+$/gu, '');
+  if (!clean || clean === '.') return true;
+  if (/[*?{/]/u.test(clean) || clean.includes('.')) {
+    return pathPatternMatches(clean, relPath) || relPath.includes(clean);
+  }
+  const re = compileSafeRegex(clean);
+  return re !== null ? re.test(relPath) : relPath.includes(clean);
+}
+
+function mochaSpecMatches(spec: string, relPath: string, recursive: boolean): boolean {
+  const clean = spec.replaceAll('\\', '/').replace(/^\.\/|\/+$/gu, '');
+  if (!clean || clean === '.') return true;
+  if (clean.startsWith('/') || clean.startsWith('..')) return false;
+  if (/[*?{]/u.test(clean)) {
+    return expandBraces(clean).some((expanded) => globSegmentToRegex(expanded).test(relPath));
+  }
+  if (relPath === clean) return true;
+  if (!relPath.startsWith(`${clean}/`)) return false;
+  return recursive || posix.dirname(relPath) === clean;
+}
+
+function jestCliCoversFile(args: readonly string[], filePath: string, relPath: string): boolean {
+  let runTestsByPath = false;
+  const positionals: string[] = [];
+  const testPathPatterns: string[] = [];
+  const testRegexes: string[] = [];
+  const testMatches: string[] = [];
+  const ignorePatterns: string[] = [];
+
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const [flag, inline] = splitFlag(token);
+      if (flag === '--runTestsByPath') {
+        runTestsByPath = true;
+        continue;
+      }
+      const nextVal = (): string | undefined => {
+        if (inline !== undefined) return inline;
+        const val = args[i + 1];
+        if (val !== undefined && !val.startsWith('-')) {
+          i += 1;
+          return val;
+        }
+        return undefined;
+      };
+      if (flag === '--testPathPattern' || flag === '--testPathPatterns') {
+        const val = nextVal();
+        if (val) testPathPatterns.push(val);
+      } else if (flag === '--testRegex') {
+        const val = nextVal();
+        if (val) testRegexes.push(val);
+      } else if (flag === '--testMatch') {
+        const val = nextVal();
+        if (val) testMatches.push(val);
+      } else if (flag === '--testPathIgnorePatterns') {
+        const val = nextVal();
+        if (val) ignorePatterns.push(val);
+      } else if (inline === undefined && JEST_VALUE_FLAG.test(flag)) {
+        if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('-')) i += 1;
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+
+  for (const raw of ignorePatterns) {
+    const re = compileSafeRegex(raw);
+    if (re && (re.test(`/${filePath}`) || re.test(relPath))) return false;
+  }
+
+  if (positionals.length > 0) {
+    if (runTestsByPath) {
+      if (!positionals.some((p) => pathPatternMatches(p, relPath))) return false;
+    } else {
+      const matched = positionals.some((p) => {
+        if (pathPatternMatches(p, relPath)) return true;
+        const re = compileSafeRegex(p);
+        return re !== null && (re.test(`/${filePath}`) || re.test(relPath));
+      });
+      if (!matched) return false;
+    }
+  }
+
+  if (testPathPatterns.length > 0) {
+    const compiled = testPathPatterns.map(compileSafeRegex);
+    if (
+      compiled.every((re) => re !== null) &&
+      !compiled.some((re) => re!.test(`/${filePath}`) || re!.test(relPath))
+    ) {
+      return false;
+    }
+  }
+
+  if (testRegexes.length > 0) {
+    const compiled = testRegexes.map(compileSafeRegex);
+    if (
+      compiled.every((re) => re !== null) &&
+      !compiled.some((re) => re!.test(`/${filePath}`) || re!.test(relPath))
+    ) {
+      return false;
+    }
+  }
+
+  if (testMatches.length > 0) {
+    if (!testMatches.some((pat) => pathPatternMatches(pat, relPath))) return false;
+  }
+
+  return true;
+}
+
+function vitestCliCoversFile(
+  args: readonly string[],
+  targetDir: string,
+  fileDir: string,
+  relPath: string,
+): boolean {
+  const positionals: string[] = [];
+  const excludes: string[] = [];
+  let dirFilter: string | null = null;
+  let sawSubcommand = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!sawSubcommand && positionals.length === 0 && VITEST_SUBCOMMANDS.has(token)) {
+      sawSubcommand = true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const [flag, inline] = splitFlag(token);
+      const nextVal = (): string | undefined => {
+        if (inline !== undefined) return inline;
+        const val = args[i + 1];
+        if (val !== undefined && !val.startsWith('-')) {
+          i += 1;
+          return val;
+        }
+        return undefined;
+      };
+      if (flag === '--dir') {
+        const val = nextVal();
+        if (val) dirFilter = joinRelative(targetDir, val);
+      } else if (flag === '--exclude') {
+        const val = nextVal();
+        if (val) excludes.push(val);
+      } else if (inline === undefined && VITEST_VALUE_FLAG.test(flag)) {
+        if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('-')) i += 1;
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+
+  if (dirFilter !== null && !isWithin(fileDir, dirFilter)) return false;
+  if (excludes.some((pat) => pathPatternMatches(pat, relPath))) return false;
+  if (positionals.length > 0) {
+    return positionals.some((pat) => vitestOrBunPositionalMatches(pat, relPath));
+  }
+  return true;
+}
+
+function mochaCliCoversFile(args: readonly string[], relPath: string): boolean {
+  const specs: string[] = [];
+  const excludes: string[] = [];
+  let recursive = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (afterDoubleDash) {
+      specs.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const [flag, inline] = splitFlag(token);
+      if (flag === '--recursive') {
+        recursive = true;
+        continue;
+      }
+      const nextVal = (): string | undefined => {
+        if (inline !== undefined) return inline;
+        const val = args[i + 1];
+        if (val !== undefined) {
+          i += 1;
+          return val;
+        }
+        return undefined;
+      };
+      if (flag === '--spec') {
+        const val = nextVal();
+        if (val) specs.push(val);
+      } else if (flag === '--exclude' || flag === '--ignore') {
+        const val = nextVal();
+        if (val) excludes.push(val);
+      } else if (inline === undefined && MOCHA_VALUE_FLAG.test(flag)) {
+        if (args[i + 1] !== undefined) i += 1;
+      }
+      continue;
+    }
+    specs.push(token);
+  }
+
+  if (excludes.some((pat) => pathPatternMatches(pat, relPath))) return false;
+  if (specs.length > 0) {
+    return specs.some((spec) => mochaSpecMatches(spec, relPath, recursive));
+  }
+  return true;
+}
+
+function bunTestCliCoversFile(args: readonly string[], relPath: string): boolean {
+  const positionals: string[] = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const [flag, inline] = splitFlag(token);
+      if (inline === undefined && BUN_TEST_VALUE_FLAG.test(flag)) {
+        if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('-')) i += 1;
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  if (positionals.length > 0) {
+    return positionals.some((pat) => vitestOrBunPositionalMatches(pat, relPath));
+  }
+  return true;
+}
+
+function playwrightCliPositionals(args: readonly string[]): readonly string[] {
+  const positionals: string[] = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      const [flag, inline] = splitFlag(token);
+      if (inline === undefined && PLAYWRIGHT_VALUE_FLAG.test(flag)) {
+        if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('-')) i += 1;
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  return positionals;
+}
+
 /** Whether a planned JavaScript command genuinely covers `filePath`. */
 export function jsCommandCoversFile(
   command: PresetCommand,
@@ -808,6 +1125,10 @@ export function jsCommandCoversFile(
   }
 
   if (resolved.runner === 'playwright') {
+    const positionals = playwrightCliPositionals(resolved.args);
+    if (positionals.length > 0) {
+      if (!positionals.some((pat) => vitestOrBunPositionalMatches(pat, relPath))) return false;
+    }
     const explicitCfg = configArgFrom(resolved.args);
     const configPath =
       explicitCfg !== null
@@ -825,6 +1146,7 @@ export function jsCommandCoversFile(
   }
 
   if (resolved.runner === 'jest') {
+    if (!jestCliCoversFile(resolved.args, filePath, relPath)) return false;
     const explicitCfg = configArgFrom(resolved.args);
     const configPath =
       explicitCfg !== null
@@ -835,6 +1157,18 @@ export function jsCommandCoversFile(
     const rules = readJestRules(configPath, targetDir, ctx.read);
     if (rules !== null) return jestRulesMatchFile(rules, filePath);
     return true;
+  }
+
+  if (resolved.runner === 'vitest') {
+    return vitestCliCoversFile(resolved.args, targetDir, fileDir, relPath);
+  }
+
+  if (resolved.runner === 'mocha') {
+    return mochaCliCoversFile(resolved.args, relPath);
+  }
+
+  if (resolved.runner === 'bun') {
+    return bunTestCliCoversFile(resolved.args, relPath);
   }
 
   return true;
