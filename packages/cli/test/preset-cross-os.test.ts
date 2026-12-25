@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { dotnetSetupNotes } from '../src/presets/dotnet.ts';
+import { commands as dotnetCommands, dotnetSetupNotes } from '../src/presets/dotnet.ts';
 import { javaSetupNotes } from '../src/presets/java.ts';
+import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { commands as swiftCommands } from '../src/presets/swift.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll } from './support/test-command.ts';
@@ -96,12 +97,9 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
     [],
   );
 
-  // End-to-end `temrax init` on win32 prints the Windows-only note for net48.
-  const winInit = initRepo(
-    t,
-    'dotnet-net48-win',
-    {
-      'Calc.Tests.csproj': `<Project Sdk="Microsoft.NET.Sdk">
+  // Full preset -> note pipeline with simulated Windows host works identically on every OS.
+  const net48Files: Files = {
+    'Calc.Tests.csproj': `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>net8.0;net48</TargetFrameworks>
     <IsTestProject>true</IsTestProject>
@@ -112,13 +110,25 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
   </ItemGroup>
 </Project>
 `,
-      'CalcTests.cs': 'public class CalcTests {}',
-    },
-    'win32',
+    'CalcTests.cs': 'public class CalcTests {}',
+  };
+  const winPreset = dotnetCommands(projectOf(net48Files), { platform: 'win32' });
+  assert.ok(typeof winPreset !== 'string');
+  const note = javascriptExternalNote(
+    winPreset.commands,
+    Object.keys(net48Files).sort(),
+    (path) => net48Files[path] ?? null,
   );
-  const exit = await run(['init', '--repository', winInit.folder], winInit.host);
-  assert.equal(exit, EXIT.passed, winInit.shown.join('\n'));
-  assert.match(winInit.shown.join('\n'), /net48.*requires Windows/u);
+  assert.ok(note !== null);
+  assert.match(note, /net48.*requires Windows/u);
+
+  // On actual Windows hosts, end-to-end `temrax init` prints the Windows-only note for net48.
+  if (process.platform === 'win32') {
+    const winInit = initRepo(t, 'dotnet-net48-win', net48Files);
+    const exit = await run(['init', '--repository', winInit.folder], winInit.host);
+    assert.equal(exit, EXIT.passed, winInit.shown.join('\n'));
+    assert.match(winInit.shown.join('\n'), /net48.*requires Windows/u);
+  }
 });
 
 test('javaSetupNotes warns when tracked ./gradlew or ./mvnw lacks a lowercase Windows twin', async (t) => {
