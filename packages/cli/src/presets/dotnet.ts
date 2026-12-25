@@ -810,7 +810,7 @@ function testAdvice(reason: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
   if (reason.startsWith('conditional PackageReference '))
     return (
-      'Choose a target framework and configuration that include the test package, then check that the test command writes a TRX file. ' +
+      'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
       flags
     );
   if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))

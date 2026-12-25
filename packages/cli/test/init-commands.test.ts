@@ -446,6 +446,22 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('too many Java test commands need one aggregate task, not an instruction to enable tests', async (t) => {
+  const files = Object.assign(
+    {},
+    ...Array.from({ length: 65 }, (_, i) =>
+      moved('app' + i, { 'pom.xml': '<project/>', 'src/test/java/InvoiceTest.java': '' }),
+    ),
+  );
+  const { exit, answer } = await project(t, files).init();
+  assert.equal(exit, EXIT.refused);
+  assert.match(
+    answer.message,
+    /65 Java or Kotlin test commands.*one command.*--test-command.*JUnit XML.*--test-reports/u,
+  );
+  assert.doesNotMatch(answer.message, /skips tests/u);
+});
+
 test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
   const off = '<project><properties><skipTests>true</skipTests></properties></project>';
   const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });

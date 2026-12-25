@@ -51,6 +51,8 @@ export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {
+  if (sample && title === 'Java or Kotlin')
+    return 'Name one command that runs them all with --test-command and its JUnit XML files with --test-reports.';
   const knownHint = TECHNOLOGY_HINTS[title];
   if (knownHint) return knownHint;
   if (sample) {

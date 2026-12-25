@@ -618,7 +618,15 @@ test('uncertain test metadata names the decision before asking for a TRX report'
     sdk.replace('<PackageReference', '<PackageReference Condition="check"'),
   );
   assert.ok(typeof conditional === 'string');
-  assert.match(conditional, /conditional PackageReference.*target framework.*configuration.*TRX/u);
+  assert.match(
+    conditional,
+    /conditional PackageReference.*target framework.*configuration.*property.*TRX/u,
+  );
+  const platform = csproj(
+    sdk.replace('<ItemGroup>', `<ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">`),
+  );
+  assert.ok(typeof platform === 'string');
+  assert.match(platform, /operating system.*--test-format trx/u);
   const unknown = csproj(
     '<PropertyGroup><IsTestProject>$(TestFlag)</IsTestProject></PropertyGroup>' + sdk,
   );
