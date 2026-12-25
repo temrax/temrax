@@ -167,7 +167,9 @@ from the start mark to the end mark, and run setup again. A different configurat
 settings or uncommitted changes in a file setup wants to write stop it the same way before any file
 changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
 unrelated files do not stop setup; the output notes that only the listed setup files belong in the
-setup commit.
+setup commit. A file of the setup that a rule in `.gitignore` covers stands under `ignored`, and setup prints
+the `git add --force` command that commits it. Without `temrax.config.json` or a helper file beside it, the tests cannot run in
+any other checkout.
 
 To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
 and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
