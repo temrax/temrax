@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
@@ -125,10 +125,21 @@ test('GitHub CLI is found at its usual places, and a missing one or a missing si
   assert.equal(githubProgram(linux, at(snap)), '/snap/bin/gh');
   assert.equal(githubProgram(linux, at({ ...snap, ...brew })), brew['/usr/local/bin/gh']);
   for (const [platform, places] of [
-    ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
+    [
+      'linux',
+      [
+        '/usr/bin/gh',
+        '/opt/homebrew/bin/gh',
+        '/usr/local/bin/gh',
+        '/snap/bin/gh',
+        posix.join('/home', 'linuxbrew', '.linuxbrew', 'bin', 'gh'),
+        '/run/current-system/sw/bin/gh',
+        '/nix/var/nix/profiles/default/bin/gh',
+      ].join(', '),
+    ],
     ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
   ] as const)
-    assert.throws(() => githubProgram({ platform }, at({})), {
+    assert.throws(() => githubProgram({ platform }, at({}), process.cwd(), () => undefined), {
       code: 'missing_gh',
       message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
     });

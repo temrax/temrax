@@ -30,6 +30,25 @@ test('a team run still needs an approval even when the candidate claims single-u
   assert.equal(world.line().refusal, 'missing_option');
 });
 
+test('verify run stops reporting when execution throws', async (t) => {
+  const world = verifyWorld(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.lines.length;
+  const exit = await run(['verify', 'run', ...world.shared()], {
+    ...world.host,
+    execution() {
+      throw new RangeError('unexpected');
+    },
+  });
+  assert.equal(exit, EXIT.failed);
+  assert.equal(world.lines.length, initial + 1);
+  assert.equal(JSON.parse(world.lines.at(-1)!).failure, 'RangeError');
+  const before = world.output.stderr;
+  assert.ok(before);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.output.stderr, before);
+});
+
 test('a full run cannot omit known failures without approval', async (t) => {
   const world = verifyWorld(t);
   const args = ['verify', 'run', ...world.shared(), '--known-failing', 'a'.repeat(64)];
@@ -44,6 +63,7 @@ test('plan, approve and run: a green run and its result read by telemetry', asyn
   assert.equal(planned.plan.head, world.candidate);
   assert.equal(await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host), 0);
   const approved = world.line();
+  assert.equal(world.output.stderr, '');
   assert.equal(approved.outcome, 'approved');
   assert.equal(approved.scaffold, planned.scaffold);
   assert.deepEqual(
@@ -57,10 +77,24 @@ test('plan, approve and run: a green run and its result read by telemetry', asyn
     approver: false,
   });
 
-  assert.equal(
-    await run(['verify', 'run', ...world.shared(), '--approval', approved.approval], world.host),
-    EXIT.passed,
-  );
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.lines.length;
+  let started = false;
+  const pending = run(['verify', 'run', ...world.shared(), '--approval', approved.approval], {
+    ...world.host,
+    execution(slot) {
+      if (!started) t.mock.timers.tick(55_000);
+      started = true;
+      return world.host.execution(slot);
+    },
+  });
+  const progress = 'Verifying the change. This can take as long as the tests.\n';
+  assert.equal(world.output.stderr, progress);
+  assert.equal(await pending, EXIT.passed);
+  assert.ok(started);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.output.stderr, progress.repeat(2));
+  assert.equal(world.lines.length, initial + 1);
   const ran = world.line();
   assert.deepEqual(
     [ran.outcome, ran.reason, ran.mode, ran.blocks],

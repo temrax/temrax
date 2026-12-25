@@ -10,11 +10,31 @@ import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup, greenDigests } from './support/delivery.ts';
+import { typedIn } from './support/typed-in.ts';
 import { holding } from './support/test-command.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
-  const { world, service, target, row, hostFor } = await setup(t);
-  const exit = await deliverProject(hostFor([row]), target);
+  const { world, service, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  const host = hostFor([row]);
+  let started = false;
+  const pending = run(['deliver'], {
+    ...host,
+    execution(slot) {
+      if (!started) t.mock.timers.tick(55_000);
+      started = true;
+      return host.execution(slot);
+    },
+  });
+  const progress = 'Delivering the change. This can take as long as the tests.\n';
+  assert.equal(world.world.output.stderr, progress);
+  const exit = await pending;
+  assert.ok(started);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, progress.repeat(2));
+  assert.equal(world.world.lines.length, initial + 1);
   const line = JSON.parse(world.world.lines.at(-1)!);
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(line.command, 'deliver');
@@ -147,11 +167,39 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.equal(stopped.hint, cures.redTestOfCommand);
 });
 
+test('delivery stops reporting when verification throws', async (t) => {
+  const { world, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  const exit = await run(['deliver'], {
+    ...hostFor([row]),
+    execution() {
+      throw new RangeError('unexpected');
+    },
+  });
+  assert.equal(exit, EXIT.failed);
+  assert.equal(world.world.lines.length, initial + 1);
+  assert.equal(JSON.parse(world.world.lines.at(-1)!).failure, 'RangeError');
+  const before = world.world.output.stderr;
+  assert.ok(before);
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, before);
+});
+
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t);
   assert.equal(await run(['deliver', '--green', '0'.repeat(64)], world.host), EXIT.refused);
+  typedIn(t, world.work);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const initial = world.world.lines.length;
+  assert.equal(await run(['deliver'], hostFor([])), EXIT.refused);
+  assert.equal(world.world.lines.length, initial + 1);
+  assert.equal(JSON.parse(world.world.lines.at(-1)!).refusal, 'pull_refused');
+  const before = world.world.output.stderr;
+  t.mock.timers.tick(110_000);
+  assert.equal(world.world.output.stderr, before);
   for (const rows of [
-    [],
     [row, row],
     [{ ...row, draft: true }],
     [{ ...row, source: 'another/fork' }],

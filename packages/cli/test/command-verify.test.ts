@@ -366,6 +366,7 @@ test('a case that passed only in a second try of the tool is green and named', a
 });
 
 test('a command that passed only on its second attempt is green, and its first failure is named', async (t) => {
+  const notice = 'Verifying the change. This can take as long as the tests.\n';
   const until = join(makeHost(t).root, 'once');
   const green = { write: { 'target/a.xml': PASSED } };
   // Without a failed case the exit code alone was red.
@@ -378,12 +379,12 @@ test('a command that passed only on its second attempt is green, and its first f
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.deepEqual(line.retried, [{ step: 'tests', failed }]);
     assert.deepEqual(line.commands[0].failed, []);
-    assert.equal(world.output.stderr, `${passedOnSecond(line.retried)}\n`);
+    assert.equal(world.output.stderr, `${notice}${passedOnSecond(line.retried)}\n`);
     rmSync(until);
   }
   const steady = commandWorld(t, plan(green), own);
   const { line } = await steady.verify();
-  assert.deepEqual([line.retried, steady.output.stderr], [undefined, '']);
+  assert.deepEqual([line.retried, steady.output.stderr], [undefined, notice]);
 });
 
 test('a red command beside a green one is red, wherever the change lies', async (t) => {
