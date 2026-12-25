@@ -39,7 +39,8 @@ export function commands({ paths }: PresetProject): PresetAnswer {
         file: folder === '.' ? 'mix.exs' : `${folder}/mix.exs`,
         reason:
           'ExUnit (`mix test`) writes no machine-readable test report without an extra Hex package. ' +
-          'Add `{:junit_formatter, "~> 3.4", only: [:test]}` in mix.exs, register `JUnitFormatter` in test/test_helper.exs, and run ' +
+          'Add `{:junit_formatter, "~> 3.4", only: [:test]}` in mix.exs and register `JUnitFormatter` in test/test_helper.exs. ' +
+          'Run `mix deps.get` in each worktree, commit the setup with mix.lock, then run ' +
           `\`temrax init${folderFlag} --test-command 'mix test' --test-reports '_build/test/**/test-junit-report.xml' --test-environment MIX_HOME --test-environment HEX_HOME\`.${subfolderHint}`,
       };
     });

@@ -438,7 +438,7 @@ function stackOf(root: string) {
 }
 
 const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
-  `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
+  `${technology} tests in "${folder}" do not run: "${file}" ${reason}${reason.endsWith('.') ? '' : '.'}`;
 
 const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
@@ -512,6 +512,16 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
       const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
       const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
+      // The preset found tests. Keep its setup instructions, without a second command
+      // that omits the converter or suggests swift test for an Xcode target.
+      if (notRun.length > 0 && withoutTests.length === 0) {
+        const steps = notRun.map(notRunText);
+        const hasSetup = notRun.some(
+          ({ technology }) => technology === 'Dart or Flutter' || technology === 'Elixir',
+        );
+        if (!hasSetup) steps.unshift(titles[0] === 'Swift' ? GENERAL_COMMAND_HINT : commandHint);
+        throw new CliRefusal(error.code, steps.join(' '));
+      }
       const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
       const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
       throw new CliRefusal(error.code, parts.join(' '));
@@ -789,7 +799,8 @@ export async function init(argv: readonly string[], host: Host) {
   const ignored = ignoredFiles(host, root, setupFiles);
   const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
-    ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
+    ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
+      'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
     : null;
   const licenceGateNote =
     style.hasLicenceOrFormatPlugin && created.length > 0

@@ -45,7 +45,10 @@ Flutter packages visible in `notRun`.
    }
    ```
 
-3. Configure Temrax with the runner script and JUnit XML report:
+3. Commit `tool/test_junit.dart`. If you run `dart test --coverage=coverage`, add `/coverage/` to
+   the package's `.gitignore` for the generated results and commit the rule.
+
+4. Configure Temrax with the runner script and JUnit XML report:
 
    - **Pure Dart package:**
 

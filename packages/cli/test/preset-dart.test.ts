@@ -82,6 +82,18 @@ test('Dart package without *_test.dart returns no commands and no notRun', () =>
   );
 });
 
+test('init still asks for a test when the Dart package has none', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'repo');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, { 'pubspec.yaml': 'name: schemas\n', 'lib/schema.dart': 'class Schema {}' });
+  assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unknown');
+  assert.match(answer.message, /but no test\. Add a test/u);
+});
+
 test('standalone Flutter repository stops in init with notRun reason', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'repo');
@@ -96,6 +108,10 @@ test('standalone Flutter repository stops in init with notRun reason', async (t)
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /pubspec\.yaml.*junitreport.*FLUTTER_ROOT/u);
+  assert.match(answer.message, /tool\/test_junit\.dart.*docs\/technologies\/dart\.md/u);
+  assert.doesNotMatch(answer.message, /\.\.$/u);
+  assert.doesNotMatch(answer.message, /but no test|Add a test/u);
+  assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
 });
 
 test('mixed repository: Java Maven back end beside a Flutter app configures Maven and names Flutter in notRun', async (t) => {
