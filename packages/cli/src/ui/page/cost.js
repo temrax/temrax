@@ -6,7 +6,7 @@ function keyFigures(figures, all) {
     figures;
   const { partial, unknown: none, measured } = figures;
   const count = all.outcomes.length;
-  const outside = (text) => h('span', { class: 'ui-outside' }, text);
+  const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
   const hero =
     verified === 0
       ? keyFigure(
@@ -37,6 +37,7 @@ function keyFigures(figures, all) {
           unbound.valued === 0
             ? null
             : outside(`Another ${money(unbound)} USD went into ${UNBOUND}.`),
+          unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
   hero.classList.add('ui-hero');
   restsOn(hero, verified, 'verified outcome');

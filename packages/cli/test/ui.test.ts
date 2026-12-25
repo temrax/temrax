@@ -51,6 +51,8 @@ interface PageFigures {
   money(total: Total): string | null;
   select(model: CostModel, filters: object, now: number): object;
   openRoles(outcome: Outcome): readonly string[];
+  mergedByHand(outcome: Outcome): boolean;
+  fetchHeads(outcome: Outcome, outcomes: readonly Outcome[]): string;
   timingOf(outcome: Outcome): { readonly state: string };
   linesOf(
     outcome: Outcome,
@@ -88,7 +90,7 @@ interface PageFigures {
   }[];
 }
 const page: PageFigures = runInNewContext(
-  `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+  `${read('figures.js')};({ totalOf, money, select, openRoles, mergedByHand, fetchHeads, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
 const FACTS = {
@@ -233,7 +235,8 @@ function view(more: readonly ObserverEvent[] = []) {
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
   const stored = { decisions: [], refused: [], runs: null };
-  return { report, analysis, measurements, lines, deliveries, ...stored, config, unfetched: 0 };
+  const none = { unfetched: 0, headless: new Set<number>(), unnamed: [] };
+  return { report, analysis, measurements, lines, deliveries, ...stored, config, ...none };
 }
 
 /** Each kind of record was read and names no run. */
@@ -285,6 +288,60 @@ test('the page adds up to the figures of the report for the same journal', () =>
       ['TOY.4', 'open', '6.00', []],
     ],
   );
+});
+
+test('the page asks for the heads of changes that somebody merged by hand, the latest first', () => {
+  const [, second, third] = costModel({ ...view(), headless: new Set([12]) }).outcomes as [
+    ...[Outcome, Outcome, Outcome],
+  ];
+  assert.deepEqual([second.headless, third.headless], [true, false]);
+  const byHand = (pullRequest: number, day = pullRequest): Outcome => ({
+    ...{ ...third, pullRequest, headless: true, implementer: null },
+    landedAt: new Date(Date.UTC(2026, 0, day)).toISOString(),
+    evidence: { ...third.evidence, gate: [] },
+  });
+  const change = byHand(1);
+  assert.ok(page.mergedByHand(change));
+  // Its head or its author is known, or the gate decided it and named the head itself.
+  assert.ok(!page.mergedByHand({ ...change, headless: false }));
+  assert.ok(!page.mergedByHand({ ...change, implementer: 'several' }));
+  const gate = [{ decision: 'merge', reasons: [], digest: null, at: null }];
+  assert.ok(!page.mergedByHand({ ...change, evidence: { ...change.evidence, gate } }));
+
+  const others = Array.from({ length: 30 }, (_, index) => byHand(index + 2));
+  const numbers = [...Array.from({ length: 19 }, (_, index) => 31 - index), 1];
+  const heads = numbers.map((number) => `"refs/pull/${number}/head*:refs/pull/${number}/head*"`);
+  assert.equal(
+    page.fetchHeads(change, [change, third, ...others]),
+    `git fetch origin ${heads.join(' ')}`,
+  );
+});
+
+test('the page says that a change may be missing only when main got a commit without a name since', () => {
+  const whole = view();
+  const days = costModel(whole).unbound.flatMap(({ day }) => day ?? []);
+  assert.ok(days.length > 0);
+  const day = Date.parse(days.toSorted()[0]!);
+  const at = (hours: number) => new Date(day + hours * 3_600_000).toISOString();
+  const shows = (...unnamed: string[]) => costModel({ ...whole, unnamed }).unnamed;
+  assert.deepEqual([shows(), shows(at(-1)), shows(at(-1), at(24))], [false, false, true]);
+  // Without such usage nothing is missing that somebody could look for.
+  const bound = new Map(
+    [...whole.measurements].filter(([, { delivery }]) => delivery !== undefined),
+  );
+  const nothing = costModel({ ...whole, measurements: bound, unnamed: [at(24)] });
+  assert.deepEqual([nothing.unbound.length, nothing.unnamed], [0, false]);
+});
+
+test('the page names what lists the merged pull requests, and only where a change can be missing', () => {
+  const words = (unnamed: boolean, github: string | null) =>
+    runInNewContext(`${read('figures.js')};${read('outcomes.js')};missingChange()`, {
+      ...{ DATA: { cost: { unnamed }, project: { github } } },
+      code: (text: string) => text,
+    }) as readonly string[] | null;
+  const shown = words(true, 'toy-org/toy-repo')?.join('');
+  assert.match(shown ?? '', /merged on GitHub is missing here .* gh pr list --state merged/u);
+  assert.deepEqual([words(false, 'toy-org/toy-repo'), words(true, null)], [null, null]);
 });
 
 test('the page has plain words for every reason to refuse a delivery', () => {

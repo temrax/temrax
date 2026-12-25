@@ -435,6 +435,7 @@ function measurementOfRow(outcome) {
           ),
         ),
     reasonList(unknown),
+    fetchHead(outcome),
     unpaidReview
       ? h(
           'p',
@@ -444,6 +445,23 @@ function measurementOfRow(outcome) {
         )
       : null,
   );
+}
+
+/** How to show Temrax the branch of a change that was merged by hand. */
+function fetchHead(outcome) {
+  if (DATA.project.github === null || !mergedByHand(outcome)) return null;
+  return [
+    h(
+      'p',
+      null,
+      'It was merged without ',
+      code('temrax deliver'),
+      '. If a session did work on it, run this once in the project, then ',
+      code('temrax ui'),
+      ' again:',
+    ),
+    command(fetchHeads(outcome, COST.outcomes)),
+  ];
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */

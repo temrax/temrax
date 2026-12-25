@@ -59,7 +59,6 @@ export {
   storedRecords,
   type DecisionReader,
   type GateDecisionFacts,
-  type LandedHead,
   type MergeProof,
   type StoredDecision,
   type StoredDecisions,
@@ -74,9 +73,11 @@ export {
   GitReadFailure,
   gitReadForms,
   knownCommits,
+  pullHeads,
   recordAdditions,
   recordBlob,
   recordBlobs,
+  reflog,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
@@ -87,7 +88,9 @@ export {
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
+  type LandedHead,
   type LandingDecision,
+  type LineEntry,
   type OutcomeLevel,
 } from './deliveries.ts';
 export type { PlacedMark } from './mark-windows.ts';
@@ -97,6 +100,7 @@ export { landedCommits, readLandedLines, type LandedLine } from './outcome-windo
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
 export {
   endAtLanding,
+  madeIn,
   readCommitDeliveries,
   readWorkWindows,
   readWorktrees,

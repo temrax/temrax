@@ -158,6 +158,8 @@ export interface Outcome {
   /** Blockers and majors of all finished reviews. `null`: not known for each of them. */
   readonly findings: number | null;
   readonly complete: boolean;
+  /** It landed, and nothing on this computer names the head of its branch. */
+  readonly headless: boolean;
   /** Missing records by `dimension/reason`. */
   readonly missing: Readonly<Record<string, number>>;
   readonly evidence: Evidence;
@@ -209,6 +211,11 @@ export interface CostModel {
   readonly unfetched: number;
   /** Usage that belongs to no outcome, by UTC day, so a period can take its share. */
   readonly unbound: readonly { readonly day: string | null; readonly cost: Amount }[];
+  /**
+   * Whether the main line got a commit without a pull request since that usage began. It can be a change
+   * that somebody merged on GitHub, and Git holds nothing that says so.
+   */
+  readonly unnamed: boolean;
   /** What the project's configuration sets for the roles that Temrax starts itself. */
   readonly current: readonly (Setup & { readonly role: Role; readonly name: string })[];
   /** Every role of the project: what the clients have, then what its configuration names. */
@@ -952,6 +959,7 @@ export function costModel(
             missing.size + Object.keys(cost.gaps).length === 0)) &&
         implementer !== null &&
         work.every((entry) => entry.cost !== null),
+      headless: landed.some((merge) => view.headless.has(merge.pullRequest)),
       missing: Object.fromEntries(missing),
       evidence: {
         verification: verificationOf(own),
@@ -982,12 +990,16 @@ export function costModel(
   const counted = outcomes.filter(
     (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
+  const begun = Math.min(
+    ...unbound.map(({ event }) => Date.parse(event.occurredAt ?? '') || Infinity),
+  );
   const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
   return {
     outcomes: counted,
     earlier: outcomes.length - counted.length,
     unfetched: view.unfetched,
     unbound: [...days].map(([day, usages]) => ({ day, cost: amountOfAll(usages) })),
+    unnamed: view.unnamed.some((at) => Date.parse(at) >= begun),
     current: currentOf(view, duties),
     matrix: [...CLIENT_ROLES.map((role) => ({ role, name: null })), ...duties.keys],
     changes: view.report.processComparisons.windows
