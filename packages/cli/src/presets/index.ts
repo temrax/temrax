@@ -69,6 +69,24 @@ function standaloneSuitePreset(title: string): Preset {
   };
 }
 
+const EXAMPLE =
+  /--test-command (?:"[^"]*"|'[^']*')(?: --test-(?:reports|format|environment) (?:"[^"]*"|'[^']*'|[\w-]+))*(?! --test-folder)/gu;
+
+/** Somebody types a printed example in the root, and the project is in a folder below it. */
+export function inFolder(text: string, folder: string): string {
+  if (folder === '.') return text;
+  const place = /^[\w@./-]+$/u.test(folder) ? folder : `"${folder}"`;
+  return text.replace(EXAMPLE, (example) => `${example} --test-folder ${place}`);
+}
+
+/** A refusal that prints no example still has to say where the command runs. */
+function refusalIn(folder: string, text: string): string {
+  const named = inFolder(text, folder);
+  if (folder === '.' || !named.includes('--test-command') || named.includes('--test-folder'))
+    return named;
+  return `${named} Add --test-folder with "${folder}", since the command runs there.`;
+}
+
 function normalizeCommandCwd(folder: string, command: PresetCommand): PresetCommand {
   if (folder === '.') return command;
   return {
@@ -99,7 +117,8 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
       if (meta === undefined) {
         for (const path of project.paths) fallbackPaths.add(posix.join(folder, path));
       }
-      const answer = preset.commands(project);
+      const given = preset.commands(project);
+      const answer = typeof given === 'string' ? refusalIn(folder, given) : given;
       if (typeof answer === 'string') {
         refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {
@@ -108,7 +127,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
-            reason,
+            reason: inFolder(reason, folder),
           });
         }
         observed.push({
