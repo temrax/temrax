@@ -692,11 +692,19 @@ export function pruneHelpers(
       return true;
     }
   };
+  // Only a folder is a build's own: a file or a link of that name is not Temrax's and stays.
+  const folder = (name: string) => {
+    try {
+      return lstatSync(join(variant, name)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
   for (const name of readdirSync(variant)) {
     // A build folder that could not be removed while another program held its files: never a
     // version and never run. A young one may be a build that is still going on.
     if (BUILD_FOLDER.test(name)) {
-      if (!young(name)) removeQuietly(join(variant, name));
+      if (!young(name) && folder(name)) removeQuietly(join(variant, name));
       continue;
     }
     const retiredKey = /^retired-([0-9a-f]{64})-/.exec(name)?.[1];

@@ -365,12 +365,16 @@ test(
       writeFileSync(join(variant, name, 'helper.bin'), 'left behind');
       utimesSync(join(variant, name), time, time);
     }
+    // An ordinary file with the name of a build folder, as old as the folder that goes.
+    writeFileSync(join(variant, 'build-Old004'), 'a file, not a build');
+    utimesSync(join(variant, 'build-Old004'), old, old);
     // No version was removed, so the answer names none.
     assert.deepEqual(pruneHelpers(variant, current.key, builder, PRUNE_AGE_MS, now), []);
     assert.deepEqual(
       readdirSync(variant).sort(),
-      ['build-New002', 'build-notes', current.key].sort(),
+      ['build-New002', 'build-Old004', 'build-notes', current.key].sort(),
     );
+    assert.equal(readFileSync(join(variant, 'build-Old004'), 'utf8'), 'a file, not a build');
     assert.equal(PRUNE_AGE_MS, 7 * 24 * 60 * 60 * 1000);
   },
 );
