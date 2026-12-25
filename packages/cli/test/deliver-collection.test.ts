@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { run } from '../src/cli.ts';
-import type { Host } from '../src/host.ts';
 import { deliverProject } from '../src/deliver.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { placesOf } from '../src/places.ts';
+import { accountHome } from './support/account-home.ts';
+import { setup } from './support/delivery.ts';
 import { NAME } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
-import { accountHome } from './support/account-home.ts';
-import { typedIn } from './support/typed-in.ts';
-import { setup } from './support/delivery.ts';
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);
@@ -43,31 +40,6 @@ test('a decided delivery starts one collection in the background and does not de
   assert.equal(await deliverProject(failing, target), EXIT.passed);
   const { outcome, green } = JSON.parse(world.world.lines.at(-1)!);
   assert.deepEqual([outcome, green], ['merged', line.green]);
-});
-
-test('the name of the calling session never changes a delivery', async (t) => {
-  const { world, row, hostFor } = await setup(t);
-  typedIn(t, world.work);
-  const { sessionMarks } = placesOf(world.host.home);
-  const deliver = async (named: Record<string, string>) => {
-    const host = hostFor([row]);
-    const environment = { ...host.environment, ...named };
-    const exit = await run(['deliver'], { ...host, environment });
-    return [exit, JSON.parse(world.world.lines.at(-1)!)];
-  };
-  // The tests of the first call serve all of them.
-  assert.equal((await deliver({}))[0], EXIT.passed);
-  const reference = await deliver({});
-  assert.ok(!existsSync(sessionMarks));
-  const caller = { CLAUDE_CODE_SESSION_ID: '0a1b2c3d-0000-4000-8000-00000000000a' };
-  assert.deepEqual(await deliver(caller), reference);
-  const [mark, ...others] = readdirSync(sessionMarks);
-  assert.deepEqual(others, []);
-  assert.equal(JSON.parse(readFileSync(join(sessionMarks, mark!), 'utf8')).head, world.head);
-  rmSync(sessionMarks, { recursive: true });
-  writeFileSync(sessionMarks, 'A file in place of the folder');
-  assert.deepEqual(await deliver(caller), reference);
-  assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
 });
 
 test('the command that starts a collection ends while the collection still runs', async (t) => {

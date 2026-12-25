@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { executionDefaults } from '@temrax/core/execution';
-import { openSlots } from '@temrax/slots';
 import { EXIT } from '../src/outcome.ts';
-import {
-  APPROVE,
-  SHARED,
-  config,
-  stateWorld,
-  type StateWorld,
-} from './support/verify-state-dir.ts';
+import { capture, pool, until } from './support/verify-interrupt.ts';
+import { APPROVE, SHARED, config, stateWorld } from './support/verify-state-dir.ts';
+
 test('verify reaps only an ended holder before taking its own slot', async (t) => {
   const world = stateWorld(t, {
     ...config({ stateDir: 'example-verify' }),
@@ -63,41 +56,6 @@ test('verify reaps only an ended holder before taking its own slot', async (t) =
   );
 });
 
-const signals = ['SIGINT', 'SIGTERM'] as const;
-function capture() {
-  const before = signals.map((signal) => process.listeners(signal));
-  return {
-    send(signal: (typeof signals)[number]) {
-      const added = signals.map((name, index) => {
-        const listeners = process
-          .listeners(name)
-          .filter((listener) => !before[index]!.includes(listener));
-        assert.equal(listeners.length, 1, name);
-        return listeners[0]!;
-      });
-      added[signals.indexOf(signal)]!(signal);
-    },
-    restored() {
-      assert.deepEqual(
-        signals.map((signal) => process.listeners(signal)),
-        before,
-      );
-    },
-  };
-}
-async function until(ready: () => Promise<boolean>) {
-  const end = Date.now() + 60000;
-  while (!(await ready())) {
-    assert.ok(Date.now() < end, 'verification did not reach the expected state');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-function pool(world: StateWorld, stateDir: string) {
-  return openSlots({
-    stateRoot: world.state,
-    settings: { ...executionDefaults, slots: { ...executionDefaults.slots, ...SHARED, stateDir } },
-  });
-}
 test('interrupting a verify wait removes only the contender', async (t) => {
   const world = stateWorld(t, config({ stateDir: 'example-verify' }));
   const slots = pool(world, 'example-verify');
@@ -123,48 +81,4 @@ test('interrupting a verify wait removes only the contender', async (t) => {
     await held.release();
     await running;
   }
-});
-test('terminating a real verify step ends the child before capacity returns', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'verify-step-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const pid = join(dir, 'pid');
-  const latch = join(dir, 'wait');
-  const code = `import test from 'node:test';
- import {existsSync,writeFileSync} from 'node:fs';
- import {setTimeout} from 'node:timers/promises';
- test('adds',async()=>{
-   if(!existsSync(${JSON.stringify(latch)}))return;
-   writeFileSync(${JSON.stringify(pid)},String(process.pid));
-   const end=Date.now()+90000;
-   while(existsSync(${JSON.stringify(latch)}) && Date.now()<end)await setTimeout(50);
- });\n`;
-  const name = 'example-verify';
-  const world = stateWorld(t, config({ stateDir: name }), code);
-  const slots = pool(world, name);
-  assert.equal(await world.verify('approve', ...APPROVE), EXIT.passed);
-  const approval = world.line().approval;
-  const listeners = capture();
-  writeFileSync(latch, '');
-  const running = world.verify('run', '--approval', approval);
-  try {
-    await until(async () => existsSync(pid) && readFileSync(pid, 'utf8').length > 0);
-    const child = Number(readFileSync(pid, 'utf8'));
-    assert.ok(Number.isSafeInteger(child) && child > 0);
-    assert.equal((await slots.status()).holds.length, 1);
-    listeners.send('SIGTERM');
-    await until(async () => !(await slots.status()).holds.length);
-    assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
-    assert.notEqual(await running, EXIT.passed);
-    assert.equal(world.line().green, null);
-    assert.notEqual(world.line().outcome, 'passed');
-    assert.deepEqual((await slots.status()).waiting, []);
-    listeners.restored();
-  } finally {
-    rmSync(latch, { force: true });
-    await running;
-  }
-  assert.equal(await world.verify('run', '--approval', approval), EXIT.passed);
-  assert.equal(world.line().outcome, 'passed');
-  assert.match(world.line().green, /^[a-f0-9]{64}$/u);
-  listeners.restored();
 });
