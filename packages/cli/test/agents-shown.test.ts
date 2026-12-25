@@ -206,6 +206,13 @@ test('reviewers by hand are shown while nothing is required, and who writes stan
   delete file.review.required;
   assert.equal(describe(file).setup, 'verify');
   assert.deepEqual(rows(file)[0], 'review gemini: openai-review null');
+  // A list for an author under the usual name of a second review hides nobody.
+  const usual = 'second-review';
+  assign(file, usual, ['openai-review'], 'other-family');
+  file.schemaVersion = 10;
+  file.review.writtenBy = [{ role: usual, family: 'gemini', profiles: ['openai-review'] }];
+  for (const agent of ['review', usual])
+    assert.ok(rows(file).includes(`${agent} gemini: openai-review null`), rows(file).join('\n'));
 });
 
 test('the text says when a second review comes, hides what cannot run and lets no name draw lines', async (t) => {

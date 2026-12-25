@@ -91,6 +91,17 @@ test('one model for both reviews is said for a model that only one of the two li
   );
   assert.match(other, said);
   assert.doesNotMatch(other, ofFamily);
+  // The same for a vendor that writes nothing here as far as the file says.
+  const guest = await reviewed(t, 'claude');
+  const carbon = ['--written-by', 'gemini-4-carbon', '--by', 'openai', '--second', 'anthropic'];
+  await written(guest, 'review', ...carbon);
+  const lists = fileOf(guest);
+  lists.review.writtenBy.shift();
+  guest.write(lists);
+  assert.match(
+    await written(guest, 'review', '--written-by', 'google', '--by', 'anthropic'),
+    /Check: Both reviews of work of gemini-4-carbon are by claude-opus-5-5\./u,
+  );
 });
 
 test('a model with another first review shows the second one that follows from it', async (t) => {
