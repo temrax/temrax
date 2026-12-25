@@ -50,14 +50,29 @@ class Unclear extends Error {
 }
 
 type StepCondition = 'active' | 'inactive' | 'unknown';
+type KnownOsPlatform = 'win32' | 'linux' | 'darwin' | 'freebsd';
+const ALL_OS_PLATFORMS: readonly KnownOsPlatform[] = ['win32', 'linux', 'darwin', 'freebsd'];
+
+type ConditionClause =
+  | { readonly kind: 'windows-os'; readonly negated: boolean }
+  | {
+      readonly kind: 'is-os-platform';
+      readonly target: KnownOsPlatform;
+      readonly negated: boolean;
+    }
+  | { readonly kind: 'unknown' };
+
+type ParsedCondition =
+  | { readonly kind: 'always' }
+  | { readonly kind: 'choose' }
+  | { readonly kind: 'clauses'; readonly clauses: readonly ConditionClause[] };
 
 type PropertyStep =
   | {
       readonly kind: 'property';
       readonly name: string;
       readonly raw: string;
-      readonly condition: StepCondition;
-      readonly osDependent: boolean;
+      readonly condition: ParsedCondition;
     }
   | { readonly kind: 'parent-import'; readonly levels: number }
   | { readonly kind: 'file-import'; readonly project: string }
@@ -134,39 +149,89 @@ function parseOsToken(raw: string): 'os' | 'windows' | null {
   return null;
 }
 
+const msbuildPlatforms: Readonly<Record<string, KnownOsPlatform>> = {
+  windows: 'win32',
+  linux: 'linux',
+  osx: 'darwin',
+  freebsd: 'freebsd',
+};
+
 /**
- * Evaluates only plain MSBuild OS conditions of the form `'$(OS)' == 'Windows_NT'` and
- * `'$(OS)' != 'Windows_NT'` (either operand order, single or double quotes) for the host OS.
+ * Parses only plain MSBuild OS conditions:
+ * - `'$(OS)' == 'Windows_NT'` and `'$(OS)' != 'Windows_NT'` (either operand order, single or double quotes)
+ * - `$([MSBuild]::IsOSPlatform('Windows'|'Linux'|'OSX'|'FreeBSD'))` and its `!` negation (single or double quotes)
  * Every other condition stays `'unknown'` so setup keeps refusing it.
  */
-function evaluateOsCondition(condition: string, isWindows: boolean): StepCondition {
+function parseOsCondition(condition: string): ParsedCondition {
+  const isOsPlatform =
+    /^\s*(!)?\s*\$\(\s*\[MSBuild\]::IsOSPlatform\(\s*(['"])([A-Za-z]+)\2\s*\)\s*\)\s*$/iu.exec(
+      condition,
+    );
+  if (isOsPlatform) {
+    const target = msbuildPlatforms[isOsPlatform[3]!.toLowerCase()];
+    if (target === undefined) return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
+    return {
+      kind: 'clauses',
+      clauses: [{ kind: 'is-os-platform', target, negated: isOsPlatform[1] === '!' }],
+    };
+  }
   const match = /^\s*([^=!]+?)\s*(==|!=)\s*([^=!]+?)\s*$/u.exec(condition);
-  if (!match) return 'unknown';
+  if (!match) return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
   const left = parseOsToken(match[1]!);
   const right = parseOsToken(match[3]!);
-  if (left === null || right === null || left === right) return 'unknown';
-  const active = match[2] === '==' ? isWindows : !isWindows;
-  return active ? 'active' : 'inactive';
+  if (left === null || right === null || left === right)
+    return { kind: 'clauses', clauses: [{ kind: 'unknown' }] };
+  return {
+    kind: 'clauses',
+    clauses: [{ kind: 'windows-os', negated: match[2] === '!=' }],
+  };
+}
+
+function hasOsClause(condition: ParsedCondition): boolean {
+  return condition.kind === 'clauses' && condition.clauses.some((c) => c.kind !== 'unknown');
+}
+
+function evaluateCondition(
+  condition: ParsedCondition,
+  platform: NodeJS.Platform,
+  osOverridden: boolean,
+): StepCondition {
+  if (condition.kind === 'always') return 'active';
+  if (condition.kind === 'choose') return 'unknown';
+  let hasUnknown = false;
+  for (const clause of condition.clauses) {
+    if (clause.kind === 'unknown') {
+      hasUnknown = true;
+    } else if (clause.kind === 'windows-os') {
+      if (osOverridden) {
+        hasUnknown = true;
+      } else if ((platform === 'win32') === clause.negated) {
+        return 'inactive';
+      }
+    } else if ((platform === clause.target) === clause.negated) {
+      return 'inactive';
+    }
+  }
+  return hasUnknown ? 'unknown' : 'active';
 }
 
 function combineCondition(
-  parent: StepCondition,
-  own: StepCondition,
+  parent: ParsedCondition,
+  own: ParsedCondition,
   inChoose: boolean,
-): StepCondition {
-  if (inChoose) return 'unknown';
-  if (parent === 'inactive' || own === 'inactive') return 'inactive';
-  if (parent === 'unknown' || own === 'unknown') return 'unknown';
-  return 'active';
+): ParsedCondition {
+  if (inChoose || parent.kind === 'choose' || own.kind === 'choose') return { kind: 'choose' };
+  if (parent.kind === 'always') return own;
+  if (own.kind === 'always') return parent;
+  return { kind: 'clauses', clauses: [...parent.clauses, ...own.clauses] };
 }
 
-function propertyStepsOf(source: string, isWindows: boolean): readonly PropertyStep[] {
+function propertyStepsOf(source: string, platform: NodeJS.Platform): readonly PropertyStep[] {
   const steps: PropertyStep[] = [];
   const tagPattern = /<(\/?)([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[^<>]*?)?)(\/?)>/gu;
   const stack: {
     readonly name: string;
-    readonly condition: StepCondition;
-    readonly osDependent: boolean;
+    readonly condition: ParsedCondition;
     readonly inChoose: boolean;
     readonly contentStart: number;
     hasChildren: boolean;
@@ -188,16 +253,16 @@ function propertyStepsOf(source: string, isWindows: boolean): readonly PropertyS
           name: frame.name,
           raw: decodeXmlText(source.slice(frame.contentStart, start)).trim(),
           condition: frame.condition,
-          osDependent: frame.osDependent,
         });
       }
       continue;
     }
     const parent = stack.at(-1);
     if (parent) parent.hasChildren = true;
-    const parentCondition = parent?.condition ?? 'active';
+    const parentCondition: ParsedCondition = parent?.condition ?? { kind: 'always' };
     const parentInChoose = parent?.inChoose ?? false;
-    const parentConditional = parentCondition !== 'active' || parentInChoose;
+    const parentConditional =
+      evaluateCondition(parentCondition, platform, false) !== 'active' || parentInChoose;
     if (local === 'import') {
       const projectAttr = attributeValue(attrs, 'Project');
       const condition = attributeValue(attrs, 'Condition');
@@ -215,28 +280,24 @@ function propertyStepsOf(source: string, isWindows: boolean): readonly PropertyS
     const inChoose = parentInChoose || local === 'choose';
     const hasConditionAttr = /\bCondition\s*=/iu.test(attrs);
     const conditionAttr = hasConditionAttr ? attributeValue(attrs, 'Condition') : undefined;
-    const ownCondition: StepCondition =
+    const ownCondition: ParsedCondition =
       local === 'choose'
-        ? 'unknown'
+        ? { kind: 'choose' }
         : !hasConditionAttr
-          ? 'active'
+          ? { kind: 'always' }
           : conditionAttr === undefined
-            ? 'unknown'
-            : evaluateOsCondition(conditionAttr, isWindows);
-    const ownOsDependent =
-      !inChoose && hasConditionAttr && conditionAttr !== undefined && ownCondition !== 'unknown';
+            ? { kind: 'clauses', clauses: [{ kind: 'unknown' }] }
+            : parseOsCondition(conditionAttr);
     const condition = combineCondition(parentCondition, ownCondition, inChoose);
-    const osDependent = (parent?.osDependent ?? false) || ownOsDependent;
     if (selfClosing) {
       if (parent?.name === 'propertygroup') {
-        steps.push({ kind: 'property', name: local, raw: '', condition, osDependent });
+        steps.push({ kind: 'property', name: local, raw: '', condition });
       }
       continue;
     }
     stack.push({
       name: local,
       condition,
-      osDependent,
       inChoose,
       contentStart: end,
       hasChildren: false,
@@ -291,7 +352,7 @@ function evaluateTargetProperties(
   late: ParsedDeclarations | undefined,
   index: ProjectIndex,
   readImport: (file: string) => ParsedDeclarations,
-  flipOs: boolean,
+  platform: NodeJS.Platform,
 ): {
   readonly single: string | undefined;
   readonly multiple: string | undefined;
@@ -302,13 +363,6 @@ function evaluateTargetProperties(
   const tainted = new Set<string>();
   const seen = new Set<string>();
   let sawOsDependent = false;
-
-  const effectiveCondition = (step: Extract<PropertyStep, { kind: 'property' }>) => {
-    if (!flipOs || !step.osDependent) return step.condition;
-    if (step.condition === 'active') return 'inactive' as const;
-    if (step.condition === 'inactive') return 'active' as const;
-    return step.condition;
-  };
 
   const apply = (item: ParsedDeclarations) => {
     if (seen.has(item.file)) return;
@@ -344,14 +398,8 @@ function evaluateTargetProperties(
         for (const key of env.keys()) tainted.add(key);
         continue;
       }
-      if (step.osDependent) sawOsDependent = true;
-      if (step.osDependent && env.has('os')) {
-        env.set(step.name, '?');
-        deps.delete(step.name);
-        tainted.delete(step.name);
-        continue;
-      }
-      const condition = effectiveCondition(step);
+      if (hasOsClause(step.condition)) sawOsDependent = true;
+      const condition = evaluateCondition(step.condition, platform, env.has('os'));
       if (condition === 'inactive') continue;
       if (condition === 'unknown') {
         env.set(step.name, '?');
@@ -374,7 +422,7 @@ function evaluateTargetProperties(
       .filter(
         (step): step is Extract<PropertyStep, { kind: 'property' }> =>
           step.kind === 'property' &&
-          (effectiveCondition(step) !== 'inactive' || (step.osDependent && env.has('os'))),
+          evaluateCondition(step.condition, platform, env.has('os')) !== 'inactive',
       )
       .map((entry) => entry.name),
   );
@@ -411,6 +459,26 @@ function isSupportedTargetToken(target: string): boolean {
   );
 }
 
+function formatPlatformSet(platforms: ReadonlySet<KnownOsPlatform>): string {
+  if (
+    !platforms.has('win32') &&
+    platforms.has('linux') &&
+    platforms.has('darwin') &&
+    platforms.has('freebsd')
+  ) {
+    return 'non-Windows';
+  }
+  const labels: Readonly<Record<KnownOsPlatform, string>> = {
+    win32: 'Windows',
+    linux: 'Linux',
+    darwin: 'macOS',
+    freebsd: 'FreeBSD',
+  };
+  return ALL_OS_PLATFORMS.filter((p) => platforms.has(p))
+    .map((p) => labels[p])
+    .join(' or ');
+}
+
 function resolveTargetProperties(
   own: ParsedDeclarations,
   propsByFile: ReadonlyMap<string, ParsedDeclarations>,
@@ -421,7 +489,7 @@ function resolveTargetProperties(
 ): {
   readonly single: string | undefined;
   readonly multiple: string | undefined;
-  readonly otherOsTargets: readonly string[];
+  readonly otherOsTargets: readonly { readonly target: string; readonly osLabel: string }[];
 } {
   const active = evaluateTargetProperties(
     own,
@@ -430,33 +498,49 @@ function resolveTargetProperties(
     late,
     index,
     readImport,
-    false,
+    index.platform,
   );
   if (!active.sawOsDependent) {
     return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
   }
-  try {
-    const other = evaluateTargetProperties(
-      own,
-      propsByFile,
-      nearestProps,
-      late,
-      index,
-      readImport,
-      true,
-    );
-    const otherTargets = (other.single ?? other.multiple ?? '')
-      .split(';')
-      .map((target) => target.trim())
-      .filter((target) => target.length > 0 && isSupportedTargetToken(target));
-    return {
-      single: active.single,
-      multiple: active.multiple,
-      otherOsTargets: [...new Set(otherTargets)],
-    };
-  } catch {
-    return { single: active.single, multiple: active.multiple, otherOsTargets: [] };
+  const byTarget = new Map<string, Set<KnownOsPlatform>>();
+  for (const otherPlatform of ALL_OS_PLATFORMS) {
+    if (otherPlatform === index.platform) continue;
+    try {
+      const other = evaluateTargetProperties(
+        own,
+        propsByFile,
+        nearestProps,
+        late,
+        index,
+        readImport,
+        otherPlatform,
+      );
+      const otherTargets = (other.single ?? other.multiple ?? '')
+        .split(';')
+        .map((target) => target.trim())
+        .filter((target) => target.length > 0 && isSupportedTargetToken(target));
+      for (const target of otherTargets) {
+        let set = byTarget.get(target);
+        if (!set) {
+          set = new Set<KnownOsPlatform>();
+          byTarget.set(target, set);
+        }
+        set.add(otherPlatform);
+      }
+    } catch {
+      // Another OS branch may legitimately define no target or stay unreadable there.
+    }
   }
+  const otherOsTargets = [...byTarget.entries()].map(([target, platforms]) => ({
+    target,
+    osLabel: formatPlatformSet(platforms),
+  }));
+  return {
+    single: active.single,
+    multiple: active.multiple,
+    otherOsTargets,
+  };
 }
 
 const solutionFolderGuid = '2150e333-8fdc-42a3-9474-1a3956d46de8';
@@ -582,6 +666,7 @@ interface ProjectIndex {
   readonly pathSet: ReadonlySet<string>;
   readonly pathByLower: ReadonlyMap<string, string>;
   readonly declarationsCache: Map<string, ParsedDeclarations>;
+  readonly platform: NodeJS.Platform;
   readonly isWindows: boolean;
   nativePlatform?: boolean;
 }
@@ -644,7 +729,20 @@ const testPackages = new Set([
   'xunit.v3.mtp-v2',
 ]);
 
-const frameworkTargets = new Set(['net462', 'net47', 'net471', 'net472', 'net48', 'net481']);
+const frameworkTargets = new Set([
+  'net462',
+  'net4.6.2',
+  'net47',
+  'net4.7',
+  'net471',
+  'net4.7.1',
+  'net472',
+  'net4.7.2',
+  'net48',
+  'net4.8',
+  'net481',
+  'net4.8.1',
+]);
 const testAssemblies = new Set([
   'microsoft.visualstudio.qualitytools.unittestframework',
   'microsoft.visualstudio.testplatform.testframework',
@@ -689,7 +787,7 @@ function parentLevels(root: XmlElement): number {
 
 // readXml keeps the structure and attributes. Read scalar values only for
 // unconditional, literal properties. Leave evaluated properties to MSBuild.
-function declarations(text: string, isWindows: boolean) {
+function declarations(text: string, platform: NodeJS.Platform) {
   const root = readXml(Buffer.from(text));
   if (root.name !== 'Project') throw new Unclear('Project');
   const sdk = root.attributes.get('Sdk')?.toLowerCase().split('/')[0];
@@ -731,7 +829,7 @@ function declarations(text: string, isWindows: boolean) {
     sdk,
     packages,
     values,
-    steps: propertyStepsOf(source, isWindows),
+    steps: propertyStepsOf(source, platform),
     testReference,
     parent: parentLevels(root),
   };
@@ -745,7 +843,7 @@ function projectDeclarations(project: PresetProject, path: string, index: Projec
     }
     const text = project.read(file);
     if (!text) throw new Unclear(file);
-    const parsed = { file, ...declarations(text, index.isWindows) };
+    const parsed = { file, ...declarations(text, index.platform) };
     if (cache) index.declarationsCache.set(file, parsed);
     return parsed;
   };
@@ -879,7 +977,7 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
       throw new Unclear(
         'Microsoft.Testing.Extensions.TrxReport',
-        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}, or name the command with --test-command, --test-format trx and --test-reports.`,
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}. Commit the package changes and run temrax init again, or name the command with --test-command, --test-format trx and --test-reports.`,
       );
     }
   }
@@ -903,12 +1001,31 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     targets.some((target) => !isSupportedTargetToken(target))
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
-  const framework = targets.find((target) => frameworkTargets.has(target));
-  if (framework && (native || !index.isWindows))
-    throw new Unclear(framework + ' requires Windows and VSTest');
-  const activeSet = new Set(targets);
-  const skippedByOs = otherOsTargets.filter((target) => !activeSet.has(target));
-  return { native, targets, skippedByOs };
+  const frameworkBlocked = targets.filter(
+    (target) => frameworkTargets.has(target) && (native || !index.isWindows),
+  );
+  const runnableBase = targets.filter((target) => !frameworkBlocked.includes(target));
+  if (runnableBase.length === 0)
+    throw new Unclear(frameworkBlocked[0]! + ' requires Windows and VSTest');
+  const crossPlatform = runnableBase.filter((target) => !windowsOnlyTarget.test(target));
+  const windowsBlocked =
+    !index.isWindows && crossPlatform.length > 0
+      ? runnableBase.filter((target) => windowsOnlyTarget.test(target))
+      : [];
+  const runnable =
+    windowsBlocked.length > 0
+      ? runnableBase.filter((target) => !windowsBlocked.includes(target))
+      : runnableBase;
+  const skippedByHost = [
+    ...frameworkBlocked.map((target) => ({ target, why: 'requires Windows and VSTest' })),
+    ...windowsBlocked.map((target) => ({ target, why: 'requires Windows' })),
+  ];
+  const activeSet = new Set(runnable);
+  const skippedByHostSet = new Set(skippedByHost.map((entry) => entry.target));
+  const skippedByOs = otherOsTargets.filter(
+    (entry) => !activeSet.has(entry.target) && !skippedByHostSet.has(entry.target),
+  );
+  return { native, targets: runnable, skippedByOs, skippedByHost };
 }
 
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
@@ -1274,6 +1391,11 @@ function workflowSelectedProjects(
 
 function testAdvice(reason: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
+  if (reason === 'TargetFramework or TargetFrameworks')
+    return (
+      'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework and write a separate TRX file. ' +
+      flags
+    );
   if (reason.startsWith('conditional PackageReference '))
     return (
       'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file. ' +
@@ -1294,12 +1416,19 @@ export function commands(
     if (!pathByLower.has(key)) pathByLower.set(key, path);
   }
   const platform = options?.platform ?? process.platform;
-  const hostOsLabel = platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux';
-  const otherOsLabel = platform === 'win32' ? 'non-Windows' : 'Windows';
+  const hostOsLabel =
+    platform === 'win32'
+      ? 'Windows'
+      : platform === 'darwin'
+        ? 'macOS'
+        : platform === 'freebsd'
+          ? 'FreeBSD'
+          : 'Linux';
   const index: ProjectIndex = {
     pathSet: new Set(project.paths),
     pathByLower,
     declarationsCache: new Map(),
+    platform,
     isWindows: platform === 'win32',
   };
   const listed = solutionListedProjects(project);
@@ -1386,11 +1515,18 @@ export function commands(
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
-      for (const skipped of test.skippedByOs) {
+      for (const { target, why } of test.skippedByHost) {
         notRun.push({
           folder,
           file,
-          reason: `leaves out target framework "${skipped}" (for ${otherOsLabel} only; this setup was made on ${hostOsLabel})`,
+          reason: `leaves out target framework "${target}" (${why}; this setup was made on ${hostOsLabel})`,
+        });
+      }
+      for (const { target: skipped, osLabel } of test.skippedByOs) {
+        notRun.push({
+          folder,
+          file,
+          reason: `leaves out target framework "${skipped}" (for ${osLabel} only; this setup was made on ${hostOsLabel})`,
         });
       }
       clearTestFiles += testFiles;
@@ -1432,7 +1568,8 @@ export function commands(
   };
 }
 
-const windowsOnlyTarget = /^net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?$/iu;
+const windowsOnlyTarget =
+  /^(?:net(?:462|4\.6\.2|47|4\.7|471|4\.7\.1|472|4\.7\.2|48|4\.8|481|4\.8\.1)|net(?:[5-9]|[1-9]\d+)\.\d+-windows(?:[0-9.]+)?)$/iu;
 
 /** One-line `temrax init` notes for Microsoft.Testing.Platform and Windows-only target frameworks. */
 export function dotnetSetupNotes(configured: readonly PresetCommand[]): readonly string[] {

@@ -80,6 +80,12 @@ export function response(model: string, output: readonly unknown[], fields: Resp
 export const completed = (model: string, effort = 'high') =>
   json(response(model, [reasoning, message('VERDICT: APPROVE')], { effort }));
 
+/** A streamed answer: `events` with their closing empty lines, or with another `ending`. */
+export const eventStream = (events: readonly string[], ending = '\n\n') =>
+  new Response(events.map((event) => event + ending).join(''), {
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+
 export const counted = (tokens: number) =>
   json({ object: 'response.input_tokens', input_tokens: tokens });
 

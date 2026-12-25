@@ -818,7 +818,7 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
-    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
+    ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
@@ -856,11 +856,6 @@ export async function init(argv: readonly string[], host: Host) {
     ...(changed.includes(agents.name)
       ? [
           `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
-        ]
-      : []),
-    ...(changes.length > 0
-      ? [
-          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
         ]
       : []),
     changes.length

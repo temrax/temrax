@@ -1,10 +1,12 @@
 // `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
 // an invented Claude CLI. No network, no listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parseResult } from '@temrax/schema';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
@@ -452,20 +454,32 @@ test(
         },
       });
       const pidFile = join(world.root, 'during.pid');
+      const winKeeperRoot = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
+      const winPython = join(winKeeperRoot, 'runtime', 'python.exe');
+      const winKeeper = join(winKeeperRoot, 'keeper.py');
+      const useWinBirth = slow && process.platform === 'win32' && existsSync(winPython);
       // During each model call the client waits for a helper of its own that records its process
-      // id and sleeps far beyond the job's limit; the twin's helper returns at once.
+      // id (and Windows creation time so the post-check distinguishes PID reuse or a dead handle)
+      // and sleeps far beyond the job's limit; the twin's helper returns at once.
       const helper = world.file(
         'slow-helper.cjs',
         [
           "const fs = require('node:fs');",
-          'fs.writeFileSync(process.argv[2], String(process.pid));',
+          "const cp = require('node:child_process');",
+          "const birth = process.argv[3] ? cp.execFileSync(process.argv[3], ['-I', '-S', '-B', process.argv[4], 'birth', String(process.pid)], { encoding: 'utf8', windowsHide: true }).trim() : '';",
+          'const content = birth ? `${process.pid}\\n${birth}` : String(process.pid);',
+          "fs.writeFileSync(process.argv[2] + '.tmp', content);",
+          "fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);",
           `setTimeout(() => {}, ${slow ? 90_000 : 0});`,
         ].join('\n'),
       );
       const stub = claudeStub(join(world.root, 'claude'), {
         billing: 'subscription',
         answer: 'VERDICT: APPROVE',
-        during: { script: helper, args: [pidFile] },
+        during: {
+          script: helper,
+          args: useWinBirth ? [pidFile, winPython, winKeeper] : [pidFile],
+        },
       });
       const started = Date.now();
       const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
@@ -478,11 +492,28 @@ test(
         assert.equal(reviews.length, 0);
         // The probe's run was started, and its whole tree ended with the job's limit.
         assert.ok(existsSync(pidFile));
-        const pid = Number(readFileSync(pidFile, 'utf8'));
-        assert.throws(
-          () => process.kill(pid, 0),
-          (error: NodeJS.ErrnoException) => error.code === 'ESRCH',
-        );
+        const [rawPid, birth] = readFileSync(pidFile, 'utf8').trim().split('\n');
+        const pid = Number(rawPid);
+        let gone = false;
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+          gone = true;
+        }
+        // On Windows, OpenProcess/uv_kill(pid, 0) still succeeds after termination if the PID was
+        // recycled or an OS handle still references the exited EPROCESS. Verify the exact identity
+        // (PID + creation time + signaled exit) with the keeper instead of sleeping blindly.
+        if (!gone && useWinBirth && birth) {
+          const identity = spawnSync(
+            winPython,
+            ['-I', '-S', '-B', winKeeper, 'identity', String(pid), birth],
+            { windowsHide: true, timeout: 5000 },
+          );
+          assert.equal(identity.status, 3);
+          gone = true;
+        }
+        assert.equal(gone, true, `helper process ${pid} still alive`);
         assert.ok(Date.now() - started < 80_000);
       } else {
         assert.equal(exit, EXIT.passed);

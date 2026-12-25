@@ -23,6 +23,7 @@ import {
   detectNestedRunner,
   findConfigFile,
   findJsTestFile,
+  findUnbuiltCompiledTarget,
   fitRefusalAdvice,
   folderExample,
   globToRegExp,
@@ -38,9 +39,12 @@ import {
   scriptsOf,
   splitFlag,
   stripJsComments,
+  targetBuildsScope,
+  vitestBrowserConfigState,
   vitestBrowserProvider,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
+  vitestModeArg,
   vitestNestedBrowserConfig,
   vitestProjectInfo,
   workspaceFolders,
@@ -568,16 +572,22 @@ function scanExtraScripts(
       .map((member) => [member.folder, member.manifest] as [string, Manifest]),
   ];
 
-  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts so
-  // test:*-only packages (with no "test" script) discover unit tests before evaluating e2e/dts.
-  const secondaryPriority = (key: string) =>
-    /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key) ? 1 : 0;
+  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts, and unfiltered
+  // scripts before `--grep`/`--fgrep` subsets, so broad suites are planned before narrowed ones.
+  const secondaryPriority = (key: string, value: string) => {
+    const group = /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
+      ? 2
+      : 0;
+    const narrowed = /(?:^|\s)(?:--grep|--fgrep|-g|-f)(?:=|\s)/u.test(value) ? 1 : 0;
+    return group + narrowed;
+  };
 
   for (const [scope, manifest] of scopes) {
     const scripts = scriptsOf(manifest);
     const orderedKeys = Object.keys(scripts).sort(
       (one, two) =>
-        secondaryPriority(one) - secondaryPriority(two) || (one < two ? -1 : one > two ? 1 : 0),
+        secondaryPriority(one, scripts[one] ?? '') - secondaryPriority(two, scripts[two] ?? '') ||
+        (one < two ? -1 : one > two ? 1 : 0),
     );
     // Count how many test:* scripts resolve per runner in packages with no root "test" script.
     // Where main already ran the whole suite with a config-only command (Jest/Vitest), keep
@@ -747,12 +757,27 @@ function scanExtraScripts(
         const selectsBrowserEnv =
           /^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) &&
           /(?:^|\s)[A-Z0-9_]*SCOPE\s*=\s*browser(?:\s|$)|\bbrowser\b/iu.test(value);
+        const selectsGatedBrowserMode = resolved.some((target) => {
+          if (target.runner !== 'vitest' || !vitestModeArg(target.args ?? [])) return false;
+          const explicitCfg = configArgFrom(target.args ?? []);
+          const cfgPath = explicitCfg
+            ? target.scope === '.'
+              ? explicitCfg
+              : `${target.scope}/${explicitCfg}`
+            : target.scope === '.'
+              ? findConfigFile(paths, '.', VITEST_CONFIG)
+              : memberMap.get(target.scope)?.vitestConfig
+                ? `${target.scope}/${memberMap.get(target.scope)!.vitestConfig}`
+                : undefined;
+          return Boolean(cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? []));
+        });
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'vitest') &&
           (selectsBrowserOrOmittedProject ||
             selectsBrowserEnv ||
+            selectsGatedBrowserMode ||
             (hasScopeUnitTests &&
               (selectsNonUnitProject ||
                 /^test[:_-](?:browser|visual)(?:[:_-]|$)/iu.test(key) ||
@@ -1071,7 +1096,7 @@ function vitestConfigBrowserProvider(
   args: readonly string[],
 ): 'playwright' | 'other' | null {
   const cfgPath = configArgFrom(args) ?? findConfigFile(paths, '.', VITEST_CONFIG);
-  return cfgPath ? vitestBrowserProvider(read(cfgPath)) : null;
+  return cfgPath ? vitestBrowserProvider(read(cfgPath), args) : null;
 }
 
 function describeOmittedLink(
@@ -2146,7 +2171,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       }
       const browserConfig =
         target.scope === '.'
-          ? cfgPath && vitestHasTopLevelBrowser(read(cfgPath))
+          ? cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? [])
             ? cfgPath
             : rootVitestConfig
               ? vitestNestedBrowserConfig(
@@ -2160,7 +2185,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
                     : [],
                 )
               : null
-          : cfgPath && vitestHasBrowserConfig(read(cfgPath))
+          : cfgPath && vitestHasBrowserConfig(read(cfgPath), target.args ?? [])
             ? cfgPath
             : null;
       if (browserConfig) {
@@ -2180,6 +2205,91 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       configArgFrom(target.args ?? []),
     );
     if (problem) return problem;
+  }
+
+  // Refuse Mocha, Node, or Jest targets pointing at untracked compiled output (`out/`, `lib/`,
+  // `dist/`, or `tsconfig.json` `outDir`) when no `pre<script>` or inline build step runs first.
+  const builtScopes = new Set<string>();
+  for (const target of planned) {
+    if (targetBuildsScope(target, paths, read, root, memberMap)) {
+      builtScopes.add(target.scope);
+      continue;
+    }
+    const unbuilt = findUnbuiltCompiledTarget(
+      target,
+      pm,
+      paths,
+      read,
+      root,
+      memberMap,
+      target.runner === 'node' ? nodePositionalArgs(target.args ?? []) : [],
+      builtScopes,
+    );
+    if (!unbuilt) continue;
+    const scriptLabel = unbuilt.scriptKey ?? 'test';
+    const preHookLabel = `pre${scriptLabel}`;
+    const emittedTarget = emitTarget(
+      target,
+      pm,
+      disablePnpmVersionManage,
+      target.scope === '.' ? undefined : memberMap.get(target.scope),
+      rootDeps,
+      has('pnpm-workspace.yaml'),
+      new Set(),
+      false,
+      0,
+    );
+    const testCmdAdvice =
+      typeof emittedTarget !== 'string'
+        ? (() => {
+            const fmtArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
+            const line = [emittedTarget.tool, ...(emittedTarget.args ?? [])].map(fmtArg).join(' ');
+            const fmtPart =
+              emittedTarget.format === 'junit-xml' ? '' : ` --test-format ${emittedTarget.format}`;
+            const repPart =
+              emittedTarget.reports === 'stdout'
+                ? ' --test-reports stdout'
+                : ` --test-reports "${emittedTarget.reports[0]!.files}"`;
+            const folderPart =
+              emittedTarget.cwd && emittedTarget.cwd !== '.'
+                ? ` --test-folder ${emittedTarget.cwd}`
+                : '';
+            return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
+          })()
+        : '--test-command "<command>" --test-reports "<path>"';
+    if (unbuilt.nonEmitting) {
+      const ne = unbuilt.nonEmitting;
+      if (ne.configPath) {
+        const overrideFlag =
+          ne.setting === 'noEmit and emitDeclarationOnly'
+            ? '--noEmit false --emitDeclarationOnly false'
+            : ne.setting === 'noEmit'
+              ? '--noEmit false'
+              : '--emitDeclarationOnly false';
+        return (
+          `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+          `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${ne.setting}" is enabled in "${ne.configPath}", so a fresh checkout fails before running tests. ` +
+          `Enable JavaScript output (disable "${ne.setting}" in "${ne.configPath}", pass "${overrideFlag}", or use a build tsconfig) and run "temrax init" again, ` +
+          `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+        );
+      }
+      const cliFlags =
+        ne.setting === 'noEmit and emitDeclarationOnly'
+          ? '--noEmit" and "--emitDeclarationOnly'
+          : `--${ne.setting}`;
+      return (
+        `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+        `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${cliFlags}" is passed on the command line, so a fresh checkout fails before running tests. ` +
+        `Remove "${cliFlags}" so TypeScript emits JavaScript and run "temrax init" again, ` +
+        `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+      );
+    }
+    return (
+      `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+      `which are not tracked in Git and have no build step in "${scriptLabel}" or "${preHookLabel}", so a fresh checkout fails before running tests. ` +
+      `Run "${unbuilt.buildCommand}" in "${preHookLabel}" (or before the runner in "${scriptLabel}") and run "temrax init" again, ` +
+      `or wrap "${unbuilt.buildCommand}" and the test command in a script and pass ${testCmdAdvice}.`
+    );
   }
 
   const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
@@ -2232,6 +2342,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       jestUsesProjects,
       rootVitestConfig,
       rootVitestInfo,
+      nestedDirs,
       notRun,
     );
   }
@@ -2501,8 +2612,75 @@ function scriptMentionsTestCommand(value: string): boolean {
   });
 }
 
-function isTestLikeScript(key: string, value: string): boolean {
-  return TEST_LIKE_SCRIPT_NAME.test(key) || scriptMentionsTestCommand(value);
+const NON_TEST_UTILITY_SCRIPT_KEY =
+  /^(?:(?:pre|post)?(?:install|build|compile|bundle|dist|clean|format|lint|style|typecheck|check|prepare|release|publish|start|dev|serve|preview|watch|storybook|update|upgrade|set-version|trigger|shellcheck|generate|codegen|featureflags|migrate|seed|docs?))(?:[:_-]|$)/iu;
+
+const LAUNCHER_RUNNER_INVOCATION =
+  /(?:^|[;&|]\s*|\b(?:yarn|npm\s+run|pnpm(?:\s+exec)?|npx|bunx|exec)\s+)(?:jest|vitest|playwright\s+test|mocha|cypress\s+run|ava|karma|jasmine|tap|node\s+[^\n]*--test|bun\s+test|vp\s+test)\b/mu;
+
+function resolveLocalLauncherFile(
+  value: string,
+  scope: string,
+  paths: readonly string[],
+): string | null {
+  const words = commandWords(value);
+  if (!words || words.length === 0) return null;
+  let candidate: string | null = null;
+  const first = words[0]!;
+  if (/^(?:\.\/|scripts\/|bin\/|tools\/)/u.test(first)) {
+    candidate = first;
+  } else if (
+    (first === 'sh' ||
+      first === 'bash' ||
+      first === 'node' ||
+      first === 'tsx' ||
+      first === 'ts-node' ||
+      first === 'bun') &&
+    words[1] &&
+    !words[1].startsWith('-')
+  ) {
+    candidate = words[1];
+  }
+  if (!candidate) return null;
+  const normalized = posix.normalize(
+    scope === '.' ? candidate.replace(/^\.\//u, '') : `${scope}/${candidate.replace(/^\.\//u, '')}`,
+  );
+  if (normalized.startsWith('..') || normalized.startsWith('/')) return null;
+  if (/^\.env(?:\.|$)/iu.test(posix.basename(normalized))) return null;
+  return paths.includes(normalized) ? normalized : null;
+}
+
+function launcherRunsTestRunner(
+  key: string,
+  value: string,
+  scope: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+): boolean {
+  if (NON_TEST_UTILITY_SCRIPT_KEY.test(key)) return false;
+  const file = resolveLocalLauncherFile(value, scope, paths);
+  if (!file) return false;
+  const content = read(file);
+  if (!content) return false;
+  const stripped =
+    file.endsWith('.sh') || file.endsWith('.bash')
+      ? content.replace(/(?:^|\s)#[^\r\n]*/gu, '')
+      : stripJsComments(content);
+  return LAUNCHER_RUNNER_INVOCATION.test(stripped);
+}
+
+function isTestLikeScript(
+  key: string,
+  value: string,
+  scope?: string,
+  paths?: readonly string[],
+  read?: PresetProject['read'],
+): boolean {
+  if (TEST_LIKE_SCRIPT_NAME.test(key) || scriptMentionsTestCommand(value)) return true;
+  if (scope !== undefined && paths && read) {
+    return launcherRunsTestRunner(key, value, scope, paths, read);
+  }
+  return false;
 }
 
 /**
@@ -2573,6 +2751,7 @@ function accountForTests(
   jestUsesProjects: boolean,
   rootVitestConfig: string | undefined,
   rootVitestInfo: ReturnType<typeof vitestProjectInfo>,
+  nestedDirs: ReadonlySet<string>,
   notRun: NotRun[],
 ): void {
   const scopes: readonly [string, Manifest | null][] = [
@@ -2602,7 +2781,7 @@ function accountForTests(
       ) {
         continue;
       }
-      if (!isTestLikeScript(key, value)) continue;
+      if (!isTestLikeScript(key, value, scope, paths, read)) continue;
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
@@ -2837,6 +3016,31 @@ function accountForTests(
     }
   }
 
+  // 2b. Account for mode-gated Vitest browser configurations when no separate browser script is named.
+  for (const [scope] of scopes) {
+    const cfg =
+      scope === '.'
+        ? rootVitestConfig
+        : memberMap.get(scope)?.vitestConfig
+          ? `${scope}/${memberMap.get(scope)!.vitestConfig}`
+          : undefined;
+    if (!cfg) continue;
+    const state = vitestBrowserConfigState(read(cfg));
+    if (!state.unconditional && state.gatedModes.length > 0) {
+      const alreadyNamed = notRun.some(
+        (entry) => entry.folder === scope && /\bbrowser\b/iu.test(entry.reason),
+      );
+      if (!alreadyNamed) {
+        const modes = state.gatedModes.map((mode) => `"${mode}"`).join(', ');
+        notRun.push({
+          folder: scope,
+          file: cfg,
+          reason: `enables separate browser tests in mode ${modes}, which Temrax does not run automatically`,
+        });
+      }
+    }
+  }
+
   // 3. Account for every declared test runner in dependencies / devDependencies.
   for (const [scope, manifest] of scopes) {
     const deps = dependenciesOf(manifest);
@@ -2879,6 +3083,56 @@ function accountForTests(
         reason: `declares ${unsupported}, which Temrax has no preset for yet`,
       });
     }
+  }
+
+  // 4. Account for nested Jest/Vitest config files tucked inside subfolders of active scopes
+  // (for example `private/react-native-fantom/config/jest.config.js`) that no planned command selects.
+  // Nested Playwright configs stay accounted for by Tier 1 in `account.ts`.
+  const plannedConfigs = new Set<string>();
+  for (const target of planned) {
+    const explicit = configArgFrom(target.args ?? []);
+    if (explicit) {
+      plannedConfigs.add(
+        target.scope === '.' ? explicit : posix.normalize(`${target.scope}/${explicit}`),
+      );
+    }
+  }
+  const activeScopeFolders = new Set(scopes.map(([scope]) => scope));
+  const memberFolderList = [...memberMap.keys()].sort((a, b) => b.length - a.length);
+  for (const file of paths) {
+    const base = posix.basename(file);
+    const runnerLabel = JEST_CONFIG.test(base)
+      ? 'Jest'
+      : VITEST_CONFIG.test(base)
+        ? 'Vitest'
+        : null;
+    if (!runnerLabel) continue;
+    const dir = posix.dirname(file);
+    if (IGNORED_DIR.test(dir) || /(?:^|\/)(?:evals?|benchmarks?)(?:\/|$)/iu.test(dir)) continue;
+    if (dir === '.' || memberMap.has(dir) || plannedConfigs.has(file)) continue;
+    const ownerMember = memberFolderList.find((folder) => file.startsWith(`${folder}/`)) ?? '.';
+    if (!activeScopeFolders.has(ownerMember)) continue;
+    if (excludedMembers.has(ownerMember)) continue;
+    // Skip files belonging to a separate nested package (already handled by `nested`).
+    if (
+      paths.includes(`${dir}/package.json`) ||
+      [...nestedDirs].some((nestedDir) => file.startsWith(`${nestedDir}/`))
+    ) {
+      continue;
+    }
+    if (ownerMember === '.' && runnerLabel === 'Jest' && jestUsesProjects) continue;
+    if (ownerMember === '.' && runnerLabel === 'Vitest' && rootVitestConfig) {
+      const rootText = read(rootVitestConfig) ?? '';
+      if (/(?:^|[{,\s])['"]?(?:projects|workspace)['"]?\s*:/mu.test(stripJsComments(rootText))) {
+        continue;
+      }
+    }
+    if (notRun.some((entry) => entry.file === file)) continue;
+    notRun.push({
+      folder: ownerMember,
+      file,
+      reason: `has a separate ${runnerLabel} configuration that Temrax does not run automatically`,
+    });
   }
 }
 

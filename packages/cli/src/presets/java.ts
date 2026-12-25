@@ -4,9 +4,10 @@
 
 import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
+import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
 import { gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
-import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
 
@@ -156,6 +157,20 @@ const distinctNotRun = (entries: readonly NotRun[]) => [
   ...new Map(entries.map((entry) => [JSON.stringify(entry), entry])).values(),
 ];
 
+function splitCommandName(task: GradleSplitTask, taken: Set<string>): string {
+  const raw = task.module === '.' ? task.taskName : `${task.module}-${task.taskName}`;
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 52);
+  const base = slug.length > 0 ? `gradle-${slug}` : 'gradle-split';
+  let name = base;
+  for (let count = 2; taken.has(name); count += 1) name = `${base}-${count}`;
+  taken.add(name);
+  return name;
+}
+
 /** The tests the build leaves out, and whether anything is left for a command. */
 function testsOf(project: PresetProject, tool: BuildTool) {
   const isUnit = (path: string) => isUnitTest(project, tool, path);
@@ -163,14 +178,32 @@ function testsOf(project: PresetProject, tool: BuildTool) {
   if (tool === gradle) {
     const { notRun: buildNotRun, unaskedIncludedBuilds } = gradleNotRunAnalysis(project);
     const settings = gradleModuleCoverage(project, isUnit, unaskedIncludedBuilds);
+    const runs = found && settings.runs;
+    const unitModules = new Set(
+      project.paths.flatMap((path) => {
+        if (!isUnit(path)) return [];
+        const idx = path.indexOf('/src/test/');
+        return [idx >= 0 ? path.slice(0, idx) : '.'];
+      }),
+    );
+    const reportCheck = runs
+      ? analyzeGradleReports(
+          project,
+          setupLine(gradle, project.paths),
+          unitModules,
+          settings.excludedModules,
+        )
+      : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[] };
     return {
       notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
       excludedModules: settings.excludedModules,
+      gradleSplits:
+        reportCheck.kind === 'ok' ? reportCheck.splits : ([] as readonly GradleSplitTask[]),
       optionalProfileModules: [] as readonly string[],
       customTestDirs: [] as readonly string[],
       customKotlinDirs: [] as readonly string[],
-      refusal: null as string | null,
-      runs: found && settings.runs,
+      refusal: reportCheck.kind === 'refusal' ? reportCheck.reason : (null as string | null),
+      runs,
     };
   }
   const analysis = mavenAnalysis(project, isUnit);
@@ -288,6 +321,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const {
     notRun,
     excludedModules,
+    gradleSplits = [],
     optionalProfileModules,
     customTestDirs,
     customKotlinDirs,
@@ -332,16 +366,41 @@ export function commands(project: PresetProject): PresetAnswer {
       ...optionalReports,
     ];
   }
+  const executable = toolName(tool, project.paths);
+  const mainArgs =
+    tool === gradle && gradleSplits.length > 0
+      ? [...tool.args, ...gradleSplits.flatMap((split) => ['-x', split.taskPath])]
+      : tool.args;
+  const taken = new Set<string>([tool.name]);
+  const extraCommands: PresetCommand[] =
+    tool === gradle
+      ? gradleSplits.map((split) => ({
+          name: splitCommandName(split, taken),
+          tool: executable,
+          ...(wrapper ? { wrapper } : {}),
+          args: [...gradleBaseArgs, split.taskPath],
+          format: 'junit-xml',
+          reports: [
+            {
+              files:
+                split.module === '.'
+                  ? `build/test-results/${split.reportFolder}/TEST-*.xml`
+                  : `${split.module}/build/test-results/${split.reportFolder}/TEST-*.xml`,
+            },
+          ],
+        }))
+      : [];
   return {
     commands: [
       {
         name: tool.name,
-        tool: toolName(tool, project.paths),
+        tool: executable,
         ...(wrapper ? { wrapper } : {}),
-        args: tool.args,
+        args: mainArgs,
         format: 'junit-xml',
         reports,
       },
+      ...extraCommands,
     ],
     environment: tool.environment,
     ...left,

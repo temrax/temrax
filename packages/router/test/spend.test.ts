@@ -19,7 +19,16 @@ import {
 import type { AttemptReport, AttemptRequest, SpendLimit } from '../src/index.ts';
 import { googleSpendUsd, responseBoundUsd, responseUsd, spendLimit } from '../src/spend.ts';
 import { report } from '../src/types.ts';
-import { call, counted, json, message, reasoning, response, transport } from './support/openai.ts';
+import {
+  call,
+  counted,
+  eventStream,
+  json,
+  message,
+  reasoning,
+  response,
+  transport,
+} from './support/openai.ts';
 import {
   ANTHROPIC_KEY,
   claudeStatus,
@@ -333,16 +342,16 @@ test('response cost: a request above the long-context threshold is priced whole 
   // The worst case of a response: counted input at the highest input-side rate of its tier (the
   // 12-hour write: 5, above the threshold 10) and the output limit at the highest output-side
   // rate. 199,999 x 5 + 32,000 x 10 = 1,319,995; 250,000 x 10 + 32,000 x 15 = 2,980,000.
-  assert.equal(MAX_OUTPUT_TOKENS, 32_000);
-  near(responseBoundUsd(spend, 199_999, MAX_OUTPUT_TOKENS), 1.319995, 'worst below');
-  near(responseBoundUsd(spend, 250_000, MAX_OUTPUT_TOKENS), 2.98, 'worst above');
+  assert.equal(MAX_OUTPUT_TOKENS, 128_000);
+  near(responseBoundUsd(spend, 199_999, 32_000), 1.319995, 'worst below');
+  near(responseBoundUsd(spend, 250_000, 32_000), 2.98, 'worst above');
   // A response that writes its whole input with 12-hour retention and uses its whole output
   // costs exactly its worst case in either tier: 10,000 x 5 + 320,000 = 370,000, and
   // 250,000 x 10 + 32,000 x 15 = 2,980,000. With the 30-minute rate as the input side (2.5 and 5)
   // the worst cases would be 0.345 and 1.73, below these costs.
   const twelveHours = (input: number) => ({
     input_tokens: input,
-    output_tokens: MAX_OUTPUT_TOKENS,
+    output_tokens: 32_000,
     input_tokens_details: {
       cached_tokens: 0,
       cache_write_tokens: input,
@@ -350,7 +359,7 @@ test('response cost: a request above the long-context threshold is priced whole 
     },
   });
   near(responseUsd(spend, twelveHours(10_000)), 0.37, '12-hour writes below');
-  near(responseBoundUsd(spend, 10_000, MAX_OUTPUT_TOKENS), 0.37, 'worst of 10,000');
+  near(responseBoundUsd(spend, 10_000, 32_000), 0.37, 'worst of 10,000');
   near(responseUsd(spend, twelveHours(250_000)), 2.98, '12-hour writes above');
 });
 
@@ -382,17 +391,20 @@ test('openai-agents-api: a run inside the budget completes; its twin stops befor
   assert.equal(none.result.budgetReached, true);
   assert.equal(none.result.detail, 'the budget allows no model response');
   assert.deepEqual(none.kinds, ['count']);
-  // The count asks for the input of exactly the request that follows.
-  const [count, create] = inside.requests;
-  const { max_output_tokens, store, include, stream, ...shared } = create!.body as Record<
-    string,
-    unknown
-  >;
-  assert.deepEqual(
-    [max_output_tokens, store, include, stream],
-    [MAX_OUTPUT_TOKENS, false, ['reasoning.encrypted_content'], false],
-  );
-  assert.deepEqual(count!.body, shared);
+  // Each count asks for the input of exactly the request that follows.
+  for (const index of [0, 2]) {
+    const [count, create] = inside.requests.slice(index);
+    const { max_output_tokens, store, include, stream, ...shared } = create!.body as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      [max_output_tokens, store, include, stream],
+      [32_000, false, ['reasoning.encrypted_content'], true],
+    );
+    assert.equal(Object.keys(shared).length, 8);
+    assert.deepEqual(count!.body, shared);
+  }
 });
 
 // Three responses: the first reports no usage and counts at its worst case 0.3225; the second
@@ -503,26 +515,31 @@ test('openai-agents-api: reasoning tokens count as output; a usage with more rea
 // 0.32501. A response within both counts but with a missing count costs its worst case 0.325.
 test('openai-agents-api: a response that used more than its worst case allowed stops the attempt, whatever else its usage lacks', async () => {
   const only = (fields: Record<string, unknown>) => fields;
-  for (const [usage, outcome, spent] of [
+  const MORE_THAN_ALLOWED = /more tokens than its worst case allowed/u;
+  // The budget decides which limit the request names: 1 covers only 32,000, 5 covers 128,000 too.
+  for (const [usage, outcome, spent, budget = 1] of [
+    [used(1_000, 0, 0, 128_000), 'completed', 1.282, 5],
+    [used(1_000, 0, 0, 128_001), 'invalid_response', 1.28501, 5],
     [used(1_000, 0, 0, 100), 'completed', 0.003],
     [used(1_001, 0, 0, 100), 'invalid_response', 0.325005],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS), 'completed', 0.322],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS + 1), 'invalid_response', 0.32501],
-    [only({ output_tokens: MAX_OUTPUT_TOKENS + 1 }), 'invalid_response', 0.32501],
-    [only({ output_tokens: MAX_OUTPUT_TOKENS }), 'completed', 0.325],
+    [used(1_000, 0, 0, 32_000), 'completed', 0.322],
+    [used(1_000, 0, 0, 32_001), 'invalid_response', 0.32501],
+    [only({ output_tokens: 32_001 }), 'invalid_response', 0.32501],
+    [only({ output_tokens: 32_000 }), 'completed', 0.325],
     [only({ input_tokens: 1_001 }), 'invalid_response', 0.325005],
     [only({ input_tokens: 1_000 }), 'completed', 0.325],
     [only({ input_tokens: 1_000, output_tokens: -1 }), 'invalid_response', 0.325],
     [only({ input_tokens: '1000', output_tokens: 100 }), 'invalid_response', 0.325],
   ] as const) {
-    const run = await attempt([1_000], [answering(usage)], limit(5));
+    const run = await attempt([1_000], [answering(usage)], limit(budget));
     assert.equal(run.result.outcome, outcome, JSON.stringify(usage));
+    if (outcome === 'invalid_response') assert.match(run.result.detail!, MORE_THAN_ALLOWED);
     near(run.result.spentUsd, spent, JSON.stringify(usage));
   }
 });
 
-// A response that did not complete counts at least at its worst case (1,000 x 5 + 320,000 =
-// 0.325) although it reports usage; its completed twin costs what the usage says
+// A response that did not complete counts at least at its worst case (1,000 x 5 + 128,000 x 10 =
+// 1.285) although it reports usage, and so does one whose stream was lost; its completed twin costs what the usage says
 // (1,000 x 2 + 200 x 10 = 0.004).
 test('openai-agents-api: a failed or incomplete response counts at its worst case even with usage', async () => {
   const ended = (status: string, extra: Record<string, unknown>) => () =>
@@ -540,10 +557,11 @@ test('openai-agents-api: a failed or incomplete response counts at its worst cas
       ended('incomplete', { incomplete_details: { reason: 'max_output_tokens' } }),
       'limit_exceeded',
     ],
+    [() => eventStream([': comment']), 'unavailable'],
   ] as const) {
     const run = await attempt([1_000], [answer], limit(5));
     assert.equal(run.result.outcome, outcome);
-    near(run.result.spentUsd, 0.325, outcome);
+    near(run.result.spentUsd, 1.285, outcome);
   }
   const twin = await attempt([1_000], [answering(used(1_000, 0, 0, 200))], limit(5));
   assert.equal(twin.result.outcome, 'completed');

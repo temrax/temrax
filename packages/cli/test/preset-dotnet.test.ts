@@ -457,12 +457,16 @@ test('Framework targets require Windows and get separate VSTest reports beside a
       ),
     };
     if (process.platform !== 'win32') {
-      const refusal = setup(files);
-      assert.ok(
-        typeof refusal === 'string' &&
-          refusal.includes('Sale.csproj') &&
-          refusal.includes('Windows'),
-      );
+      const answer = configured(files);
+      assert.equal(answer.commands.length, 1);
+      assert.equal(answer.commands[0]!.args?.[3], 'net8.0');
+      assert.deepEqual(answer.notRun, [
+        {
+          folder: '.',
+          file: 'Sale.csproj',
+          reason: `leaves out target framework "${target}" (requires Windows and VSTest; this setup was made on ${process.platform === 'darwin' ? 'macOS' : 'Linux'})`,
+        },
+      ]);
       continue;
     }
     const { commands } = configured(files);
@@ -755,9 +759,19 @@ test('MTP refusal without TrxReport gives the exact dotnet add command only for 
     'test/Scrutor.Tests/Scrutor.Tests.csproj': scrutor,
   });
   assert.equal(typeof refusal, 'string');
+  assert.match(String(refusal), /commit.*temrax init again/iu);
   assert.match(
     refusal as string,
     /`dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport`/u,
+  );
+  const withReport = scrutor.replace(
+    '</ItemGroup>',
+    '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup>',
+  );
+  assert.equal(
+    configured({ 'global.json': native, 'test/Scrutor.Tests/Scrutor.Tests.csproj': withReport })
+      .commands.length,
+    1,
   );
 
   // A path with spaces or shell characters names the project instead of printing a shell line.
@@ -1625,7 +1639,10 @@ test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditi
     `Condition="'$(OS)' == 'Unix'"`,
     `Condition="'$(OS)' == 'Windows_NT' AND '$(CI)' == 'true'"`,
     `Condition="'$(OS)' == 'Windows_NT' OR '$(CI)' == 'true'"`,
-    `Condition="$([MSBuild]::IsOSPlatform('Linux'))"`,
+    `Condition="$([MSBuild]::IsOSPlatform('iOS'))"`,
+    `Condition="$([MSBuild]::IsOSPlatform('Windows')) == 'true'"`,
+    `Condition="$([MSBuild]::IsOSPlatform('Windows')) AND '$(CI)' == 'true'"`,
+    `Condition="!!$([MSBuild]::IsOSPlatform('Windows'))"`,
     `Condition="'$(OS)' == '$(OS)'"`,
     `Condition="$(OS) == Windows_NT"`,
     `Condition=""`,
@@ -1708,5 +1725,294 @@ test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditi
       typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
       `overridden OS on ${platform}: ${String(refusal)}`,
     );
+    assert.match(refusal, /MSBuild.*--framework.*TRX/u);
   }
+});
+
+test('V1.159: unconditional multi-TFM sets up runnable host targets, names skipped Windows-only targets in notRun, and still refuses Framework-only projects', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (path) => files[path] ?? null },
+      { platform },
+    );
+  // nodatime/nodatime shape: unconditional <TargetFrameworks>net10.0;net48</TargetFrameworks>.
+  const nodatimeLike: Files = {
+    'src/NodaTime.Test/NodaTime.Test.csproj': project('nunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>net10.0;net48</TargetFrameworks>',
+    ),
+    'src/NodaTime.Test/InstantTest.cs': 'class InstantTest {}',
+  };
+  const onLinux = setupOn(nodatimeLike, 'linux');
+  assert.ok(typeof onLinux !== 'string', String(onLinux));
+  assert.equal(onLinux.commands.length, 1);
+  assert.equal(onLinux.commands[0]!.args?.[3], 'net10.0');
+  assert.deepEqual(onLinux.notRun, [
+    {
+      folder: 'src/NodaTime.Test',
+      file: 'src/NodaTime.Test/NodaTime.Test.csproj',
+      reason:
+        'leaves out target framework "net48" (requires Windows and VSTest; this setup was made on Linux)',
+    },
+  ]);
+
+  const onWindows = setupOn(nodatimeLike, 'win32');
+  assert.ok(typeof onWindows !== 'string', String(onWindows));
+  assert.deepEqual(
+    onWindows.commands.map((command) => command.args?.[3]),
+    ['net10.0', 'net48'],
+  );
+  assert.equal(onWindows.notRun, undefined);
+
+  // Modern cross-platform target beside a -windows TFM also runs the cross-platform TFM on Linux.
+  const crossAndWin: Files = {
+    'App.Tests/App.Tests.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>net8.0;net8.0-windows</TargetFrameworks>',
+    ),
+  };
+  const crossOnLinux = setupOn(crossAndWin, 'linux');
+  assert.ok(typeof crossOnLinux !== 'string', String(crossOnLinux));
+  assert.deepEqual(
+    crossOnLinux.commands.map((command) => command.args?.[3]),
+    ['net8.0'],
+  );
+  assert.deepEqual(crossOnLinux.notRun, [
+    {
+      folder: 'App.Tests',
+      file: 'App.Tests/App.Tests.csproj',
+      reason:
+        'leaves out target framework "net8.0-windows" (requires Windows; this setup was made on Linux)',
+    },
+  ]);
+
+  // Refusal twins: projects with ONLY .NET Framework targets still refuse on non-Windows hosts
+  // (and on Windows when global.json selects Microsoft.Testing.Platform).
+  for (const tfmXml of [
+    '<TargetFramework>net48</TargetFramework>',
+    '<TargetFrameworks>net472;net48</TargetFrameworks>',
+  ]) {
+    const frameworkOnly: Files = {
+      'Legacy.Tests/Legacy.Tests.csproj': project('xunit').replace(
+        '<TargetFramework>net10.0</TargetFramework>',
+        tfmXml,
+      ),
+    };
+    const refusedLinux = setupOn(frameworkOnly, 'linux');
+    assert.ok(
+      typeof refusedLinux === 'string' &&
+        refusedLinux.includes('Legacy.Tests.csproj') &&
+        refusedLinux.includes('requires Windows and VSTest'),
+      String(refusedLinux),
+    );
+  }
+});
+
+test('V1.164: MSBuild IsOSPlatform and its negation resolve YamlDotNet and cross-OS conditions while refusing other forms', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (file) => files[file] ?? null },
+      { platform },
+    );
+  const targetsOf = (files: Files, platform: NodeJS.Platform): readonly string[] => {
+    const answer = setupOn(files, platform);
+    assert.ok(
+      typeof answer !== 'string',
+      `expected commands on ${platform}, got: ${String(answer)}`,
+    );
+    return answer.commands.map((cmd) => cmd.args![cmd.args!.indexOf('-f') + 1]!);
+  };
+
+  // Exact YamlDotNet/YamlDotNet shape: positive and negated IsOSPlatform('Windows') with dotted net4.7.
+  const yamlDotNet: Files = {
+    'YamlDotNet.sln': [
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "YamlDotNet.Test", "YamlDotNet.Test\\YamlDotNet.Test.csproj", "{1}"',
+      'EndProject',
+      'Project("{6EC3EE1D-3C4E-46DD-8F32-0CC8E7565705}") = "YamlDotNet.Fsharp.Test", "YamlDotNet.Fsharp.Test\\YamlDotNet.Fsharp.Test.fsproj", "{2}"',
+      'EndProject',
+    ].join('\n'),
+    'YamlDotNet.Test/YamlDotNet.Test.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      `    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0;net8.0;net4.7</TargetFrameworks>`,
+      `    <TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net10.0;net8.0</TargetFrameworks>`,
+      '  </PropertyGroup>',
+      '  <ItemGroup>',
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" />',
+      '    <PackageReference Include="xunit" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'YamlDotNet.Fsharp.Test/YamlDotNet.Fsharp.Test.fsproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      `    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0;net8.0;net4.7</TargetFrameworks>`,
+      `    <TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net10.0;net8.0</TargetFrameworks>`,
+      '  </PropertyGroup>',
+      '  <ItemGroup>',
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" />',
+      '    <PackageReference Include="xunit" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+
+  const linuxAnswer = setupOn(yamlDotNet, 'linux');
+  assert.ok(typeof linuxAnswer !== 'string', String(linuxAnswer));
+  assert.deepEqual(
+    linuxAnswer.commands.map((c) => [c.args?.[1], c.args?.[3]]),
+    [
+      ['./YamlDotNet.Fsharp.Test/YamlDotNet.Fsharp.Test.fsproj', 'net10.0'],
+      ['./YamlDotNet.Fsharp.Test/YamlDotNet.Fsharp.Test.fsproj', 'net8.0'],
+      ['./YamlDotNet.Test/YamlDotNet.Test.csproj', 'net10.0'],
+      ['./YamlDotNet.Test/YamlDotNet.Test.csproj', 'net8.0'],
+    ],
+  );
+  assert.deepEqual(linuxAnswer.notRun, [
+    {
+      folder: 'YamlDotNet.Fsharp.Test',
+      file: 'YamlDotNet.Fsharp.Test/YamlDotNet.Fsharp.Test.fsproj',
+      reason:
+        'leaves out target framework "net4.7" (for Windows only; this setup was made on Linux)',
+    },
+    {
+      folder: 'YamlDotNet.Test',
+      file: 'YamlDotNet.Test/YamlDotNet.Test.csproj',
+      reason:
+        'leaves out target framework "net4.7" (for Windows only; this setup was made on Linux)',
+    },
+  ]);
+
+  assert.deepEqual(targetsOf(yamlDotNet, 'darwin'), ['net10.0', 'net8.0', 'net10.0', 'net8.0']);
+  assert.deepEqual(targetsOf(yamlDotNet, 'win32'), [
+    'net10.0',
+    'net8.0',
+    'net4.7',
+    'net10.0',
+    'net8.0',
+    'net4.7',
+  ]);
+  const winAnswer = setupOn(yamlDotNet, 'win32');
+  assert.ok(typeof winAnswer !== 'string');
+  assert.equal(winAnswer.notRun, undefined);
+
+  // Linux, OSX, and FreeBSD positive + negated forms, case-insensitive and double quotes,
+  // unaffected by an earlier <OS> property override (IsOSPlatform does not read $(OS)).
+  const multiOs: Files = {
+    'Cross.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      '    <OS>Custom</OS>',
+      `    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('LINUX'))">net8.0;net9.0</TargetFrameworks>`,
+      `    <TargetFrameworks Condition='$([MSBuild]::IsOSPlatform("OSX"))'>net9.0;net9.0-macos</TargetFrameworks>`,
+      `    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('FreeBSD'))">net8.0</TargetFrameworks>`,
+      `    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net9.0;net9.0-windows</TargetFrameworks>`,
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  assert.deepEqual(targetsOf(multiOs, 'linux'), ['net8.0', 'net9.0']);
+  assert.deepEqual(targetsOf(multiOs, 'darwin'), ['net9.0', 'net9.0-macos']);
+  assert.deepEqual(targetsOf(multiOs, 'freebsd'), ['net8.0']);
+  assert.deepEqual(targetsOf(multiOs, 'win32'), ['net9.0', 'net9.0-windows']);
+  const multiOnLinux = setupOn(multiOs, 'linux');
+  assert.ok(typeof multiOnLinux !== 'string');
+  assert.ok(
+    multiOnLinux.notRun?.some(
+      (entry) => entry.reason.includes('"net9.0-macos"') && entry.reason.includes('macOS only'),
+    ),
+    JSON.stringify(multiOnLinux.notRun),
+  );
+  assert.ok(
+    multiOnLinux.notRun?.some(
+      (entry) => entry.reason.includes('"net9.0-windows"') && entry.reason.includes('Windows only'),
+    ),
+    JSON.stringify(multiOnLinux.notRun),
+  );
+
+  // Negation of Linux runs on macOS and Windows, skipped on Linux.
+  const notLinux: Files = {
+    'App.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      '    <TargetFrameworks>net9.0</TargetFrameworks>',
+      `    <TargetFrameworks Condition="! $([MSBuild]::IsOSPlatform('Linux'))">$(TargetFrameworks);net8.0</TargetFrameworks>`,
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+  };
+  assert.deepEqual(targetsOf(notLinux, 'linux'), ['net9.0']);
+  assert.deepEqual(targetsOf(notLinux, 'darwin'), ['net9.0', 'net8.0']);
+  assert.deepEqual(targetsOf(notLinux, 'win32'), ['net9.0', 'net8.0']);
+
+  // Unsupported IsOSPlatform forms stay refused on every host OS.
+  for (const badCond of [
+    `Condition="$([MSBuild]::IsOSPlatform('macOS'))"`,
+    `Condition="$([MSBuild]::IsOSPlatform('Unix'))"`,
+    `Condition="$([MSBuild]::IsOSPlatform($(MyOs)))"`,
+    `Condition="!$([MSBuild]::IsOSPlatform('Windows')) AND '$(Configuration)' == 'Release'"`,
+    `Condition="$([MSBuild]::IsOSPlatform('Windows')) != 'true'"`,
+    `Condition="'$([MSBuild]::IsOSPlatform('Windows'))' == 'true'"`,
+  ]) {
+    const refused = setupOn(
+      {
+        'Bad.Tests.csproj': [
+          '<Project Sdk="Microsoft.NET.Sdk">',
+          `  <PropertyGroup ${badCond}><TargetFramework>net9.0</TargetFramework></PropertyGroup>`,
+          '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+          '</Project>',
+        ].join('\n'),
+      },
+      'linux',
+    );
+    assert.ok(
+      typeof refused === 'string' && refused.includes('TargetFramework'),
+      `${badCond}: ${String(refused)}`,
+    );
+  }
+});
+
+test('nested unknown condition inside an inactive IsOSPlatform branch is ignored, while active refuses', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (file) => files[file] ?? null },
+      { platform },
+    );
+  const files: Files = {
+    'App.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks></PropertyGroup>',
+      '  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform(\'Windows\'))">',
+      "    <TargetFrameworks Condition=\"'$(Configuration)' == 'Release'\">net8.0;net4.7</TargetFrameworks>",
+      '  </PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'AppTests.cs': 'public class AppTests {}',
+  };
+
+  const linux = setupOn(files, 'linux');
+  assert.ok(typeof linux !== 'string', String(linux));
+  assert.deepEqual(
+    linux.commands.map((c) => c.args),
+    [
+      [
+        'test',
+        './App.Tests.csproj',
+        '-f',
+        'net8.0',
+        '--no-restore',
+        '--disable-build-servers',
+        '--results-directory',
+        '{reports}',
+        '--logger',
+        'trx;LogFileName=dotnet-1.trx',
+      ],
+    ],
+  );
+
+  const win = setupOn(files, 'win32');
+  assert.ok(typeof win === 'string' && win.includes('TargetFrameworks'), String(win));
 });
