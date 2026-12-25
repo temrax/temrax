@@ -2,7 +2,14 @@
 // the first failed tests by name and the file with the whole report. Both come from the private
 // evidence store; a report that cannot be read back leaves them out and changes no verdict. Project
 // test commands have an answer of their own.
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import {
+  listingPathOf,
+  maximumListingBytes,
+  readPytestEvidence,
+  stripMemoryAddress,
+} from '@temrax/runner-pytest';
 import { readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type StepBody } from '@temrax/schema/verify';
 import {
@@ -21,18 +28,74 @@ export interface RedStep {
 }
 
 /** Node names a case by its enclosing suites; the other runners name its file in `classname`. */
-const nameOf = (runner: string | null, { suites, classname, name }: JUnitCase) =>
-  runner === 'node' ? [...suites, name].join(' > ') : classname ? `${classname} ${name}` : name;
+const nameOf = (runner: string | null, { suites, classname, name }: JUnitCase) => {
+  if (runner === 'node') return [...suites, name].join(' > ');
+  const clean = runner === 'pytest' ? stripMemoryAddress(name) : name;
+  return classname ? `${classname} ${clean}` : clean;
+};
 
 export function failedCases(runner: string | null, report: Uint8Array): readonly string[] {
   try {
-    return readJUnit(report)
+    return readJUnit(report, runner === 'pytest' ? { allowExtraSuiteTests: true } : undefined)
       .cases.filter(({ outcome }) => outcome === 'failed' || outcome === 'errored')
       .map((entry) => nameOf(runner, entry));
   } catch {
     // Playwright writes JSON; its file is named all the same.
     return [];
   }
+}
+
+/**
+ * When a pytest step ended with `no_results` because its report named a test outside the listing
+ * (`foreign_case`), returns the first such case name without memory addresses.
+ */
+export async function unmatchedPytestCase(
+  { execution }: Verification,
+  steps: readonly StepBody[],
+  evidence: string,
+  reportRoot: string | undefined,
+): Promise<string | null> {
+  if (execution?.outcome !== 'executed' || reportRoot === undefined) return null;
+  let rootReal: string;
+  try {
+    rootReal = realpathSync.native(reportRoot);
+  } catch {
+    return null;
+  }
+  if (rootReal !== reportRoot) return null;
+  const store = localEvidenceStore(evidence);
+  for (const entry of execution.obligations) {
+    if (entry.outcome !== 'blocked' || entry.reason !== 'no_results') continue;
+    const step = steps.find(({ id }) => id === entry.step);
+    if (step === undefined || step.runner !== 'pytest' || step.outputs.length !== 1) continue;
+    const listingRel = listingPathOf(step.outputs[0]!);
+    if (listingRel === null) continue;
+    try {
+      const listingFile = join(reportRoot, ...listingRel.split('/'));
+      const stat = lstatSync(listingFile);
+      if (!stat.isFile() || stat.size > maximumListingBytes) continue;
+      if (!realpathSync.native(listingFile).startsWith(`${rootReal}${sep}`)) continue;
+      const listing = readFileSync(listingFile);
+      const record = await store.get(entry.attempts.at(-1)?.record ?? '');
+      if (record === null) continue;
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(record);
+      const receipt = parseVerifyRecord(text, 'step-record').receipt;
+      const digest = receipt?.report ?? null;
+      const report = digest === null ? null : await store.get(digest);
+      if (report === null) continue;
+      const parsed = readPytestEvidence({
+        members: step.members,
+        report,
+        listing,
+        exit: receipt?.exit ?? null,
+      });
+      if (parsed.outcome === 'refused' && parsed.reason === 'foreign_case' && parsed.firstForeign)
+        return parsed.firstForeign;
+    } catch {
+      // A hint never throws or changes a verdict.
+    }
+  }
+  return null;
 }
 
 /** What the stored report of one attempt says. */

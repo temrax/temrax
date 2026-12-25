@@ -89,7 +89,7 @@ import { placesOf } from './places.ts';
 import { checkedPythonEnvironment, environmentPython } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { redSteps, retriedSteps, timeWasUp } from './red-steps.ts';
+import { redSteps, retriedSteps, timeWasUp, unmatchedPytestCase } from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -632,6 +632,14 @@ async function causeView(
           run?.outcome === 'executed' ? run.unread : [],
           (await timeWasUp(verification, places.evidence))
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+            : null,
+          reason === 'no_results'
+            ? await unmatchedPytestCase(
+                verification,
+                basePlan.steps,
+                places.evidence,
+                planned.reportRoot,
+              )
             : null,
         );
   return {

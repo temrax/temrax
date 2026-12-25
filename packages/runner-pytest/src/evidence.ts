@@ -42,7 +42,12 @@ export type PytestEvidence =
       };
       readonly files: readonly PytestFileEvidence[];
     }
-  | { readonly outcome: 'refused'; readonly reason: PytestEvidenceRefusal };
+  | {
+      readonly outcome: 'refused';
+      readonly reason: PytestEvidenceRefusal;
+      /** First reported case name outside the listing (without memory addresses), on `foreign_case`. */
+      readonly firstForeign?: string;
+    };
 
 export interface PytestReport {
   readonly exact?: boolean;
@@ -92,7 +97,61 @@ export function membersCollide(members: readonly string[]): boolean {
   });
 }
 
+const ADDRESS_PLACEHOLDER = '\u0000';
+const addressPattern = /^ at 0x[0-9a-fA-F]{4,}(?=[>:;])/u;
+
+/**
+ * Replaces Python `repr()` memory addresses (` at 0x...` inside `<...>` angle brackets in a
+ * pytest `[...]` parameter suffix) with `replacement`. Tracks nested `<...>` depth so names like
+ * `<function <lambda> at 0x7f...>` and `<bound method C.f of <C object at 0x7f...>>` normalize
+ * without altering plain text outside `<...>` or before `[`.
+ */
+function replaceMemoryAddresses(text: string, replacement: string): string {
+  const bracket = text.indexOf('[');
+  if (bracket < 0 || !text.includes(' at 0x', bracket)) return text;
+  let out = text.slice(0, bracket);
+  let depth = 0;
+  for (let index = bracket; index < text.length;) {
+    const ch = text[index]!;
+    if (ch === '<') {
+      depth += 1;
+      out += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === '>') {
+      if (depth > 0) depth -= 1;
+      out += ch;
+      index += 1;
+      continue;
+    }
+    if (depth > 0 && text.startsWith(' at 0x', index)) {
+      const match = addressPattern.exec(text.slice(index));
+      if (match !== null) {
+        out += replacement;
+        index += match[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    index += 1;
+  }
+  return out;
+}
+
+/** Removes per-process Python memory addresses from a pytest node ID or JUnit case name. */
+export function stripMemoryAddress(text: string): string {
+  return replaceMemoryAddresses(text, '');
+}
+
 const keyOf = (classname: string, name: string) => JSON.stringify([classname, name]);
+const matchKeyOf = (classname: string, name: string) =>
+  keyOf(classname, replaceMemoryAddresses(name, ADDRESS_PLACEHOLDER));
+
+const foreignNameOf = ({ classname, name }: JUnitCase) => {
+  const clean = stripMemoryAddress(name);
+  return classname ? `${classname} ${clean}` : clean;
+};
 
 /** Each listed ID must resolve to a distinct JUnit entry, even before an omission. */
 export function listedPairs(cases: readonly string[]) {
@@ -104,6 +163,35 @@ export function listedPairs(cases: readonly string[]) {
     listed.set(key, nodeId);
   }
   return listed;
+}
+
+/**
+ * Deterministic exact case IDs for a listing: address-free node IDs keep `caseIdentity('pytest', [nodeId])`,
+ * while address-bearing IDs drop their per-process hex addresses and disambiguate identical shapes by order.
+ */
+export function listedCaseIds(cases: readonly string[]): ReadonlyMap<string, string> | null {
+  if (listedPairs(cases) === null) return null;
+  const totals = new Map<string, number>();
+  const normalizedByNode = new Map<string, string>();
+  for (const nodeId of cases) {
+    const normalized = replaceMemoryAddresses(nodeId, ADDRESS_PLACEHOLDER);
+    normalizedByNode.set(nodeId, normalized);
+    totals.set(normalized, (totals.get(normalized) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const ids = new Map<string, string>();
+  for (const nodeId of cases) {
+    const normalized = normalizedByNode.get(nodeId)!;
+    const total = totals.get(normalized)!;
+    if (total === 1) {
+      ids.set(nodeId, caseIdentity('pytest', [normalized]));
+    } else {
+      const slot = (seen.get(normalized) ?? 0) + 1;
+      seen.set(normalized, slot);
+      ids.set(nodeId, caseIdentity('pytest', [normalized, String(slot)]));
+    }
+  }
+  return ids;
 }
 
 type Count = 'passed' | 'failed' | 'skipped';
@@ -161,8 +249,10 @@ function countsAgree(report: JUnitReport): boolean {
   );
 }
 
-function refused(reason: PytestEvidenceRefusal): PytestEvidence {
-  return { outcome: 'refused', reason };
+function refused(reason: PytestEvidenceRefusal, firstForeign?: string): PytestEvidence {
+  return firstForeign === undefined
+    ? { outcome: 'refused', reason }
+    : { outcome: 'refused', reason, firstForeign };
 }
 
 /** Reads the evidence of one finished pytest step against its listing. */
@@ -187,25 +277,48 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     testcase.file === member ||
     testcase.file === member.split('/').join(separator);
   // Each listed case's expected pair, and each member's file entry, must name one thing.
-  const listed = listedPairs(listing.cases);
-  if (!listed) return refused('ambiguous_case');
+  const exactIds = listedCaseIds(listing.cases);
+  if (exactIds === null) return refused('ambiguous_case');
+  const listedGroups = new Map<string, { readonly member: string; readonly nodeIds: string[] }>();
+  const matchKeyByNode = new Map<string, string>();
+  for (const nodeId of listing.cases) {
+    const { classname, name } = junitIdentity(nodeId);
+    const mKey = matchKeyOf(classname, name);
+    matchKeyByNode.set(nodeId, mKey);
+    const member = nodeId.slice(0, nodeId.indexOf('::'));
+    const group = listedGroups.get(mKey);
+    if (group === undefined) listedGroups.set(mKey, { member, nodeIds: [nodeId] });
+    else group.nodeIds.push(nodeId);
+  }
   const entries = new Map(
     input.members.map((member) => [keyOf('', junitIdentity(member).name), member] as const),
   );
-  const reported = new Map<string, JUnitCase[]>(listing.cases.map((nodeId) => [nodeId, []]));
+  // Within one match group, bucket reported elements by exact raw `testcase.name` so a failed call
+  // and failed teardown of one address-bearing case pair up without collapsing distinct cases.
+  const reported = new Map<
+    string,
+    Map<string, { readonly firstIndex: number; readonly cases: JUnitCase[] }>
+  >([...listedGroups.keys()].map((mKey) => [mKey, new Map()]));
   const entered = new Set<string>();
-  for (const testcase of report.cases) {
-    const key = keyOf(testcase.classname ?? '', testcase.name);
-    const nodeId = listed.get(key);
-    if (nodeId !== undefined) {
-      if (!fileAgrees(testcase, nodeId.slice(0, nodeId.indexOf('::'))))
-        return refused('foreign_case');
-      reported.get(nodeId)!.push(testcase);
+  for (let reportIndex = 0; reportIndex < report.cases.length; reportIndex += 1) {
+    const testcase = report.cases[reportIndex]!;
+    const mKey = matchKeyOf(testcase.classname ?? '', testcase.name);
+    const group = listedGroups.get(mKey);
+    if (group !== undefined) {
+      if (!fileAgrees(testcase, group.member))
+        return refused('foreign_case', foreignNameOf(testcase));
+      const byRaw = reported.get(mKey)!;
+      const bucket = byRaw.get(testcase.name);
+      if (bucket === undefined)
+        byRaw.set(testcase.name, { firstIndex: reportIndex, cases: [testcase] });
+      else bucket.cases.push(testcase);
       continue;
     }
     // Not a listed case: only pytest's entry for a member's file, once, may stand here.
-    const member = testcase.classname === '' ? entries.get(key) : undefined;
-    if (member === undefined || !fileAgrees(testcase, member)) return refused('foreign_case');
+    const rawKey = keyOf(testcase.classname ?? '', testcase.name);
+    const member = testcase.classname === '' ? entries.get(rawKey) : undefined;
+    if (member === undefined || !fileAgrees(testcase, member))
+      return refused('foreign_case', foreignNameOf(testcase));
     if (entered.has(member)) return refused('repeated_case');
     entered.add(member);
     if (testcase.outcome === 'errored') return refused('collection_error');
@@ -214,15 +327,46 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
       return refused('unreadable_report');
     if (listing.files.get(member)!.length > 0) return refused('inconsistent_report');
   }
+  const resolvedCounts = new Map<string, Count[]>();
+  let earliestExtra: { readonly index: number; readonly name: string } | null = null;
+  let hasMissing = false;
+  for (const [mKey, group] of listedGroups) {
+    const byRaw = reported.get(mKey)!;
+    const counts: Count[] = [];
+    for (const bucket of byRaw.values()) {
+      const count = caseCount(bucket.cases);
+      if (count !== 'passed' && count !== 'failed' && count !== 'skipped') return refused(count);
+      counts.push(count);
+    }
+    if (counts.length > group.nodeIds.length) {
+      const extraBucket = [...byRaw.values()][group.nodeIds.length]!;
+      if (earliestExtra === null || extraBucket.firstIndex < earliestExtra.index)
+        earliestExtra = {
+          index: extraBucket.firstIndex,
+          name: foreignNameOf(extraBucket.cases[0]!),
+        };
+      continue;
+    }
+    if (counts.length < group.nodeIds.length) {
+      hasMissing = true;
+      continue;
+    }
+    resolvedCounts.set(mKey, counts);
+  }
+  if (earliestExtra !== null) return refused('foreign_case', earliestExtra.name);
+  if (hasMissing) return refused('missing_case');
+  const cursors = new Map<string, number>();
   const files: PytestFileEvidence[] = [];
   for (const [path, nodeIds] of listing.files) {
     const detail: CaseDetail[] = [];
     const tally = { passed: 0, failed: 0, skipped: 0 };
     for (const nodeId of nodeIds) {
-      const count = caseCount(reported.get(nodeId)!);
-      if (count !== 'passed' && count !== 'failed' && count !== 'skipped') return refused(count);
+      const mKey = matchKeyByNode.get(nodeId)!;
+      const cursor = cursors.get(mKey) ?? 0;
+      cursors.set(mKey, cursor + 1);
+      const count = resolvedCounts.get(mKey)![cursor]!;
       tally[count] += 1;
-      if (input.exact) detail.push({ id: caseIdentity('pytest', [nodeId]), outcome: count });
+      if (input.exact) detail.push({ id: exactIds.get(nodeId)!, outcome: count });
     }
     files.push({ path, cases: nodeIds.length, ...tally, ...(input.exact ? { detail } : {}) });
   }
