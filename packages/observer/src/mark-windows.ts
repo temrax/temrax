@@ -496,28 +496,37 @@ async function readAims(repository: string, input: MarkInput) {
   ) => {
     const passed = new Set<string>();
     const open = [head];
+    const form = formOf(commit);
     for (let one = open.pop(); one !== undefined; one = open.pop()) {
-      if (one === commit) return true;
+      // A rebase writes the commits of the lower branch anew as well.
+      if (one === commit || (form !== undefined && formOf(one) === form)) return true;
       if (passed.has(one)) continue;
       passed.add(one);
       open.push(...(parents(one) ?? []));
     }
     return false;
   };
+  const provenAt = (commit: string) => landings.get(commit)?.merges.find((m) => explained.has(m));
   /**
    * The change of a branch whose last commits came to main without its number: the gate let an earlier head through,
-   * and somebody pushed what the session committed there afterwards.
+   * and somebody pushed what was committed there afterwards.
    */
-  const wentOn = (mark: PlacedMark, marks: readonly PlacedMark[]): readonly string[] => {
-    if (mark.elsewhere || mark.pullRequest != null || !onMain.has(mark.head)) return [];
-    if (landings.has(mark.head) || madeOf(mark) !== true) return [];
-    const stretch = (stretches.get(mark.worktree ?? '') ?? []).find(({ held }) =>
-      held.some(({ commit }) => commit === mark.head),
+  const wentOn = (mark: PlacedMark): readonly string[] => {
+    const { worktree, head, at } = mark;
+    if (mark.elsewhere || mark.pullRequest != null || madeOf(mark) !== true) return [];
+    const there = input.marks.filter((other) => worktree !== null && other.worktree === worktree);
+    const later = there.filter((other) => before(at, other.at)).map((other) => other.head);
+    const pushed = [head, ...heldAfter(mark), ...later].some(
+      (commit) => (onMain.has(commit) || graph?.has(commit)) && !provenAt(commit),
     );
-    return marks
-      .filter((other) => before(other.at, mark.at) && other.worktree === mark.worktree)
-      .filter(({ head }) => !stretch || stretch.held.some(({ commit }) => commit === head))
-      .flatMap((other) => landings.get(other.head)?.merges.slice(0, 1) ?? [])
+    if (!pushed) return [];
+    const stretch = (stretches.get(worktree ?? '') ?? []).find(({ held }) =>
+      held.some(({ commit }) => commit === head),
+    );
+    return there
+      .filter((other) => before(other.at, at))
+      .filter((other) => !stretch || stretch.held.some(({ commit }) => commit === other.head))
+      .flatMap((other) => provenAt(other.head) ?? [])
       .filter(({ decision }) => decision?.headOnMain)
       .map(({ delivery }) => delivery);
   };
@@ -719,6 +728,8 @@ interface TimedMark {
   readonly at: string;
   /** When the session marked itself next, at work or where it began something else. */
   readonly following?: string | undefined;
+  /** When it marked where it only began, since its last work. */
+  readonly began?: readonly string[];
   readonly aim: Merge | null;
   /** The role of the work before this mark, and of the work after it. */
   readonly role: string;
@@ -735,7 +746,7 @@ function withRoles(
 ) {
   let current: string | undefined;
   /** Where the session began since its last work, and the change of that commit. */
-  let began: { readonly mark: PlacedMark; readonly aim: Aim }[] = [];
+  let began: { readonly mark: PlacedMark; readonly aim: Aim; readonly unsure: boolean }[] = [];
   const sorted = marks.toSorted((a, b) => (before(a.at, b.at) ? -1 : 1));
   return sorted.map((mark) => {
     const role = current ?? mark.role ?? UNNAMED;
@@ -743,15 +754,18 @@ function withRoles(
     const runsOn = mark.pullRequest == null;
     const own = aimOf(mark);
     const only = own !== 'past' && beganOn(mark, sorted);
-    const aim = only === true ? 'past' : own;
+    // No landing has the commit, so the next change gets what was read there and says that it is not certain.
+    const aim = only === true || (only === 'perhaps' && own === null) ? 'past' : own;
     const doubts = new Set(doubtsOf(mark, aim));
     if (aim === 'past') {
-      if (own !== 'past' && !dividedAt(mark)) began.push({ mark, aim: own });
+      const unsure = only === 'perhaps';
+      if (own !== 'past' && (unsure || !dividedAt(mark))) began.push({ mark, aim: own, unsure });
     } else {
-      const other = began.some((from) => from.aim !== aim && perhapsOwn(from.mark, mark.head));
+      const other = began.some(
+        (from) => from.unsure || (from.aim !== aim && perhapsOwn(from.mark, mark.head)),
+      );
       if (aim && (other || only === 'perhaps')) doubts.add(aim.delivery);
-      if (aim === null && doubts.size === 0)
-        wentOn(mark, sorted).forEach((name) => doubts.add(name));
+      if (aim === null && doubts.size === 0) wentOn(mark).forEach((name) => doubts.add(name));
       began = [];
     }
     return { mark, at: mark.at, aim, doubts: [...doubts], role, next: current, runsOn };
@@ -772,9 +786,14 @@ export async function readMarkedSessions(
   const branches = new Map<string, Branch>();
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const all = withRoles(own, aims);
-    const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
-      aim === 'past' ? [] : [{ ...item, aim, following: all[index + 1]?.at }],
-    );
+    const marks: TimedMark[] = [];
+    let began: string[] = [];
+    for (const [index, { aim, ...item }] of all.entries())
+      if (aim === 'past') began.push(item.at);
+      else {
+        marks.push({ ...item, aim, following: all[index + 1]?.at, began });
+        began = [];
+      }
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
     const { mark, aim, runsOn } = marks[0]!;
@@ -950,21 +969,27 @@ export function markWindows(
     };
     for (const [
       index,
-      { mark, at, aim, doubts: own, role, next, runsOn, following },
+      { mark, at, aim, doubts: own, role, next, runsOn, following, began },
     ] of marks.entries()) {
       // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
       // neither, so both say that it may be missing.
-      const earlier = placed.get(`${name} ${at}`) ?? new Set<string>();
+      const placedAt = (when: string) => [...(placed.get(`${name} ${when}`) ?? [])];
+      const kept = (began ?? []).flatMap(placedAt);
+      const earlier = new Set([...placedAt(at), ...kept]);
       const other = aim ? [...earlier].filter((delivery) => delivery !== aim.delivery) : [];
-      const both = aim && other.length > 0 ? [aim.delivery, ...other] : [];
+      const both = aim ? (other.length > 0 ? [aim.delivery, ...other] : []) : kept;
       const open = [...new Set([...own, ...(index === 0 ? unread : []), ...both])];
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
-      const worked =
-        (earlier.size === 0 || both.length > 0) &&
-        usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
-      const raised = new Set(worked ? open : []);
+      const worked = usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
+      // What another change has got by then is missing nowhere. A change that has it can still turn out uncertain.
+      const raised = !worked
+        ? []
+        : open.filter(
+            (delivery) =>
+              earlier.size === 0 || both.includes(delivery) || delivery === aim?.delivery,
+          );
       for (const delivery of raised)
         doubts.push({
           ...{ schemaVersion: 1, kind: 'gap', eventId: idOf(delivery), occurredAt: null },
