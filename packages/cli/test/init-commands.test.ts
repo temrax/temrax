@@ -1691,17 +1691,20 @@ test('init prints preset notes to the terminal for both kept-adapter and command
     }
   }
 
-  // N4 end-to-end without stubbing recognized(): real .NET Framework preset emits a setup note via init.
-  const netFx = project(t, {
-    'Legacy.Tests.csproj':
-      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net48</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n',
-    'UnitTest1.cs': 'public class UnitTest1 {}\n',
+  // N4 end-to-end without stubbing recognized(): real .NET MTP preset emits a setup note via init on every OS.
+  const dotnetMtp = project(t, {
+    'global.json': '{"test":{"runner":"Microsoft.Testing.Platform"}}\n',
+    'Directory.Build.props':
+      '<Project><PropertyGroup><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup></Project>\n',
+    'tests/UnitTests/UnitTests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="NUnit" Version="4.3.2" /><PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="1.6.3" /></ItemGroup></Project>\n',
+    'tests/UnitTests/UnitTest1.cs': 'public class UnitTest1 {}\n',
   });
-  const netFxRes = await netFx.init();
-  assert.equal(netFxRes.exit, EXIT.passed, JSON.stringify(netFxRes.answer));
-  assert.equal('notes' in netFxRes.answer, false);
-  assert.equal('notes' in (JSON.parse(netFx.read()) as Record<string, unknown>), false);
-  assert.match(netFx.shown.join('\n'), /net48.*Windows/u);
+  const dotnetMtpRes = await dotnetMtp.init();
+  assert.equal(dotnetMtpRes.exit, EXIT.passed, JSON.stringify(dotnetMtpRes.answer));
+  assert.equal('notes' in dotnetMtpRes.answer, false);
+  assert.equal('notes' in (JSON.parse(dotnetMtp.read()) as Record<string, unknown>), false);
+  assert.match(dotnetMtp.shown.join('\n'), /MSBUILDDISABLENODEREUSE=1/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {

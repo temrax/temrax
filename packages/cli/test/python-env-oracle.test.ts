@@ -921,8 +921,10 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
   assert.ok(entries.every(([argv0]) => argv0 === venvPython));
 
   // P10: TEMRAX_PYTHON resolves when VIRTUAL_ENV is absent, and explicit --python wins over both.
+  const temraxDir = join(w.root, 'ext-temrax');
+  mkdirSync(temraxDir, { recursive: true });
   const temraxLog = join(w.root, 'temrax-py.log');
-  const temraxPy = join(w.root, 'temrax-python');
+  const temraxPy = join(temraxDir, 'python');
   writePythonStandIn(temraxPy, temraxLog);
   assert.equal(
     await run(['verify', 'run', ...w.shared()], {
@@ -934,8 +936,10 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
   );
   assert.ok(readFileSync(temraxLog, 'utf8').includes(temraxPy));
 
+  const explicitDir = join(w.root, 'ext-explicit');
+  mkdirSync(explicitDir, { recursive: true });
   const explicitLog = join(w.root, 'explicit-py.log');
-  const explicitPy = join(w.root, 'explicit-python');
+  const explicitPy = join(explicitDir, 'python');
   writePythonStandIn(explicitPy, explicitLog);
   assert.equal(
     await run(['verify', 'run', ...w.shared(), '--python', explicitPy], {
