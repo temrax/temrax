@@ -50,6 +50,9 @@ import {
   newNamePackages,
   npmQualifies,
   parseArguments,
+  parsePart,
+  suiteParts,
+  suitePartsProblem,
   pendingPackages,
   platformContentProblems,
   PLATFORM_PINS,
@@ -130,7 +133,7 @@ test('release.yml runs on final tags only and publishes after the suite and the 
   assert.ok(checkReleaseWorkflow(linux).includes('job windows-install must run on windows-latest'));
   const noSuite = changed(
     releaseYml,
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
     '        run: echo skipped\n',
   );
   assert.ok(checkReleaseWorkflow(noSuite).some((line) => line.includes('release.ts suite')));
@@ -383,8 +386,8 @@ test('the release workflows keep to the plain layout: what a line shows is what 
     // A value continued on the next line is part of the step name, not a command.
     [
       'release.yml',
-      '      - name: Run the suite against the packed packages\n        shell: bash\n        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
-      '      - name: Run the suite against the packed packages\n          node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n        shell: bash\n        run: echo skipped\n',
+      '      - name: Run the suite against the packed packages\n        shell: bash\n        env:\n          SUITE_PART: ${{ matrix.part }}\n        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
+      '      - name: Run the suite against the packed packages\n          node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n        shell: bash\n        env:\n          SUITE_PART: ${{ matrix.part }}\n        run: echo skipped\n',
       /neither a plain key nor a list item/,
     ],
     // A comment is no flag: this is a real publication.
@@ -438,8 +441,8 @@ test('the release workflows keep to the plain layout: what a line shows is what 
   // Required commands count only as whole command lines, a publication only in its two forms.
   const prefixed = changed(
     releaseYml,
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
-    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" || true\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4"\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" --part "$SUITE_PART/4" || true\n',
   );
   assert.ok(
     checkReleaseWorkflow(prefixed).some((line) =>
@@ -1639,6 +1642,73 @@ test('version moves the development dependency pins on release packages and leav
   assert.deepEqual(setVersion(workspace, '0.5.0'), []);
 });
 
+test('the suite job runs every part on each Node line, and a part taken out or doubled is refused', () => {
+  const refused = 'job suite must run parts 1 to 4 on each Node line, each exactly once';
+  const part = (line: string, node: string, number: number) =>
+    `          - line: '${line}'\n            node: ${node}\n            part: ${number}\n`;
+  for (const [from, to] of [
+    // A part less, one twice, a fifth, another count in the name, a part from elsewhere.
+    [part('26', '26.13.1', 4), ''],
+    [part('24.12', '24.12.0', 2), part('24.12', '24.12.0', 1)],
+    [part('26', '26.13.1', 4), part('26', '26.13.1', 4) + part('26', '26.13.1', 5)],
+    [part('24.12', '24.12.0', 3), part('26', '26.13.1', 3)],
+    ['part ${{ matrix.part }} of 4)', 'part ${{ matrix.part }} of 3)'],
+    ['          SUITE_PART: ${{ matrix.part }}\n', "          SUITE_PART: '1'\n"],
+    ['      fail-fast: false\n', '      fail-fast: true\n'],
+  ] as const) {
+    assert.ok(checkReleaseWorkflow(changed(releaseYml, from, to)).includes(refused), to);
+    assert.ok(checkCandidateWorkflow(changed(candidateYml, from, to)).includes(refused), to);
+  }
+  // The command must hand on the part it is given, with the same count.
+  const whole = changed(releaseYml, '--part "$SUITE_PART/4"', '--part "1/1"');
+  assert.ok(checkReleaseWorkflow(whole).some((line) => line.includes('release.ts suite')));
+});
+
+test('the suite is dealt into parts that hold every test file exactly once, by measured time', () => {
+  const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(
+    (name) => `packages/x/test/${name}.test.ts`,
+  );
+  const times = Object.fromEntries(files.map((file, at) => [file, (at + 1) * 1000]));
+  for (const count of [1, 2, 3, 4, 7]) {
+    const parts = suiteParts(files, count, times);
+    assert.equal(parts.length, count);
+    assert.deepEqual(parts.flat().sort(), files, String(count));
+    assert.equal(suitePartsProblem(parts, files), undefined, String(count));
+  }
+  // Longest first to the lightest part: 7 | 6 | 5 | 4 with 1, then 3 and 2 where the sums are least.
+  assert.deepEqual(
+    suiteParts(files, 4, times).map((part) => part.map((file) => file.slice(16, 17)).join('')),
+    ['g', 'af', 'be', 'cd'],
+  );
+  // The dealing does not depend on the order the files are found in, and a file without a time
+  // weighs as an unmeasured one, never nothing.
+  assert.deepEqual(suiteParts([...files].reverse(), 4, times), suiteParts(files, 4, times));
+  assert.deepEqual(
+    suiteParts(['packages/x/test/new.test.ts', ...files], 2, times).map((part) => part.length),
+    [1, 7],
+  );
+  assert.equal(
+    suitePartsProblem([[files[0]!], [files[0]!]], [files[0]!]),
+    'a test file is in two parts',
+  );
+  assert.equal(
+    suitePartsProblem([[files[0]!]], files.slice(0, 2)),
+    'the parts do not hold exactly the test files',
+  );
+  assert.equal(
+    suitePartsProblem([[files[0]!], [files[2]!]], files.slice(0, 2)),
+    'the parts do not hold exactly the test files',
+  );
+  // More parts than files leaves a part empty, and a job that runs nothing proves nothing.
+  assert.equal(
+    suitePartsProblem(suiteParts(files.slice(0, 2), 3, times), files.slice(0, 2)),
+    'a part holds no test file',
+  );
+  assert.deepEqual(parsePart('3/4'), { part: 3, of: 4 });
+  for (const text of ['0/4', '5/4', '1/0', '1/17', '1', '1/4/2', ' 1/4', '-1/4', '1.5/4'])
+    assert.throws(() => parsePart(text), /is not a part/, text);
+});
+
 test('the release command accepts only its own forms', () => {
   assert.deepEqual(parseArguments(['pack', '--out', 'out']), {
     verb: 'pack',
@@ -1646,6 +1716,7 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: false,
     newNamesOnly: false,
+    part: '',
   });
   assert.deepEqual(parseArguments(['publish', '--from', 'out', '--dry-run']), {
     verb: 'publish',
@@ -1653,6 +1724,7 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: true,
     newNamesOnly: false,
+    part: '',
   });
   assert.deepEqual(parseArguments(['publish', '--from', 'out', '--new-names-only', '--dry-run']), {
     verb: 'publish',
@@ -1660,11 +1732,14 @@ test('the release command accepts only its own forms', () => {
     argument: '',
     dryRun: true,
     newNamesOnly: true,
+    part: '',
   });
   assert.equal(parseArguments(['check-tag', 'v0.1.0']).argument, 'v0.1.0');
   assert.equal(parseArguments(['check-candidate', 'v0.1.0-rc.1']).argument, 'v0.1.0-rc.1');
   assert.equal(parseArguments(['digests', '--from', 'out']).directory, 'out');
   assert.equal(parseArguments(['check-workflows']).verb, 'check-workflows');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '2/4']).part, '2/4');
+  assert.equal(parseArguments(['suite', '--part', '4/4', '--from', 'out']).directory, 'out');
   for (const args of [
     [],
     ['deploy'],
@@ -1679,6 +1754,12 @@ test('the release command accepts only its own forms', () => {
     ['digests', '--from', 'a', '--new-names-only'],
     ['publish', '--from', 'a', '--registry', 'https://registry.invalid'],
     ['suite', '--from', 'a', 'extra'],
+    // The suite runs only as a named part: without one it would have to be the whole.
+    ['suite', '--from', 'a'],
+    ['suite', '--from', 'a', '--part'],
+    ['suite', '--from', 'a', '--part', 'all'],
+    ['suite', '--from', 'a', '--part', '1/4', '--part', '2/4'],
+    ['digests', '--from', 'a', '--part', '1/4'],
     ['check-tag'],
     ['check-tag', 'v0.1.0', 'v0.2.0'],
     ['check-tag', '--force'],
