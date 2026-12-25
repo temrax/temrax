@@ -307,7 +307,7 @@ test('a release without the side that a job reads is no release for it', async (
 test('a name from the file is one word of a printed command', () => {
   const file = withProfiles(neon);
   file.schemaVersion = 10;
-  for (const [index, model] of ['x $(echo HIT)', "it's"].entries()) {
+  for (const [index, model] of ["it's new", 'x $(echo HIT)'].entries()) {
     file.models.push(profile(`own-${index}`, 'openai', 'gpt', model));
     file.review.writtenBy = [
       ...(file.review.writtenBy ?? []),
@@ -316,7 +316,7 @@ test('a name from the file is one word of a printed command', () => {
   }
   const said = describe(file).hints.map(({ next }) => next);
   assert.ok(
-    said.some((next) => next.includes("--written-by 'x $(echo HIT)' --by ")),
+    said.some((next) => next.includes(`--written-by "it's new" --by `)),
     said.join('\n'),
   );
   assert.ok(

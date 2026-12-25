@@ -1,51 +1,65 @@
-// A path as one word of a printed command: the shell of this system reads it back unchanged, or no
+// A path as one word of a printed command: every shell of this system reads it back unchanged, or no
 // command holds it.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { shellWord } from '../src/shell-word.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
+import { removeAll } from './support/world.ts';
 
-/** What the shell hands to a program for this word. */
-const readBack = (word: string) => {
-  const program = `"${process.execPath}" -e "process.stdout.write(process.argv[1])"`;
-  return process.platform === 'win32'
-    ? execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', `& ${program.replaceAll('"', "'")} ${word}`],
-        { encoding: 'utf8', windowsHide: true },
-      )
-    : execFileSync('/bin/sh', ['-c', `${program} ${word}`], { encoding: 'utf8' });
-};
+type Shell = readonly [program: string, args: (line: string) => string[]];
+const windows = process.platform === 'win32';
+const SHELLS: readonly Shell[] = windows
+  ? [
+      ['powershell.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
+      ['pwsh.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
+      ['cmd.exe', (line) => ['/d', '/s', '/c', `"${line}"`]],
+    ]
+  : [
+      ['/bin/sh', (line) => ['-c', line]],
+      ['bash', (line) => ['-c', line]],
+      ['zsh', (line) => ['-c', line]],
+    ];
 
-test('a shell reads a printed path as exactly this path', () => {
-  assert.equal(
-    shellWord('.claude/skills/temrax-spec/SKILL.md'),
-    '.claude/skills/temrax-spec/SKILL.md',
-  );
-  for (const path of [
-    ...['shared/our skills/a.md', 'x$(echo HIT)/a.md', 'x`date`/a.md', '$HOME/a.md', '${HOME}.md'],
-    ...['a;echo HIT', 'a&&echo HIT', 'a|sort', 'a#b', '#a', '~/a.md', '{a,b}.md', '(a).md', 'a!b'],
-    ...['%PATH%/a.md', '@scope/a.md', 'a,b.md', 'größe.md', '+a', 'a=b', 'a^b', 'a>b', 'a]b'],
-  ]) {
-    const word = shellWord(path);
-    assert.ok(word, path);
-    assert.equal(readBack(word), path);
+test('every shell reads a printed word as exactly this text', (t) => {
+  const root = mkdtempSync(join(temporary(), 'temrax-shell-word-'));
+  t.after(() => removeAll(root));
+  const script = join(root, 'print.cjs');
+  writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));');
+  const texts = [
+    ...['.claude/skills/temrax-spec/SKILL.md', 'shared/our skills/a.md', "it's ours/a.md"],
+    ...['R&D/a.md', 'a;b', 'a,b.md', 'a=b', '#a', 'a#b', '~/a.md', '{a,b}.md', '(a).md', 'a]b.md'],
+    ...['@scope/a.md', '+a', 'größe/a.md', 'a:b.md', 'two  blanks', ' a', "''"],
+  ];
+  const words = texts.map((text) => {
+    const word = shellWord(text);
+    assert.ok(word, text);
+    return word;
+  });
+  assert.equal(words[0], texts[0], 'a plain path needs no quotes');
+  let used = 0;
+  for (const [program, args] of SHELLS) {
+    if (spawnSync(program, args('exit'), { windowsHide: true }).error) continue;
+    used++;
+    const line = [`"${process.execPath}"`, `"${script}"`, ...words].join(' ');
+    const { stdout } = spawnSync(program, args(line), {
+      encoding: 'utf8',
+      windowsHide: true,
+      windowsVerbatimArguments: program === 'cmd.exe',
+    });
+    assert.deepEqual(JSON.parse(stdout), texts, program);
   }
+  assert.ok(used >= (windows ? 2 : 1), `${used} shells`);
 });
 
-test('a name that no word can hold in both shells gets none', () => {
-  for (const path of [
-    ...[
-      '',
-      "it's.md",
-      'a"b.md',
-      'a\u2019b.md',
-      'a\u2018b.md',
-      'a\u201bb.md',
-      'a\nb.md',
-      'a\u2028b',
-    ],
-    ...['a\u0007b', 'a*b.md', 'a?b.md', 'a[b].md', 'a\\b.md', '-rf/a.md', ':(glob)a', ':/a.md'],
+test('a text that one of the shells or Git reads in another way gets no word', () => {
+  for (const text of [
+    ...['', 'x$(echo HIT)/a.md', 'x`date`/a.md', '$HOME/a.md', '%PATH%/a.md', 'a!b', 'a"b.md'],
+    ...['a\u201cb.md', 'a\u201db.md', 'a\u201eb.md', 'a\nb.md', 'a\u2028b', 'a\u0007b', 'a\u00a0b'],
+    ...['a*b.md', 'a?b.md', 'a[b].md', 'a\\b.md', 'a\\', 'a|b', 'a<b', 'a>b', 'a^b'],
+    ...['-rf/a.md', ':(glob)a', ':/a.md'],
   ])
-    assert.equal(shellWord(path), null, JSON.stringify(path));
+    assert.equal(shellWord(text), null, JSON.stringify(text));
 });

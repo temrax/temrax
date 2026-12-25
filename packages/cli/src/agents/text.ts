@@ -277,7 +277,7 @@ export interface Applied {
   readonly setupFiles: readonly string[] | null;
 }
 
-// The commands work in PowerShell and in a POSIX shell alike. A commit names its files, so what somebody
+// The commands work in PowerShell, cmd and a POSIX shell alike. A commit names its files, so what somebody
 // has staged beside them stays out.
 const delivery = (branch: string) => [
   `git switch -c ${branch}`,

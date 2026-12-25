@@ -1,6 +1,6 @@
 // The projects of the `temrax agents` tests: the file the manual shows, a computer that lacks nothing,
 // and a clone whose main branch is not called main.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -38,25 +38,29 @@ export function chosenBy(
   return [chosen[0]?.id, chosen[1]?.id, answer.status === 'blocked' ? answer.reason.code : null];
 }
 
-/** Runs a printed command in the shell of this system, as somebody who copies it does. */
-export function runPrinted(folder: string, line: string) {
-  const [shell, ...args] =
-    process.platform === 'win32'
-      ? [
-          'powershell.exe',
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `${line}; exit $LASTEXITCODE`,
-        ]
-      : ['/bin/sh', '-c', line];
+/** Runs a printed command in a shell of this system, as somebody who copies it does. */
+export function runPrinted(folder: string, line: string, shell: 'usual' | 'cmd' = 'usual') {
+  const [program, ...args] =
+    process.platform !== 'win32'
+      ? ['/bin/sh', '-c', line]
+      : shell === 'cmd'
+        ? ['cmd.exe', '/d', '/s', '/c', `"${line}"`]
+        : [
+            'powershell.exe',
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `${line}; exit $LASTEXITCODE`,
+          ];
   const { PATH, Path, ...others } = process.env;
-  execFileSync(shell!, args, {
+  const { status, stderr } = spawnSync(program!, args, {
     cwd: folder,
     env: { ...others, PATH: [dirname(gitPath()), PATH ?? Path].join(delimiter) },
-    stdio: 'pipe',
+    encoding: 'utf8',
     windowsHide: true,
+    windowsVerbatimArguments: program === 'cmd.exe',
   });
+  if (status !== 0) throw new Error(`${program}: ${line}\n${stderr}`);
 }
 
 /** What `temrax init` writes for a project of Node.js. */

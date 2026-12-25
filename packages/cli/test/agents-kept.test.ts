@@ -322,7 +322,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
       answer,
     )!;
     runPrinted(folder, add!);
-    runPrinted(folder, commit!);
+    runPrinted(folder, commit!, 'cmd');
     const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
     const { changed } = JSON.parse(text) as { changed: string[] };
     return { answer, changed: changed.toSorted(), inCommit: inCommit.toSorted() };
@@ -360,7 +360,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   symlinkSync(join(folder, 'shared/agents'), join(folder, '.agents/skills'), 'junction');
   const linked = await setUp();
   // Without the quotes a shell would take the name apart.
-  assert.match(linked.answer, /git add .*'shared\/our skills\/temrax-ship\/SKILL\.md'/u);
+  assert.match(linked.answer, /git add .*"shared\/our skills\/temrax-ship\/SKILL\.md"/u);
   assert.deepEqual(linked.inCommit, linked.changed);
   for (const skills of ['shared/our skills', 'shared/agents'])
     assert.ok(
@@ -368,7 +368,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
       linked.inCommit.join(' '),
     );
 
-  // A shell would run a part of this name. In single quotes it is a name.
+  // cmd takes single quotes for letters, so the words stand in double ones.
   const linkSkills = (target: string) => {
     git('reset', '--quiet', '--hard', without);
     git('clean', '--quiet', '-dfx');
@@ -376,23 +376,23 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     mkdirSync(join(folder, '.claude'));
     symlinkSync(join(folder, target), join(folder, '.claude/skills'), 'junction');
   };
-  linkSkills('of $(git tag HIT) and `git tag HIT`');
+  linkSkills("it's ours (R&D)");
   const named = await setUp();
   assert.deepEqual(named.inCommit, named.changed);
-  assert.ok(named.inCommit.some((path) => path.startsWith('of $(git tag HIT)')));
-  assert.equal(git('tag'), '');
-  // No quotes hold this one in both shells, so no command names it.
-  linkSkills("it's ours");
+  assert.ok(named.inCommit.includes("it's ours (R&D)/temrax-spec/SKILL.md"), named.inCommit.join());
+  // A shell would run a part of this one, so no command holds it.
+  linkSkills('of $(git tag HIT) and `git tag HIT`');
   const odd = await setUp();
   assert.match(
     odd.answer,
-    /Check: A shell or Git could read .*: it's ours\/temrax-spec\/SKILL\.md, /u,
+    /Check: A shell or Git could read .*: of \$\(git tag HIT\) and `git tag HIT`\/temrax-spec\/SKILL\.md, /u,
   );
-  assert.doesNotMatch(odd.answer, /git (?:add|commit) .*it's/u);
+  assert.doesNotMatch(odd.answer, /git (?:add|commit) [^\n]*HIT/u);
   assert.deepEqual(
     odd.inCommit,
-    odd.changed.filter((path) => !path.startsWith("it's ours/")),
+    odd.changed.filter((path) => !path.startsWith('of $(')),
   );
+  assert.equal(git('tag'), '');
   linkSkills('shared/last');
   await setUp();
 
