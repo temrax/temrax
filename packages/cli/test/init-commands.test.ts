@@ -211,7 +211,7 @@ test('setup names what keeps the project from being verified and still sets it u
   });
   // A runner without a preset is refused before anything is written, so the project can be set up
   // at once with the command that the message asks for.
-  const other = project(t, { ...NODE, ...script('mocha') });
+  const other = project(t, { ...NODE, ...script('ava') });
   const { exit, answer } = await other.init();
   assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'stack_unsupported']);
   assert.match(String(answer.message), /Name its test command.*--test-command .*--test-reports/u);
