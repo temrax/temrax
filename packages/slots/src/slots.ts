@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { removeEntry } from '@temrax/core';
 import {
   slotStateLocation,
   type BoundResource,
@@ -439,7 +440,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   }
   function removeJobDirectory(acquisition: string): void {
     try {
-      rmSync(jobDirectory(acquisition), { recursive: true, force: true, maxRetries: 2 });
+      removeEntry(jobDirectory(acquisition), { recursive: true, maxRetries: 2 });
     } catch {
       // Best effort: a job directory left behind holds only ended records.
     }

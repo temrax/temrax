@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs, {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -12,9 +13,11 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { linkTarget } from '../../core/test/support/link-target.ts';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { reportFolder } from '../src/commands/judge.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { indexPath } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
@@ -486,3 +489,21 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
   }
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the private report folder replaces a link to a ${kind} directory with fresh reports`, async (t) => {
+    const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+    const result = await runOnce(
+      t,
+      own,
+      plan({ write: { '{reports}/a.xml': PASSED } }),
+      (_repository, root) => {
+        const folder = join(root, 'private', reportFolder(own.name));
+        mkdirSync(dirname(folder), { recursive: true });
+        symlinkSync(linkTarget(t, kind), folder, 'junction');
+      },
+    );
+    assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+    assert.deepEqual(result.evidence, ONE);
+  });
+}
