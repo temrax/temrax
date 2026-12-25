@@ -4,7 +4,15 @@
 // and folders holding special files stay `dirty_tree`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { commitIndex, isWorkingTreeClean, openedName, workingTreeDifference } from '../src/git.ts';
@@ -122,20 +130,20 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
   ] as const) {
     symlinkSync(target, join(root, 'cache', 'escape'), linkKind);
     assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', label);
-    rmSync(join(root, 'cache', 'escape'));
+    unlinkSync(join(root, 'cache', 'escape'));
   }
   // Dangling junction/symlink target (create target, link, then remove target).
   mkdirSync(outMissing);
   symlinkSync(outMissing, join(root, 'cache', 'escape-missing'), linkKind);
   rmSync(outMissing, { recursive: true, force: true });
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'dangling-junction');
-  rmSync(join(root, 'cache', 'escape-missing'));
+  unlinkSync(join(root, 'cache', 'escape-missing'));
 
   // A link matched only by `.git/info/exclude` (never read) or a negated `!keep.pyc` rule refuses.
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
   symlinkSync(outEmpty, join(root, 'cache', 'from-exclude.excl'), linkKind);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree', 'info-exclude');
-  rmSync(join(root, 'cache', 'from-exclude.excl'));
+  unlinkSync(join(root, 'cache', 'from-exclude.excl'));
 
   // 3. An ignored link (`*.pyc` in committed `.gitignore`) pointing outside is never followed and counts as ignored.
   symlinkSync(outside, join(root, 'cache', 'out.pyc'), linkKind);
@@ -150,7 +158,7 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
   writeFileSync(join(negWorld.toy.repository, 'cache', 'a.pyc'), 'pyc');
   symlinkSync(outEmpty, join(negWorld.toy.repository, 'cache', 'keep.pyc'), linkKind);
   assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'dirty_tree', 'negated-gitignore');
-  rmSync(join(negWorld.toy.repository, 'cache', 'keep.pyc'));
+  unlinkSync(join(negWorld.toy.repository, 'cache', 'keep.pyc'));
   assert.equal(reasonOf(await admitPlan(negWorld.admission())), 'admitted');
 
   // 4. POSIX-only: dangling links, self-loop symlink, overlong (>4000B) path, and a FIFO.
@@ -160,12 +168,12 @@ test('links, uncommitted .gitignore, and special files inside untracked folders 
     // Unignored dangling symlink refuses.
     symlinkSync('/does/not/exist', join(root, 'posix-links', 'dangling'));
     assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-    rmSync(join(root, 'posix-links', 'dangling'));
+    unlinkSync(join(root, 'posix-links', 'dangling'));
 
     // Ignored symlink loop (`..`) never recurses infinitely and passes as ignored.
     symlinkSync('..', join(root, 'posix-links', 'loop.pyc'));
     assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
-    rmSync(join(root, 'posix-links', 'loop.pyc'));
+    unlinkSync(join(root, 'posix-links', 'loop.pyc'));
 
     // A special file (FIFO) inside an ignored-only folder still refuses.
     execFileSync('mkfifo', [join(root, 'posix-links', 'pipe')]);

@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -521,7 +522,7 @@ test('POSIX real symlinks work, and regular file stub without core.symlinks=fals
   assert.equal(reasonOf(await admitNow(world)), 'admitted');
 
   // Replace real symlink with regular file holding exact target string -> dirty_tree.
-  rmSync(linkPath);
+  unlinkSync(linkPath);
   writeFileSync(linkPath, 'dangling-target.txt');
   assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
 
@@ -577,7 +578,7 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
     ['../shared/café.txt', true],
     ['../shared/other.txt', false],
   ] as const) {
-    rmSync(join(repo, 'link.txt'));
+    unlinkSync(join(repo, 'link.txt'));
     symlinkSync(target, join(repo, 'link.txt'));
     assert.equal(await isWorkingTreeClean({ repository: repo, git }, head), clean, target);
   }
