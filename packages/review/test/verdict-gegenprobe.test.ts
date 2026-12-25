@@ -1113,14 +1113,17 @@ test('of several failing checks the earliest in the note decides, for every faul
 // round is then taken by another digest, whichever of the two sorts first in the store.
 test('a verdict stored beside a planted second one in its round is refused in either digest order', async () => {
   const misses = new Map<boolean, Judged>();
-  // Swap the same two records so the written verdict sorts first once and last once.
-  for (const [minor, otherMinor] of [
-    [1, 2],
-    [2, 1],
-  ] as const) {
+  // The result digest also depends on the findings. Swap the complete records.
+  const candidate = (minor: number) => {
     const input = verdictInput({ job: { findings: { blocker: 0, major: 0, minor } } });
-    const record = expectedRecordOf(input);
-    const other = otherContent(record, otherMinor);
+    return { input, record: expectedRecordOf(input) };
+  };
+  const first = candidate(1);
+  const second = candidate(2);
+  for (const [{ input, record }, other] of [
+    [first, second.record],
+    [second, first.record],
+  ] as const) {
     const storedFirst = digestOf(record) < digestOf(other);
     const label = `the written verdict sorts ${storedFirst ? 'before' : 'after'} the planted one`;
     const planted = [record, other];
