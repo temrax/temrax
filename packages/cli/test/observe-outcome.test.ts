@@ -2,7 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
@@ -21,11 +21,10 @@ import {
 import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
 import { ROUTED_WORKER } from '@temrax/telemetry';
-import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -44,104 +43,26 @@ import {
   PULL as REVIEWED,
 } from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
-import { gitPath, makeWorld, MODEL, type World } from './support/world.ts';
+import { gitPath, MODEL, type World } from './support/world.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
-
-const PULL = 3;
-const digest = (digit: string) => digit.repeat(64);
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-type Gate = 'tests' | 'tests + review' | 'red';
-
-function put(file: string, text: string): string {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, text);
-  return file;
-}
-
-function commit(folder: string, at: string, file: string, message: string): string {
-  put(join(folder, file), `${message}\n`);
-  git(folder, at, 'add', '--', file);
-  git(folder, at, 'commit', '--quiet', '--no-gpg-sign', '-m', message);
-  return git(folder, null, 'rev-parse', 'HEAD');
-}
-
-function decisionText(gate: Gate, subject: object): string {
-  const record = fixtureObject('decision-212.json');
-  const open = gate !== 'red';
-  Object.assign(record, {
-    decision: open ? 'merge' : 'block',
-    effectLevel: 'required',
-    disclosures: [],
-    subject,
-    reasons: open ? [] : [{ code: 'verify_missing', role: null, surface: null, record: null }],
-  });
-  if (gate !== 'tests + review') record.required.assignments = [];
-  record.inputs.verify = open ? digest('d') : null;
-  record.inputs.verdicts = gate === 'tests + review' ? [digest('e')] : [];
-  return canonicalGovernanceText(parseGovernanceRecord(JSON.stringify(record), 'gate-decision'));
-}
-
-/**
- * One change on the main line as a fast-forward, with the stored records of its delivery. The
- * session that made it in its own worktree is recorded unless `session` is false.
- */
-function project(t: TestContext, gate: Gate, session = true) {
-  const world = makeWorld(t);
-  const repository = join(world.root, 'project');
-  mkdirSync(repository);
-  git(repository, null, 'init', '--quiet', '--initial-branch=main');
-  put(join(repository, 'temrax.config.json'), '{"schemaVersion":2}\n');
-  git(repository, null, 'add', '--', 'temrax.config.json');
-  const base = commit(repository, '2030-01-01T00:00:00Z', 'README.md', 'Start');
-  const worktree = join(world.root, 'change');
-  git(
-    repository,
-    '2030-01-02T02:59:00Z',
-    ...['worktree', 'add', '--quiet', '-b', 'fix/total', worktree],
-  );
-  commit(worktree, '2030-01-02T03:00:05Z', 'test.txt', 'Show the wrong total (#8)');
-  const head = commit(worktree, '2030-01-02T03:00:10Z', 'total.txt', 'Fix the total');
-  const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
-  const subject = { repository: 'toy-org/toy-repo', pullRequest: PULL, base, head, tree };
-  store(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
-  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
-
-  const result = Object.assign(fixtureObject('verify-result-v1.json'), { candidate: head });
-  if (!session) return { world, repository, worktree, result };
-  const folder = realpathSync.native(worktree);
-  const transcript = readFileSync(
-    new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
-    'utf8',
-  );
-  put(
-    join(
-      world.home,
-      ...['.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-'), `${SESSION_CANARY}.jsonl`],
-    ),
-    transcript
-      .replaceAll('example-session-1', SESSION_CANARY)
-      .replaceAll('example-model-a', MODEL)
-      .replaceAll('"output_tokens":40,', '"output_tokens":400000,')
-      .replaceAll('"/work/example-project"', JSON.stringify(folder)),
-  );
-  return { world, repository, worktree, result };
-}
-
-function delivered(t: TestContext, gate: Gate) {
-  const { world, repository, result } = project(t, gate);
-  const results = dirname(
-    put(join(world.root, 'results', 'verify-result.json'), JSON.stringify(result)),
-  );
-  const root = join(world.root, 'observations');
-  mkdirSync(root);
-  return async () => {
-    const args = ['--repository', repository, '--root', root, '--verify-results', results];
-    assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
-    const line = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(readFileSync(join(root, line.reportJson), 'utf8'));
-    return { line, report, markdown: readFileSync(join(root, line.report), 'utf8') };
-  };
-}
+import {
+  changes,
+  commit,
+  costsOf,
+  decisionText,
+  delivered,
+  digest,
+  type Gate,
+  OUTPUT,
+  priceOf,
+  project,
+  PULL,
+  put,
+  reported,
+  sessionElsewhere,
+  sha256,
+  typed,
+} from './support/observe-outcome.ts';
 
 for (const level of ['tests', 'tests + review'] as const)
   test(`a fast-forward delivery is one verified outcome with its cost: ${level}`, async (t) => {
@@ -189,8 +110,12 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     const head = git(repository, null, 'rev-parse', main);
     git(repository, null, 'update-ref', main, `${head}~2`);
     const early = await cost();
-    // A change that the gate blocked will not come with a fetch.
-    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    // A change that the gate blocked will not come with a fetch. It stands there with the reason.
+    const rows = early.outcomes.map((item) => [item.pullRequest, item.state, ...item.reasons]);
+    assert.deepEqual(
+      [early.unfetched, rows],
+      gate === 'red' ? [0, [[PULL, 'refused', 'verify_missing']]] : [1, []],
+    );
     if (gate === 'red') continue;
     git(repository, null, 'update-ref', main, head);
 
@@ -220,27 +145,6 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
   }
 });
 
-/** Types `temrax observe` in a folder; the answer is the line for programs and the last sentence. */
-async function typed(
-  t: TestContext,
-  world: World,
-  folder: string,
-  variables = {},
-  options: readonly string[] = [],
-) {
-  const before = process.cwd();
-  t.after(() => process.chdir(before));
-  process.chdir(folder);
-  const environment = { ...world.host.environment, ...variables };
-  const exit = await run(['observe', ...options], { ...world.host, environment });
-  process.chdir(before);
-  return {
-    exit,
-    line: JSON.parse(world.lines.at(-1)!),
-    sentence: world.output.stderr.trimEnd().split('\n').at(-1),
-  };
-}
-
 test('typed in the project folder, observe needs no option and ends with the cost', async (t) => {
   const { world, repository, worktree, result } = project(t, 'tests');
   const { state } = placesOf(world.home);
@@ -258,11 +162,30 @@ test('typed in the project folder, observe needs no option and ends with the cos
   await markCaller({ ...world.host, environment }, ['verify', 'run', '--repository', worktree]);
   assert.equal(readdirSync(placesOf(world.home).sessionMarks).length, 1);
 
-  // The host may name a store for another project. This one never writes into it.
+  // The host may name a store and results for another project. This one never writes into the store, and
+  // says nothing of results that are not its own or cannot be read.
   const foreign = join(world.root, 'foreign-store');
   mkdirSync(foreign);
-  const first = await typed(t, world, repository, { TEMRAX_OBS_OBSERVATION_ROOT: foreign });
+  const theirs = join(world.root, 'their-results');
+  put(join(theirs, 'open', 'result.json'), JSON.stringify(fixtureObject('router-result-v1.json')));
+  put(join(theirs, 'large', 'result.json'), ' '.repeat(5 * 1024 * 1024));
+  const first = await typed(t, world, repository, {
+    TEMRAX_OBS_OBSERVATION_ROOT: foreign,
+    TEMRAX_OBS_OBSERVATION_ROUTER_RESULTS: theirs,
+  });
   assert.equal(first.exit, EXIT.passed);
+  assert.equal(first.line.staleness.oldestUnstored, null);
+  assert.ok(isAbsolute(first.line.report) && existsSync(first.line.report), first.line.report);
+  const stored = first.line.report.replace(/\.md$/u, '.json');
+  const { gaps } = JSON.parse(readFileSync(stored, 'utf8')) as ObservationReport;
+  assert.deepEqual(
+    gaps.filter(({ id }) => id === 'router_results_awaiting_binding' || id === 'source_refused'),
+    [],
+  );
+  // Whoever names the folder in the call asks for it.
+  const named = await typed(t, world, repository, {}, ['--router-results', theirs]);
+  assert.notEqual(named.line.staleness.oldestUnstored, null);
+  assert.equal(named.line.gaps, first.line.gaps + 2);
   // 400,000 output tokens at 0.50 USD per million are 0.20 USD. The rest of both responses, with 200
   // tokens written for one hour at 0.20 USD per million, adds 0.0001336 USD.
   assert.equal(
@@ -645,107 +568,6 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
   }
 });
 
-/**
- * A session that began in a folder and answered at these minutes with this much output. The
- * user asked for each answer 20 seconds before.
- */
-function sessionElsewhere(
-  world: World,
-  answers: Readonly<Record<string, number>>,
-  session = SESSION_CANARY,
-  folder = join(world.root, 'elsewhere'),
-) {
-  const lines = readFileSync(
-    new URL('../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
-    'utf8',
-  ).split('\n');
-  const [question, line] = lines;
-  const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
-    const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
-    const from = { sessionId: session, cwd: folder, timestamp: asked };
-    const prompt = { ...JSON.parse(question!), ...from };
-    const entry = JSON.parse(line!);
-    Object.assign(entry, {
-      sessionId: session,
-      cwd: folder,
-      timestamp: `2030-01-02T${minute}:00.000Z`,
-      requestId: `request-${minute}`,
-    });
-    Object.assign(entry.message, {
-      id: `message-${minute}`,
-      model: MODEL,
-      stop_reason: 'end_turn',
-    });
-    // Only the output costs something.
-    const answer = JSON.stringify(entry, (key, value) =>
-      typeof value === 'number' ? (key === 'output_tokens' ? tokens : 0) : value,
-    );
-    return [JSON.stringify(prompt), answer];
-  });
-  return put(
-    join(
-      ...[world.home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-')],
-      `${session}.jsonl`,
-    ),
-    entries.join('\n') + '\n',
-  );
-}
-
-/** Changes that land on the main line, and sessions that leave marks while they work on them. */
-function changes(world: World, repository: string) {
-  const main = () => git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
-  const land = (worktree: string, at: string, pull: number, ...parents: string[]) => {
-    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
-    const before = [main(), ...parents].flatMap((parent) => ['-p', parent]);
-    const landed = git(repository, at, 'commit-tree', tree, ...before, '-m', `Land it (#${pull})`);
-    git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
-  };
-  return {
-    main,
-    mark(folder: string, minute: string, session = SESSION_CANARY) {
-      const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: session };
-      const now = () => new Date(`2030-01-02T${minute}:30Z`);
-      return markCaller({ ...world.host, environment, now }, [
-        ...['verify', 'run', '--repository', folder],
-      ]);
-    },
-    change(name: string, at: string, from = 'main') {
-      const worktree = join(world.root, name);
-      git(repository, at, ...['worktree', 'add', '--quiet', '-b', name, worktree], from);
-      commit(worktree, at, `${name}.txt`, `Change ${name}`);
-      return worktree;
-    },
-    squash: (worktree: string, at: string, pull: number) => land(worktree, at, pull),
-    /** The branch lands as it is, below a merge commit. */
-    merge: (worktree: string, at: string, pull: number) =>
-      land(worktree, at, pull, git(worktree, null, 'rev-parse', 'HEAD')),
-  };
-}
-
-async function reported(t: TestContext, world: World, repository: string) {
-  const { exit, line } = await typed(t, world, repository);
-  assert.equal(exit, EXIT.passed);
-  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
-  const store = join(placesOf(world.home).state, 'observation', place!);
-  const file = join(store, line.reportJson);
-  const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
-  return { line, report };
-}
-
-/** The author's cost and the architect's by change, and the cost that no change holds. */
-const costsOf = ({ deliveries, figures }: ObservationReport) => ({
-  ...Object.fromEntries(
-    deliveries.flatMap(({ delivery, cost, costByPart: { worker, architect } }) =>
-      cost.valued ? [[delivery, [Number(worker?.maxUsd), Number(architect?.maxUsd)]]] : [],
-    ),
-  ),
-  none: Number(figures.unattributed.maxUsd),
-});
-
-const OUTPUT = 100_000;
-/** The price of so many answers of that size, at 0.50 USD per million. */
-const priceOf = (answers: number) => (answers * OUTPUT * 0.5) / 1e6;
-
 for (const inside of [false, true])
   test(`a session with several changes is divided at its marks, begun ${inside ? 'in the first one' : 'elsewhere'}`, async (t) => {
     const { world, repository } = project(t, 'tests', false);
@@ -848,7 +670,7 @@ for (const inside of [false, true])
     // Two files that hold no mark: a write cut short, and a version of a later Temrax.
     const marks = placesOf(world.home).sessionMarks;
     put(join(marks, `${digest('a')}.json`), '{"schemaVersion":2,"kind":"session-ma');
-    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":3,"kind":"session-mark"}');
+    put(join(marks, `${digest('b')}.json`), '{"schemaVersion":4,"kind":"session-mark"}');
 
     talk();
     // A session without a mark that began at the same place outside is none of this project's.
@@ -1962,4 +1784,196 @@ test('an answer at a speed without a price keeps the cost of its change incomple
     assert.equal(outcome!.complete, speed === 'standard');
     assert.equal('cost/missing_cost' in outcome!.missing, speed === 'fast');
   }
+});
+
+/** Deliveries of a change that has not landed: their test runs, and what GitHub says of the pull request. */
+function delivering(t: TestContext) {
+  const { world, repository } = project(t, 'tests', false);
+  const hand = changes(world, repository);
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  const records: string[] = [];
+  let stored: string | undefined;
+  /** The gate decides about the head of a folder, on the main line of this moment. */
+  function decided(pullRequest: number, folder: string, minute: string, gate: Gate = 'tests') {
+    const [head, tree] = git(folder, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
+    const subject = { repository: 'toy-org/toy-repo', pullRequest, base: hand.main(), head, tree };
+    records.push(decisionText(gate, subject));
+    stored = store(repository, 'decisions', records, at(minute), stored);
+  }
+  /** One commit on the main line under a title of its own. */
+  function landed(message: string, minute: string, branch: string) {
+    const merged = ['merge-tree', '--write-tree', hand.main(), branch];
+    const [tree] = git(repository, null, ...merged).split('\n');
+    const commit = git(
+      repository,
+      at(minute),
+      'commit-tree',
+      tree!,
+      '-p',
+      hand.main(),
+      '-m',
+      message,
+    );
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+  }
+  const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`;
+  const says = (id: string, answers: Readonly<Record<string, number>>) =>
+    sessionElsewhere(
+      world,
+      Object.fromEntries(Object.entries(answers).map(([when, count]) => [when, count * OUTPUT])),
+      id,
+    );
+  const report = async () => (await reported(t, world, repository)).report;
+  const results = join(placesOf(world.home).state, 'verify', 'results');
+  /** The test run of a delivery, and the collection that `temrax deliver` starts after it. */
+  async function tested(folder: string, pull: number, verdict: 'passed' | 'failed' | 'blocked') {
+    const run = fixtureObject('verify-result-v1.json');
+    const candidate = git(folder, null, 'rev-parse', 'HEAD');
+    if (verdict === 'failed') run.counts = { ...run.counts, passed: 4, failed: 1 };
+    const reason = { passed: null, failed: 'red_evidence', blocked: 'no_results' }[verdict];
+    const name = `${pull}-${candidate}`;
+    put(
+      join(results, name, 'verify-result.json'),
+      JSON.stringify({ ...run, candidate, verdict, reason }),
+    );
+    const host = { ...world.host, github: () => assert.fail('nobody asks GitHub') };
+    const github = [
+      '--fetch',
+      '--github-repository',
+      'toy-org/toy-repo',
+      '--github-pull-request',
+      `${pull}`,
+    ];
+    const { exit, line } = await typed(t, { ...world, host }, folder, {}, github);
+    assert.equal(exit, EXIT.passed);
+    return line;
+  }
+  async function rows() {
+    assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), 0);
+    const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+    const { report } = await reported(t, world, repository);
+    assertSameFigures(html, report);
+    const shown = dataOf(html).cost!.outcomes.filter((item) => Number(item.pullRequest) >= 10);
+    return shown.map(({ pullRequest, state, reasons, cost }) => ({
+      ...{ pullRequest, state, reasons, usd: Number(cost.max) / 1e9 },
+    }));
+  }
+  const more = { repository, at, session, says, decided, landed, report };
+  return { ...hand, ...more, tested, rows };
+}
+
+test('a refused delivery is a row with its reason and its cost until the change lands', async (t) => {
+  const { at, main, session, says, change, mark, squash, decided, tested, rows, report } =
+    delivering(t);
+  // The same session landed another change first.
+  const first = change('first', at('10:00'), main());
+  await mark(first, '10:01', session(1));
+  squash(first, at('10:02'), 12);
+  const second = change('second', at('10:04'), main());
+  await mark(second, '10:06', session(1));
+  says(session(1), { '10:00': 1, '10:05': 2, '10:08': 4 });
+  assert.deepEqual(await rows(), [
+    {
+      ...{ pullRequest: 12, state: 'not_verified', usd: priceOf(1) },
+      reasons: ['verification_missing', 'review_missing'],
+    },
+  ]);
+
+  const line = await tested(second, 13, 'failed');
+  assert.deepEqual([line.deliveries, line.verifyResultsAwaitingBinding], [3, 1]);
+  const landed = (await rows()).filter((item) => item.pullRequest === 12);
+  const refused = { pullRequest: 13, state: 'refused', reasons: ['red_evidence'] };
+  // The page asks no service. It remembers the pull request from the collection after the delivery.
+  assert.deepEqual(await rows(), [...landed, { ...refused, usd: priceOf(2) }]);
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2), 0], none: priceOf(4) },
+  });
+
+  // The next delivery passes the tests and the gate, and nobody has fetched the landing yet.
+  commit(second, at('10:09'), 'second.txt', 'Mend it');
+  await mark(second, '10:10', session(1));
+  await tested(second, 13, 'passed');
+  decided(13, second, '10:11');
+  assert.deepEqual(await rows(), landed);
+  squash(second, at('10:12'), 13);
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
+  });
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
+    [
+      [12, 'not_verified'],
+      [13, 'verified'],
+    ],
+  );
+});
+
+for (const [how, reason] of [
+  ['failed', 'red_evidence'],
+  ['blocked', 'no_results'],
+  ['passed', null],
+] as const)
+  test(`a change whose last test run ${how} is ${reason ? 'refused' : 'only open'}`, async (t) => {
+    const { at, main, session, says, change, mark, tested, rows } = delivering(t);
+    const folder = change('only', at('10:00'), main());
+    await mark(folder, '10:01', session(1));
+    says(session(1), { '10:00': 1 });
+    await tested(folder, 13, how);
+    const row = { pullRequest: 13, state: 'refused', reasons: [reason], usd: priceOf(1) };
+    assert.deepEqual(await rows(), reason === null ? [] : [row]);
+  });
+
+test('the gate refuses a delivery until it decides otherwise or main holds the files', async (t) => {
+  const { repository, at, main, session, says, change, mark, landed, decided, rows, report } =
+    delivering(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  decided(20, lower, '10:02', 'red');
+  // The upper branch stands on the lower one, whose work is not its own.
+  const upper = change('upper', at('10:03'), 'lower');
+  await mark(upper, '10:04', session(2));
+  decided(21, upper, '10:05', 'red');
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2 });
+  const row = (pullRequest: number, usd: number) => ({
+    ...{ pullRequest, state: 'refused', reasons: ['verify_missing'], usd },
+  });
+  assert.deepEqual(await rows(), [row(20, priceOf(1)), row(21, priceOf(2))]);
+  decided(21, upper, '10:06');
+  assert.deepEqual(await rows(), [row(20, priceOf(1))]);
+  // Somebody landed it by hand, under a title of its own.
+  landed('Bring it', '10:07', 'lower');
+  assert.deepEqual(await rows(), []);
+  assert.equal(git(repository, null, 'log', '-1', '--format=%s', main()), 'Bring it');
+  assert.equal(costsOf(await report()).none, priceOf(1 + 2));
+});
+
+test('a refused change is over when "Rebase and merge" brought its files, and another one stays', async (t) => {
+  const { repository, at, main, session, change, mark, decided, rows } = delivering(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  decided(20, lower, '10:02', 'red');
+  const other = change('other', at('10:03'), main());
+  await mark(other, '10:04', session(2));
+  decided(21, other, '10:05', 'red');
+  const upper = change('upper', at('10:06'), 'lower');
+  await mark(upper, '10:07', session(3));
+  decided(22, upper, '10:08');
+  const states = async () => (await rows()).map(({ pullRequest, state }) => [pullRequest, state]);
+  assert.deepEqual(await states(), [
+    [20, 'refused'],
+    [21, 'refused'],
+  ]);
+  // The button writes both commits of the upper one anew. Main ends with other files than the lower one has.
+  for (const branch of ['lower', 'upper']) {
+    const words = git(repository, null, 'log', '-1', '--format=%B', branch);
+    const written = ['commit-tree', `${branch}^{tree}`, '-p', main(), '-m', words];
+    const commit = git(repository, at('10:09'), ...written);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+  }
+  assert.deepEqual(await states(), [
+    [22, 'verified'],
+    [21, 'refused'],
+  ]);
 });

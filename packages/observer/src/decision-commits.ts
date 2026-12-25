@@ -3,7 +3,7 @@
 // So windows and results keep their delivery after the branch is deleted and when the merge queue
 // lands the head on a moved base, where no tree of the main line equals the head's.
 import { createHash } from 'node:crypto';
-import { checkMerges, type DeliveryMerge } from './deliveries.ts';
+import { checkMerges, type DeliveryMerge, type LandedHead } from './deliveries.ts';
 import {
   fullId,
   GitReadFailure,
@@ -135,16 +135,13 @@ export async function readDecisions(
   return { decisions, refused };
 }
 
-/** The head of a pull request that is on the main line, as a record names it. */
-export interface LandedHead {
-  readonly head: string;
-  readonly pullRequest: number;
-}
-
-/** The heads that a gate decision names for a pull request on the main line. */
+/**
+ * Those of the heads whose pull request is on the main line, each with its delivery. A stored gate
+ * decision names a head, and so does the reference that somebody fetched from GitHub.
+ */
 export function decidedHeads(
   merges: readonly DeliveryMerge[],
-  decisions: readonly StoredDecision[],
+  decisions: readonly LandedHead[],
 ): readonly (LandedHead & { readonly delivery: string })[] {
   // A head on the main line is no sign of work: every later branch and pull holds it too.
   // `readOutcomeWindows` binds its commits by when a worktree held them.
@@ -170,7 +167,7 @@ export async function readDecisionCommits(
   input: {
     readonly merges: readonly DeliveryMerge[];
     readonly main: string;
-    readonly decisions: readonly StoredDecision[];
+    readonly decisions: readonly LandedHead[];
   },
 ): Promise<ReadonlyMap<string, string>> {
   if (typeof input?.main !== 'string' || !refName.test(input.main))

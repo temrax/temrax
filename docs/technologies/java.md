@@ -111,8 +111,9 @@ there, download the libraries before Temrax runs.
 - On Linux and macOS the wrapper script must be executable. If it was committed on Windows, run
   `git update-index --chmod=+x gradlew` or the same for `mvnw`.
 - On Windows Temrax finds `mvnw.cmd` and `gradlew.bat` only in small letters. If Git holds another
-  spelling, such as `mvnw.CMD`, verification stops with `tool_missing`. Rename the file with
-  `git mv`.
+  spelling, such as `mvnw.CMD`, or tracks only the POSIX wrapper (`gradlew`/`mvnw`) without its
+  Windows twin, `temrax init` prints a one-line note and verification on Windows stops with
+  `tool_missing`. Commit or rename the lowercase Windows twin with `git mv`.
 - Kotlin leaves the empty folder `.kotlin/sessions` beside your Gradle build. `git status` does not
   show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
   name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to

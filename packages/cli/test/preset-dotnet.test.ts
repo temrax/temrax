@@ -457,12 +457,16 @@ test('Framework targets require Windows and get separate VSTest reports beside a
       ),
     };
     if (process.platform !== 'win32') {
-      const refusal = setup(files);
-      assert.ok(
-        typeof refusal === 'string' &&
-          refusal.includes('Sale.csproj') &&
-          refusal.includes('Windows'),
-      );
+      const answer = configured(files);
+      assert.equal(answer.commands.length, 1);
+      assert.equal(answer.commands[0]!.args?.[3], 'net8.0');
+      assert.deepEqual(answer.notRun, [
+        {
+          folder: '.',
+          file: 'Sale.csproj',
+          reason: `leaves out target framework "${target}" (requires Windows and VSTest; this setup was made on ${process.platform === 'darwin' ? 'macOS' : 'Linux'})`,
+        },
+      ]);
       continue;
     }
     const { commands } = configured(files);
@@ -755,9 +759,19 @@ test('MTP refusal without TrxReport gives the exact dotnet add command only for 
     'test/Scrutor.Tests/Scrutor.Tests.csproj': scrutor,
   });
   assert.equal(typeof refusal, 'string');
+  assert.match(String(refusal), /commit.*temrax init again/iu);
   assert.match(
     refusal as string,
     /`dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport`/u,
+  );
+  const withReport = scrutor.replace(
+    '</ItemGroup>',
+    '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup>',
+  );
+  assert.equal(
+    configured({ 'global.json': native, 'test/Scrutor.Tests/Scrutor.Tests.csproj': withReport })
+      .commands.length,
+    1,
   );
 
   // A path with spaces or shell characters names the project instead of printing a shell line.
@@ -1707,6 +1721,86 @@ test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditi
     assert.ok(
       typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
       `overridden OS on ${platform}: ${String(refusal)}`,
+    );
+    assert.match(refusal, /MSBuild.*--framework.*TRX/u);
+  }
+});
+
+test('V1.159: unconditional multi-TFM sets up runnable host targets, names skipped Windows-only targets in notRun, and still refuses Framework-only projects', () => {
+  const setupOn = (files: Files, platform: NodeJS.Platform) =>
+    commands(
+      { paths: Object.keys(files).sort(), read: (path) => files[path] ?? null },
+      { platform },
+    );
+  // nodatime/nodatime shape: unconditional <TargetFrameworks>net10.0;net48</TargetFrameworks>.
+  const nodatimeLike: Files = {
+    'src/NodaTime.Test/NodaTime.Test.csproj': project('nunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>net10.0;net48</TargetFrameworks>',
+    ),
+    'src/NodaTime.Test/InstantTest.cs': 'class InstantTest {}',
+  };
+  const onLinux = setupOn(nodatimeLike, 'linux');
+  assert.ok(typeof onLinux !== 'string', String(onLinux));
+  assert.equal(onLinux.commands.length, 1);
+  assert.equal(onLinux.commands[0]!.args?.[3], 'net10.0');
+  assert.deepEqual(onLinux.notRun, [
+    {
+      folder: 'src/NodaTime.Test',
+      file: 'src/NodaTime.Test/NodaTime.Test.csproj',
+      reason:
+        'leaves out target framework "net48" (requires Windows and VSTest; this setup was made on Linux)',
+    },
+  ]);
+
+  const onWindows = setupOn(nodatimeLike, 'win32');
+  assert.ok(typeof onWindows !== 'string', String(onWindows));
+  assert.deepEqual(
+    onWindows.commands.map((command) => command.args?.[3]),
+    ['net10.0', 'net48'],
+  );
+  assert.equal(onWindows.notRun, undefined);
+
+  // Modern cross-platform target beside a -windows TFM also runs the cross-platform TFM on Linux.
+  const crossAndWin: Files = {
+    'App.Tests/App.Tests.csproj': project('xunit').replace(
+      '<TargetFramework>net10.0</TargetFramework>',
+      '<TargetFrameworks>net8.0;net8.0-windows</TargetFrameworks>',
+    ),
+  };
+  const crossOnLinux = setupOn(crossAndWin, 'linux');
+  assert.ok(typeof crossOnLinux !== 'string', String(crossOnLinux));
+  assert.deepEqual(
+    crossOnLinux.commands.map((command) => command.args?.[3]),
+    ['net8.0'],
+  );
+  assert.deepEqual(crossOnLinux.notRun, [
+    {
+      folder: 'App.Tests',
+      file: 'App.Tests/App.Tests.csproj',
+      reason:
+        'leaves out target framework "net8.0-windows" (requires Windows; this setup was made on Linux)',
+    },
+  ]);
+
+  // Refusal twins: projects with ONLY .NET Framework targets still refuse on non-Windows hosts
+  // (and on Windows when global.json selects Microsoft.Testing.Platform).
+  for (const tfmXml of [
+    '<TargetFramework>net48</TargetFramework>',
+    '<TargetFrameworks>net472;net48</TargetFrameworks>',
+  ]) {
+    const frameworkOnly: Files = {
+      'Legacy.Tests/Legacy.Tests.csproj': project('xunit').replace(
+        '<TargetFramework>net10.0</TargetFramework>',
+        tfmXml,
+      ),
+    };
+    const refusedLinux = setupOn(frameworkOnly, 'linux');
+    assert.ok(
+      typeof refusedLinux === 'string' &&
+        refusedLinux.includes('Legacy.Tests.csproj') &&
+        refusedLinux.includes('requires Windows and VSTest'),
+      String(refusedLinux),
     );
   }
 });
