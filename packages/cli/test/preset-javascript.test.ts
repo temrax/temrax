@@ -5528,6 +5528,69 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     JSON.stringify(jestWithRealPlaywrightSpec.commands),
   );
 
+  // Codex 2 follow-up findings:
+  // (a) Unused vitest devDependency beside a Jest-only suite (no vitest config/script) stays in
+  //     notRun instead of emitting a phantom `npx --no-install vitest run`.
+  const jestWithUnusedVitestDep = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "import { test } from '@jest/globals';\ntest('adds', () => {});\n",
+  });
+  assert.ok(typeof jestWithUnusedVitestDep !== 'string', String(jestWithUnusedVitestDep));
+  assert.deepEqual(
+    jestWithUnusedVitestDep.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithUnusedVitestDep.commands),
+  );
+  assert.ok(
+    jestWithUnusedVitestDep.notRun?.some((e) => e.reason.includes('vitest')),
+    JSON.stringify(jestWithUnusedVitestDep.notRun),
+  );
+
+  // (b) Type-only imports from @playwright/test (`import type { Page }` or `import { type Page }`)
+  //     do not schedule a phantom Playwright suite; a mixed runtime+type import twin DOES.
+  const jestWithTypeOnlyPlaywright = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.ts':
+      "import type { Page } from '@playwright/test';\nimport { type Locator } from '@playwright/test';\nexport type Pair = [Page, Locator];\n",
+  });
+  assert.ok(typeof jestWithTypeOnlyPlaywright !== 'string', String(jestWithTypeOnlyPlaywright));
+  assert.deepEqual(
+    jestWithTypeOnlyPlaywright.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithTypeOnlyPlaywright.commands),
+  );
+  assert.ok(
+    jestWithTypeOnlyPlaywright.notRun?.some((e) => e.reason.includes('@playwright/test')),
+    JSON.stringify(jestWithTypeOnlyPlaywright.notRun),
+  );
+
+  const jestWithMixedPlaywrightImport = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.ts':
+      "import { test, type Page } from '@playwright/test';\ntest('ok', async ({ page }: { page: Page }) => void page);\n",
+  });
+  assert.ok(
+    typeof jestWithMixedPlaywrightImport !== 'string',
+    String(jestWithMixedPlaywrightImport),
+  );
+  assert.deepEqual(
+    jestWithMixedPlaywrightImport.commands.map((c) => c.name).sort(),
+    ['jest', 'playwright'],
+    JSON.stringify(jestWithMixedPlaywrightImport.commands),
+  );
+
   // 2. No synthetic runner planned from a dependency alone without config, script, or test files
   //    (llama.cpp ui/lib/demo and hermes-agent ui-tui/packages/hermes-ink shapes). When a pnpm
   //    member DOES have vitest.config.ts and installs vitest locally (not at root), emit pnpm exec.
