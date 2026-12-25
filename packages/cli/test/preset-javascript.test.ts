@@ -5590,3 +5590,323 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     JSON.stringify(watchHopSecondary.notRun),
   );
 });
+
+test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and member browser/e2e/visual Vitest', () => {
+  // 1. Helper scripts expecting an argument (dopamine shape: dangling `-t`, argless `test-file`)
+  //    go to notRun beside unit tests; a named suite with positional files still runs, and a
+  //    dangling flag as the sole test script refuses.
+  const dopamine = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        'test:main': 'jest -w 1 --testPathIgnorePatterns /node_modules/ image-processor\\.spec',
+        'test:esm':
+          'node --experimental-vm-modules node_modules/jest/bin/jest.js -w 1 image-processor\\.spec',
+        test: 'npm run test:main && npm run test:esm',
+        'test-block': 'npx jest -w 1 --verbose -t',
+        'test-file': 'npx jest -w 1 --verbose -i',
+        'test:file-upload': 'jest test/upload.test.ts',
+        'test-metadata-editor': 'node --test scripts/test-metadata-editor.cjs',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof dopamine !== 'string', String(dopamine));
+  assert.deepEqual(
+    dopamine.commands.map((c) => c.name).sort(),
+    ['jest-test-esm', 'jest-test-file-upload', 'jest-test-main', 'node-test-metadata-editor'],
+    JSON.stringify(dopamine.commands),
+  );
+  assert.ok(
+    dopamine.notRun?.some((e) => e.reason.includes('"test-block"') && e.reason.includes('helper')),
+    JSON.stringify(dopamine.notRun),
+  );
+  assert.ok(
+    dopamine.notRun?.some((e) => e.reason.includes('"test-file"') && e.reason.includes('helper')),
+    JSON.stringify(dopamine.notRun),
+  );
+
+  const danglingOnly = planPure({
+    'package.json': JSON.stringify({
+      scripts: { 'test:block': 'jest -t' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof danglingOnly, 'string', JSON.stringify(danglingOnly));
+
+  // Codex 2 finding 2: missing value before another flag (`jest -t --verbose`) is also a helper
+  // (goes to notRun beside unit tests), supplying the value (`jest -t sum --verbose`) keeps the
+  // filtered suite, and a main `test` script with a missing value (`jest -t`) refuses.
+  const midFlagHelper = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'jest',
+        'test-block': 'jest -t --verbose',
+        'test-filtered': 'jest -t sum --verbose',
+      },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.ok(typeof midFlagHelper !== 'string', String(midFlagHelper));
+  assert.deepEqual(
+    midFlagHelper.commands.map((c) => c.name).sort(),
+    ['jest', 'jest-test-filtered'],
+    JSON.stringify(midFlagHelper.commands),
+  );
+  assert.ok(
+    midFlagHelper.notRun?.some(
+      (e) => e.reason.includes('"test-block"') && e.reason.includes('helper'),
+    ),
+    JSON.stringify(midFlagHelper.notRun),
+  );
+
+  const rootDangling = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest -t' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.equal(typeof rootDangling, 'string', JSON.stringify(rootDangling));
+
+  // Codex 2 finding 1: unrelated Jest test file + dep-only @playwright/test (no Playwright config,
+  // script, or @playwright/test import) must NOT schedule a phantom Playwright command; a real
+  // @playwright/test spec file twin DOES schedule Playwright.
+  const jestWithDepOnlyPlaywright = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "test('adds', () => expect(1 + 1).toBe(2));\n",
+  });
+  assert.ok(typeof jestWithDepOnlyPlaywright !== 'string', String(jestWithDepOnlyPlaywright));
+  assert.deepEqual(
+    jestWithDepOnlyPlaywright.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithDepOnlyPlaywright.commands),
+  );
+  assert.ok(
+    jestWithDepOnlyPlaywright.notRun?.some((e) => e.reason.includes('@playwright/test')),
+    JSON.stringify(jestWithDepOnlyPlaywright.notRun),
+  );
+
+  const jestWithRealPlaywrightSpec = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "test('adds', () => expect(1 + 1).toBe(2));\n",
+    'e2e/home.spec.ts': "import { test } from '@playwright/test';\ntest('home', async () => {});\n",
+  });
+  assert.ok(typeof jestWithRealPlaywrightSpec !== 'string', String(jestWithRealPlaywrightSpec));
+  assert.deepEqual(
+    jestWithRealPlaywrightSpec.commands.map((c) => c.name).sort(),
+    ['jest', 'playwright'],
+    JSON.stringify(jestWithRealPlaywrightSpec.commands),
+  );
+
+  // Codex 2 follow-up findings:
+  // (a) Unused vitest devDependency beside a Jest-only suite (no vitest config/script) stays in
+  //     notRun instead of emitting a phantom `npx --no-install vitest run`.
+  const jestWithUnusedVitestDep = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.js': "import { test } from '@jest/globals';\ntest('adds', () => {});\n",
+  });
+  assert.ok(typeof jestWithUnusedVitestDep !== 'string', String(jestWithUnusedVitestDep));
+  assert.deepEqual(
+    jestWithUnusedVitestDep.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithUnusedVitestDep.commands),
+  );
+  assert.ok(
+    jestWithUnusedVitestDep.notRun?.some((e) => e.reason.includes('vitest')),
+    JSON.stringify(jestWithUnusedVitestDep.notRun),
+  );
+
+  // (b) Type-only imports from @playwright/test (`import type { Page }` or `import { type Page }`)
+  //     do not schedule a phantom Playwright suite; a mixed runtime+type import twin DOES.
+  const jestWithTypeOnlyPlaywright = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.ts':
+      "import type { Page } from '@playwright/test';\nimport { type Locator } from '@playwright/test';\nexport type Pair = [Page, Locator];\n",
+  });
+  assert.ok(typeof jestWithTypeOnlyPlaywright !== 'string', String(jestWithTypeOnlyPlaywright));
+  assert.deepEqual(
+    jestWithTypeOnlyPlaywright.commands.map((c) => c.name),
+    ['jest'],
+    JSON.stringify(jestWithTypeOnlyPlaywright.commands),
+  );
+  assert.ok(
+    jestWithTypeOnlyPlaywright.notRun?.some((e) => e.reason.includes('@playwright/test')),
+    JSON.stringify(jestWithTypeOnlyPlaywright.notRun),
+  );
+
+  // (c) TypeScript import() type queries and semicolon-less import type after a Jest import
+  //     also stay Jest-only (no phantom Playwright).
+  for (const [label, source] of [
+    [
+      'import() type query',
+      "import { test } from '@jest/globals'\ntype P = import('@playwright/test').Page\ntype M = typeof import('@playwright/test')\ntest('ok', () => {})\n",
+    ],
+    [
+      'semicolon-less import type after Jest import',
+      "import { test } from '@jest/globals'\nimport type { Page } from '@playwright/test'\ntest('ok', () => {})\n",
+    ],
+  ] as const) {
+    const typeRefOnly = planPure({
+      'package.json': JSON.stringify({
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'test/math.test.ts': source,
+    });
+    assert.ok(typeof typeRefOnly !== 'string', `${label}: ${String(typeRefOnly)}`);
+    assert.deepEqual(
+      typeRefOnly.commands.map((c) => c.name),
+      ['jest'],
+      `${label}: ${JSON.stringify(typeRefOnly.commands)}`,
+    );
+    assert.ok(
+      typeRefOnly.notRun?.some((e) => e.reason.includes('@playwright/test')),
+      `${label}: ${JSON.stringify(typeRefOnly.notRun)}`,
+    );
+  }
+
+  const jestWithMixedPlaywrightImport = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0', '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/math.test.ts':
+      "import { test, type Page } from '@playwright/test';\ntest('ok', async ({ page }: { page: Page }) => void page);\n",
+  });
+  assert.ok(
+    typeof jestWithMixedPlaywrightImport !== 'string',
+    String(jestWithMixedPlaywrightImport),
+  );
+  assert.deepEqual(
+    jestWithMixedPlaywrightImport.commands.map((c) => c.name).sort(),
+    ['jest', 'playwright'],
+    JSON.stringify(jestWithMixedPlaywrightImport.commands),
+  );
+
+  // 2. No synthetic runner planned from a dependency alone without config, script, or test files
+  //    (llama.cpp ui/lib/demo and hermes-agent ui-tui/packages/hermes-ink shapes). When a pnpm
+  //    member DOES have vitest.config.ts and installs vitest locally (not at root), emit pnpm exec.
+  const demoDepOnly = planPure({
+    'package.json': JSON.stringify({
+      scripts: { check: 'tsc --noEmit' },
+      devDependencies: { '@playwright/test': '1.50.0', typescript: '5.9.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/index.ts': 'export const x = 1;\n',
+  });
+  assert.ok(typeof demoDepOnly !== 'string', String(demoDepOnly));
+  assert.equal(demoDepOnly.commands.length, 0);
+  assert.deepEqual(demoDepOnly.withoutTests, ['.']);
+
+  const hermesShape = planPure({
+    'package.json': JSON.stringify({ name: 'hermes', private: true }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - ui-tui/packages/*\n',
+    'apps/web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'ui-tui/packages/hermes-ink/package.json': JSON.stringify({
+      name: 'hermes-ink',
+      scripts: { check: 'tsc --noEmit' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'ui-tui/packages/hermes-ink/src/index.ts': 'export {};\n',
+  });
+  assert.ok(typeof hermesShape !== 'string', String(hermesShape));
+  assert.equal(hermesShape.commands.length, 1, JSON.stringify(hermesShape.commands));
+  assert.ok(
+    hermesShape.notRun?.some(
+      (e) => e.folder === 'ui-tui/packages/hermes-ink' && e.reason.includes('vitest'),
+    ),
+    JSON.stringify(hermesShape.notRun),
+  );
+
+  const pnpmMemberConfigOnly = planPure({
+    'package.json': JSON.stringify({ name: 'ws', private: true }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/ink/package.json': JSON.stringify({
+      name: 'ink',
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'packages/ink/vitest.config.ts': 'export default {};\n',
+    'packages/ink/src/a.test.ts': 'export {};\n',
+  });
+  assert.ok(typeof pnpmMemberConfigOnly !== 'string', String(pnpmMemberConfigOnly));
+  assert.equal(pnpmMemberConfigOnly.commands.length, 1);
+  assert.equal(pnpmMemberConfigOnly.commands[0]!.tool, 'pnpm');
+  assert.ok(argsOf(pnpmMemberConfigOnly.commands[0]!).includes('exec'));
+
+  // 3. Separate member Vitest test:e2e / test:browser / test:visual scripts go to notRun beside
+  //    that member's unit test script (dify shape), while a unit script like test:core still runs.
+  const difyShape = planPure({
+    'package.json': JSON.stringify({ name: 'dify', private: true, packageManager: 'pnpm@10.0.0' }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - cli\n  - web\n  - e2e\n  - packages/*\n',
+    'cli/package.json': JSON.stringify({
+      name: 'cli',
+      scripts: {
+        test: 'vp test',
+        'test:e2e': 'vp test --config vitest.e2e.config.ts',
+        'test:extra': 'vp test run --config vitest.extra.config.ts',
+      },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      scripts: {
+        e2e: 'node ./scripts/run-cucumber.ts',
+        'test:unit': 'vp test run',
+      },
+      devDependencies: { '@playwright/test': '1.50.0', 'vite-plus': '0.1.0' },
+    }),
+    'e2e/tests/readiness.test.ts':
+      "import type { Page } from '@playwright/test';\nexport type P = Page;\n",
+    'web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'vp test --project unit', 'test:browser': 'vp test --project browser' },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+    'packages/dify-ui/package.json': JSON.stringify({
+      name: 'dify-ui',
+      scripts: {
+        test: 'vp test --project unit',
+        'test:visual': 'vp test run --project visual --passWithNoTests',
+      },
+      devDependencies: { 'vite-plus': '0.1.0' },
+    }),
+  });
+  assert.ok(typeof difyShape !== 'string', String(difyShape));
+  assert.equal(difyShape.commands.length, 5, JSON.stringify(difyShape.commands));
+  for (const scriptName of ['test:e2e', 'test:browser', 'test:visual']) {
+    assert.ok(
+      difyShape.notRun?.some(
+        (e) => e.reason.includes(`"${scriptName}"`) && e.reason.includes('not in unit tests'),
+      ),
+      `missing ${scriptName}: ${JSON.stringify(difyShape.notRun)}`,
+    );
+  }
+});
