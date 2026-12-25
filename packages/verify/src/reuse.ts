@@ -29,7 +29,7 @@ import { readStoredRecords, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, recordDigest } from './canonical.ts';
 import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
 import { changedPaths, isAncestor, type GitRepository } from './git.ts';
-import { loadJournal, type JournalledDispatch } from './journal.ts';
+import { loadJournal } from './journal.ts';
 import { scopeCovers } from './scope.ts';
 
 /**
@@ -125,8 +125,7 @@ export async function indexJournals(
 ): Promise<readonly IndexedDispatch[] | null> {
   if (!isAbsolute(root)) return null;
   if (!existsSync(root)) return [];
-  const journalled: { readonly entry: JournalledDispatch; readonly dispatch: Dispatch }[] = [];
-  const entries: IndexedDispatch[] = [];
+  const entries: Omit<IndexedDispatch, 'step' | 'adapter'>[] = [];
   try {
     for (const name of readdirSync(root).sort()) {
       need(runPattern.test(name) ? name : null);
@@ -139,49 +138,51 @@ export async function indexJournals(
         const dispatch = parseVerifyRecord(text, 'dispatch');
         need(canonicalJson(dispatch) === text && dispatch.run === name ? dispatch : null);
         need(dispatch.sequence === entry.sequence ? dispatch : null);
-        journalled.push({ entry, dispatch });
+        let terminal: IndexedDispatch['terminal'] = null;
+        if (entry.terminal?.entry === 'interrupted') terminal = { entry: 'interrupted' };
+        else if (entry.terminal?.entry === 'end') {
+          const recordText = need(await storedText(store, entry.terminal.record));
+          const record = parseVerifyRecord(recordText, 'step-record');
+          const execution = readExecutionRecord(
+            need(await storedText(store, entry.terminal.execution)),
+          );
+          need(canonicalJson(record) === recordText ? record : null);
+          need(record.origin === 'fresh' && record.receipt.dispatch === entry.dispatch ? 1 : null);
+          need(record.run === name && record.step === dispatch.step ? 1 : null);
+          need(
+            record.attempt === dispatch.attempt && execution.dispatch === entry.dispatch ? 1 : null,
+          );
+          terminal = { entry: 'end', record, recordDigest: entry.terminal.record, execution };
+        }
+        entries.push({
+          run: name,
+          digest: entry.dispatch,
+          dispatch,
+          started: Date.parse(dispatch.startedAt),
+          terminal,
+        });
       }
     }
-    // All plans in one reading, and only now: a run stores its plan before its journal starts.
+    // The plans come last and together. A run stores its plan before its journal starts, so none is
+    // missing because it was asked for too early.
     const plans = await readStoredRecords(
       approvals,
-      journalled.map(({ dispatch }) => dispatch.binding.basePlan),
+      entries.map(({ dispatch }) => dispatch.binding.basePlan),
       'base-plan',
     );
-    for (const { entry, dispatch } of journalled) {
-      const plan = need(plans.get(dispatch.binding.basePlan));
-      const step = need(plan.steps.find((body) => body.id === dispatch.step));
-      let terminal: IndexedDispatch['terminal'] = null;
-      if (entry.terminal?.entry === 'interrupted') terminal = { entry: 'interrupted' };
-      else if (entry.terminal?.entry === 'end') {
-        const recordText = need(await storedText(store, entry.terminal.record));
-        const record = parseVerifyRecord(recordText, 'step-record');
-        const execution = readExecutionRecord(
-          need(await storedText(store, entry.terminal.execution)),
-        );
-        need(canonicalJson(record) === recordText ? record : null);
-        need(record.origin === 'fresh' && record.receipt.dispatch === entry.dispatch ? 1 : null);
-        need(record.run === dispatch.run && record.step === dispatch.step ? 1 : null);
-        need(
-          record.attempt === dispatch.attempt && execution.dispatch === entry.dispatch ? 1 : null,
-        );
-        terminal = { entry: 'end', record, recordDigest: entry.terminal.record, execution };
-      }
-      entries.push({
-        run: dispatch.run,
-        digest: entry.dispatch,
-        dispatch,
-        started: Date.parse(dispatch.startedAt),
+    return entries.map((entry) => {
+      const plan = need(plans.get(entry.dispatch.binding.basePlan));
+      const step = need(plan.steps.find((body) => body.id === entry.dispatch.step));
+      return {
+        ...entry,
         step: { ...step },
         adapter: { name: plan.adapter.name, version: plan.adapter.version },
-        terminal,
-      });
-    }
+      };
+    });
   } catch {
     // A refusal of any reader, a missing record or an unknown run: nothing is known.
     return null;
   }
-  return entries;
 }
 
 /**
