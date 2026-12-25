@@ -48,14 +48,18 @@ to the parallel build command.
   one that counts. The lines build with Ninja. To use another generator, change its name in
   `temrax.config.json`.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
-  test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
-  When tests already run (for example `FMT_TEST` is on) and another option is off (such as
-  `FMT_CUDA_TEST`), setup configures the project and names the off option under `notRun`. Options for
-  GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
-  never as the main test switch. With several main switches, or when no test runs without an unclear
-  off option, `temrax init` stops, names them and prints the lines to choose from.
-- **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
-  `conan install` before Temrax.
+  test is registered without it (including a parent switch enabled through `cmake_dependent_option`,
+  such as `CATCH_DEVELOPMENT_BUILD` for `CATCH_BUILD_TESTING`). An option that skips tests, such as
+  `JSON_FastTests`, stays off. When tests already run (for example `FMT_TEST` is on) and another
+  option is off (such as `FMT_CUDA_TEST`), setup configures the project and names the off option
+  under `notRun`. Options for GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`,
+  `BENCH`) count as additions, never as the main test switch. With several main switches, or when no
+  test runs without an unclear off option, `temrax init` stops, names them and prints the lines to
+  choose from.
+- **Conan without a preset:** `temrax init` prints a line that uses the toolchain file when
+  `conanfile.txt` is present or `conanfile.py` declares Conan dependencies. A `conanfile.py` that
+  only packages the project itself without declaring dependencies does not block plain CMake setup.
+  Run `conan install` before Temrax when Conan dependencies are required.
 
 It never leaves out tests without a word. It stops and names the place if it finds:
 

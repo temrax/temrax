@@ -571,6 +571,22 @@ test('a checkout with nothing to recognize or nothing to test is refused', async
   }
 });
 
+test('too many Java test commands need one aggregate task, not an instruction to enable tests', async (t) => {
+  const files = Object.assign(
+    {},
+    ...Array.from({ length: 65 }, (_, i) =>
+      moved('app' + i, { 'pom.xml': '<project/>', 'src/test/java/InvoiceTest.java': '' }),
+    ),
+  );
+  const { exit, answer } = await project(t, files).init();
+  assert.equal(exit, EXIT.refused);
+  assert.match(
+    answer.message,
+    /65 Java or Kotlin test commands.*one command.*--test-command.*JUnit XML.*--test-reports/u,
+  );
+  assert.doesNotMatch(answer.message, /skips tests/u);
+});
+
 test('setup names the tests a build leaves out, and stops only when no other test is left', async (t) => {
   const off = '<project><properties><skipTests>true</skipTests></properties></project>';
   const java = (pom: string) => ({ 'pom.xml': pom, 'src/test/java/InvoiceTest.java': '' });
@@ -593,6 +609,8 @@ test('setup names the tests a build leaves out, and stops only when no other tes
   assert.equal(refused.exit, EXIT.refused);
   assert.equal(refused.answer.refusal, 'stack_unknown');
   assert.ok(refused.answer.message.endsWith(text), refused.answer.message);
+  assert.match(refused.answer.message, /build skips tests, enable them.*temrax init/u);
+  assert.doesNotMatch(refused.answer.message, /mvn --batch-mode verify/u);
   assert.ok(alone.untouched());
   const running = project(t, java('<project/>'));
   assert.equal((await running.init()).answer.notRun, undefined);
@@ -940,11 +958,8 @@ test('init gives language-specific no-test hints and a general unknown-project h
   assert.equal(zigRes.exit, EXIT.refused);
   assert.equal(zigRes.answer.refusal, 'stack_unknown');
   assert.match(zigRes.answer.message, /Temrax recognizes no project here\./u);
-  assert.match(
-    zigRes.answer.message,
-    /--test-command "<command>" --test-reports "<path\/to\/junit\.xml>"/u,
-  );
-  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b/u);
+  assert.match(zigRes.answer.message, /--test-command.*JUnit XML.*--test-reports/u);
+  assert.doesNotMatch(zigRes.answer.message, /\bmvn\b|<command>|<path/u);
 });
 
 test('init passes over .github/ helper scripts and manifests for every stack', async (t) => {
@@ -1078,5 +1093,5 @@ test('init prints the finished pytest line for a project with Python tests only'
   }
   // A name that pytest does not look for is no Python test.
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
-  assert.match((await plain.init()).answer.message, /--test-command "<command>"/u);
+  assert.match((await plain.init()).answer.message, /--test-command.*--test-reports/u);
 });
