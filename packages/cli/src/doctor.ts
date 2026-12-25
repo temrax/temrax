@@ -288,11 +288,11 @@ const storeName = () => {
 };
 
 const administratorAdvice =
-  'This terminal runs as administrator, so Windows gave the new folders to the group Administrators. Open a normal terminal and clone the project again there; keep this folder until your work is moved.';
+  'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
 
 // Only a slot in this probe's fresh directory qualifies. An existing store or state
 // directory can fail the same check for unrelated ownership or write grants.
-function explainNewSlot(
+export function explainNewSlot(
   steps: string[],
   slot: string,
   failure: HelperFailureRecord | null,

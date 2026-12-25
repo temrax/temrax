@@ -27,7 +27,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
 import type { ProviderAdapter, ToolCall } from '@temrax/router';
 import { run } from '../src/cli.ts';
-import { helperDiagnosis, qualifyWsl, slotStateChecks } from '../src/doctor.ts';
+import { explainNewSlot, helperDiagnosis, qualifyWsl, slotStateChecks } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -99,6 +99,37 @@ test('owner-check names explicit write grants at both elevations without assumin
     assert.match(step, /write access by other accounts/u);
     assert.match(step, /Explicit write grants can remain after inheritance is disabled/u);
     assert.doesNotMatch(step, /belongs to the Administrators group|make yourself the owner/u);
+  }
+});
+
+test('administrator advice needs elevation and a refusal of this new slot', () => {
+  const slot = join('work', 'slot-launcher');
+  for (const [elevation, folder, expected] of [
+    ['elevated', slot, true],
+    ['elevated', join('other', slot), false],
+    ['not_elevated', slot, false],
+    ['unknown', slot, false],
+  ] as const) {
+    const failure = {
+      outcome: 'helper_start_failed',
+      cause: {
+        call: 'owner-check',
+        executable: 'fixture',
+        code: null,
+        errno: null,
+        status: 1,
+        signal: null,
+        detail: 'not owned by the user alone, or writable by others: ' + folder,
+      },
+      evidence: 'not_queried',
+      policy: null,
+    } as const;
+    const steps = ['original refusal'];
+    explainNewSlot(steps, slot, failure, elevation);
+    explainNewSlot(steps, slot, failure, elevation);
+    assert.equal(steps.length, expected ? 2 : 1);
+    assert.equal(steps.at(-1), 'original refusal');
+    if (expected) assert.match(steps[0]!, /Open a normal terminal and try again there\./u);
   }
 });
 
