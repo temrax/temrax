@@ -536,6 +536,201 @@ test('READING-617 cures: unknown endings in test folders, expanded folder names,
   );
 });
 
+test('READING-617 08:53Z: commands with cwd below tests/ stay silent across every technology while sibling Playwright in test/ui is still named', async (t) => {
+  const appCsproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>\n';
+  const testCsproj =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>' +
+    '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0"/>' +
+    '<PackageReference Include="xunit" Version="2.9.2"/>' +
+    '<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2"/></ItemGroup></Project>\n';
+
+  // 1. Exact .NET shape from 08:53Z: CalcTests.cs and T.cs with [Fact] / [Xunit.Fact] emit zero notRun.
+  for (const [fileName, source] of [
+    [
+      'tests/App.Tests/CalcTests.cs',
+      'using Xunit;\npublic class CalcTests { [Fact] public void Ok() {} }\n',
+    ],
+    ['tests/App.Tests/T.cs', 'public class T { [Xunit.Fact] public void Ok() {} }\n'],
+  ] as const) {
+    const res = await runInit(t, {
+      'src/App/App.csproj': appCsproj,
+      'tests/App.Tests/App.Tests.csproj': testCsproj,
+      [fileName]: source,
+    });
+    assert.equal(res.exit, EXIT.passed, fileName);
+    assert.equal(res.answer.notRun, undefined, `${fileName}: ${JSON.stringify(res.answer.notRun)}`);
+  }
+
+  // 2. Beside the same .NET project, test/ui with package.json + Playwright is still named once.
+  const withUi = await runInit(t, {
+    'src/App/App.csproj': appCsproj,
+    'tests/App.Tests/App.Tests.csproj': testCsproj,
+    'tests/App.Tests/CalcTests.cs':
+      'using Xunit;\npublic class CalcTests { [Fact] public void Ok() {} }\n',
+    'test/ui/package.json': JSON.stringify({ devDependencies: { '@playwright/test': '1.50.0' } }),
+    'test/ui/playwright.config.ts': 'export default {};\n',
+    'test/ui/login.spec.ts': 'import { test } from "@playwright/test";\n',
+  });
+  assert.equal(withUi.exit, EXIT.passed, JSON.stringify(withUi.answer));
+  assert.ok(
+    (withUi.answer.notRun as AccountNotRun[]).some(
+      (entry) => entry.technology === 'Playwright' && entry.folder === 'test/ui',
+    ),
+    JSON.stringify(withUi.answer.notRun),
+  );
+  assert.ok(
+    !(withUi.answer.notRun as AccountNotRun[]).some((entry) => entry.technology === '.NET'),
+    JSON.stringify(withUi.answer.notRun),
+  );
+
+  // 3. Every technology whose command carries a cwd below tests/ stays silent for its own files.
+  const rows: readonly {
+    readonly label: string;
+    readonly paths: readonly string[];
+    readonly observed: readonly ObservedPreset[];
+  }[] = [
+    {
+      label: '.NET',
+      paths: ['tests/App.Tests/App.Tests.csproj', 'tests/App.Tests/CalcTests.cs'],
+      observed: [
+        {
+          folder: 'tests/App.Tests',
+          technology: '.NET',
+          commands: [
+            {
+              name: 'dotnet-1',
+              cwd: 'tests/App.Tests',
+              tool: 'dotnet',
+              args: ['test', './App.Tests.csproj'],
+              format: 'trx',
+              reports: [{ files: '{reports}/dotnet-1.trx' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Go',
+      paths: ['tests/svc/go.mod', 'tests/svc/svc_test.go'],
+      observed: [
+        {
+          folder: 'tests/svc',
+          technology: 'Go',
+          commands: [
+            {
+              name: 'go-1',
+              cwd: 'tests/svc',
+              tool: 'go',
+              args: ['test', '-json', './...'],
+              format: 'go-json',
+              reports: 'stdout',
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Java or Kotlin',
+      paths: ['tests/svc/pom.xml', 'tests/svc/src/test/java/AppTest.java'],
+      observed: [
+        {
+          folder: 'tests/svc',
+          technology: 'Java or Kotlin',
+          commands: [
+            {
+              name: 'maven-1',
+              cwd: 'tests/svc',
+              tool: 'mvn',
+              args: ['verify'],
+              format: 'junit-xml',
+              reports: [{ files: 'target/surefire-reports/TEST-*.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'JavaScript',
+      paths: ['tests/web/package.json', 'tests/web/sum.test.ts'],
+      observed: [
+        {
+          folder: 'tests/web',
+          technology: 'JavaScript',
+          commands: [
+            {
+              name: 'vitest-1',
+              cwd: 'tests/web',
+              tool: 'npx',
+              args: ['vitest', 'run'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/vitest.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Python',
+      paths: ['tests/py/pyproject.toml', 'tests/py/test_app.py'],
+      observed: [
+        {
+          folder: 'tests/py',
+          technology: 'Python',
+          commands: [
+            {
+              name: 'pytest-1',
+              cwd: 'tests/py',
+              tool: 'pytest',
+              args: [],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/pytest.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+    {
+      label: 'Rust',
+      paths: ['tests/crate/Cargo.toml', 'tests/crate/tests/it.rs'],
+      observed: [
+        {
+          folder: 'tests/crate',
+          technology: 'Rust',
+          commands: [
+            {
+              name: 'rust-1',
+              cwd: 'tests/crate',
+              tool: 'cargo',
+              args: ['nextest', 'run'],
+              format: 'junit-xml',
+              reports: [{ files: 'target/nextest/ci/junit.xml' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+    },
+  ];
+  for (const row of rows) {
+    assert.deepEqual(
+      accountForRepositoryTests({
+        paths: row.paths,
+        read: () => null,
+        observed: row.observed,
+        notRun: [],
+      }),
+      [],
+      `${row.label} with cwd below tests/ must stay silent`,
+    );
+  }
+});
+
 test('standalone unconfigured suites refuse init naming the suite without saying "but no test", while empty playwright.config stays unknown', async (t) => {
   assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts']), []);
   assert.deepEqual(standaloneSuiteTitles(['playwright.config.ts', 'e2e/login.spec.ts']), [
