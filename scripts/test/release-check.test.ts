@@ -275,6 +275,18 @@ test('only the current first attempt with all five proofs and one waiting deploy
     const jobs = [{ ...rc.jobs[0]!, ...change }, ...rc.jobs.slice(1)];
     assert.throws(() => checkJobs(jobs, rc.run, 'candidate'));
   }
+  // A run that lacks one part of the suite is refused for its job set, whichever part it is,
+  // and so is one with a part twice in place of another.
+  const suiteJobs = final.jobs.filter((job) => job.name.startsWith('suite ('));
+  assert.equal(suiteJobs.length, 8);
+  for (const lost of suiteJobs) {
+    const without = final.jobs.filter((job) => job !== lost);
+    assert.throws(() => checkJobs(without, final.run, 'waiting'), /unexpected job set/, lost.name);
+    const candidate = rc.jobs.filter((job) => job.name !== lost.name);
+    assert.throws(() => checkJobs(candidate, rc.run, 'candidate'), /unexpected job set/, lost.name);
+  }
+  assert.doesNotThrow(() => checkJobs(final.jobs, final.run, 'waiting'));
+  assert.doesNotThrow(() => checkJobs(rc.jobs, rc.run, 'candidate'));
   assert.throws(() => checkJobs(final.jobs.slice(0, -1), final.run, 'waiting'));
 });
 

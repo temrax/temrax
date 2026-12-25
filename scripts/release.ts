@@ -954,12 +954,18 @@ export function suitePartsProblem(
   parts: readonly (readonly string[])[],
   files: readonly string[],
 ): string | undefined {
-  const dealt = parts.flat();
   const expected = new Set(files);
-  if (dealt.length !== new Set(dealt).size) return 'a test file is in two parts';
-  if (dealt.length !== expected.size || dealt.some((file) => !expected.has(file)))
-    return 'the parts do not hold exactly the test files';
-  if (parts.some((part) => part.length === 0)) return 'a part holds no test file';
+  const partOf = new Map<string, number>();
+  for (const [at, part] of parts.entries())
+    for (const file of part) {
+      const earlier = partOf.get(file);
+      if (earlier !== undefined) return `${file} is in parts ${earlier} and ${at + 1}`;
+      if (!expected.has(file)) return `${file} in part ${at + 1} is not a test file of the suite`;
+      partOf.set(file, at + 1);
+    }
+  for (const file of [...expected].sort()) if (!partOf.has(file)) return `${file} is in no part`;
+  const empty = parts.findIndex((part) => part.length === 0);
+  if (empty !== -1) return `part ${empty + 1} holds no test file`;
   return undefined;
 }
 
@@ -1155,7 +1161,13 @@ export function parseArguments(args: readonly string[]): Invocation {
       directory = value;
     } else if (verb === 'suite' && arg === '--part' && part === '') {
       const value = rest[++index];
-      if (value === undefined || !/^[0-9]+\/[0-9]+$/.test(value)) return refuse();
+      if (value === undefined) return refuse();
+      // Only a part that exists: `0/4` and `5/4` are refused here, not when the tests would start.
+      try {
+        parsePart(value);
+      } catch {
+        return refuse();
+      }
       part = value;
     } else if (verb === 'publish' && arg === '--dry-run' && !dryRun) dryRun = true;
     else if (verb === 'publish' && arg === '--new-names-only' && !newNamesOnly) newNamesOnly = true;

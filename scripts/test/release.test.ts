@@ -1705,23 +1705,23 @@ test('the suite is dealt into parts that hold every test file exactly once, by m
     suiteParts(['packages/x/test/new.test.ts', ...files], 2, times).map((part) => part.length),
     [1, 7],
   );
+  // Each refusal names what is wrong: the file and both parts, the file that is missing, the
+  // file that does not belong, the part that is empty.
+  const [a, b, c] = files as [string, string, string];
+  assert.equal(suitePartsProblem([[a], [b], [a]], [a, b]), `${a} is in parts 1 and 3`);
+  assert.equal(suitePartsProblem([[a, a], [b]], [a, b]), `${a} is in parts 1 and 1`);
+  assert.equal(suitePartsProblem([[a]], [a, b]), `${b} is in no part`);
   assert.equal(
-    suitePartsProblem([[files[0]!], [files[0]!]], [files[0]!]),
-    'a test file is in two parts',
-  );
-  assert.equal(
-    suitePartsProblem([[files[0]!]], files.slice(0, 2)),
-    'the parts do not hold exactly the test files',
-  );
-  assert.equal(
-    suitePartsProblem([[files[0]!], [files[2]!]], files.slice(0, 2)),
-    'the parts do not hold exactly the test files',
+    suitePartsProblem([[a], [c]], [a, b]),
+    `${c} in part 2 is not a test file of the suite`,
   );
   // More parts than files leaves a part empty, and a job that runs nothing proves nothing.
   assert.equal(
-    suitePartsProblem(suiteParts(files.slice(0, 2), 3, times), files.slice(0, 2)),
-    'a part holds no test file',
+    suitePartsProblem(suiteParts([a, b], 3, times), [a, b]),
+    'part 3 holds no test file',
   );
+  assert.equal(suitePartsProblem([[a], [], [b]], [a, b]), 'part 2 holds no test file');
+  assert.equal(suitePartsProblem([[a], [b]], [a, b]), undefined);
   assert.deepEqual(parsePart('3/4'), { part: 3, of: 4 });
   for (const text of ['0/4', '5/4', '1/0', '1/17', '1', '1/4/2', ' 1/4', '-1/4', '1.5/4'])
     assert.throws(() => parsePart(text), /is not a part/, text);
@@ -1810,6 +1810,8 @@ test('the release command accepts only its own forms', () => {
   assert.equal(parseArguments(['digests', '--from', 'out']).directory, 'out');
   assert.equal(parseArguments(['check-workflows']).verb, 'check-workflows');
   assert.equal(parseArguments(['suite', '--from', 'out', '--part', '2/4']).part, '2/4');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '1/4']).part, '1/4');
+  assert.equal(parseArguments(['suite', '--from', 'out', '--part', '4/4']).part, '4/4');
   assert.equal(parseArguments(['suite', '--part', '4/4', '--from', 'out']).directory, 'out');
   for (const args of [
     [],
@@ -1829,6 +1831,11 @@ test('the release command accepts only its own forms', () => {
     ['suite', '--from', 'a'],
     ['suite', '--from', 'a', '--part'],
     ['suite', '--from', 'a', '--part', 'all'],
+    // A part that does not exist is refused as the command is read, before anything is unpacked.
+    ['suite', '--from', 'a', '--part', '0/4'],
+    ['suite', '--from', 'a', '--part', '5/4'],
+    ['suite', '--from', 'a', '--part', '1/0'],
+    ['suite', '--from', 'a', '--part', '1.5/4'],
     ['suite', '--from', 'a', '--part', '1/4', '--part', '2/4'],
     ['digests', '--from', 'a', '--part', '1/4'],
     ['check-tag'],
