@@ -1,10 +1,18 @@
 // What the reports of a project test command prove and what the run deletes before it
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { reportFolder } from '../src/commands/judge.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
 import { git } from './support/gate-world.ts';
@@ -357,4 +365,20 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
     assert.ok(order.includes(read(text)), `${read(text)}: ${text}`);
   }
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
+});
+
+test('a dangling link at the private report folder gives way to fresh reports', async (t) => {
+  const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+  const result = await runOnce(
+    t,
+    own,
+    plan({ write: { '{reports}/a.xml': PASSED } }),
+    (_repository, root) => {
+      const folder = join(root, 'private', reportFolder(own.name));
+      mkdirSync(dirname(folder), { recursive: true });
+      symlinkSync(join(root, 'missing'), folder, 'junction');
+    },
+  );
+  assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+  assert.deepEqual(result.evidence, ONE);
 });

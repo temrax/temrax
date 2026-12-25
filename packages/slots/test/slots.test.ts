@@ -1,7 +1,14 @@
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -12,7 +19,7 @@ import {
   type SlotBackend,
 } from '@temrax/core/execution';
 import { parseSlotState } from '@temrax/schema/slot-state';
-import { openSlotsWith, type Slots } from '../src/slots.ts';
+import { openSlotsWith, slotJobRoot, type Slots } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { fileSlotBackend } from '../src/file-backend.ts';
 import { realProbe } from './support/probe.ts';
@@ -934,3 +941,14 @@ test('a cancellation that lands between the run check and its reservation stops 
 });
 
 export type { Slots };
+
+test('release removes a dangling job directory link', async (t) => {
+  const { api, root, effective } = open(t);
+  const hold = await api.acquire(load, label);
+  const parent = slotJobRoot(root, effective.slots.stateDir);
+  mkdirSync(parent, { recursive: true });
+  symlinkSync(join(root, 'absent'), join(parent, hold.acquisition), 'junction');
+  await hold.release();
+  assert.equal((await api.status()).holds.length, 0);
+  assert.ok(!readdirSync(parent).includes(hold.acquisition));
+});

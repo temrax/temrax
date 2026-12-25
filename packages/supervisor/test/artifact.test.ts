@@ -1102,3 +1102,15 @@ test(
     assert.equal(hostSupervisor.recover(folder)?.generation, 1);
   },
 );
+
+test('pruning a dangling version link leaves no retired entry', supported, (t) => {
+  freshHelperStore(t);
+  const current = provisionHelper(invented('invented current').builder);
+  const variant = variantFolder(invented().builder);
+  const old = '0'.repeat(64);
+  symlinkSync(join(variant, 'missing'), join(variant, old), 'junction');
+  assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), [old]);
+  assert.ok(!readdirSync(variant).some((name) => name.includes(old)));
+  assert.ok(readdirSync(variant).includes(current.key));
+  assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
+});

@@ -387,3 +387,37 @@ test('a gap in a session file retires when a reader names it, and its neighbour 
   assert.deepEqual(await gaps(), [3, both[1]]);
   assert.equal((await observer.collect({ readable })).appended, 0);
 });
+
+test('inbox links are disclosed once without changing their targets', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  const folder = join(root, 'target');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'keep'), 'unchanged');
+  observer.emit(intervention());
+  const inbox = observer.inbox();
+  for (const target of [join(root, 'absent'), folder]) {
+    const known = new Set(inboxFiles(inbox));
+    observer.emit(intervention());
+    const name = inboxFiles(inbox).find((file) => !known.has(file));
+    assert.ok(name);
+    const entry = join(inbox, name);
+    rmSync(entry);
+    symlinkSync(target, entry, 'junction');
+  }
+  const first = await observer.collect();
+  assert.deepEqual([first.status, first.appended, first.refused], ['collected', 3, 2]);
+  assert.deepEqual(inboxFiles(inbox), []);
+  assert.equal(readFileSync(join(folder, 'keep'), 'utf8'), 'unchanged');
+  const again = await observer.collect();
+  assert.deepEqual([again.status, again.appended, again.refused], ['collected', 0, 0]);
+  const journal = await journalOf(observer.destination);
+  const gaps = journal.entries.filter((entry) => entry.event.kind === 'gap');
+  assert.equal(gaps.length, 2);
+  for (const gap of gaps)
+    assert.deepEqual(gap.event.payload, {
+      dimension: 'source',
+      reason: 'invalid_record',
+      records: 1,
+    });
+});
