@@ -22,7 +22,7 @@ import {
   LANDING_QUERY,
   MERGE_LANDING_QUERY,
   landingRepository,
-  updateAccepted,
+  updateRefused,
   ANSWER_LIMIT,
   readAccountAnswer,
   branchName,
@@ -303,7 +303,8 @@ class GitHubAdapter implements Vcs {
       return landing;
     };
     const { id: repository, branch, target } = await read(null);
-    // Once sent, the update may have landed even if the PR still looks open.
+    // Once sent, the update may have landed even if the answer is lost or the PR still looks open.
+    let refused = false;
     try {
       const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
         repository,
@@ -311,7 +312,13 @@ class GitHubAdapter implements Vcs {
         base,
         head: target,
       });
-      if (exit === 0 && updateAccepted(document)) {
+      refused = updateRefused(exit, document);
+    } catch {
+      // A lost or failed response (such as HTTP 502 or a dropped connection) may still have
+      // landed. Never repeat the write; confirm from the branch below.
+    }
+    if (!refused) {
+      try {
         for (const wait of CONFIRMATION_WAITS_MS) {
           if (wait) await this.pause(wait);
           const observed = await read(target).catch((error: unknown) => {
@@ -323,9 +330,9 @@ class GitHubAdapter implements Vcs {
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
         }
+      } catch {
+        // A failed confirmation read or non-matching state also needs inspection. Never repeat the write.
       }
-    } catch {
-      // A lost response or a failed read also needs inspection. Never repeat the write.
     }
     throw new AdapterRefusal('update_unconfirmed');
   }

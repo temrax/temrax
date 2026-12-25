@@ -378,6 +378,23 @@ export function updateAccepted(document: Json | null): boolean {
   );
 }
 
+/**
+ * Whether the answer of `updateRefs` clearly refused the update rather than accepting it or
+ * failing/truncating in transport (such as HTTP 502 or a dropped connection).
+ */
+export function updateRefused(exit: number, document: Json | null): boolean {
+  if (document === null) return false;
+  if (Array.isArray(document.errors) && document.errors.length > 0) return true;
+  if (isObject(document.data) && 'updateRefs' in document.data) {
+    try {
+      return !updateAccepted(document);
+    } catch {
+      return true;
+    }
+  }
+  return exit === 0;
+}
+
 /** Whether the enqueue answer names a queue entry, read exactly; any other answer names none. */
 export function enqueuedEntry(document: Json | null): boolean {
   try {

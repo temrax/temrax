@@ -151,13 +151,14 @@ the PR and both classic protection and active rules. Missing evidence stops the 
 One [conditional ref update](https://docs.github.com/en/graphql/reference/git#updaterefs)
 names that repository, the expected base and the exact commit selected above. A plain fast-forward could
 still succeed after a competing push moved the base to an intermediate commit. The expected
-base prevents that. Success requires a successful write and a fresh read of the same repository,
+base prevents that. Success requires one conditional write and a fresh read of the same repository,
 the exact tip and the [merged PR](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges).
-GitHub can show the new tip before closing the PR. After an acknowledged update, if the
+GitHub can show the new tip before closing the PR, or drop the write response (such as an HTTP 502)
+after committing the update. After an accepted update or a lost or failed write response, if the
 same PR is still open without a merge commit and all other checks match, or if a read gets no answer,
 the adapter reads both again up to five times. It waits half a second, one, 1.5, three and then four
 seconds.
-A mismatch, missing acknowledgement or lack of confirmation gives `update_unconfirmed` and exit 2.
+A clear refusal from GitHub, a mismatch, or lack of confirmation gives `update_unconfirmed` and exit 2.
 Inspect the branch and PR before proceeding. The command never repeats the write.
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
