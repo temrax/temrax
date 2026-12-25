@@ -91,6 +91,9 @@ test('observe binds the local account, shares only measurements and leaves singl
   for (const field of ['report', 'reportJson', 'teamReport', 'teamReportJson'] as const) {
     assert.ok(isAbsolute(output()[field]), `${field}: ${output()[field]}`);
     assert.ok(existsSync(output()[field]), `${field}: ${output()[field]}`);
+    const content = readFileSync(output()[field], 'utf8');
+    if (field.endsWith('Json')) assert.equal(typeof JSON.parse(content), 'object');
+    else assert.match(content, /^# /u);
   }
   const companion = report();
   assert.equal(companion.people.length, 1);

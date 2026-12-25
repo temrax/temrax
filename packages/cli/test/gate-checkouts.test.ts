@@ -104,7 +104,8 @@ test('where no note proves anything the day decides, to the minute', (t) => {
   const more = JSON.stringify({ ...ENDED, version: 2 });
   checkout(parent, 'merge-young4', DEAD_AFTER_MS - MINUTE, more);
   checkout(parent, 'merge-old006', DEAD_AFTER_MS + MINUTE, more);
-  // Exact 1-day boundary stays untouched (only strictly over a day removes); 1 ms past removes.
+  // Exact 1-day boundaries: -1 ms and exact 24h stay untouched; +1 ms past removes.
+  checkout(parent, 'merge-under1', DEAD_AFTER_MS - 1);
   checkout(parent, 'merge-exact1', DEAD_AFTER_MS);
   checkout(parent, 'merge-over01', DEAD_AFTER_MS + 1);
   // A symlinked maker note is ignored so it cannot spoof an ended process at a young age.
@@ -117,6 +118,7 @@ test('where no note proves anything the day decides, to the minute', (t) => {
     'merge-exact1',
     'merge-symlnk',
     'merge-symlnk.maker',
+    'merge-under1',
     'merge-young1',
     'merge-young2',
     'merge-young2.maker',

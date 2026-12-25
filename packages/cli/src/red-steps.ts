@@ -131,7 +131,22 @@ function extractXmlFailures(text: string): string | null {
   const root = tokens.find((token) => token.kind === 'open' || token.kind === 'self');
   if (!root || (root.kind !== 'open' && root.kind !== 'self')) return null;
 
+  const isCompleteRoot = () => {
+    if (root.kind === 'self') return true;
+    let depth = 0;
+    let closed = false;
+    for (const token of tokens) {
+      if (token.kind === 'open' && token.name === root.name) depth += 1;
+      else if (token.kind === 'close' && token.name === root.name) {
+        depth -= 1;
+        if (depth === 0) closed = true;
+      }
+    }
+    return closed && depth === 0;
+  };
+
   if (root.name === 'testsuites' || root.name === 'testsuite') {
+    if (!isCompleteRoot()) return '';
     const out: string[] = [];
     let inCase = false;
     let caseFailed = false;
@@ -188,6 +203,7 @@ function extractXmlFailures(text: string): string | null {
   }
 
   if (root.name === 'testrun') {
+    if (!isCompleteRoot()) return '';
     const out: string[] = [];
     let inFailedResult = false;
     let captureTag: string | null = null;

@@ -439,13 +439,33 @@ test('V1.127 Part A: failuresMayNeedEnvironment scopes structured reports to fai
     false,
   );
 
-  // Truncated JUnit XML (>64 MiB or cut off mid-tag) never scans or triggers environmentHint.
+  // Truncated JUnit XML (cut off mid-tag, cut off after a complete failed case before </testsuite>,
+  // or 64 MiB + 1 byte) never triggers environmentHint, while a complete exact-64 MiB XML with the
+  // failed case at its tail returns true (Codex 2 Row 11 parity with Jest JSON).
   const truncatedXmlShort = join(dir, 'truncated-short.xml');
   writeFileSync(
     truncatedXmlShort,
     '<testsuite><testcase name="a"><failure>DATABASE_URL is not set',
   );
   assert.equal(failuresMayNeedEnvironment([truncatedXmlShort]), false);
+  const truncatedXmlAfterCase = join(dir, 'truncated-after-case.xml');
+  writeFileSync(
+    truncatedXmlAfterCase,
+    '<testsuite><testcase name="a"><failure>DATABASE_URL is not set</failure></testcase><testcase name="b"',
+  );
+  assert.equal(failuresMayNeedEnvironment([truncatedXmlAfterCase]), false);
+
+  const exactHead = '<testsuite><!-- ';
+  const exactTail =
+    ' --><testcase name="a"><failure>DATABASE_URL is not set</failure></testcase></testsuite>';
+  const exactPad = Buffer.alloc(64 * 1024 * 1024 - exactHead.length - exactTail.length, 0x20);
+  const exact64MiB = join(dir, 'exact-64mib-tail.xml');
+  writeFileSync(
+    exact64MiB,
+    Buffer.concat([Buffer.from(exactHead), exactPad, Buffer.from(exactTail)]),
+  );
+  assert.equal(failuresMayNeedEnvironment([exact64MiB]), true);
+
   const over64MiB = join(dir, 'over-64mib.xml');
   const xmlHead =
     '<testsuite><testcase name="a"><failure>DATABASE_URL is not set</failure></testcase><!-- ';
