@@ -410,7 +410,24 @@ test('a section named as the remote cannot start its program, neither when listi
 
   git(run, ['config', '--remove-section', `remote.${address}`]);
   const commit = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' });
-  assert.deepEqual(await listRemoteTips(target, remote, refs), [
-    { ref: 'refs/heads/main', commit: commit.trim() },
-  ]);
+  const tips = [{ ref: 'refs/heads/main', commit: commit.trim() }];
+  assert.deepEqual(await listRemoteTips(target, remote, refs), tips);
+
+  // On every system: a path, and an address whose host cannot answer, so the code shows who refused.
+  for (const [name, key, value] of [
+    [remote, 'uploadpack', slashed(program)],
+    ['https://example.invalid/example.git', 'vcs', 'example'],
+  ] as const) {
+    git(run, ['config', `remote.${name}.${key}`, value]);
+    for (const read of [listRemoteTips, fetchPublishedRecords])
+      await assert.rejects(
+        read(target, name, refs),
+        (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
+        `${read.name}: ${key}`,
+      );
+    assert.equal(existsSync(marker), false, key);
+    assert.equal(held(), '', key);
+    git(run, ['config', '--remove-section', `remote.${name}`]);
+  }
+  assert.deepEqual(await listRemoteTips(target, remote, refs), tips);
 });

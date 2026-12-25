@@ -436,6 +436,11 @@ function realClone(t: test.TestContext, world: ToyWorld, ...options: string[]) {
     const before = own();
     const admission = await admitNow(world, world.base, { repository, git });
     assert.equal(reasonOf(admission), expected, what);
+    const difference = await workingTreeDifference(
+      { repository, git },
+      ask('rev-parse', 'HEAD').trim(),
+    );
+    assert.equal(difference ?? 'admitted', expected, what);
     assert.deepEqual(own(), before, what);
   };
   return { path: (name: string) => join(repository, ...name.split('/')), check };
@@ -446,9 +451,9 @@ test('a real clone without links is admitted as Git wrote it, and its status agr
   const world = await toyWorld(t);
   world.toy.run('config', 'core.symlinks', 'false');
   const links = {
-    'docs/link.txt': 'target.txt',
-    'packages/a/rel.md': '../b/README.md',
-    'docs/uni.md': 'docs/über-café.md',
+    HomebrewFormula: 'pkg/brew',
+    'docs/file-link': '../pkg/file.txt',
+    'docs/uni.md': 'docs/über/café.md',
   };
   for (const [path, target] of Object.entries(links)) commitSymlink(world, path, target);
   const clone = realClone(t, world, '--config', 'core.symlinks=false');
@@ -474,10 +479,15 @@ test('the setting for links comes from the system, then the user, then the repos
   const world = await toyWorld(t);
   commitSymlink(world, 'docs/link.txt', 'target.txt');
   const head = world.toy.run('rev-parse', 'HEAD');
+  world.toy.run('config', 'extensions.worktreeConfig', 'true');
   // On Windows `git init` may have written one.
   world.toy.run('config', 'core.symlinks', 'false');
   world.toy.run('config', '--unset', 'core.symlinks');
-  const text = (value: string) => (value === '' ? '' : `[core]\n\tsymlinks = ${value}\n`);
+  const own = join(world.toy.repository, '.git', 'config');
+  const unset = readFileSync(own, 'utf8');
+  // `key` stands for the key without a value, which Git reads as true.
+  const text = (value: string) =>
+    value === '' ? '' : `[core]\n\tsymlinks${value === 'key' ? '' : ` = ${value}`}\n`;
   for (const [inSystem, inUser, inRepository, expected] of [
     ['false', '', '', null],
     ['true', '', '', 'dirty_tree'],
@@ -485,16 +495,37 @@ test('the setting for links comes from the system, then the user, then the repos
     ['false', 'true', '', 'dirty_tree'],
     ['true', 'true', 'false', null],
     ['false', 'false', 'true', 'dirty_tree'],
+    ['', '', '', 'dirty_tree'],
+    ['', 'no', '', null],
+    ['false', 'key', '', 'dirty_tree'],
+    // Git answers nothing for what is no boolean. The value of the system does not count then.
+    ['false', 'maybe', '', 'dirty_tree'],
+    ['false', '', '', null],
   ] as const) {
     writeFileSync(system, text(inSystem));
     writeFileSync(user, text(inUser));
-    if (inRepository !== '') world.toy.run('config', 'core.symlinks', inRepository);
-    assert.equal(
-      await workingTreeDifference(world.toy, head),
-      expected,
-      [inSystem, inUser, inRepository].join(),
-    );
+    writeFileSync(own, unset + text(inRepository));
+    const what = [inSystem, inUser, inRepository].join();
+    assert.equal(await workingTreeDifference(world.toy, head), expected, what);
+    const ask = ['-C', world.toy.repository, 'config', '--type=bool', 'core.symlinks'];
+    const answer = spawnSync(world.toy.git, ask, { encoding: 'utf8' });
+    assert.equal(answer.stdout.trim() === 'false', expected === null, `Git: ${what}`);
   }
+  // In the repository's own file it stops Git itself, whatever the user says.
+  writeFileSync(user, text('false'));
+  writeFileSync(own, unset + text('maybe'));
+  await assert.rejects(
+    () => workingTreeDifference(world.toy, head),
+    (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
+  );
+  writeFileSync(own, unset);
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  // The configuration of the worktree comes last.
+  writeFileSync(own, unset + text('false'));
+  world.toy.run('config', '--worktree', 'core.symlinks', 'true');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  world.toy.run('config', '--worktree', '--unset', 'core.symlinks');
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 });
 
 test('a path of 298 characters is admitted when only the user has set long paths and line endings', async (t) => {
@@ -580,6 +611,10 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
     input: 'target.txt',
     encoding: 'utf8',
   }).trim();
+  const folder = execFileSync(git, ['-C', repo, 'hash-object', '-w', '--stdin'], {
+    input: 'pkg/brew',
+    encoding: 'utf8',
+  }).trim();
   execFileSync(git, [
     '-C',
     repo,
@@ -589,6 +624,8 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
     `120000,${blob},link.txt`,
     '--cacheinfo',
     `120000,${plain},plain.txt`,
+    '--cacheinfo',
+    `120000,${folder},folder`,
   ]);
   execFileSync(git, [
     '-C',
@@ -607,16 +644,25 @@ test('SHA-256 repository verifies 120000 symlink stubs cleanly in-process', asyn
   const head = execFileSync(git, ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   writeFileSync(join(repo, 'link.txt'), '../shared/café.txt');
   writeFileSync(join(repo, 'plain.txt'), 'target.txt');
+  writeFileSync(join(repo, 'folder'), 'pkg/brew');
   assert.equal(await workingTreeDifference({ repository: repo, git }, head), null);
-  writeFileSync(join(repo, 'plain.txt'), 'other.txt');
-  assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree');
-  writeFileSync(join(repo, 'plain.txt'), 'target.txt');
-  writeFileSync(join(repo, 'link.txt'), '../shared/other.txt');
-  assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree');
+  // One byte each.
+  for (const [name, changed, target] of [
+    ['plain.txt', 'target.txT', 'target.txt'],
+    ['folder', 'pkg/brev', 'pkg/brew'],
+    ['link.txt', '../shared/cafe.txt', '../shared/café.txt'],
+  ] as const) {
+    writeFileSync(join(repo, name), changed);
+    assert.equal(await workingTreeDifference({ repository: repo, git }, head), 'dirty_tree', name);
+    writeFileSync(join(repo, name), target);
+    assert.equal(await workingTreeDifference({ repository: repo, git }, head), null, name);
+  }
   if (process.platform === 'win32') return;
   execFileSync(git, ['-C', repo, 'config', 'core.symlinks', 'true']);
   unlinkSync(join(repo, 'plain.txt'));
   symlinkSync('target.txt', join(repo, 'plain.txt'));
+  unlinkSync(join(repo, 'folder'));
+  symlinkSync('pkg/brew', join(repo, 'folder'));
   for (const [target, expected] of [
     ['../shared/café.txt', null],
     ['../shared/other.txt', 'dirty_tree'],
@@ -645,17 +691,17 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
   writeFileSync(cfgPath, origCfg);
 
-  // K2: All eleven unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the eleven keys in order.
+  // K2: Eleven unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the eleven keys in order.
   const combinedUnsafe: readonly (readonly [string, string])[] = [
     ['filter.lfs.clean', 'git-lfs clean -- %f'],
     ['filter.lfs.process', 'git-lfs filter-process'],
     ['filter.lfs.required', 'true'],
     ['filter.lfs.smudge', 'git-lfs smudge -- %f'],
+    ['lfs.concurrenttransfers', '8'],
     ['lfs.customtransfer.toy.path', '/bin/sh'],
     ['lfs.fetchexclude', '*'],
     ['lfs.https://example.invalid/toy.repositoryformatversion', '0'],
-    ['lfs.repositoryformat', '0'],
-    ['lfs.repositoryformatversion2', '0'],
+    ['lfs.pushurl', 'https://example.invalid/lfs'],
     ['lfs.storage', './lfs'],
     ['lfs.url', 'https://example.invalid/lfs'],
   ];
@@ -665,11 +711,11 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     'filter.lfs.process',
     'filter.lfs.required',
     'filter.lfs.smudge',
+    'lfs.concurrenttransfers',
     'lfs.customtransfer.toy.path',
     'lfs.fetchexclude',
     'lfs.https://example.invalid/toy.repositoryformatversion',
-    'lfs.repositoryformat',
-    'lfs.repositoryformatversion2',
+    'lfs.pushurl',
     'lfs.storage',
     'lfs.url',
   ]);
@@ -702,6 +748,8 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
   }
 
   // 3-V3 / 3-R6: linked worktree config allows lfs.repositoryformatversion and refuses lfs.url.
+  // There it stands in the configuration of the worktree alone.
+  world.toy.run('config', '--unset', 'lfs.repositoryformatversion');
   world.toy.run('config', 'extensions.worktreeConfig', 'true');
   const linkedPath = join(temporaryFolder(t, 'wt-lfs'), 'linked');
   world.toy.run('worktree', 'add', '--detach', linkedPath, world.head);
@@ -807,8 +855,7 @@ test('Temrax scratch worktrees handle paths beyond 260 chars without touching re
 // --- Point 6: Bounded concurrency invariants + W2/W3 walk & pending call counts ---
 
 test('runBounded enforces concurrency limit deterministically and drains cleanly on error', async () => {
-  const limit = 4;
-  for (const n of [0, 1, limit - 1, limit, limit + 1, 2 * limit + 1]) {
+  for (const [n, limit] of [...[0, 1, 3, 4, 5, 9].map((n) => [n, 4] as const), [10, 3] as const]) {
     const items = Array.from({ length: n }, (_, i) => i);
     const pending: { index: number; resolve: () => void }[] = [];
     const output: (number | undefined)[] = new Array(n);
@@ -908,23 +955,34 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
   });
   world.toy.run('config', 'core.symlinks', 'false');
   world.toy.run('config', 'core.autocrlf', 'false');
-  // 35 folders x (2 regular files + 1 stub) = 70 regular files + 35 stubs (105 tracked files in 35 folders).
+  // 35 folders with three files and a link each. The link lies as a plain file on Windows only.
+  const isReal = process.platform !== 'win32';
+  if (isReal) world.toy.run('config', 'core.symlinks', 'true');
+  const setLink = (path: string, target: string) => {
+    if (!isReal) return world.toy.write({ [path]: target });
+    rmSync(join(world.toy.repository, path), { force: true });
+    symlinkSync(target, join(world.toy.repository, path));
+  };
   const stubBlob = world.toy.feed('file-a.txt', 'hash-object', '-w', '--stdin');
   for (let i = 0; i < 35; i++) {
     const dir = `walk/d-${String(i).padStart(2, '0')}`;
     const fileA = `${dir}/file-a.txt`;
     const fileB = `${dir}/file-b.txt`;
+    const fileC = `${dir}/file-c.txt`;
     const linkPath = `${dir}/link.txt`;
+    const blobC = world.toy.feed(`line-c-${i}\n`, 'hash-object', '-w', '--stdin');
     const blobA = world.toy.feed(`line-a-${i}\n`, 'hash-object', '-w', '--stdin');
     const blobB = world.toy.feed(`line-b-${i}\n`, 'hash-object', '-w', '--stdin');
     world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobA},${fileA}`);
     world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobB},${fileB}`);
+    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobC},${fileC}`);
     world.toy.run('update-index', '--add', '--cacheinfo', `120000,${stubBlob},${linkPath}`);
     world.toy.write({
       [fileA]: `line-a-${i}\n`,
       [fileB]: `line-b-${i}\n`,
-      [linkPath]: 'file-a.txt',
+      [fileC]: `line-c-${i}\n`,
     });
+    setLink(linkPath, 'file-a.txt');
   }
   world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 35 walk folders');
   const head = world.toy.run('rev-parse', 'HEAD');
@@ -933,14 +991,14 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
   assert.equal(await isTreeIntact(world.toy, head), true);
 
   // W4: Last tracked file in tree order changed, then deleted, each restored -> dirty_tree, then null.
-  const lastFileB = join(world.toy.repository, 'walk', 'd-34', 'file-b.txt');
-  writeFileSync(lastFileB, 'line-b-3x\n');
+  const lastFile = join(world.toy.repository, 'walk', 'd-34', 'file-c.txt');
+  writeFileSync(lastFile, 'line-c-3x\n');
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  writeFileSync(lastFileB, 'line-b-34\n');
+  writeFileSync(lastFile, 'line-c-34\n');
   assert.equal(await workingTreeDifference(world.toy, head), null);
-  rmSync(lastFileB);
+  rmSync(lastFile);
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  writeFileSync(lastFileB, 'line-b-34\n');
+  writeFileSync(lastFile, 'line-c-34\n');
   assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // W5: Last tracked folder listing defect via isTreeIntact (FIFO on POSIX, case-only rename on Windows).
@@ -962,9 +1020,9 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
   }
 
   // Only the last tracked link changed.
-  world.toy.write({ 'walk/d-34/link.txt': 'other.txt' });
+  setLink('walk/d-34/link.txt', 'other.txt');
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  world.toy.write({ 'walk/d-34/link.txt': 'file-a.txt' });
+  setLink('walk/d-34/link.txt', 'file-a.txt');
   assert.equal(await workingTreeDifference(world.toy, head), null);
 
   // W6: CRLF-only -> dirty_tree_line_endings alone, then dirty_tree with stub change or W5 defect.
@@ -972,10 +1030,14 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings');
   assert.equal(reasonOf(await admitNow(world)), 'dirty_tree_line_endings');
 
-  world.toy.write({ 'walk/d-34/link.txt': 'other.txt' });
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
-  world.toy.write({ 'walk/d-34/link.txt': 'file-a.txt' });
+  // The link beside that file, then the last one of all.
+  for (const link of ['walk/d-00/link.txt', 'walk/d-34/link.txt']) {
+    setLink(link, 'other.txt');
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', link);
+    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', link);
+    setLink(link, 'file-a.txt');
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings', link);
+  }
 
   if (process.platform !== 'win32') {
     const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
@@ -987,6 +1049,8 @@ test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
     renameSync(lastRenamedA, lastFileA);
   }
+  world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\n' });
+  assert.equal(await workingTreeDifference(world.toy, head), null);
 });
 
 test('concurrent walk validates parent directories before reading any child link stub', async (t) => {
@@ -1016,6 +1080,9 @@ test('concurrent walk validates parent directories before reading any child link
   const trackedDir = join(world.toy.repository, 'linked-dir');
   rmSync(trackedDir, { recursive: true, force: true });
   symlinkSync(external, trackedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const opensCopy = () =>
+    assert.equal(readFileSync(join(trackedDir, 'sub', 'stub.txt'), 'utf8'), 'target.txt');
+  opensCopy();
 
   const reads: string[] = [];
   const targetFs = fsPromises as unknown as Record<
@@ -1046,6 +1113,7 @@ test('concurrent walk validates parent directories before reading any child link
     // The same with a junction that Node takes for a folder.
     rmSync(trackedDir, { recursive: true });
     volumeJunction(external, trackedDir);
+    opensCopy();
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   }
 
@@ -1135,6 +1203,7 @@ test('matchesWindowsSymlinkTarget accepts plain relative backslash targets on wi
   // Unsupported spellings must refuse even when the committed blob matches the slash form.
   const unsupported: readonly (readonly [Buffer, Buffer])[] = [
     [Buffer.from('pkg/brew\\sub', 'utf8'), Buffer.from('pkg/brew/sub', 'utf8')],
+    [Buffer.from('pkg\\brew/x', 'utf8'), Buffer.from('pkg/brew/x', 'utf8')],
     [Buffer.from('\\etc\\hosts', 'utf8'), Buffer.from('/etc/hosts', 'utf8')],
     [Buffer.from('\\\\server\\share\\x', 'utf8'), Buffer.from('//server/share/x', 'utf8')],
     [Buffer.from('\\\\?\\C:\\pkg\\brew', 'utf8'), Buffer.from('//?/C:/pkg/brew', 'utf8')],
@@ -1167,6 +1236,8 @@ test('Windows nested real symlinks and core.symlinks=false clones verify cleanly
   writeFileSync(join(src, 'pkg', 'brew', 'rg.rb'), 'class Rg; end\n');
   writeFileSync(join(src, 'pkg', 'file.txt'), 'hello\n');
   writeFileSync(join(src, 'pkg', 'other.txt'), 'other\n');
+  mkdirSync(join(src, 'pkg', 'other'));
+  writeFileSync(join(src, 'pkg', 'other', 'rg.rb'), 'class Rg; end\n');
   writeFileSync(join(src, 'docs', 'über', 'café.md'), 'hi\n');
   const runSrc = (...args: string[]) =>
     execFileSync(git, ['-C', src, ...args], { encoding: 'utf8' }).trim();
@@ -1184,18 +1255,10 @@ test('Windows nested real symlinks and core.symlinks=false clones verify cleanly
   addLink('dangling', 'a/b/c');
   addLink('dir-slash', 'pkg/brew/');
   addLink('uni', 'docs/über/café.md');
-  runSrc(
-    '-c',
-    'user.name=T',
-    '-c',
-    'user.email=t@example.invalid',
-    '-c',
-    'commit.gpgsign=false',
-    'commit',
-    '--quiet',
-    '-m',
-    'Add nested links',
-  );
+  const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+  const commit = (message: string) =>
+    runSrc(...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message);
+  commit('Add nested links');
 
   // 1. Real git clone -c core.symlinks=false writes plain text stubs that verify cleanly,
   // while backslash rewriting in a text stub is still refused.
@@ -1262,6 +1325,19 @@ test('Windows nested real symlinks and core.symlinks=false clones verify cleanly
   rmSync(fileLink);
   symlinkSync('..\\pkg\\file.txt', fileLink, 'file');
   assert.equal(await workingTreeDifference(realRepo, realHead), null);
+
+  // The commit itself names a drive. Git writes that link with backslashes and calls the clone clean.
+  addLink('drive-link', join(src, 'pkg', 'file.txt').replaceAll('\\', '/'));
+  commit('Add a link with a drive');
+  const driveClone = join(root, 'clone-drive');
+  execFileSync(git, ['clone', '--quiet', '-c', 'core.symlinks=true', src, driveClone]);
+  assert.equal(readFileSync(join(driveClone, 'drive-link'), 'utf8'), 'hello\n');
+  const status = ['-C', driveClone, 'status', '--porcelain'];
+  assert.equal(execFileSync(git, status, { encoding: 'utf8' }), '');
+  assert.equal(
+    await workingTreeDifference({ repository: driveClone, git }, runSrc('rev-parse', 'HEAD')),
+    'dirty_tree',
+  );
 });
 
 test('Windows admits a repository with a 298-character tracked path under core.autocrlf=true', async (t) => {

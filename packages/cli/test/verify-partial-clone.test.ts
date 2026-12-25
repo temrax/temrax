@@ -56,11 +56,24 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
     gitPath(),
   ];
 
+  const missing = () =>
+    execFileSync(
+      gitPath(),
+      ['-C', partial, 'rev-list', '--objects', '--missing=print', world.base],
+      { encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('?'));
+  const missingBefore = missing();
+  assert.ok(missingBefore.length > 0, 'an object of the base is not there');
+
   // Valid counterpart: the real partial clone passes `temrax verify run` as Git wrote it.
   const passed = await run(['verify', 'run', ...partialArgs], world.host);
   assert.equal(passed, EXIT.passed, `expected partial clone to pass: ${world.lines.at(-1)}`);
   const passedLine = world.line();
   assert.equal(passedLine.outcome, 'passed');
+  assert.equal(passedLine.counts.cases, 2);
+  assert.deepEqual(missing(), missingBefore, 'and nobody fetched it');
 
   // Refusal: adding `remote.origin.uploadpack` on the same partial clone refuses without running it.
   const canary = join(dir, 'uploadpack-ran');
@@ -77,6 +90,7 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
   assert.equal(planRefused, EXIT.domainBlocked);
   const planLine = world.line();
   assert.equal(planLine.outcome, 'blocked');
+  assert.equal(planLine.stage, 'plan');
   assert.equal(planLine.reason, 'unsafe_git_configuration');
   assert.deepEqual(planLine.detail.keys, ['remote.origin.uploadpack']);
 

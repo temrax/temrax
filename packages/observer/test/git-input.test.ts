@@ -18,10 +18,14 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
   const blob = git('example', 'hash-object', '-w', '--stdin');
   const missing = '0'.repeat(blob.length);
   const input = brokenInput(t);
+  const ask = async (...args: string[]) => {
+    const { code, stdout } = await runGit(repository, args);
+    return [code, stdout.toString()];
+  };
   // Once with a Git that ends with 0 and once with one that ends with 1.
   const ways: readonly (readonly [() => Promise<unknown>, unknown])[] = [
-    [async () => (await runGit(repository, ['cat-file', '-e', blob])).code, 0],
-    [async () => (await runGit(repository, ['cat-file', '-e', missing])).code, 1],
+    [() => ask('cat-file', 'blob', blob), [0, 'example']],
+    [() => ask('cat-file', '-e', missing), [1, '']],
   ];
   for (const [call, expected] of ways) {
     for (const name of ['EPIPE', 'ENOTCONN']) {
@@ -29,7 +33,7 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
       assert.deepEqual(await call(), expected, name);
     }
     input.name('ECONNRESET');
-    await assert.rejects(call, Error);
+    await assert.rejects(call, { code: 'ECONNRESET' });
   }
   await input.ended();
 });

@@ -370,9 +370,11 @@ test('an ignore file a step adds outside its outputs is foreign; a tracked ignor
 });
 
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
-  // The ignore file alone each time, so that nothing else can give the answer.
+  // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
   const ignoreFile = (root: string, folder: string, text: string) =>
     writeFileSync(join(root, folder, '.gitignore'), text);
+  const plant = (root: string, folder: string) =>
+    writeFileSync(join(root, folder, 'planted.test.ts'), 'planted\n');
   const rows: [string, 'passed' | 'tree_changed', (root: string) => void][] = [
     [
       'files of a folder that stays ignored are replaced and added',
@@ -389,6 +391,31 @@ test('what was there before the run may change as a cache does, and may hide not
       'tree_changed',
       (root) => ignoreFile(root, 'toy', '.gitignore\nplanted.test.ts\n'),
     ],
+    [
+      'the folder gets one that hides a new file',
+      'tree_changed',
+      (root) => {
+        ignoreFile(root, 'cache', '*\n');
+        plant(root, 'cache');
+      },
+    ],
+    [
+      'a folder below it gets one in capitals',
+      'tree_changed',
+      (root) => {
+        writeFileSync(join(root, 'cache/deep/.GITIGNORE'), '*\n');
+        plant(root, 'cache/deep');
+      },
+    ],
+    [
+      'the one that no commit holds hides a new file',
+      'tree_changed',
+      (root) => {
+        ignoreFile(root, 'toy', '.gitignore\nplanted.test.ts\n');
+        plant(root, 'toy');
+      },
+    ],
+    ['it is written again as it was', 'passed', (root) => ignoreFile(root, 'toy', '.gitignore\n')],
   ];
   for (const [what, expected, change] of rows) {
     const world = await executionWorld(t, { baseFiles: { '.gitignore': '*.pyc\n' } });
@@ -404,6 +431,9 @@ test('what was there before the run may change as a cache does, and may hide not
     else {
       const build = result(run, world, 'build');
       assert.ok(build.outcome === 'blocked' && build.reason === expected, what);
+      assert.deepEqual([run.verdict, run.reason], ['blocked', 'stale_plan'], what);
+      const later = run.obligations.filter((entry) => entry !== build);
+      assert.ok(later.length > 0 && later.every((entry) => entry.outcome === 'not_run'), what);
     }
   }
 });

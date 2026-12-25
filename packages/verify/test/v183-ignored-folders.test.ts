@@ -204,7 +204,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   const capital = process.platform === 'linux' ? '.GITIGNORE\n' : '';
   // HFS+ passes over the character in it. Elsewhere it is an ordinary name, which a rule can hide.
   const hidden = '.git\u200cignore';
-  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${hidden}\n${capital}`;
+  // The last one matches everything in a folder `own-…`, so that only a name in it can count.
+  const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${hidden}\n${capital}own-*/*\n`;
   const world = await toyWorld(t, {
     baseFiles: { '.gitignore': rules, 'docs/.gitignore': '*.log\n' },
   });
@@ -219,6 +220,7 @@ test('one listing names every folder that holds more than ignored files, and no 
     symlinkSync(target, join(root, ...path.split('/')), kind);
   const outside = temporaryFolder(t, 'v183-outside');
   writeFileSync(join(outside, 'secret.txt'), 'x');
+  writeFileSync(join(outside, '.gitignore'), '*\n');
   const outsideIgnored = temporaryFolder(t, 'v183-outside-ignored');
   writeFileSync(join(outsideIgnored, 'a.pyc'), 'x');
   const gone = join(temporaryFolder(t, 'v183-gone'), 'target');
@@ -247,6 +249,13 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('clean-flat/__pycache__/a.pyc');
   write('clean-nested/deep/classes/A.class');
   write('clean-links/a.pyc');
+  write('clean-names/a b.pyc');
+  write('clean-names/über.pyc');
+  mkdirSync(join(root, 'clean-link-alone'));
+  link(outside, 'clean-link-alone/out.pyc');
+  write('own-near/.gitkeep');
+  write('own-near/.gitignore.cache');
+  write('own-near/git');
   // The rule stands in an ignore file further down, which the commit holds too.
   write('docs/logs/a.log');
   link(outside, 'clean-links/out.pyc');
@@ -277,6 +286,7 @@ test('one listing names every folder that holds more than ignored files, and no 
   // Git itself hides this file, so the rule of the user is in force.
   execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'user-file/only.user']);
   write('negated/keep.pyc');
+  write('negated/a.pyc');
   write('own-flat/a.pyc');
   write('own-flat/.gitignore', '*\n');
   write('own-rule/a.pyc');
@@ -295,16 +305,25 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('own-git/.git/b.pyc');
   write('own-git-capital/a.pyc');
   write('own-git-capital/.GIT/b.pyc');
+  write('own-git-file/a.pyc');
+  write('own-git-file/.git', 'gitdir: nowhere\n');
+  write('own-git-real/a.pyc');
+  execFileSync(world.toy.git, ['init', '--quiet', join(root, 'own-git-real')]);
   const expected = [
     ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
     ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
   expected.push('toy/fresh/', 'empty-flat/', 'link-alone/', 'own-flat/', 'own-git-capital/');
+  expected.push('own-git-file/', 'own-git-real/');
   if (process.platform === 'win32') {
     // Windows opens `dotted` for this name, so Git finds nothing there and can answer for nothing.
     write('dotted./payload.txt');
     write('dotted-ignored./a.pyc');
     write('dotted-below/inner./a.pyc');
+    write('own-dotted/a.pyc');
+    write('own-dotted/payload.');
+    write('own-volume/a.pyc');
+    volumeJunction(outsideIgnored, join(root, 'own-volume', 'inner'));
     mkdirSync(join(root, 'volume-below'));
     volumeJunction(outsideIgnored, join(root, 'volume'));
     volumeJunction(outsideIgnored, join(root, 'volume-below', 'inner'));
@@ -316,6 +335,8 @@ test('one listing names every folder that holds more than ignored files, and no 
       'dotted./',
       'dotted-ignored./',
       'dotted-below/',
+      'own-dotted/',
+      'own-volume/',
       'volume/',
       'volume-below/',
       'volume-matched/',
@@ -340,13 +361,63 @@ test('one listing names every folder that holds more than ignored files, and no 
     write(long);
     write(`clean-long/${folder.repeat(14)}a.pyc`);
     expected.push('long/');
+    // To the byte: a full path of 3,900 bytes, and one of 3,899.
+    const ofBytes = (name: string, bytes: number) => {
+      let left = bytes - Buffer.byteLength(join(root, name), 'utf8') - 1;
+      const parts = [name];
+      for (; left > 240; left -= 201) parts.push('d'.repeat(200));
+      parts.push(`${'d'.repeat(left - 4)}.pyc`);
+      const path = parts.join('/');
+      assert.equal(Buffer.byteLength(join(root, path), 'utf8'), bytes);
+      write(path);
+    };
+    ofBytes('exact', 3900);
+    ofBytes('clean-exact', 3899);
+    expected.push('exact/');
   }
+  const listed = async () => {
+    const index = commitIndex(target, world.head);
+    try {
+      return [...(await index.untrackedFiles(true))].sort();
+    } finally {
+      await index.close();
+    }
+  };
+  assert.deepEqual(await listed(), expected.sort());
+  // Without what no rule covers, these two hold ignored files alone.
+  rmSync(join(root, 'negated', 'keep.pyc'));
+  rmSync(join(root, 'deep-file', 'x', 'y'), { recursive: true });
+  const undone = ['negated/', 'deep-file/'];
+  assert.deepEqual(
+    await listed(),
+    expected.filter((path) => !undone.includes(path)),
+  );
+});
+
+test('a folder that a rule of the commit ignores whole may hold anything, and committed rules cover what others do not', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\nwhole/\n*.excl\n*.user\n*.tmp\n' },
+  });
+  const root = world.toy.repository;
+  world.toy.write({
+    'exclude-file/only.excl': 'x',
+    'user-file/only.user': 'x',
+    'toy/fresh/a.tmp': 'x',
+    'whole/notes.txt': 'x',
+    'whole/.gitignore': '!*\n',
+    [`whole/${'d/'.repeat(24)}notes.txt`]: 'x',
+    'whole/nested/notes.txt': 'x',
+  });
+  mkdirSync(join(root, 'whole', 'empty'));
+  execFileSync(world.toy.git, ['init', '--quiet', join(root, 'whole', 'nested')]);
+  const target = { repository: root, git: world.toy.git };
   const index = commitIndex(target, world.head);
   try {
-    assert.deepEqual([...(await index.untrackedFiles(true))].sort(), expected.sort());
+    assert.deepEqual(await index.untrackedFiles(true), []);
   } finally {
     await index.close();
   }
+  assert.equal(await workingTreeDifference(target, world.head), null);
 });
 
 test('a name is read past exactly the characters that Git passes over for HFS+', () => {

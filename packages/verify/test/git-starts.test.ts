@@ -205,40 +205,61 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
         world.toy.run('update-index', '--add', '--cacheinfo', `120000,${blob},${name}`);
         world.toy.write({ [name]: 'target.txt' });
       }
-      world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Stubs ${count}`);
+      world.toy.run(
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '--allow-empty',
+        '-m',
+        `Stubs ${count}`,
+      );
       const head = world.toy.run('rev-parse', 'HEAD');
       const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
       assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
       return subcommands(run.starts);
     };
+    const none = await measure(0);
     const one = await measure(1);
     const fifty = await measure(50);
     assert.ok(one.includes('ls-tree'), one.join());
     assert.deepEqual(fifty, one);
+    // One question more, whether links lie as plain files here.
+    assert.deepEqual([...one].sort(), [...none, 'config'].sort());
   }
 
   // Real symbolic links additionally on POSIX.
   if (process.platform !== 'win32') {
     const world = await toyWorld(t);
-    mkdirSync(join(world.toy.repository, 'real-links'), { recursive: true });
     let created = 0;
     const measure = async (count: number) => {
       for (let i = created; i < count; i++) {
         const rel = `real-links/link-${i}.txt`;
+        mkdirSync(join(world.toy.repository, 'real-links'), { recursive: true });
         symlinkSync('target.txt', join(world.toy.repository, rel));
         world.toy.run('add', rel);
       }
       created = count;
-      world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `Real ${count}`);
+      world.toy.run(
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '--allow-empty',
+        '-m',
+        `Real ${count}`,
+      );
       const head = world.toy.run('rev-parse', 'HEAD');
       const run = await countGitStarts(world.toy.git, () => workingTreeDifference(world.toy, head));
       assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
       return subcommands(run.starts);
     };
+    const none = await measure(0);
     const one = await measure(1);
     const fifty = await measure(50);
+    assert.deepEqual(one, none);
     assert.deepEqual(fifty, one);
   }
 });

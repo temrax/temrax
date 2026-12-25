@@ -15,9 +15,11 @@ import { verifyWorld } from './support/verify.ts';
 function makeSubmoduleWorld(t: TestContext) {
   const world = verifyWorld(t);
   let adapterCalls = 0;
+  let executions = 0;
   const host = {
     ...world.host,
     execution: (slot: string) => {
+      executions += 1;
       if (basename(slot) !== 'adapter') return world.host.execution(slot);
       return (...args: Parameters<typeof adapter>) => {
         adapterCalls += 1;
@@ -29,8 +31,11 @@ function makeSubmoduleWorld(t: TestContext) {
     world,
     host,
     adapterCalls: () => adapterCalls,
+    /** Everything that asked for a program to be started, whatever the slot. */
+    executions: () => executions,
     resetCalls: () => {
       adapterCalls = 0;
+      executions = 0;
     },
   };
 }
@@ -42,7 +47,7 @@ function addGitlink(repository: string, targetCommit: string, subPath: string, m
 }
 
 test('verify plan and verify run refuse unsorted gitlinks without running the stack adapter (S1, S3, S4)', async (t) => {
-  const { world, host, adapterCalls, resetCalls } = makeSubmoduleWorld(t);
+  const { world, host, adapterCalls, executions, resetCalls } = makeSubmoduleWorld(t);
   // S1: gitlinks added in unsorted order without .gitmodules.
   addGitlink(world.repository, world.base, 'zeta-sub', 'Add zeta submodule');
   addGitlink(world.repository, world.base, 'libs/inner sub', 'Add nested space submodule');
@@ -54,6 +59,7 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
     const exit = await run(['verify', op, ...world.shared()], host);
     assert.equal(exit, EXIT.domainBlocked, op);
     assert.equal(adapterCalls(), 0, `${op} must not invoke the stack adapter`);
+    assert.equal(executions(), 0, op);
     const answer = world.line();
     assert.equal(answer.outcome, 'blocked', op);
     assert.equal(answer.stage, 'plan', op);
@@ -70,7 +76,9 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   assert.equal(cfgExit, EXIT.domainBlocked);
   assert.equal(adapterCalls(), 0, 'config refusal must not invoke the stack adapter');
   const cfgAnswer = world.line();
+  assert.equal(cfgAnswer.stage, 'plan');
   assert.equal(cfgAnswer.reason, 'unsafe_git_configuration');
+  assert.doesNotMatch(JSON.stringify(cfgAnswer), /unsupported_submodule/u);
   assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
   // `verify run` ends there as a refused call.
   assert.equal(await run(['verify', 'run', ...world.shared()], host), EXIT.refused);
@@ -78,14 +86,33 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   const runAnswer = world.line();
   assert.equal(runAnswer.refusal, 'unsafe_git_configuration');
   assert.ok(runAnswer.message.includes('core.pager'), runAnswer.message);
+  assert.doesNotMatch(JSON.stringify(runAnswer), /unsupported_submodule/u);
   git(world.repository, ['config', '--unset', 'core.pager']);
-  assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
-  const again = world.line();
-  assert.deepEqual(
-    [again.outcome, again.stage, again.reason],
-    ['blocked', 'plan', 'unsupported_submodule'],
+
+  // The same answer again, and with a `.gitmodules` that names the three in another order.
+  const refusesAll = async (what: string) => {
+    for (const op of ['plan', 'run'] as const) {
+      resetCalls();
+      const exit = await run(['verify', op, ...world.shared()], host);
+      assert.equal(exit, EXIT.domainBlocked, `${op} ${what}`);
+      const again = world.line();
+      assert.deepEqual(
+        [again.outcome, again.stage, again.reason],
+        ['blocked', 'plan', 'unsupported_submodule'],
+      );
+      assert.deepEqual(again.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub'], what);
+      assert.equal(executions(), 0, `${op} ${what}`);
+    }
+  };
+  await refusesAll('without the key');
+  const sections = ['zeta-sub', 'libs/inner sub', 'alpha'].map(
+    (path) => `[submodule "${path}"]\n\tpath = ${path}\n\turl = https://example.invalid/sub.git\n`,
   );
-  assert.deepEqual(again.detail.submodules, ['alpha', 'libs/inner sub', 'zeta-sub']);
+  writeFileSync(join(world.repository, '.gitmodules'), sections.join(''));
+  git(world.repository, ['add', '.gitmodules']);
+  const quiet = ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Name them'];
+  git(world.repository, quiet);
+  await refusesAll('with .gitmodules');
 });
 
 test('verify plan refuses a gitlink when .gitmodules is also present without starting the adapter (S2)', async (t) => {

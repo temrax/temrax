@@ -95,12 +95,19 @@ test('the recheck holds without execution: no move, or a move without test impac
   const { toy } = world.world;
   toy.run('config', 'lfs.repositoryformatversion', '0');
   assert.equal((await recheck(input())).outcome, 'holds');
-  toy.run('config', 'lfs.url', 'https://example.invalid/lfs');
-  assert.deepEqual(await recheck(input()), {
-    outcome: 'stale',
-    reason: 'unsafe_git_configuration',
-    detail: ['lfs.url'],
-  });
+  for (const [key, value] of [
+    ['lfs.url', 'https://example.invalid/lfs'],
+    ['filter.lfs.clean', 'example-program'],
+  ] as const) {
+    toy.run('config', key, value);
+    assert.deepEqual(await recheck(input()), {
+      outcome: 'stale',
+      reason: 'unsafe_git_configuration',
+      detail: [key],
+    });
+    toy.run('config', '--unset', key);
+  }
+  assert.equal((await recheck(input())).outcome, 'holds');
   toy.run('config', '--remove-section', 'lfs');
 
   const docs = moveBase({ 'docs/other.md': '# Other\n\nMore documentation.\n' });

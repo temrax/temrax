@@ -30,6 +30,7 @@ export const HARMLESS: readonly (readonly [string, string, string])[] = [
   ['commit.verbose', 'true', 'only `git commit` reads it'],
   ['maintenance.auto', 'true', 'the default of Git, and a fetch of Temrax switches it off'],
   ['maintenance.strategy', 'incremental', 'only `git maintenance run` reads it'],
+  ['lfs.repositoryformatversion', '0', 'only Git LFS reads it, as the number of its own format'],
   ['gui.wmstate', 'zoomed', 'only the window of `git gui` reads it'],
   ['gui.encoding', 'utf-8', 'only the windows of `git gui` and `gitk` read it'],
 ];

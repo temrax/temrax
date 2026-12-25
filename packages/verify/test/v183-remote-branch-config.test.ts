@@ -264,6 +264,58 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
   assert.equal(admitted.outcome, 'admitted');
 });
 
+test('of one configuration with everything that passes, exactly what is added is named', async (t) => {
+  const { toy } = await toyWorld(t);
+  const file = join(toy.repository, '.git', 'config');
+  for (const key of ['remote.pushDefault', 'branch.autoSetupMerge', 'branch.autoSetupRebase'])
+    toy.run('config', key, 'x');
+  toy.run('config', 'branch.sort', '-committerdate');
+  for (const name of ['origin', 'up.stream'])
+    for (const key of [...INERT_REMOTE, 'example']) toy.run('config', `remote.${name}.${key}`, 'x');
+  for (const name of ['main', 'release.1'])
+    for (const key of [...INERT_BRANCH, 'example', 'gk-last-accessed'])
+      toy.run('config', `branch.${name}.${key}`, 'x');
+  toy.run('config', 'branch.fork.remote', 'https://example.invalid/fork.git');
+  toy.run('config', 'branch.feature/a.remote', 'origin');
+  for (const [key, value] of TOOLS) toy.run('config', key, value);
+  assert.deepEqual(await untrustedConfigurationKeys(toy), []);
+
+  const everyKey = readFileSync(file);
+  const names = async (what: string, keys: readonly string[], more = '') => {
+    for (const key of keys) toy.run('config', key, 'x');
+    appendFileSync(file, more);
+    const expected = keys.map((key) => {
+      const at = key.lastIndexOf('.');
+      return key.slice(0, at) + key.slice(at).toLowerCase();
+    });
+    if (more !== '') expected.push('remote..url', 'branch..remote');
+    assert.deepEqual(await untrustedConfigurationKeys(toy), expected.sort(), what);
+    writeFileSync(file, everyKey);
+    assert.deepEqual(await untrustedConfigurationKeys(toy), [], `${what}, undone`);
+  };
+  const variables = ['uploadpack', 'receivepack', 'vcs', 'proxy', 'proxyAuthMethod'];
+  await names('variables that act', [
+    ...['origin', 'up.stream'].flatMap((name) =>
+      [...variables, 'serverOption'].map((key) => `remote.${name}.${key}`),
+    ),
+    'branch.main.mergeOptions',
+    'branch.feature/a.b.mergeOptions',
+  ]);
+  await names('directly below', ['branch.example', 'remote.example', 'remote.uploadpack']);
+  await names(
+    'names of a remote',
+    [
+      ...['.', '..', 'a/b', 'a\\b', 'a:b'].map((name) => `remote.${name}.url`),
+      ...['fetch', 'gh-resolved', 'example'].map((key) => `remote.a/b.${key}`),
+    ],
+    '[remote ""]\n\turl = x\n[branch ""]\n\tremote = x\n',
+  );
+  // One of them in the configuration of the worktree alone.
+  toy.run('config', 'extensions.worktreeConfig', 'true');
+  toy.run('config', '--worktree', 'remote.side.uploadpack', 'x');
+  assert.deepEqual(await untrustedConfigurationKeys(toy), ['remote.side.uploadpack']);
+});
+
 test('every remote.<name>.* and branch.<name>.* key documented by git help -c is classified as inert or refused', async (t) => {
   const { toy } = await toyWorld(t);
   const output = execFileSync(toy.git, ['help', '-c'], { encoding: 'utf8' });

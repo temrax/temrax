@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -491,7 +492,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
 
       const what = `${setting} ${more} ${isSystem ? 'system' : 'user'}`;
       writeFileSync(exception, `[core]\n\tsymlinks = ${other[setting]}\n`);
-      writeFileSync(user, `[core]\n\tsymlinks = ${setting}\n${more}`);
+      writeFileSync(user, `[core]\n\tsymlinks = ${setting}\n\tlongpaths = true\n${more}`);
       const read = execFileSync(gitPath(), ['-C', world.repository, 'config', 'core.symlinks'], {
         encoding: 'utf8',
       }).trim();
@@ -499,6 +500,18 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       const settings = () =>
         [ownConfig, user, empty, exception].map((file) => readFileSync(file, 'utf8'));
       const before = settings();
+      // Among them the folder of the registrations and a configuration for a worktree alone.
+      const names = () => readdirSync(dirname(ownConfig)).sort();
+      const namesBefore = names();
+      const leavesNothing = () => {
+        assert.equal(worktrees(), 1, what);
+        assert.deepEqual(settings(), before, what);
+        assert.deepEqual(
+          names().filter((name) => /^(?:worktrees|config)/u.test(name)),
+          namesBefore.filter((name) => /^(?:worktrees|config)/u.test(name)),
+          what,
+        );
+      };
 
       const holds = async (checkout: string, commit: string) => {
         for (const path of ['HomebrewFormula', longLink])
@@ -508,11 +521,12 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
             `${path}: ${what}`,
           );
         assert.equal(readFileSync(join(checkout, long), 'utf8'), 'content\n');
-        assert.equal(
-          await workingTreeDifference({ repository: checkout, git: gitPath() }, commit),
-          null,
-          what,
-        );
+        const ask = () => workingTreeDifference({ repository: checkout, git: gitPath() }, commit);
+        assert.equal(await ask(), null, what);
+        writeFileSync(join(checkout, long), 'cOntent\n');
+        assert.equal(await ask(), 'dirty_tree', what);
+        writeFileSync(join(checkout, long), 'content\n');
+        assert.equal(await ask(), null, what);
       };
       let confirmed = '';
       const exit = await confirm(
@@ -527,8 +541,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       assert.equal(exit, EXIT.passed, what);
       assert.ok(confirmed !== '' && !existsSync(confirmed), what);
       // Asked here, because the end of the next checkout would clean up after this one.
-      assert.equal(worktrees(), 1, what);
-      assert.deepEqual(settings(), before, what);
+      leavesNothing();
       // The command from end to end, looked at while it asks for the tests of its checkout.
       const checkouts = join(world.host.home, '.temrax', 'state', 'verify', 'confirm');
       const seen: string[] = [];
@@ -540,7 +553,8 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
             const { cwd } = args[0];
             if (dirname(cwd) === checkouts) {
               seen.push(cwd);
-              await holds(cwd, 'HEAD');
+              const made = ['-C', cwd, 'rev-parse', 'HEAD'];
+              await holds(cwd, execFileSync(gitPath(), made, { encoding: 'utf8' }).trim());
             }
             return adapter(...args);
           };
@@ -550,8 +564,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       assert.equal(world.line().outcome, 'confirmed', what);
       assert.ok(seen.length > 0, what);
       assert.deepEqual(readdirSync(checkouts), [], what);
-      assert.equal(worktrees(), 1, what);
-      assert.deepEqual(settings(), before, what);
+      leavesNothing();
 
       const gate = join(world.root, 'gate-checkout');
       await addCheckout(repository, head, gate);
@@ -561,7 +574,85 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
         await removeCheckout(repository, gate);
       }
       assert.equal(existsSync(gate), false);
-      assert.equal(worktrees(), 1, what);
-      assert.deepEqual(settings(), before, what);
+      leavesNothing();
     }
+});
+
+test('no program of the user or the repository starts while a checkout is made, though plain Git starts each', async (t) => {
+  const world = teamWorld(t);
+  const repository = { repository: world.repository, git: gitPath() };
+  writeFileSync(join(world.repository, '.gitattributes'), 'filtered.txt filter=example\n');
+  writeFileSync(join(world.repository, 'filtered.txt'), 'content\n');
+  git(world, 'add', '.gitattributes', 'filtered.txt');
+  git(world, ...author, 'commit', '--quiet', '-m', 'add a filtered file');
+  const head = headOf(world);
+
+  const slashed = (path: string) => path.replaceAll('\\', '/');
+  const markers = join(world.root, 'markers');
+  const hooks = join(world.root, 'user-hooks');
+  mkdirSync(markers);
+  mkdirSync(hooks);
+  const program = (file: string, name: string, more: string) => {
+    writeFileSync(file, `#!/bin/sh\necho x > "${slashed(join(markers, name))}"\n${more}`);
+    chmodSync(file, 0o755);
+    return slashed(file);
+  };
+  const smudge = program(join(world.root, 'smudge.sh'), 'smudge', 'cat\n');
+  const monitor = program(join(world.root, 'monitor.sh'), 'monitor', 'exit 1\n');
+  program(join(hooks, 'post-checkout'), 'hook', '');
+  const user = join(world.root, 'user.gitconfig');
+  const lines = [
+    `[core]\n\thooksPath = "${slashed(hooks)}"\n\tfsmonitor = "${monitor}"`,
+    `[filter "example"]\n\tsmudge = "${smudge}"\n\trequired = true\n`,
+  ];
+  writeFileSync(user, lines.join('\n'));
+  const own = { GIT_CONFIG_GLOBAL: user, GIT_CONFIG_NOSYSTEM: '1' };
+  const saved = Object.keys(own).map((key) => [key, process.env[key]] as const);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, own);
+
+  const startsInPlainGit = (...expected: string[]) => {
+    const plain = join(world.root, 'plain');
+    git(world, 'worktree', 'add', '--detach', plain, head);
+    assert.deepEqual(readdirSync(markers).sort(), expected);
+    git(world, 'worktree', 'remove', '--force', plain);
+    rmSync(markers, { recursive: true });
+    mkdirSync(markers);
+  };
+  startsInPlainGit('hook', 'monitor', 'smudge');
+
+  const holds = async (checkout: string, commit: string) => {
+    assert.equal(readFileSync(join(checkout, 'filtered.txt'), 'utf8'), 'content\n');
+    const target = { repository: checkout, git: gitPath() };
+    assert.equal(await workingTreeDifference(target, commit), null);
+  };
+  const adds = async (what: string) => {
+    const checkout = join(world.root, 'gate-checkout');
+    await addCheckout(repository, head, checkout);
+    try {
+      await holds(checkout, head);
+    } finally {
+      await removeCheckout(repository, checkout);
+    }
+    assert.deepEqual(readdirSync(markers), [], what);
+  };
+  await adds('of the user');
+  const exit = await confirm(world.host, request(world, head), async (_host, made, merge) => {
+    await holds(made.repository, merge.commit);
+    return EXIT.passed;
+  });
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(readdirSync(markers), [], 'confirm');
+
+  writeFileSync(user, '');
+  mkdirSync(join(world.repository, '.git', 'hooks'), { recursive: true });
+  program(join(world.repository, '.git', 'hooks', 'post-checkout'), 'hook', '');
+  git(world, 'config', 'core.fsmonitor', monitor);
+  startsInPlainGit('hook', 'monitor');
+  await adds('of the repository');
 });

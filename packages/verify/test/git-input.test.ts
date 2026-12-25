@@ -10,10 +10,14 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
   const { toy } = await toyWorld(t);
   const head = toy.run('rev-parse', 'HEAD');
   const input = brokenInput(t);
+  const ask = async (...args: string[]) => {
+    const { code, stdout } = await runGit(toy, args);
+    return [code, stdout.toString()];
+  };
   // Once with a Git that ends with 0 and once with one that ends with 1.
   const ways: readonly (readonly [() => Promise<unknown>, unknown])[] = [
-    [async () => (await runGit(toy, ['rev-parse', '--verify', head])).code, 0],
-    [async () => (await runGit(toy, ['rev-parse', '--verify', '--quiet', 'none'])).code, 1],
+    [() => ask('rev-parse', '--verify', head), [0, `${head}\n`]],
+    [() => ask('rev-parse', '--verify', '--quiet', 'none'), [1, '']],
   ];
   for (const [call, expected] of ways) {
     for (const name of ['EPIPE', 'ENOTCONN']) {
