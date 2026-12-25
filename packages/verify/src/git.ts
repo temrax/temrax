@@ -472,8 +472,9 @@ async function treeDifference(
     );
     if (dirty) return 'dirty_tree';
   }
-  const allowTextLinks =
-    nonDirs.some(({ entry }) => entry.mode === '120000') && (await symlinksDisabled(target));
+  // Asked once, and only when a link lies as a plain file.
+  let disabled: Promise<boolean> | undefined;
+  const allowsTextLinks = () => (disabled ??= symlinksDisabled(target));
   const fileSlots: (TreeEntry | undefined)[] = new Array(entries.length);
   await runBounded(
     nonDirs,
@@ -495,7 +496,7 @@ async function treeDifference(
             !matchesWindowsSymlinkTarget(bytes, entry.object)
           )
             dirty = true;
-        } else if (allowTextLinks && status.isFile()) {
+        } else if (status.isFile() && (await allowsTextLinks())) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
             const bytes = await readFile(path).catch(() => null);
@@ -742,6 +743,7 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
       if ((budget -= 1) < 0 || !isUtf8(child.name)) return false;
       const name = child.name.toString('utf8');
       if (['.gitignore', '.git'].includes(openedName(name))) return false;
+      if (process.platform === 'win32' && name.endsWith('.')) return false;
       if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
       // The listing takes a junction by volume and a folder kept in the cloud for a link, `lstat` for a
       // folder. Where it lies tells the two apart.
