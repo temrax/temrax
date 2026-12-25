@@ -807,7 +807,9 @@ function sourceCountsByProjectDir(
 }
 
 const workflowFilePattern = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
-const dotnetTestCommand = /^(?:&\s+)?dotnet\s+test(?=\s|$)(.*)$/iu;
+const dotnetTestCommand = /^dotnet(?:\.exe)?\s+test(?=\s|$)(.*)$/iu;
+const containsDotnetTest = /\bdotnet(?:\.exe)?\s+test(?=\s|$|["';)&|}`])/iu;
+const shellDirChange = /^(?:cd|pushd|set-location|sl)(?=\s|$)(.*)$/iu;
 const runKeyPattern = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/u;
 const blockScalarPattern = /^[|>][+-]?\d*(?:\s+#.*)?$/u;
 const dotnetValueFlags = new Set([
@@ -887,6 +889,11 @@ function splitShellCommands(line: string): readonly string[] {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
     if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        current += ch + line[i + 1]!;
+        i += 1;
+        continue;
+      }
       current += ch;
       if (ch === quote) quote = null;
       continue;
@@ -919,6 +926,59 @@ function splitShellCommands(line: string): readonly string[] {
   return segments;
 }
 
+/**
+ * Strips leading PowerShell `&`, plain `env`, and POSIX `NAME=value` command-local assignments
+ * from a shell segment and returns the trailing arguments if it starts with `dotnet test`.
+ */
+function parseDotnetTestArgs(segment: string): string | null {
+  let i = 0;
+  const len = segment.length;
+  const skipSpace = () => {
+    while (i < len && /\s/u.test(segment[i]!)) i += 1;
+  };
+  skipSpace();
+  if (segment[i] === '&' && i + 1 < len && /\s/u.test(segment[i + 1]!)) {
+    i += 1;
+    skipSpace();
+  }
+  while (i < len) {
+    if (/^env\s+(?!-)/u.test(segment.slice(i))) {
+      i += 3;
+      skipSpace();
+      continue;
+    }
+    const assign = /^[A-Za-z_][A-Za-z0-9_]*=/u.exec(segment.slice(i));
+    if (!assign) break;
+    i += assign[0].length;
+    let quote: '"' | "'" | null = null;
+    while (i < len) {
+      const ch = segment[i]!;
+      if (quote !== null) {
+        if (quote === '"' && ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (/\s/u.test(ch)) break;
+      if (ch === '&' || ch === '|' || ch === ';' || ch === '<' || ch === '>') return null;
+      i += 1;
+    }
+    if (quote !== null) return null;
+    if (i >= len || !/\s/u.test(segment[i]!)) return null;
+    skipSpace();
+  }
+  const match = dotnetTestCommand.exec(segment.slice(i));
+  return match ? match[1]! : null;
+}
+
 function tokenizeShellArgs(rest: string): readonly string[] {
   const tokens: string[] = [];
   let current = '';
@@ -926,6 +986,11 @@ function tokenizeShellArgs(rest: string): readonly string[] {
   for (let i = 0; i < rest.length; i += 1) {
     const ch = rest[i]!;
     if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < rest.length) {
+        current += rest[i + 1]!;
+        i += 1;
+        continue;
+      }
       if (ch === quote) quote = null;
       else current += ch;
       continue;
@@ -1025,10 +1090,19 @@ function workflowSelectedProjects(
         i += 1;
       }
       for (const segment of splitShellCommands(combined)) {
-        const match = dotnetTestCommand.exec(segment);
-        if (!match) continue;
+        const dirChange = shellDirChange.exec(segment);
+        if (dirChange) {
+          const dest = dirChange[1]!.trim().replace(/^['"]|['"]$/gu, '');
+          if (dest !== '.' && dest !== './') hasCustomWorkingDir = true;
+          continue;
+        }
+        const argsText = parseDotnetTestArgs(segment);
+        if (argsText === null) {
+          if (containsDotnetTest.test(segment)) return null;
+          continue;
+        }
         foundInWorkflow = true;
-        const target = dotnetTestTarget(tokenizeShellArgs(match[1]!));
+        const target = dotnetTestTarget(tokenizeShellArgs(argsText));
         if (target === 'whole' || target === 'dynamic') return null;
         const norm = target
           .replaceAll('\\', '/')

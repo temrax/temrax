@@ -1370,7 +1370,29 @@ test('V1.148: .NET follows explicit CI workflow project selection and names omit
   assert.equal(stepNameOnly.commands.length, 4);
   assert.equal(stepNameOnly.notRun, undefined);
 
-  // Counterparts: solution-wide, bare, dynamic, or custom working-directory workflows keep all 4 projects.
+  // Codex 2 follow-up: command-local env assignments (`CI=true dotnet test B`) keep B alongside A,
+  // while wrapped or conditional `dotnet test` invocations fail closed and keep all projects.
+  const envAssigned = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests',
+      '      - run: CI=true DOTNET_NOLOGO=1 dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    envAssigned.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(envAssigned.notRun?.length, 2);
+
+  // Counterparts: solution-wide, bare, dynamic, conditional/wrapped, or custom working-directory
+  // workflows keep all 4 projects instead of dropping a suite on an incomplete read.
   for (const [label, wf] of [
     ['solution', '      - run: dotnet test App.slnx\n'],
     [
@@ -1381,6 +1403,20 @@ test('V1.148: .NET follows explicit CI workflow project selection and names omit
     [
       'working-directory alongside matched project',
       '      - working-directory: tools\n        run: dotnet test ./src/Tests/Runtime.Tests\n',
+    ],
+    [
+      'shell conditional second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: if [ -d src/Tests/Diagnostic.Tests ]; then dotnet test ./src/Tests/Diagnostic.Tests; fi\n',
+    ],
+    [
+      'subshell or wrapper around second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: timeout 60 dotnet test ./src/Tests/Diagnostic.Tests\n',
+    ],
+    [
+      'shell cd inside workflow',
+      '      - run: cd tools && dotnet test ./src/Tests/Runtime.Tests\n',
     ],
   ] as const) {
     const all = configured({
