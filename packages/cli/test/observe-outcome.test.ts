@@ -21,7 +21,7 @@ import {
 import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AmountView, ObservationReport } from '@temrax/observer';
 import { ROUTED_WORKER } from '@temrax/telemetry';
@@ -139,7 +139,7 @@ function delivered(t: TestContext, gate: Gate) {
     assert.equal(await run(['observe', ...args], world.host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
     const report: ObservationReport = JSON.parse(readFileSync(join(root, line.reportJson), 'utf8'));
-    return { line, report, markdown: readFileSync(join(root, line.report), 'utf8') };
+    return { line, report, markdown: readFileSync(line.report, 'utf8') };
   };
 }
 
@@ -189,8 +189,12 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     const head = git(repository, null, 'rev-parse', main);
     git(repository, null, 'update-ref', main, `${head}~2`);
     const early = await cost();
-    // A change that the gate blocked will not come with a fetch.
-    assert.deepEqual([early.unfetched, early.outcomes], [gate === 'red' ? 0 : 1, []]);
+    // A change that the gate blocked will not come with a fetch. It stands there with the reason.
+    const rows = early.outcomes.map((item) => [item.pullRequest, item.state, ...item.reasons]);
+    assert.deepEqual(
+      [early.unfetched, rows],
+      gate === 'red' ? [0, [[PULL, 'refused', 'verify_missing']]] : [1, []],
+    );
     if (gate === 'red') continue;
     git(repository, null, 'update-ref', main, head);
 
@@ -258,11 +262,30 @@ test('typed in the project folder, observe needs no option and ends with the cos
   await markCaller({ ...world.host, environment }, ['verify', 'run', '--repository', worktree]);
   assert.equal(readdirSync(placesOf(world.home).sessionMarks).length, 1);
 
-  // The host may name a store for another project. This one never writes into it.
+  // The host may name a store and results for another project. This one never writes into the store, and
+  // says nothing of results that are not its own or cannot be read.
   const foreign = join(world.root, 'foreign-store');
   mkdirSync(foreign);
-  const first = await typed(t, world, repository, { TEMRAX_OBS_OBSERVATION_ROOT: foreign });
+  const theirs = join(world.root, 'their-results');
+  put(join(theirs, 'open', 'result.json'), JSON.stringify(fixtureObject('router-result-v1.json')));
+  put(join(theirs, 'large', 'result.json'), ' '.repeat(5 * 1024 * 1024));
+  const first = await typed(t, world, repository, {
+    TEMRAX_OBS_OBSERVATION_ROOT: foreign,
+    TEMRAX_OBS_OBSERVATION_ROUTER_RESULTS: theirs,
+  });
   assert.equal(first.exit, EXIT.passed);
+  assert.equal(first.line.staleness.oldestUnstored, null);
+  assert.ok(isAbsolute(first.line.report) && existsSync(first.line.report), first.line.report);
+  const stored = first.line.report.replace(/\.md$/u, '.json');
+  const { gaps } = JSON.parse(readFileSync(stored, 'utf8')) as ObservationReport;
+  assert.deepEqual(
+    gaps.filter(({ id }) => id === 'router_results_awaiting_binding' || id === 'source_refused'),
+    [],
+  );
+  // Whoever names the folder in the call asks for it.
+  const named = await typed(t, world, repository, {}, ['--router-results', theirs]);
+  assert.notEqual(named.line.staleness.oldestUnstored, null);
+  assert.equal(named.line.gaps, first.line.gaps + 2);
   // 400,000 output tokens at 0.50 USD per million are 0.20 USD. The rest of both responses, with 200
   // tokens written for one hour at 0.20 USD per million, adds 0.0001336 USD.
   assert.equal(
@@ -1976,4 +1999,167 @@ test('an answer at a speed without a price keeps the cost of its change incomple
     assert.equal(outcome!.complete, speed === 'standard');
     assert.equal('cost/missing_cost' in outcome!.missing, speed === 'fast');
   }
+});
+
+/** Deliveries of a change that has not landed: their test runs, and what GitHub says of the pull request. */
+function delivering(t: TestContext) {
+  const { world, repository } = project(t, 'tests', false);
+  const hand = changes(world, repository);
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  const at = (minute: string) => `2030-01-02T${minute}:00Z`;
+  const records: string[] = [];
+  let stored: string | undefined;
+  /** The gate decides about the head of a folder, on the main line of this moment. */
+  function decided(pullRequest: number, folder: string, minute: string, gate: Gate = 'tests') {
+    const [head, tree] = git(folder, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
+    const subject = { repository: 'toy-org/toy-repo', pullRequest, base: hand.main(), head, tree };
+    records.push(decisionText(gate, subject));
+    stored = store(repository, 'decisions', records, at(minute), stored);
+  }
+  /** One commit on the main line under a title of its own. */
+  function landed(message: string, minute: string, branch: string) {
+    const merged = ['merge-tree', '--write-tree', hand.main(), branch];
+    const [tree] = git(repository, null, ...merged).split('\n');
+    const commit = git(
+      repository,
+      at(minute),
+      'commit-tree',
+      tree!,
+      '-p',
+      hand.main(),
+      '-m',
+      message,
+    );
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+  }
+  const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`;
+  const says = (id: string, answers: Readonly<Record<string, number>>) =>
+    sessionElsewhere(
+      world,
+      Object.fromEntries(Object.entries(answers).map(([when, count]) => [when, count * OUTPUT])),
+      id,
+    );
+  const report = async () => (await reported(t, world, repository)).report;
+  const results = join(placesOf(world.home).state, 'verify', 'results');
+  /** The test run of a delivery, and the collection that `temrax deliver` starts after it. */
+  async function tested(folder: string, pull: number, verdict: 'passed' | 'failed' | 'blocked') {
+    const run = fixtureObject('verify-result-v1.json');
+    const candidate = git(folder, null, 'rev-parse', 'HEAD');
+    if (verdict === 'failed') run.counts = { ...run.counts, passed: 4, failed: 1 };
+    const reason = { passed: null, failed: 'red_evidence', blocked: 'no_results' }[verdict];
+    const name = `${pull}-${candidate}`;
+    put(
+      join(results, name, 'verify-result.json'),
+      JSON.stringify({ ...run, candidate, verdict, reason }),
+    );
+    const host = { ...world.host, github: () => assert.fail('nobody asks GitHub') };
+    const github = [
+      '--fetch',
+      '--github-repository',
+      'toy-org/toy-repo',
+      '--github-pull-request',
+      `${pull}`,
+    ];
+    const { exit, line } = await typed(t, { ...world, host }, folder, {}, github);
+    assert.equal(exit, EXIT.passed);
+    return line;
+  }
+  async function rows() {
+    assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), 0);
+    const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+    const { report } = await reported(t, world, repository);
+    assertSameFigures(html, report);
+    const shown = dataOf(html).cost!.outcomes.filter((item) => Number(item.pullRequest) >= 10);
+    return shown.map(({ pullRequest, state, reasons, cost }) => ({
+      ...{ pullRequest, state, reasons, usd: Number(cost.max) / 1e9 },
+    }));
+  }
+  const more = { repository, at, session, says, decided, landed, report };
+  return { ...hand, ...more, tested, rows };
+}
+
+test('a refused delivery is a row with its reason and its cost until the change lands', async (t) => {
+  const { at, main, session, says, change, mark, squash, decided, tested, rows, report } =
+    delivering(t);
+  // The same session landed another change first.
+  const first = change('first', at('10:00'), main());
+  await mark(first, '10:01', session(1));
+  squash(first, at('10:02'), 12);
+  const second = change('second', at('10:04'), main());
+  await mark(second, '10:06', session(1));
+  says(session(1), { '10:00': 1, '10:05': 2, '10:08': 4 });
+  assert.deepEqual(await rows(), [
+    {
+      ...{ pullRequest: 12, state: 'not_verified', usd: priceOf(1) },
+      reasons: ['verification_missing', 'review_missing'],
+    },
+  ]);
+
+  const line = await tested(second, 13, 'failed');
+  assert.deepEqual([line.deliveries, line.verifyResultsAwaitingBinding], [3, 1]);
+  const landed = (await rows()).filter((item) => item.pullRequest === 12);
+  const refused = { pullRequest: 13, state: 'refused', reasons: ['red_evidence'] };
+  // The page asks no service. It remembers the pull request from the collection after the delivery.
+  assert.deepEqual(await rows(), [...landed, { ...refused, usd: priceOf(2) }]);
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2), 0], none: priceOf(4) },
+  });
+
+  // The next delivery passes the tests and the gate, and nobody has fetched the landing yet.
+  commit(second, at('10:09'), 'second.txt', 'Mend it');
+  await mark(second, '10:10', session(1));
+  await tested(second, 13, 'passed');
+  decided(13, second, '10:11');
+  assert.deepEqual(await rows(), landed);
+  squash(second, at('10:12'), 13);
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
+  });
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
+    [
+      [12, 'not_verified'],
+      [13, 'verified'],
+    ],
+  );
+});
+
+for (const [how, reason] of [
+  ['failed', 'red_evidence'],
+  ['blocked', 'no_results'],
+  ['passed', null],
+] as const)
+  test(`a change whose last test run ${how} is ${reason ? 'refused' : 'only open'}`, async (t) => {
+    const { at, main, session, says, change, mark, tested, rows } = delivering(t);
+    const folder = change('only', at('10:00'), main());
+    await mark(folder, '10:01', session(1));
+    says(session(1), { '10:00': 1 });
+    await tested(folder, 13, how);
+    const row = { pullRequest: 13, state: 'refused', reasons: [reason], usd: priceOf(1) };
+    assert.deepEqual(await rows(), reason === null ? [] : [row]);
+  });
+
+test('the gate refuses a delivery until it decides otherwise or main holds the files', async (t) => {
+  const { repository, at, main, session, says, change, mark, landed, decided, rows, report } =
+    delivering(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  decided(20, lower, '10:02', 'red');
+  // The upper branch stands on the lower one, whose work is not its own.
+  const upper = change('upper', at('10:03'), 'lower');
+  await mark(upper, '10:04', session(2));
+  decided(21, upper, '10:05', 'red');
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2 });
+  const row = (pullRequest: number, usd: number) => ({
+    ...{ pullRequest, state: 'refused', reasons: ['verify_missing'], usd },
+  });
+  assert.deepEqual(await rows(), [row(20, priceOf(1)), row(21, priceOf(2))]);
+  decided(21, upper, '10:06');
+  assert.deepEqual(await rows(), [row(20, priceOf(1))]);
+  // Somebody landed it by hand, under a title of its own.
+  landed('Bring it', '10:07', 'lower');
+  assert.deepEqual(await rows(), []);
+  assert.equal(git(repository, null, 'log', '-1', '--format=%s', main()), 'Bring it');
+  assert.equal(costsOf(await report()).none, priceOf(1 + 2));
 });

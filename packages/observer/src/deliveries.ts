@@ -222,7 +222,9 @@ export async function readMainLine(
         ...(decided === undefined ? {} : { decision: landingDecision(decided, commit, parents) }),
       });
   }
-  return { merges, unregistered, landings };
+  /** Everything the main line ended with, whether or not its words name a pull request. */
+  const line = commits.map(({ commit, tree }) => ({ commit, tree }));
+  return { merges, unregistered, landings, line };
 }
 
 const landingDecision = (
