@@ -229,8 +229,10 @@ export function fetchBranch(
         [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
         {
           cwd: repository,
-          // Git would ask another remote for an object that is missing, with the program it names.
-          env: { ...environment, ...ALONE, ...(github === null ? { GIT_NO_LAZY_FETCH: '1' } : {}) },
+          // For an object that is missing, Git would ask whatever address the configuration names, or
+          // start the program there. A partial clone may need one: then the branch stays where it is
+          // until the next fetch by hand, which the page names.
+          env: { ...environment, ...ALONE, GIT_NO_LAZY_FETCH: '1' },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.
