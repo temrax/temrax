@@ -372,8 +372,8 @@ decides:
    its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
    not part of the bound tree. A `.gitignore` file that is itself untracked can ignore itself and what
    its rules match, a whole folder included, and a folder that a rule matches as a whole is not looked
-   into: `git status` shows neither;
-   what execution reads from them is the execution's concern.
+   into: `git status` shows neither. What execution reads from ignored files is the execution's
+   concern. A file or folder named `.git` inside a tracked folder is not seen.
 6. `base_not_ancestor`: the base is not an ancestor of the head.
 7. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
    base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.
@@ -452,7 +452,8 @@ ignore file (`.gitignore` in any case of its name, wherever it lies, a declared 
 folder holding one that rules from outside it do not already ignore whole (only the ignore files the
 run started with may hide a file; a cache folder the tree ignores may keep its own ignore file); an
 untracked ignore file that was there at the start still has the bytes it had then (one inside a cache
-folder that the tree ignores whole may change); and, before the start and each dispatch, the environment and the tools read
+folder that the tree ignores whole may change; on Windows a file in a folder whose name ends in a dot is
+not seen here); and, before the start and each dispatch, the environment and the tools read
 again give the bound profile digest. Before a dispatch it runs once the slot hold is acquired, right
 before anything is removed and the command starts, so nothing waits between the check and the
 start. A failed check before a dispatch blocks it (`tree_changed` or `profile_changed`, run reason
