@@ -4,6 +4,7 @@
 // a halt).
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { linkTarget } from '../../core/test/support/link-target.ts';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -508,19 +509,21 @@ test('read-only QA follows the configured route and switches on exhausted credit
   }
 });
 
-test('a dangling link at the temporary halt snapshot gives way to the partial copy', (t) => {
-  const space = workspace(t);
-  const write = space.write();
-  const guard = fileWorkspaceGuard(write);
-  guard.save();
-  symlinkSync(join(space.root, 'missing'), join(write.stateDirectory, '.halt.tmp'), 'junction');
-  writeFileSync(space.target, 'partial');
-  guard.keepPartial();
-  assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
-  const halt = join(write.stateDirectory, 'halt');
-  assert.ok(lstatSync(halt).isDirectory());
-  assert.equal(read(join(halt, '0')), 'partial');
-  assert.deepEqual(JSON.parse(read(join(halt, 'manifest.json'))), {
-    files: [{ path: space.target, sha256: createHash('sha256').update('partial').digest('hex') }],
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the halt snapshot replaces a link to a ${kind} directory with the partial copy`, (t) => {
+    const space = workspace(t);
+    const write = space.write();
+    const guard = fileWorkspaceGuard(write);
+    guard.save();
+    symlinkSync(linkTarget(t, kind), join(write.stateDirectory, '.halt.tmp'), 'junction');
+    writeFileSync(space.target, 'partial');
+    guard.keepPartial();
+    assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
+    const halt = join(write.stateDirectory, 'halt');
+    assert.ok(lstatSync(halt).isDirectory());
+    assert.equal(read(join(halt, '0')), 'partial');
+    assert.deepEqual(JSON.parse(read(join(halt, 'manifest.json'))), {
+      files: [{ path: space.target, sha256: createHash('sha256').update('partial').digest('hex') }],
+    });
   });
-});
+}

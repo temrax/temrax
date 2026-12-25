@@ -1,6 +1,7 @@
 // What the reports of a project test command prove and what the run deletes before it
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
+import { linkTarget } from '../../core/test/support/link-target.ts';
 import {
   existsSync,
   lstatSync,
@@ -367,18 +368,20 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
 });
 
-test('a dangling link at the private report folder gives way to fresh reports', async (t) => {
-  const own = command({ reports: [{ files: '{reports}/*.xml' }] });
-  const result = await runOnce(
-    t,
-    own,
-    plan({ write: { '{reports}/a.xml': PASSED } }),
-    (_repository, root) => {
-      const folder = join(root, 'private', reportFolder(own.name));
-      mkdirSync(dirname(folder), { recursive: true });
-      symlinkSync(join(root, 'missing'), folder, 'junction');
-    },
-  );
-  assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
-  assert.deepEqual(result.evidence, ONE);
-});
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the private report folder replaces a link to a ${kind} directory with fresh reports`, async (t) => {
+    const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+    const result = await runOnce(
+      t,
+      own,
+      plan({ write: { '{reports}/a.xml': PASSED } }),
+      (_repository, root) => {
+        const folder = join(root, 'private', reportFolder(own.name));
+        mkdirSync(dirname(folder), { recursive: true });
+        symlinkSync(linkTarget(t, kind), folder, 'junction');
+      },
+    );
+    assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+    assert.deepEqual(result.evidence, ONE);
+  });
+}
