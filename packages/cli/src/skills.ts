@@ -194,8 +194,9 @@ package's own line; change other lines of the plan only for a split. A package i
 its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
 product behaves today, \`main\` is right.
 
-\`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
-long as the tests take, and do not end it early.
+\`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
+Give the command as long as the tests take, even when it is quiet. Read the outcome.
+A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.
 
 In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
 request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
@@ -211,7 +212,7 @@ const commands = [
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
   ],
-  ['temrax-ship', `Deliver one package with Temrax, checked and merged. ${runs}`, ship],
+  ['temrax-ship', `Check one package with Temrax and follow its delivery. ${runs}`, ship],
 ] as const;
 
 const guard = 'disable-model-invocation: true\n';

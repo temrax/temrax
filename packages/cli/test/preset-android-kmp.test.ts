@@ -464,3 +464,177 @@ test('React Native layout: green Node root plus android/ without unit tests conf
     },
   ]);
 });
+
+test('V1.143: Gradle includeBuild listed in notRun is excluded from report modules, and dynamic includeBuild refuses', () => {
+  // mockito/mockito shape: mixed Android + pure-JVM Gradle build with pluginManagement
+  // includeBuild("build-logic") whose nested convention subproject holds tests.
+  const mockitoShape: Files = {
+    'settings.gradle.kts': [
+      'pluginManagement {',
+      '  includeBuild("build-logic")',
+      '}',
+      'include(":mockito-core", ":mockito-integration-tests:android-tests")',
+    ].join('\n'),
+    gradlew: '',
+    'build-logic/conventions/src/main/kotlin/mockito.test-conventions.gradle.kts':
+      'plugins { id("java") }',
+    'build-logic/conventions/src/test/kotlin/JUnitCompatibilityTest.kt': '@Test fun ok() {}',
+    'mockito-core/build.gradle.kts': 'plugins { id("java-library") }',
+    'mockito-core/src/test/java/org/mockito/CoreTest.java': '@Test void ok() {}',
+    'mockito-integration-tests/android-tests/build.gradle.kts':
+      'plugins { id("com.android.application") }',
+    'mockito-integration-tests/android-tests/src/test/java/org/mockito/AndroidUnitTest.java':
+      '@Test void ok() {}',
+    'mockito-integration-tests/android-tests/src/androidTest/java/org/mockito/DeviceTest.java':
+      '@Test void device() {}',
+  };
+  const answer = answerOf(mockitoShape);
+  assert.equal(answer.commands.length, 1);
+  const [cmd] = answer.commands;
+  assert.ok(cmd!.reports !== 'stdout');
+  assert.equal(cmd!.reports[0]!.files, '{module}/build/test-results/testDebugUnitTest/TEST-*.xml');
+  assert.equal(cmd!.reports[1]!.files, '{module}/build/test-results/test/TEST-*.xml');
+  assert.ok(cmd!.reports[0]!.modules?.includes('!build-logic'));
+  assert.ok(cmd!.reports[1]!.modules?.includes('!build-logic'));
+  assert.deepEqual(requiredModules(cmd!.reports[0]!, Object.keys(mockitoShape)), [
+    'mockito-integration-tests/android-tests',
+  ]);
+  assert.deepEqual(requiredModules(cmd!.reports[1]!, Object.keys(mockitoShape)), ['mockito-core']);
+  assert.ok(
+    answer.notRun?.some(
+      (entry) =>
+        entry.folder === 'build-logic' &&
+        entry.file === 'settings.gradle.kts' &&
+        entry.reason.includes('includeBuild'),
+    ),
+  );
+
+  // buildSrc tests run under `test`, never `testDebugUnitTest`: exclude buildSrc from
+  // testDebugUnitTest while keeping it required for `test/TEST-*.xml`.
+  const withBuildSrc: Files = {
+    'settings.gradle.kts': 'include(":app", ":core")',
+    'buildSrc/src/test/kotlin/ConventionTest.kt': '@Test fun ok() {}',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+    'core/build.gradle.kts': 'plugins { kotlin("jvm") }',
+    'core/src/test/kotlin/CoreTest.kt': '@Test fun ok() {}',
+  };
+  const buildSrcAnswer = answerOf(withBuildSrc);
+  const [buildSrcCmd] = buildSrcAnswer.commands;
+  assert.ok(buildSrcCmd!.reports !== 'stdout');
+  assert.deepEqual(requiredModules(buildSrcCmd!.reports[0]!, Object.keys(withBuildSrc)), ['app']);
+  assert.deepEqual(requiredModules(buildSrcCmd!.reports[1]!, Object.keys(withBuildSrc)), [
+    'buildSrc',
+    'core',
+  ]);
+  assert.ok(!buildSrcAnswer.notRun?.some((entry) => entry.folder === 'buildSrc'));
+
+  // READING-635 Point 1: Android-only project with buildSrc tests excludes buildSrc from
+  // testDebugUnitTest AND names buildSrc under notRun instead of dropping it silently.
+  const androidOnlyWithBuildSrc: Files = {
+    'settings.gradle.kts': 'include(":app")',
+    'buildSrc/build.gradle.kts': 'plugins { `kotlin-dsl` }',
+    'buildSrc/src/test/kotlin/ConventionTest.kt': '@Test fun ok() {}',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+  };
+  const androidBuildSrcAnswer = answerOf(androidOnlyWithBuildSrc);
+  assert.ok(androidBuildSrcAnswer.commands[0]!.reports !== 'stdout');
+  assert.deepEqual(
+    requiredModules(
+      androidBuildSrcAnswer.commands[0]!.reports[0]!,
+      Object.keys(androidOnlyWithBuildSrc),
+    ),
+    ['app'],
+  );
+  assert.ok(
+    androidBuildSrcAnswer.notRun?.some(
+      (entry) =>
+        entry.folder === 'buildSrc' &&
+        entry.file === 'buildSrc/build.gradle.kts' &&
+        entry.reason.includes('testDebugUnitTest'),
+    ),
+    JSON.stringify(androidBuildSrcAnswer.notRun),
+  );
+
+  // READING-635 Should 1: `includeBuild(file("build-logic"))` literal form is parsed like `includeBuild("build-logic")`.
+  const fileLiteralIncludeBuild: Files = {
+    ...mockitoShape,
+    'settings.gradle.kts':
+      'pluginManagement { includeBuild(file("build-logic")) }\ninclude(":mockito-core", ":mockito-integration-tests:android-tests")',
+  };
+  const fileLiteralAnswer = answerOf(fileLiteralIncludeBuild);
+  assert.equal(fileLiteralAnswer.commands.length, 1);
+  assert.ok(fileLiteralAnswer.commands[0]!.reports !== 'stdout');
+  assert.ok(fileLiteralAnswer.commands[0]!.reports[0]!.modules?.includes('!build-logic'));
+  assert.ok(fileLiteralAnswer.notRun?.some((entry) => entry.folder === 'build-logic'));
+
+  // READING-635 Should 1: dynamic `includeBuild(name)` whose build holds NO tests (every tested
+  // folder is declared in settings.gradle) keeps setting up cleanly like main instead of refusing.
+  const dynamicWithoutTests: Files = {
+    'settings.gradle.kts': 'pluginManagement { includeBuild(extraBuild) }\ninclude(":app")',
+    'build-logic/conventions/src/main/kotlin/Plugin.kt': 'class Plugin',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/test/kotlin/AppTest.kt': '@Test fun ok() {}',
+  };
+  const dynamicNoTestsAnswer = answerOf(dynamicWithoutTests);
+  assert.equal(dynamicNoTestsAnswer.commands.length, 1);
+  assert.ok(dynamicNoTestsAnswer.commands[0]!.reports !== 'stdout');
+  assert.deepEqual(
+    requiredModules(
+      dynamicNoTestsAnswer.commands[0]!.reports[0]!,
+      Object.keys(dynamicWithoutTests),
+    ),
+    ['app'],
+  );
+
+  // Refusal twin 1: dynamic includeBuild expression with unaccounted tests cannot be resolved
+  // statically and must refuse.
+  for (const line of ['includeBuild(extraBuild)', 'includeBuild("$logicDir")']) {
+    const dynamicTwin: Files = {
+      ...mockitoShape,
+      'settings.gradle.kts': `pluginManagement { ${line} }\ninclude(":mockito-core", ":mockito-integration-tests:android-tests")`,
+    };
+    const refusal = refusalOf(dynamicTwin);
+    assert.match(refusal, /dynamic includeBuild/u, line);
+    assert.match(refusal, /settings\.gradle\.kts/u, line);
+    assert.match(refusal, /--test-command/u, line);
+    assert.match(refusal, /--test-folder/u, line);
+  }
+
+  // Refusal twin 2: when only the unrun includeBuild (and device tests) hold tests, no command is emitted.
+  const onlyIncludedTests: Files = {
+    'settings.gradle.kts': 'pluginManagement { includeBuild("build-logic") }\ninclude(":app")',
+    'build-logic/conventions/src/test/kotlin/JUnitCompatibilityTest.kt': '@Test fun ok() {}',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }',
+    'app/src/androidTest/java/DeviceTest.java': '@Test void device() {}',
+  };
+  const emptyAnswer = answerOf(onlyIncludedTests);
+  assert.deepEqual(emptyAnswer.commands, []);
+  assert.ok(emptyAnswer.notRun?.some((entry) => entry.folder === 'build-logic'));
+
+  // Literal prose mentioning includeBuild inside a string does not trigger a false dynamic refusal.
+  const proseInSettings: Files = {
+    ...mockitoShape,
+    'settings.gradle.kts': [
+      'pluginManagement { includeBuild("build-logic") }',
+      'println("note about includeBuild usage")',
+      'include(":mockito-core", ":mockito-integration-tests:android-tests")',
+    ].join('\n'),
+  };
+  assert.equal(answerOf(proseInSettings).commands.length, 1);
+
+  // Wired includeBuild (asked in build.gradle.kts -> not in notRun) is NOT silently excluded.
+  const wiredIncluded: Files = {
+    ...mockitoShape,
+    'build.gradle.kts':
+      'tasks.named("check") { dependsOn(gradle.includedBuild("build-logic").task(":check")) }',
+  };
+  const wiredAnswer = answerOf(wiredIncluded);
+  assert.ok(wiredAnswer.commands[0]!.reports !== 'stdout');
+  assert.ok(
+    requiredModules(wiredAnswer.commands[0]!.reports[1]!, Object.keys(wiredIncluded)).includes(
+      'build-logic/conventions',
+    ),
+  );
+});

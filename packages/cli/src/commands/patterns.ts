@@ -3,7 +3,7 @@
 import type { ReportPlace } from '@temrax/schema/config';
 
 export const RUN_FOLDER = '{reports}/';
-const MODULE = '{module}/';
+export const MODULE = '{module}/';
 
 const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
 

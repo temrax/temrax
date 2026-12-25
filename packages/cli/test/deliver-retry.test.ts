@@ -42,7 +42,10 @@ test('delivery retries use the original result only for the matching contract', 
   let original: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     row.base = base;
-    await assert.rejects(deliverProject(host, target), { code: 'pull_changed' });
+    await assert.rejects(deliverProject(host, target), {
+      code: 'pull_changed',
+      message: /^The main branch moved\. .*fetch origin.*merge origin\/main.*push.*deliver again/u,
+    });
     assert.equal(service.advances().length, 0);
     assert.equal(starts(), 'SS');
     assert.equal(listings(), 2);
@@ -52,8 +55,18 @@ test('delivery retries use the original result only for the matching contract', 
     assert.ok(original);
     assert.deepEqual(results.sort(), [other, original].sort());
   }
-  onRead(() => {});
   row.base = base;
+  // Another commit in the pull request is not the main branch.
+  const { head } = row;
+  onRead(() => {
+    row.head = 'e'.repeat(40);
+  });
+  await assert.rejects(deliverProject(host, target), {
+    code: 'pull_changed',
+    message: 'The verified pull request changed. Start delivery again.',
+  });
+  row.head = head;
+  onRead(() => {});
   assert.equal(await deliverProject(host, target), EXIT.passed, JSON.stringify(world.last()));
   assert.equal(world.last().outcome, 'merged');
   assert.equal(listings(), 2);

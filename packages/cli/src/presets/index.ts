@@ -66,6 +66,7 @@ export interface FoundProject {
   readonly folder: string;
 }
 
+const inTests = /^tests?\/[^/]*$/u;
 export interface TestsNotRun extends NotRun {
   readonly technology: string;
 }
@@ -184,6 +185,10 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     );
     const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
     let files = own.filter(matches);
+    if (files.length === 0 && preset.onlyInTests) {
+      const all = paths.filter(matches);
+      if (all.every((path) => inTests.test(path))) files = all;
+    }
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.

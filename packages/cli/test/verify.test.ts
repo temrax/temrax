@@ -11,6 +11,7 @@ import test from 'node:test';
 import type { ContractHeadV2 } from '@temrax/schema/verify';
 import { recordDigest, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
+import { baseCure } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { MAXIMUM_CONTRACT_BYTES } from '../src/verify.ts';
 import { APPROVE, CONTRACT, verifyWorld } from './support/verify.ts';
@@ -183,7 +184,7 @@ test('a base whose configuration the loader refuses stops the plan; nothing is p
   assert.equal(await run(['verify', 'plan', ...python.shared()], python.host), EXIT.domainBlocked);
   assert.deepEqual(
     [python.line().reason, python.line().detail],
-    ['checks_unsupported', { checks: ['lint'] }],
+    ['checks_unsupported', { hint: baseCure('checks_unsupported', {}), checks: ['lint'] }],
   );
 });
 

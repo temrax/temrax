@@ -96,8 +96,9 @@ precedence) support:
   `notRun` names the build command to run before `temrax deliver`. Only plain package names and folder filters are accepted; dynamic
   filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
-  hops (`node --run`, `npm/pnpm/yarn/bun run`) emit one command per link when every link resolves to
-  a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
+  hops (`node --run`, `npm/pnpm/yarn/bun run`, including up to two hops through `pnpm`/`yarn`
+  environment wrappers such as `cross-env TEST_SCOPE=node pnpm test:unit`) emit one command per link
+  when every link resolves to a known runner (including `vp test [run]`). Non-runner preparation or build steps in front of a
   single trailing Jest, Vitest, Bun, Mocha, or flag-only `node --test` runner run as preparation
   inside the script; a test runner followed by another command refuses by name. A link, regex match,
   or `pre*`/`post*` lifecycle hook is skipped only when its own command text proves it makes nothing
