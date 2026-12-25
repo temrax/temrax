@@ -304,16 +304,17 @@ export async function readMainLine(
     // A project with a pattern of its own names a delivery by its first word, which says nothing here.
     const branch = matcher === null && parents.length === 2 ? parents[1]! : null;
     const preset = branch === null ? undefined : MERGE_SUBJECT.exec(subject)?.[1];
-    const titled =
-      titleNumber(subject) ?? (preset === undefined ? null : Number.parseInt(preset, 10));
+    const pressed = preset === undefined ? null : Number.parseInt(preset, 10);
+    const titled = titleNumber(subject) ?? pressed;
     const own = byHead.get(commit) ?? rebased.get(commit);
     const partial = titled === null && goesOn(commits, index);
     const merged = partial ? undefined : byTree.get(treeKey(parents[0], tree));
     // What the gate said about this very branch outweighs the subject, which can name an issue. A tree
     // alone does not: another pull request can lead to the same one. A project with its own pattern keeps
-    // judging the merges its subjects name by their single events.
+    // judging the merges its subjects name by their single events. The words of the button itself come first:
+    // two branches can end on one commit, and then the gate can have looked at it for the other one.
     const button = branch !== null && !LOCAL_MERGE.test(subject);
-    const certain = own?.pullRequest ?? (button ? pulls.get(branch) : undefined);
+    const certain = own?.pullRequest ?? (button ? (pressed ?? pulls.get(branch)) : undefined);
     const known = certain ?? titled ?? undefined;
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
