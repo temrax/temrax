@@ -540,6 +540,22 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   const nestedLosesRes = await nestedTestpathsLoses.init();
   assert.equal(nestedLosesRes.exit, EXIT.refused, JSON.stringify(nestedLosesRes.answer));
   assert.equal(nestedLosesRes.answer.refusal, 'stack_unsupported');
+
+  // Known zero in a nested selection (all tests excluded via addopts --ignore) must stay 0 in
+  // Rule 1 instead of falling back to the generic tracked-file count.
+  const nestedZeroSelected = project(t, {
+    'pytest.ini': '[pytest]\n',
+    'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'sub/pytest.ini': '[pytest]\naddopts = --ignore=tests --ignore=other\n',
+    'sub/tests/test_a.py': 'def test_a():\n    assert True\n',
+    'sub/other/test_b.py': 'def test_b():\n    assert True\n',
+    'side/Gemfile': 'gem "minitest"\n',
+    'side/test/a_test.rb': 'require "minitest/autorun"\n',
+    'side/test/b_test.rb': 'require "minitest/autorun"\n',
+  });
+  const nestedZeroRes = await nestedZeroSelected.init();
+  assert.equal(nestedZeroRes.exit, EXIT.refused, JSON.stringify(nestedZeroRes.answer));
+  assert.equal(nestedZeroRes.answer.refusal, 'stack_unsupported');
 });
 
 test('init refuses competing Python managers, bare unsupported managers, and empty uv/Poetry repos', async (t) => {

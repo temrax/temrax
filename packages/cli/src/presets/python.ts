@@ -1051,7 +1051,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       commands: nestedCommands,
       environment: [...nestedEnv],
       keepAdapter: false,
-      ...(nestedTestFiles > 0 ? { testFiles: nestedTestFiles } : {}),
+      testFiles: nestedTestFiles,
       ...leftNested,
     };
   }
