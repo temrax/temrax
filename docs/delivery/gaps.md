@@ -149,9 +149,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   drive can prevent a Windows worker from starting. An unsupported route can
   leave a partial workspace.
 - Local reports can retain sensitive field names, the first word of a merge
-  subject and parts of paths with spaces in optional free text. The observer's
-  Git calls on Windows assume trusted host settings and directories. Protect
-  local records even when no prompts or answers are retained.
+  subject and parts of paths with spaces in optional free text. Protect local
+  records even when no prompts or answers are retained.
+- On Windows, the observer looks for Git outside the checkout and disables
+  Git hooks when writing the journal. Use trusted installation folders and
+  `PATH` entries. If you pass `--git`, choose a trusted executable.
 - Some internal readers accept duplicate fields, rounded numbers, byte-order
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
