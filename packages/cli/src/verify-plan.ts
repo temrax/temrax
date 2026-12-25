@@ -14,13 +14,7 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import {
-  bindLaunchers,
-  checkSteps,
-  projectWorkspaces,
-  type CheckKind,
-  type LauncherOutcome,
-} from '@temrax/stack-node';
+import { bindLaunchers, type CheckKind, type LauncherOutcome } from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
@@ -43,8 +37,12 @@ import {
 } from '@temrax/verify';
 import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
+import { cures } from './cures.ts';
+import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
+import { CliRefusal } from './outcome.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 
 /** Where verify keeps its state below the CLI's state folder. */
 export interface VerifyPlaces {
@@ -52,7 +50,16 @@ export interface VerifyPlaces {
   readonly evidence: string;
   readonly journal: string;
   readonly results: string;
+  /** The parent of the job directories of all verifications. */
+  readonly jobRoot: string;
+}
+
+/** The places of a verification that owns its checkout (`checkout-owner.ts`): only it has jobs. */
+export interface OwnedPlaces extends VerifyPlaces {
+  /** The folder of its own job directories. */
   readonly jobs: string;
+  /** Where its report folders lie until it ends: each has this name with an ending of its own. */
+  readonly reports: string;
 }
 
 export function verifyPlaces(state: string): VerifyPlaces {
@@ -62,8 +69,18 @@ export function verifyPlaces(state: string): VerifyPlaces {
     evidence: join(root, 'evidence'),
     journal: join(root, 'journal'),
     results: join(root, 'results'),
-    jobs: join(root, 'jobs'),
+    jobRoot: join(root, 'jobs'),
   };
+}
+
+/** The step environment, or the refusal of an ambiguous one. Ask before any state exists. */
+export function knownEnvironment(host: Pick<Host, 'platform' | 'environment'>) {
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment !== null) return environment;
+  throw new CliRefusal(
+    'environment_ambiguous',
+    'a variable of the step environment is given twice',
+  );
 }
 
 /** The environment profile: the explicit environment of every step and the tools by name. */
@@ -130,6 +147,7 @@ export function stepEnvironment(
 export type PlanStop =
   | 'unsafe_git_configuration'
   | 'head_unresolved'
+  | 'no_change'
   | 'base_unresolved'
   | 'configuration_refused'
   | 'store_unsupported'
@@ -197,7 +215,7 @@ export interface PlanInput {
   readonly contract: ContractHead;
   readonly profile: Profile;
   readonly profileDigest: string;
-  readonly places: VerifyPlaces;
+  readonly places: OwnedPlaces;
   /** The answer of `checkedBase` for `base`, when the caller already has it. */
   readonly configuration?: BaseConfiguration;
   /**
@@ -228,7 +246,7 @@ export function installedAdapter(
   tree: string,
   input: {
     readonly profile: Pick<Profile, 'environment'>;
-    readonly places: VerifyPlaces;
+    readonly places: OwnedPlaces;
     readonly reportRoot?: string;
   },
 ): StackAdapter {
@@ -261,7 +279,8 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
   try {
     return await baseConfiguration(candidate, base);
   } catch (error) {
-    if (!isRefusal(error)) throw error;
+    // A failed call of Git says nothing about the configuration.
+    if (!isRefusal(error) || isGitFailure(error)) throw error;
     throw new PlanStopped('configuration_refused', {
       code: (error as ConfigRefusal | VerifyRefusal).code,
     });
@@ -364,6 +383,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
   const changed = await changedPaths(candidate, base, head);
+  if (changed.length === 0) throw new PlanStopped('no_change', { hint: cures.noChange });
   const release =
     input.queueRepository === 'temrax/temrax' &&
     settings.stack.adapter === 'node' &&
@@ -394,7 +414,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     throw new PlanStopped(stop, {
       unknown: planned.unknown,
       tests: planned.tests,
-      ...(stop === 'adapter_refused' ? checkCause(reader.repository, configuration) : {}),
+      ...(stop === 'adapter_refused'
+        ? {
+            ...checkCause(reader.repository, configuration),
+            ...suiteCause(reader.repository, configuration),
+          }
+        : {}),
     });
   }
   const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
@@ -418,19 +443,16 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
  * `unavailable`): its `checkSteps` reason and target, read from the files as the adapter reads them.
  * Nothing for another adapter or when the fixed steps plan (the refusal lies elsewhere).
  */
-function checkCause(
-  root: string,
-  configuration: BaseConfiguration,
-): { readonly checks?: { readonly reason: string; readonly target: string | null } } {
-  if (configuration.settings.stack.adapter !== 'node') return {};
-  const answer = checkSteps({
-    root,
-    required: [...(configuration.settings.stack.checks ?? [])],
-    workspaces: projectWorkspaces(root),
-  });
-  return answer.outcome === 'refused'
-    ? { checks: { reason: answer.reason, target: answer.target } }
-    : {};
+function checkCause(root: string, configuration: BaseConfiguration) {
+  const { adapter, checks } = configuration.settings.stack;
+  return (adapter === 'node' && checkProblem(root, checks ?? [])) || {};
+}
+
+/** Why the adapter of a language found no tests, with the cure; nothing when it found some. */
+function suiteCause(root: string, configuration: BaseConfiguration) {
+  const { adapter } = configuration.settings.stack;
+  const problem = adapter === 'node' || adapter === 'python' ? suiteProblem(adapter, root) : null;
+  return problem ?? {};
 }
 
 /**
@@ -601,7 +623,7 @@ export async function countInventory(
   host: Host,
   planned: PlannedChange,
   profile: Profile,
-  places: VerifyPlaces,
+  places: OwnedPlaces,
   options?: { readonly requireConfirmedEnd?: boolean; readonly exact?: boolean },
 ): Promise<StackResult<'inventory'>> {
   const checkout = planned.candidate.repository;

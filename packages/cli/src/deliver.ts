@@ -1,6 +1,8 @@
 import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
-import { mergeTree } from '@temrax/vcs-github';
+import { userInfo } from 'node:os';
+import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
+import { isInside } from '@temrax/core/project-files';
+import { LocalGitFailure, mergeTree, readPersonalTarget } from '@temrax/vcs-github';
 import { ghCommand } from '@temrax/core';
 import {
   mergeGovernanceSettings,
@@ -8,12 +10,14 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
+import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   checkProvenance,
   githubCheckout,
   changedPaths,
   mergeBase,
   repositoryHead,
+  untrustedConfigurationKeys,
   verifierLocation,
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
@@ -21,7 +25,9 @@ import { commandsOf } from './commands/settings.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
+import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -65,34 +71,101 @@ export function pythonProgram(host: Host, root: string) {
   );
 }
 
-function githubProgram(host: Host) {
-  const gh = installedProgram(
-    host.platform === 'win32'
-      ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
-      : ['/usr/bin/gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh'],
-  );
-  if (!gh)
-    throw new CliRefusal('missing_gh', 'Install GitHub CLI in its standard location and sign in.');
-  return gh;
+/** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */
+const SNAP_GH = '/snap/bin/gh';
+
+function accountHome(): string | undefined {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return undefined;
+  }
 }
 
-export async function project(host: Host, root: string, gh = githubProgram(host)) {
+// Use the account directory supplied by the OS, never a search path or a project setting.
+function extraLocations(
+  platform: NodeJS.Platform,
+  home: () => string | undefined,
+): [string, string][] {
+  if (platform === 'linux') {
+    const brew = posix.join('/home', 'linuxbrew', '.linuxbrew');
+    return [
+      [brew + '/bin/gh', brew],
+      ['/run/current-system/sw/bin/gh', '/nix/store'],
+      ['/nix/var/nix/profiles/default/bin/gh', '/nix/store'],
+    ];
+  }
+  if (platform !== 'win32') return [];
+  const folder = home();
+  if (!folder || !/^[a-z]:[\\/]/iu.test(folder)) return [];
+  const scoop = win32.join(folder, 'scoop', 'apps', 'gh');
+  return [[win32.join(scoop, 'current', 'bin', 'gh.exe'), scoop]];
+}
+
+/** GitHub CLI at one of its usual places. `installed` looks for the file; tests replace it. */
+export function githubProgram(
+  { platform }: Pick<Host, 'platform'>,
+  installed = installedProgram,
+  root = process.cwd(),
+  home = accountHome,
+) {
+  const places =
+    platform === 'win32'
+      ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
+      : ['/usr/bin/gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh'];
+  const gh = installed(places);
+  if (gh !== undefined) return gh;
+  if (platform !== 'win32') {
+    if (installed([SNAP_GH]) !== undefined) return SNAP_GH;
+    places.push(SNAP_GH);
+  }
+
+  const paths = platform === 'win32' ? win32 : posix;
+  const inCheckout = (file: string) =>
+    paths.relative(root, file) === '' || isInside(root, file, paths);
+  for (const [name, prefix] of extraLocations(platform, home)) {
+    places.push(platform === 'win32' ? 'Scoop in your account' : name);
+    if (inCheckout(name)) continue;
+    const target = installed([name]);
+    if (
+      target &&
+      paths.isAbsolute(target) &&
+      isInside(prefix, target, paths) &&
+      !inCheckout(target)
+    )
+      return target;
+  }
+  throw new CliRefusal(
+    'missing_gh',
+    `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places.join(', ')}.`,
+  );
+}
+
+export async function project(
+  host: Host,
+  root: string,
+  gh = githubProgram(host, installedProgram, root),
+) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
+  let keys: readonly string[] = [];
   try {
     checkProvenance(root, [
       { role: 'verifier', location: verifierLocation },
       { role: 'git', location: git },
       { role: 'git', location: gh },
     ]);
-    const checkout = await githubCheckout(repo);
+    keys = await untrustedConfigurationKeys(repo);
+    const checkout = keys.length > 0 ? null : await githubCheckout(repo);
     if (checkout) return { ...checkout, repo, gh };
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
   throw new CliRefusal(
     'checkout_refused',
-    'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
+    keys.length > 0
+      ? cures.gitSettings(keys)
+      : 'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
   );
 }
 
@@ -116,7 +189,10 @@ async function readGithub(
   } catch {
     /* Use a fixed diagnostic below. */
   }
-  throw new CliRefusal('github_unavailable', 'Check GitHub CLI sign-in and repository access.');
+  throw new CliRefusal(
+    'github_unavailable',
+    'Check GitHub CLI sign-in and repository access. Run "gh auth login".',
+  );
 }
 
 export async function checkDefaultBranch(host: Host, target: Project) {
@@ -137,7 +213,7 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     '[.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}]',
   );
   const pull = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
-  if (
+  const refused =
     !pull ||
     !Number.isSafeInteger(pull.number) ||
     pull.number < 1 ||
@@ -145,15 +221,19 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
     typeof pull.draft !== 'boolean' ||
     (purpose === 'deliver' && pull.draft) ||
     pull.branch !== branch ||
-    pull.head !== head ||
     typeof pull.source !== 'string' ||
     pull.source.toLowerCase() !== name.toLowerCase() ||
     pull.target !== pull.source ||
     pull.ref !== 'main' ||
     typeof pull.base !== 'string' ||
     !/^[a-f0-9]{40}$/u.test(pull.base) ||
-    (purpose === 'deliver' && pull.base === head)
-  )
+    (purpose === 'deliver' && pull.base === head);
+  if (!refused && pull.head !== head)
+    throw new CliRefusal(
+      'pull_refused',
+      'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
+    );
+  if (refused)
     throw new CliRefusal(
       'pull_refused',
       purpose === 'qa'
@@ -179,6 +259,28 @@ export async function deliverProject(host: Host, target: Project) {
   return exit;
 }
 
+/**
+ * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
+ * again. Whatever else this first look finds, or does not find, is left to that one.
+ */
+async function checkLanding(
+  host: Host,
+  { name, gh, repo }: Project,
+  base: string,
+  python?: string,
+) {
+  try {
+    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+    await readPersonalTarget({ repository: name, runner });
+  } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
+      throw new CliRefusal(
+        error.reason,
+        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
+      );
+  }
+}
+
 async function decide(
   host: Host,
   target: Project,
@@ -186,7 +288,9 @@ async function decide(
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  let unusable: string | null = null;
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&
@@ -196,13 +300,16 @@ async function decide(
         error.stop,
         `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
       );
+    // A base that is not here yet has the sentence below. Every other stop names its own cause.
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
+      unusable = baseCure(error.stop, error.detail);
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base || base === head)
     throw new CliRefusal(
       'base_changed',
-      'Fetch the current base, include it in this branch and verify again.',
+      unusable ?? 'Fetch the current base, include it in this branch and verify again.',
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
@@ -220,8 +327,12 @@ async function decide(
         'base_changed',
         'Include the current main configuration before delivery.',
       );
-    const merged = await mergeTree(repo, pull.base, head).catch(() => null);
-    if (!merged) throw new CliRefusal('git_failed', 'Cannot determine the proposed merge tree.');
+  }
+  // The gate needs this merge in any case. What keeps Git from it is said before the tests.
+  const merged = await mergeTree(repo, pull.base, head).catch((error: unknown) => {
+    throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
+  });
+  if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
         JSON.stringify({
@@ -243,11 +354,12 @@ async function decide(
         'Include overlapping changes from main before delivery.',
       );
   }
-  configured(configuration.config, pull.number);
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
+  await checkLanding(host, target, base, python);
+  configured(configuration.config, pull.number);
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
@@ -265,10 +377,12 @@ async function decide(
       line = written;
     },
   );
-  // A project with its own test commands sees why one did not run and what each one found.
-  const own = commandsOf(configuration.settings.stack).length > 0;
-  const { reason, detail, commands } = own ? JSON.parse(line) : {};
-  const found = commands === undefined ? {} : { commands };
+  // The user sees what verification knows: where it stopped, why, what failed and what to do next.
+  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const found = {
+    ...(commands === undefined ? {} : { commands }),
+    ...(retried === undefined ? {} : { retried }),
+  };
   const green =
     original ??
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
@@ -280,11 +394,15 @@ async function decide(
         command: 'deliver',
         exit: EXIT.domainBlocked,
         outcome: 'blocked',
+        stage: stage ?? stopped ?? 'execution',
         reason:
           verification?.admission?.outcome === 'refused'
             ? verification.admission.reason
-            : (verification?.result.reason ?? reason ?? 'verification_failed'),
-        ...(detail === undefined ? {} : { detail }),
+            : (reason ?? verification?.result.reason ?? 'verification_failed'),
+        // JSON leaves out what verification did not say.
+        detail,
+        hint,
+        failures,
         ...found,
       }),
     );
@@ -293,7 +411,7 @@ async function decide(
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
   const answering: Host =
-    commands === undefined
+    Object.keys(found).length === 0
       ? host
       : {
           ...host,

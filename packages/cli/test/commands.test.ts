@@ -12,6 +12,57 @@ import { placesOf } from '../src/places.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
+test('nonterminal delivery and verification report immediately and every 55 seconds until refusal', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const [argv, step] of [
+    [['deliver'], 'Delivering'],
+    [['verify', 'run'], 'Verifying'],
+  ] as const) {
+    const world = makeWorld(t);
+    const line = step + ' the change. This can take as long as the tests.\n';
+    const answer = run([...argv, '--unknown'], world.host);
+    assert.equal(world.output.stderr, line);
+    assert.deepEqual(world.lines, []);
+    t.mock.timers.tick(54_999);
+    assert.equal(world.output.stderr, line);
+    t.mock.timers.tick(1);
+    assert.equal(world.output.stderr, line.repeat(2));
+    t.mock.timers.tick(55_000);
+    assert.equal(world.output.stderr, line.repeat(3));
+    t.mock.timers.tick(55_000);
+    assert.equal(world.output.stderr, line.repeat(4));
+    assert.equal(await answer, EXIT.refused);
+    assert.equal(world.lines.length, 1);
+    assert.equal(lastLine(world.lines).command, argv[0]);
+    t.mock.timers.tick(110_000);
+    assert.equal(world.output.stderr, line.repeat(4));
+    assert.equal(world.output.stdout, '');
+  }
+});
+
+test('a terminal, help and other verification operations get no progress lines', async (t) => {
+  const world = makeWorld(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const terminal = () => ({ show: () => assert.fail(), ask: async () => null });
+  for (const argv of [
+    ['deliver', '--unknown'],
+    ['verify', 'run', '--unknown'],
+  ]) {
+    const pending = run(argv, { ...world.host, terminal });
+    t.mock.timers.tick(55_000);
+    await pending;
+  }
+  for (const argv of [
+    ['deliver', '--help'],
+    ['verify', 'plan', '--unknown'],
+    ['verify', 'approve', '--unknown'],
+    ['verify', 'queue-run', '--unknown'],
+    ['verify', 'aggregate', '--unknown'],
+  ])
+    await run(argv, world.host);
+  assert.equal(world.output.stderr, '');
+});
+
 function lastLine(lines: string[]): Record<string, unknown> {
   return JSON.parse(lines.at(-1)!) as Record<string, unknown>;
 }

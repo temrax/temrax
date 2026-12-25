@@ -189,12 +189,51 @@ export function countFindings(text: string | null): FindingCounts {
   return counts;
 }
 
-const REPORT_STATE =
-  /^[ \t]*[*_`]*(?:(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*)?(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+/** What a call that needs a state asks for. `parseReportState` reads it. */
+export const STATE_FORMAT = `## Answer format
 
-// The report state of a QA or role answer is its first line, alone; a leading blank line is no
-// state, and a state further down is no state either.
+The first line of the answer is its state, before any heading and outside any code block. It is
+exactly one of these three lines:
+State: finished
+State: owner_needed
+State: blocked
+Only this line is read. If you come to another result while you write, change this line.
+The answer itself follows after a blank line. An example:
+
+State: finished
+
+# Plan for the login page
+...
+`;
+
+const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
+const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
+/** Three backticks open a code block, and what stands behind them is the name of its language. */
+const FIRST_LINE = new RegExp(
+  `^(?![ \\t]*\`{3})[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}`,
+  'u',
+);
+/** Below a heading the label is needed, and the state ends the line or a part of a sentence. */
+const BELOW_HEADING = new RegExp(
+  `^(?! *\`{3}) {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))`,
+  'u',
+);
+const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
+/** A state in any spelling. */
+const NAMED =
+  /(?<![\p{L}\p{N}])(?:finished|blocked|owner[^\p{L}\p{N}]{1,3}needed)(?![\p{L}\p{N}])/giu;
+
+// The report state of a QA or role answer is read from its opening alone: from the first line, or
+// below an opening heading from the next line that is not blank. An opening that names a second state,
+// such as a list of the possible ones, is no state. What stands further down is not read.
 export function parseReportState(text: string | null): ReportState | null {
-  const first = (text ?? '').split(/\r?\n/u)[0]!;
-  return (REPORT_STATE.exec(first)?.[1] as ReportState | undefined) ?? null;
+  const [first = '', ...rest] = (text ?? '').split(/\r?\n/u);
+  const below = HEADING.test(first);
+  const opening = below ? (rest.find((line) => line.trim() !== '') ?? '') : first;
+  const names = new Set(
+    [...opening.matchAll(NAMED)].map(([name]) => name.toLowerCase().replace(/[^a-z]/gu, '')),
+  );
+  if (names.size > 1) return null;
+  const state = (below ? BELOW_HEADING : FIRST_LINE).exec(opening)?.[1];
+  return (state as ReportState | undefined) ?? null;
 }
