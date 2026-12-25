@@ -1342,13 +1342,18 @@ function detectAdviceRunner(
   pm: PackageManager | null,
 ): TestRunner | 'generic' | null {
   if (/Plug'n'Play/u.test(refusal)) return 'generic';
+  if (/includes build or check step /u.test(refusal)) return 'generic';
   const rootScriptsMap = scriptsOf(root);
   const rawTest = rootScriptsMap['test'];
   if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  const namesMemberManifest = members.some(
+    (member) =>
+      refusal.includes(` in "${member.folder}/package.json"`) ||
+      refusal.includes(` in ${member.folder}/package.json`),
+  );
   if (
     members.length > 0 &&
-    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) ||
-      / in "[^"]+\/package\.json"/u.test(refusal))
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) || namesMemberManifest)
   ) {
     return 'generic';
   }
@@ -1375,11 +1380,17 @@ function detectAdviceRunner(
     (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+  const rawTestMentionsMocha = isRealTestScript(rawTest) && /\bmocha\b/u.test(rawTest);
+  const hasMochaConfig =
+    rootOnly &&
+    (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
+  const hasRootDefaultMochaTests =
+    rootOnly && paths.some((path) => /^test\/[^/]+\.(?:js|cjs|mjs)$/u.test(path));
   const hasMocha =
-    rootDeps.has('mocha') ||
-    (rootOnly &&
-      (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined)) ||
-    mentions(/\bmocha\b/u);
+    (rootDeps.has('mocha') || hasMochaConfig || mentions(/\bmocha\b/u)) &&
+    (rawTestMentionsMocha ||
+      hasMochaConfig ||
+      (hasRootDefaultMochaTests && !/does not match the detected test runner/u.test(refusal)));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
