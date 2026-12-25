@@ -73,7 +73,13 @@ import {
   splitAndChain,
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
-import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import {
+  folderWord,
+  type NotRun,
+  type PresetAnswer,
+  type PresetCommand,
+  type PresetProject,
+} from './types.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
@@ -2235,7 +2241,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
                 : ` --test-reports "${emittedTarget.reports[0]!.files}"`;
             const folderPart =
               emittedTarget.cwd && emittedTarget.cwd !== '.'
-                ? ` --test-folder ${emittedTarget.cwd}`
+                ? ` --test-folder ${folderWord(emittedTarget.cwd, '"')}`
                 : '';
             return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
           })()
