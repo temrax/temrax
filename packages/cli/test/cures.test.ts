@@ -1,8 +1,13 @@
-// Which sentence stands beside which stop. A wrong one sends a user the wrong way, so each reason is
-// checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
+import test from 'node:test';
+import {
+  baseCure,
+  cures,
+  deliveryMergedMessage,
+  mayNeedEnvironment,
+  passedOnSecond,
+  runCure,
+} from '../src/cures.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -10,6 +15,45 @@ const command = (failed: readonly string[], output?: string) => ({
 });
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
+
+test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 5, skipped: 0 },
+      head: '6c09133abcdef0123456789abcdef0123456789a',
+      pullRequest: 1,
+      branch: 'main',
+    }),
+    'All 5 tests passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 1, skipped: 0 },
+      head: 'abcdef1234567890abcdef1234567890abcdef12',
+      pullRequest: 7,
+      branch: 'main',
+    }),
+    '1 test passed on commit abcdef1. Pull request #7 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 4, skipped: 2 },
+      head: '1234567890abcdef1234567890abcdef12345678',
+      pullRequest: 3,
+      branch: 'release',
+    }),
+    '4 tests passed (2 skipped) on commit 1234567. Pull request #3 is merged into release.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: null,
+      head: '9876543210abcdef9876543210abcdef98765432',
+      pullRequest: 9,
+      branch: 'main',
+    }),
+    'Tests passed on commit 9876543. Pull request #9 is merged into main.',
+  );
+});
 
 test('each stop of a run names its own cure, and an unknown one names none', () => {
   type Row = readonly [
@@ -28,7 +72,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['runner_unqualified', [], undefined, null],
     ['no_results', [], undefined, /^The run gave no test result/u],
     ['no_results', [], [command([])], /"problems" says why/u],
-    ['red_evidence', [], undefined, /^A test failed: .* under "failures"/u, [typecheck, tests]],
+    ['red_evidence', [], undefined, /^A test failed; .* under "failures"/u, [typecheck, tests]],
     // No test ran, and nothing holds the message of the compiler.
     [
       'red_evidence',
@@ -59,20 +103,6 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['interrupted', [], undefined, /one run may take 1\.5 seconds\./u, [], 1500],
     // Somebody stopped it, or it did not start: more time is no cure.
     ['interrupted', [], undefined, null],
-    // A variable of the shell is named where the project can name it.
-    [
-      'red_evidence',
-      [],
-      undefined,
-      /may need a variable .* only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
-      [tests],
-    ],
-    [
-      'red_evidence',
-      [],
-      [command(['adds'])],
-      /may need a variable .* "evidence\.stack\.environment" .* on the default branch\.$/u,
-    ],
     [null, [], undefined, null],
   ];
   for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
@@ -132,4 +162,33 @@ test('a project that cannot be planned hears what to add or to change', () => {
     cures.notFound(['vitest']),
     /find the test tool vitest: install .*lock.* has to name the tool/u,
   );
+});
+
+test('V1.127 Part A: redTest wording stays focused and mayNeedEnvironment separates env-dependent failures', () => {
+  assert.equal(
+    cures.redTest,
+    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+  );
+  assert.doesNotMatch(cures.redTest, /variable|evidence\.stack/iu);
+  assert.match(cures.redTestEnvironment, /--test-environment/u);
+  assert.match(cures.redTestOfCommandEnvironment, /evidence\.stack\.environment/u);
+
+  for (const plain of [
+    "AssertionError: expected '7,10' to be '7.10'",
+    'Error: failed',
+    "TypeError: Cannot read properties of undefined (reading 'total')",
+    'expected 0 to strictly equal 1',
+  ]) {
+    assert.equal(mayNeedEnvironment(plain), false, plain);
+  }
+  for (const envError of [
+    'Error: DATABASE_URL is not set',
+    'Error: missing required STRIPE_SECRET',
+    'TypeError: process.env.API_TOKEN is undefined',
+    "KeyError: 'REDIS_HOST'",
+    'Error: connect ECONNREFUSED 127.0.0.1:5432',
+    'Missing environment variable for test database',
+  ]) {
+    assert.equal(mayNeedEnvironment(envError), true, envError);
+  }
 });

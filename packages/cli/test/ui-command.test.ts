@@ -158,9 +158,7 @@ test('one call collects once and shows what the report says, without a network',
   assert.equal(await run(args, world.host), EXIT.passed);
   const observedLine = lastLine(world);
   assert.equal(observedLine.appended, 0);
-  const report: ObservationReport = JSON.parse(
-    readFileSync(join(project.store, observedLine.reportJson), 'utf8'),
-  );
+  const report: ObservationReport = JSON.parse(readFileSync(observedLine.reportJson, 'utf8'));
   const { outcomes } = dataOf(html).cost!;
   const usd = (nano: string | null) => (nano === null ? null : Number(nano) / 1e9);
   assert.deepEqual(

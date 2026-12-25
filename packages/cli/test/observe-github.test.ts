@@ -95,9 +95,7 @@ function project(t: TestContext, schemaVersion = 2) {
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(line.collect, 'collected');
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const delivery = report.deliveries.find((item) => item.delivery === 'TOY.1')!;
     const gaps = report.gaps.filter((gap) => gap.adapter === adapter);
     return { line, report, delivery, gaps };
@@ -226,7 +224,7 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
   assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
-  const text = (path: string) => readFileSync(join(store, path), 'utf8');
+  const text = (path: string) => readFileSync(path, 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);
   assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
   for (const item of [current.line.report, current.line.reportJson]) {
@@ -562,7 +560,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   const { report, line } = await observe(all);
   const full = report.timing;
   oracle(full, missing);
-  assert.match(readFileSync(join(store, line.report), 'utf8'), /queue drop .*120 s/u);
+  assert.match(readFileSync(line.report, 'utf8'), /queue drop .*120 s/u);
   assert.deepEqual((await observe([])).report.timing, full);
   for (const mutate of [
     (a: TimingReport, b: TimingReport) => Object.assign(b.totals.review, { seconds: 0 }),
@@ -601,7 +599,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   );
   storeRounds(root, 'verdicts', rounds(folder, base, merged, true));
   const team = await observe([...all, '--config-dir', root]);
-  const companion = readTeamReport(readFileSync(join(store, team.line.teamReportJson), 'utf8'));
+  const companion = readTeamReport(readFileSync(team.line.teamReportJson, 'utf8'));
   assert.equal(companion.schemaVersion, 2);
   oracle(companion.timing, missing);
   const journal = git(

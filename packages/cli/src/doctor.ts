@@ -586,7 +586,12 @@ async function installationConfig(
     });
   } catch (error) {
     if (error instanceof ConfigRefusal)
-      throw new CliRefusal('config_refused', `the configuration was refused: ${error.code}`);
+      throw new CliRefusal(
+        'config_refused',
+        error.code === 'source_unavailable'
+          ? `Could not find temrax.config.json in --config-dir (${error.code}). Check the folder path, or omit --config-dir to use the repository base.`
+          : `Could not load temrax.config.json from --config-dir (${error.code}). Check the file syntax and settings, or omit --config-dir to use the repository base.`,
+      );
     throw error;
   }
 }
@@ -669,7 +674,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const specs = profileSpecs(options, settings);
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
-    throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
+    throw new CliRefusal(
+      'missing_option',
+      '--probe-profiles needs at least one client model and effort, for example: temrax doctor --probe-profiles --claude-model <model> --claude-effort medium.',
+    );
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
   const installed = await installationConfig(host, options);

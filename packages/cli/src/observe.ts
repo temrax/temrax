@@ -603,10 +603,12 @@ async function observeSettings(
     if (error instanceof VerifyRefusal) throw unresolvedMain();
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
-      throw new Refusal(
-        'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
-      );
+      const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
+      const message =
+        error.code === 'source_unavailable'
+          ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
+          : `Could not read temrax.config.json (${detail}). Check the file syntax and settings on the default branch, or pass --config-dir with a valid configuration folder.`;
+      throw new Refusal('config_refused', message);
     }
     throw error;
   }
@@ -1833,8 +1835,20 @@ async function collectProject(
     repository: request.repository,
   };
   const scope = { ...telemetry, deliveries, predicate };
+  const fullReportPath = (relative: string) => join(request.root, ...relative.split('/'));
+  const expandTeamReport = <T extends { teamReport?: string; teamReportJson?: string }>(
+    team: T,
+  ): T => ({
+    ...team,
+    ...(team.teamReport === undefined ? {} : { teamReport: fullReportPath(team.teamReport) }),
+    ...(team.teamReportJson === undefined
+      ? {}
+      : { teamReportJson: fullReportPath(team.teamReportJson) }),
+  });
   if (account === null) {
-    const result = await writeTeamReport(layout, scope, null, accounts!, [], true);
+    const result = expandTeamReport(
+      await writeTeamReport(layout, scope, null, accounts!, [], true),
+    );
     const line = {
       command: 'observe',
       exit: EXIT.domainBlocked,
@@ -2072,6 +2086,7 @@ async function collectProject(
     oldestUnstored:
       collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
   };
+  const companionPaths = companion === undefined ? undefined : expandTeamReport(companion);
   const exit = collection.status === 'collected' ? EXIT.passed : EXIT.domainBlocked;
   const line = {
     command: 'observe',
@@ -2083,9 +2098,9 @@ async function collectProject(
     journalLines: selected.lines.length,
     deliveries: report.deliveries.length,
     gaps: report.gaps.length,
-    report: written.markdown,
-    reportJson: written.json,
-    ...companion,
+    report: fullReportPath(written.markdown),
+    reportJson: fullReportPath(written.json),
+    ...companionPaths,
     // The report's run facts name router results only; the job records and verify results left
     // for a later run are named here.
     routerJobRecordsAwaiting: jobRecordsAwaiting,

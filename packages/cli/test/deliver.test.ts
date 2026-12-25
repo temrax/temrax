@@ -238,7 +238,7 @@ test('a project with its own test command goes into the merge queue of main, and
   const options = [...observe, '--root', store, '--verify-results', results];
   assert.equal(await run(options, red.world.host), EXIT.passed, red.world.world.lines.at(-1));
   const observed = JSON.parse(red.world.world.lines.at(-1)!);
-  const report = JSON.parse(readFileSync(join(store, observed.reportJson), 'utf8'));
+  const report = JSON.parse(readFileSync(observed.reportJson, 'utf8'));
   const [source] = report.run.sources.filter(
     (entry: { adapter: string }) => entry.adapter === 'verify-result',
   );

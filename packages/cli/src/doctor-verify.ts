@@ -167,6 +167,14 @@ export async function verifyChecks(
       ? check('review.roles.base', 'not_run', configured.reason)
       : roleListCheck('review.roles.base', read.config, steps),
   ];
+  if (
+    configured.reason === 'configuration_refused' &&
+    configured.detail['code'] === 'source_unavailable'
+  ) {
+    steps.push(
+      'The base commit has no temrax.config.json. Run "temrax init" and commit its files to the default branch.',
+    );
+  }
   const result = () => ({ checks: [...checks, reuseCheck()], config: read?.config ?? null });
   const notRun = (reason: string) => [
     check('verify.adapter', 'not_run', reason),

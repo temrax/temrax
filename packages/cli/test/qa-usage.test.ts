@@ -241,7 +241,7 @@ async function delivered(t: TestContext, work: (w: QaWorld) => Promise<unknown>)
     const { exit, line } = await w.invoke('observe');
     assert.equal(exit, 0, JSON.stringify(line));
     const [project] = readdirSync(join(places.state, 'observation'));
-    const file = join(places.state, 'observation', project!, line.reportJson);
+    const file = line.reportJson;
     const report: ObservationReport = JSON.parse(readFileSync(file, 'utf8'));
     const [earlier, change] = ['5', String(PULL)].map((id) =>
       report.deliveries.find((item) => item.delivery === id),

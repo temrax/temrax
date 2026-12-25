@@ -6,9 +6,41 @@ import type { CommandAnswer } from './commands/answer.ts';
 import type { RedStep } from './red-steps.ts';
 
 const NAMED = 5;
-const AGAIN = 'Repair the cause, commit and run Temrax again.';
+const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
 const OWN_COMMAND =
   'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
+
+const ENVIRONMENT_FAILURE =
+  /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
+
+/** Whether failure text looks like a test that could depend on a shell environment variable. */
+export function mayNeedEnvironment(text: string): boolean {
+  return ENVIRONMENT_FAILURE.test(text);
+}
+
+/** One-sentence summary placed first in a merged delivery answer. */
+export function deliveryMergedMessage({
+  cases,
+  head,
+  pullRequest,
+  branch,
+}: {
+  readonly cases: { readonly passed: number; readonly skipped: number } | null;
+  readonly head: string;
+  readonly pullRequest: number;
+  readonly branch: string;
+}): string {
+  const shortHead = head.slice(0, 7);
+  let tests = 'Tests passed';
+  if (cases !== null && cases.passed > 0) {
+    if (cases.skipped > 0) {
+      tests = `${cases.passed} ${cases.passed === 1 ? 'test' : 'tests'} passed (${cases.skipped} skipped)`;
+    } else {
+      tests = cases.passed === 1 ? '1 test passed' : `All ${cases.passed} tests passed`;
+    }
+  }
+  return `${tests} on commit ${shortHead}. Pull request #${pullRequest} is merged into ${branch}.`;
+}
 
 function someOf(paths: readonly string[]): string {
   const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
@@ -88,10 +120,16 @@ export const cures = {
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
-  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.`,
+  deliveryStartNotice:
+    'Delivering this change takes about a minute and prints its answer at the end.',
+  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
+  redTestEnvironment:
+    'If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.',
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
+  redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
+  redTestOfCommandEnvironment:
+    'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   otherHost: (host: string) =>
     `Temrax works with repositories on github.com. This one is on ${host}.`,
   planHolds:
