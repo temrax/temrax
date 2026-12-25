@@ -1231,6 +1231,8 @@ test('V1.159: cmake_dependent_option with compound top-level condition enables t
     ['OR of two false terms', 'BUILD_TESTING;(CAN_RUN_TESTS OR OFF)'],
     ['NOT literal ON', 'BUILD_TESTING;NOT ON'],
     ['double-negated always-false var', 'BUILD_TESTING;NOT (NOT CAN_RUN_TESTS)'],
+    ['left-to-right OR then AND OFF', 'BUILD_TESTING;ON OR ON AND OFF'],
+    ['explicit parenthesized OR then AND OFF', 'BUILD_TESTING;(ON OR ON) AND OFF'],
   ] as const) {
     const alwaysFalseVar: Files = {
       'CMakeLists.txt': [
@@ -1248,10 +1250,12 @@ test('V1.159: cmake_dependent_option with compound top-level condition enables t
     assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u, label);
   }
 
-  // Positive counterparts: NOT of an always-false var, OR with a live var, and comparison predicates stay enabled.
+  // Positive counterparts: NOT of an always-false var, OR with a live var, parenthesized OR over AND, and comparison predicates stay enabled.
   for (const [label, cond] of [
     ['NOT always-false var', 'BUILD_TESTING;NOT CAN_RUN_TESTS'],
     ['OR with live var', 'BUILD_TESTING;(CAN_RUN_TESTS OR BUILD_TESTING)'],
+    ['parenthesized OR over AND OFF', 'BUILD_TESTING;ON OR (ON AND OFF)'],
+    ['left-to-right AND OFF then OR ON', 'BUILD_TESTING;OFF AND OFF OR ON'],
     ['comparison predicate', 'BUILD_TESTING;CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR'],
   ] as const) {
     const positiveCompound: Files = {

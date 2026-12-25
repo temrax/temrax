@@ -41,11 +41,18 @@ function evaluateCMakeTerm(
 
   const parsePrimary = (): ConditionEval => {
     const token = tokens[pos];
-    if (token === undefined) return { truth: null, blocker: null };
+    if (token === undefined || token === ')' || /^(?:AND|OR)$/iu.test(token)) {
+      pos = tokens.length + 1;
+      return { truth: null, blocker: null };
+    }
     if (token === '(') {
       pos += 1;
-      const inner = parseOr();
-      if (tokens[pos] === ')') pos += 1;
+      const inner = parseExpr();
+      if (tokens[pos] !== ')') {
+        pos = tokens.length + 1;
+        return { truth: null, blocker: null };
+      }
+      pos += 1;
       return inner;
     }
     pos += 1;
@@ -82,33 +89,27 @@ function evaluateCMakeTerm(
     return parsePrimary();
   };
 
-  const parseAnd = (): ConditionEval => {
+  // CMake evaluates AND and OR at equal precedence strictly left to right.
+  const parseExpr = (): ConditionEval => {
     let left = parseNot();
-    while (tokens[pos] !== undefined && /^AND$/iu.test(tokens[pos]!)) {
+    while (tokens[pos] !== undefined && /^(?:AND|OR)$/iu.test(tokens[pos]!)) {
+      const op = tokens[pos]!.toUpperCase();
       pos += 1;
       const right = parseNot();
-      if (left.truth === false && right.truth === false) {
-        const blocker = isHardBlocker(left.blocker) ? left.blocker : right.blocker;
-        left = { truth: false, blocker };
-      } else if (left.truth === false) {
-        // Keep the false left branch and its blocker.
-      } else if (right.truth === false) {
-        left = right;
-      } else if (left.truth === true && right.truth === true) {
-        left = { truth: true, blocker: null };
-      } else {
-        left = { truth: null, blocker: null };
-      }
-    }
-    return left;
-  };
-
-  const parseOr = (): ConditionEval => {
-    let left = parseAnd();
-    while (tokens[pos] !== undefined && /^OR$/iu.test(tokens[pos]!)) {
-      pos += 1;
-      const right = parseAnd();
-      if (left.truth === true || right.truth === true) {
+      if (op === 'AND') {
+        if (left.truth === false && right.truth === false) {
+          const blocker = isHardBlocker(left.blocker) ? left.blocker : right.blocker;
+          left = { truth: false, blocker };
+        } else if (left.truth === false) {
+          // Keep the false left branch and its blocker.
+        } else if (right.truth === false) {
+          left = right;
+        } else if (left.truth === true && right.truth === true) {
+          left = { truth: true, blocker: null };
+        } else {
+          left = { truth: null, blocker: null };
+        }
+      } else if (left.truth === true || right.truth === true) {
         left = { truth: true, blocker: null };
       } else if (left.truth === false && right.truth === false) {
         const blocker = !isHardBlocker(left.blocker) ? left.blocker : right.blocker;
@@ -120,7 +121,7 @@ function evaluateCMakeTerm(
     return left;
   };
 
-  const result = parseOr();
+  const result = parseExpr();
   return pos === tokens.length ? result : { truth: null, blocker: null };
 }
 /** An option about a test framework, such as `USE_SYSTEM_GTEST`. */
