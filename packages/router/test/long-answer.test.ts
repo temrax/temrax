@@ -370,6 +370,38 @@ test('openai-agents-api: a text that already arrived is no answer until the fina
   assert.equal(run.text, 'VERDICT: REQUEST_CHANGES');
 });
 
+// The provider's last word is read. What the connection does afterwards takes nothing of it back.
+test('openai-agents-api: a connection that fails or hangs after the final event loses nothing', async () => {
+  const failure = event('error', { code: 'credit_balance_exhausted' });
+  for (const [last, outcome, text] of [
+    [finished(), 'completed', 'VERDICT: APPROVE'],
+    [failure, 'credit_exhausted', null],
+  ] as const)
+    for (const after of ['open', 'fails', 'hangs']) {
+      let isClosed = false;
+      const pieces = [ALIVE, last];
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const piece = pieces.shift();
+          if (piece !== undefined) controller.enqueue(new TextEncoder().encode(`${piece}\n\n`));
+          else if (after === 'fails') controller.error(new TypeError('terminated'));
+        },
+        cancel() {
+          isClosed = true;
+          return after === 'hangs' ? new Promise(() => {}) : undefined;
+        },
+      });
+      const run = await attempt([
+        () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+      ]);
+      assert.equal(run.outcome, outcome, after);
+      assert.equal(run.text, text);
+      assert.deepEqual(run.usage, last === failure ? null : usage);
+      // The attempt keeps no connection. One that failed is closed already.
+      assert.equal(isClosed, after !== 'fails');
+    }
+});
+
 test("openai-agents-api: a failure inside the stream ends by its code, as unavailable where it is the provider's own", async () => {
   for (const [failure, outcome] of [
     [{ code: 'credit_balance_exhausted' }, 'credit_exhausted'],
