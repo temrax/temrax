@@ -54,7 +54,10 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
     );
     return {
       known: result?.map(({ run, adapter, step }) => ({ run, adapter, step })) ?? null,
-      asked: starts.filter((start) => start.args.includes('--batch')).map((start) => start.asked),
+      // Every way to read contents counts. `--batch-check` only tells the types.
+      asked: starts
+        .filter(({ args }) => args[0] === 'cat-file' && !args[1]?.startsWith('--batch-check'))
+        .map((start) => start.asked),
     };
   };
   const expected = runs.map(({ run, plan }) => ({
@@ -94,18 +97,28 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
   // A text under its own digest that Temrax does not write so, and a record that is no plan.
   const write = (text: string) => toy.feed(text, 'hash-object', '-w', '--no-filters', '--stdin');
   const spaced = JSON.stringify(runs[0]!.plan, null, 2);
-  rewrite(world, (entries) => entries.set(sha256(spaced), write(spaced)));
-  for (const named of [sha256(spaced), recordDigest(world.contract)])
+  for (const [named, text] of [
+    [sha256(spaced), spaced],
+    [recordDigest(world.contract), null],
+  ] as const) {
+    if (text !== null) rewrite(world, (entries) => entries.set(named, write(text)));
     // Named by the first run of all, and by the last one.
     for (const [call, n] of [0, 33].entries()) {
       const { run } = await openRun(earlier, n, runs[0]!.plan, { named });
       await refusedAt(call, listing(world).get(named)!, `${named} named by run ${n}`);
       rmSync(join(journal, run), { recursive: true });
     }
-  // A plan that does not hold the step its run started.
-  const { run } = await openRun(earlier, 33, runs[0]!.plan, { step: 'f'.repeat(64) });
-  assert.equal((await answer()).known, null, 'step not in the plan');
-  rmSync(join(journal, run), { recursive: true });
+    restore();
+  }
+  // One more run under the plan of the first: known with a step of that plan, not with another one.
+  for (const step of [runs[0]!.plan.steps[0]!.id, 'f'.repeat(64)]) {
+    const { run, plan } = await openRun(earlier, 33, runs[0]!.plan, { step });
+    const { known, asked } = await answer();
+    const more = { run, adapter: plan.adapter, step: plan.steps[0] };
+    assert.deepEqual(known, step === more.step?.id ? [...expected, more] : null);
+    assert.equal(asked.length, 2);
+    rmSync(join(journal, run), { recursive: true });
+  }
 
   // The object of a plan is lost.
   const object = join(
