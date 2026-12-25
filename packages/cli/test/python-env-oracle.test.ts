@@ -345,6 +345,43 @@ test('checkedPythonEnvironment matches the independent oracle for symlinked virt
   assertMatchesOracle('R12 symlink in ancestor holding root', root, ancestorLink, 'refused');
   rmSync(join(space, 'workspace', 'pyvenv.cfg'));
 
+  // Mac linked-parent case: project below a symlinked parent folder (like macOS /var -> /private/var),
+  // where a Python symlink hop enters the project through the symlinked parent alias (must refuse),
+  // alongside the valid counterpart where the venv and base stay outside the project under the alias.
+  const realParent = join(space, 'real-parent');
+  const linkedParent = join(space, 'linked-parent');
+  const linkedRoot = join(realParent, 'proj');
+  mkdirSync(join(linkedRoot, 'bounce'), { recursive: true });
+  symlinkSync(realParent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+  const aliasedRoot = join(linkedParent, 'proj');
+  const hopInCheckout = join(linkedRoot, 'bounce', 'hop-python');
+  symlinkSync(baseBin, hopInCheckout, 'file');
+  const macBounceVenv = join(realParent, 'mac-bounce-venv');
+  mkdirSync(join(macBounceVenv, 'bin'), { recursive: true });
+  const macBounceLink = join(macBounceVenv, 'bin', 'python');
+  // Point through the symlinked parent alias (`linked-parent/proj/bounce/hop-python`).
+  symlinkSync(join(aliasedRoot, 'bounce', 'hop-python'), macBounceLink, 'file');
+  writeFileSync(join(macBounceVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle(
+    'Mac linked-parent symlink hop through checkout alias',
+    aliasedRoot,
+    macBounceLink,
+    'refused',
+  );
+  const macCleanVenv = join(realParent, 'mac-clean-venv');
+  mkdirSync(join(macCleanVenv, 'bin'), { recursive: true });
+  const macCleanLink = join(linkedParent, 'mac-clean-venv', 'bin', 'python');
+  const macCleanCfg = join(linkedParent, 'mac-clean-venv', 'pyvenv.cfg');
+  symlinkSync(baseBin, join(macCleanVenv, 'bin', 'python'), 'file');
+  writeFileSync(join(macCleanVenv, 'pyvenv.cfg'), `home = ${baseHome}\n`);
+  assertMatchesOracle(
+    'Mac linked-parent sibling external venv accepted',
+    aliasedRoot,
+    macCleanLink,
+    'accepted',
+    [macCleanCfg],
+  );
+
   // P1: symlinked pyvenv.cfg (including shadowing a valid parent pyvenv.cfg).
   const symCfgVenv = join(ext, 'sym-cfg-venv');
   mkdirSync(join(symCfgVenv, 'bin'), { recursive: true });

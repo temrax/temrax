@@ -265,14 +265,13 @@ export function oracleCheckPythonEnv(
         return REFUSED;
       }
       try {
-        if (lstatSync(prefix).isSymbolicLink()) {
-          const realPrefix = tryRealpath(prefix);
-          if (
-            realPrefix === undefined ||
-            containsOrEqual(normalizedRoot, normalizeForProvenance(realPrefix, platform))
-          ) {
-            return REFUSED;
-          }
+        lstatSync(prefix);
+        const realPrefix = tryRealpath(prefix);
+        if (
+          realPrefix === undefined ||
+          containsOrEqual(normalizedRoot, normalizeForProvenance(realPrefix, platform))
+        ) {
+          return REFUSED;
         }
       } catch {
         return REFUSED;
