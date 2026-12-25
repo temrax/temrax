@@ -2043,6 +2043,28 @@ test('the sign of an older head stays when main gets its commits through a landi
   assert.deepEqual(await signs(), expected);
 });
 
+test('the sign of an older head stays when a push by hand hides the landing', async (t) => {
+  const { repository, at, main, session, says, change, writes, mark, squash, fetched, report } =
+    byHand(t);
+  const branch = change('branch', at('10:00'), main());
+  await mark(branch, '10:01', session(1));
+  fetched(12, branch);
+  const other = change('other', at('10:01'), main());
+  squash(writes('anew', '10:02', 'anew.txt', 'Written anew'), at('10:03'), 12);
+  says(session(1), { '10:00': 1 });
+  const signs = async () => {
+    const shown = await report();
+    return [costsOf(shown), doubted(shown)];
+  };
+  const expected = [{ 12: [priceOf(1), 0], none: 0 }, ['12']];
+  assert.deepEqual(await signs(), expected);
+  // The first parents of main lead along the other branch from now on.
+  git(other, at('10:05'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main());
+  const pushed = git(other, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', pushed);
+  assert.deepEqual(await signs(), expected);
+});
+
 test('the sign of an older head stays when the folder that showed the way is gone', async (t) => {
   const { at, main, session, says, change, writes, mark, squash, fetched, remove, report } =
     byHand(t);
