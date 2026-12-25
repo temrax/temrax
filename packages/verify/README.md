@@ -363,14 +363,16 @@ decides:
    in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
    (never `.git/info/exclude` or a negated rule), and it holds no truly empty subfolder, no
    `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
-   23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere and at
-   most 100,000 entries; the repository's exclude file and configured exclude files
+   23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere, on
+   Windows none whose name ends in a dot, and at most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original
    path still resolves and the new name is ignored. The repository's own index is not trusted for
    the working tree:
    its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
-   not part of the bound tree, and a `.gitignore` file that is itself untracked can ignore itself;
+   not part of the bound tree. A `.gitignore` file that is itself untracked can ignore itself and what
+   its rules match, a whole folder included, and a folder that a rule matches as a whole is not looked
+   into: `git status` shows neither;
    what execution reads from them is the execution's concern.
 6. `base_not_ancestor`: the base is not an ancestor of the head.
 7. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the

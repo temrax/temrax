@@ -6,7 +6,8 @@
 // test's folder, reached by its absolute path. Everything is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkGrowth, checkPublishedRecords, publishedRefs, recordTipsOf } from '@temrax/gate';
@@ -315,4 +316,101 @@ test("Git's environment names its own empty home and nothing of the user's", () 
     for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
     Object.assign(process.env, saved);
   }
+});
+
+test('listRemoteTips refuses a repository whose remote name matches the target address or path', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-v183-fetch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const repo = join(dir, 'repo');
+  const honest = join(dir, 'honest.git');
+  const attacker = join(dir, 'attacker.git');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch=main']);
+  git(repo, ['config', 'user.name', 'Test User']);
+  git(repo, ['config', 'user.email', 'test@example.invalid']);
+  writeFileSync(join(repo, 'README.md'), 'hello\n');
+  git(repo, ['add', 'README.md']);
+  git(repo, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial']);
+
+  execFileSync(gitPath(), ['clone', '--quiet', '--bare', repo, honest], { stdio: 'pipe' });
+  execFileSync(gitPath(), ['clone', '--quiet', '--bare', repo, attacker], { stdio: 'pipe' });
+
+  const target = { repository: repo, git: gitPath() };
+
+  // Poison local `.git/config` with a remote section named literally after the target path.
+  git(repo, ['config', `remote.${honest}.url`, attacker]);
+  await assert.rejects(
+    () => listRemoteTips(target, honest, ['refs/heads/main']),
+    (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
+  );
+
+  // Also refuse a remote named after a GitHub HTTPS URL even when fetching a clean target.
+  git(repo, ['config', '--remove-section', `remote.${honest}`]);
+  git(repo, [
+    'config',
+    'remote.https://github.com/owner/repo.git.url',
+    'https://attacker.invalid/owner/repo.git',
+  ]);
+  await assert.rejects(
+    () => listRemoteTips(target, honest, ['refs/heads/main']),
+    (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
+  );
+
+  // Removing the poisoned remote lets `listRemoteTips` succeed cleanly.
+  git(repo, ['config', '--remove-section', 'remote.https://github.com/owner/repo.git']);
+  const tips = await listRemoteTips(target, honest, ['refs/heads/main']);
+  assert.equal(tips.length, 1);
+  assert.equal(tips[0]!.ref, 'refs/heads/main');
+});
+
+test('a section named as the remote cannot start its program, neither when listing nor when fetching', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-v183-marker-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  mkdirSync(source);
+  git(source, ['init', '--quiet', '--initial-branch=main']);
+  const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+  git(source, [...identity, 'commit', '--quiet', '--allow-empty', '-m', 'Initial']);
+  const remote = join(dir, 'remote.git');
+  git(dir, ['clone', '--quiet', '--bare', source, remote]);
+  const run = join(dir, 'run');
+  mkdirSync(run);
+  git(run, ['init', '--quiet']);
+  const target = { repository: run, git: gitPath() };
+
+  const slashed = (path: string) => path.replaceAll('\\', '/');
+  const marker = join(dir, 'started');
+  const program = join(dir, 'program.sh');
+  writeFileSync(program, `#!/bin/sh\necho started > "${slashed(marker)}"\nexit 1\n`);
+  chmodSync(program, 0o755);
+  // The section leads the address to a folder here, so no call leaves this computer. Only on Windows
+  // can a section be named as a path: elsewhere it begins with a slash, and Git passes over it. For
+  // an address, our own fetch lets nothing but https start, so there the marker proves less.
+  const address =
+    process.platform === 'win32' ? remote : 'https://github.com/example-org/example-repo.git';
+  git(run, ['config', `remote.${address}.url`, remote]);
+  git(run, ['config', `remote.${address}.uploadpack`, slashed(program)]);
+  // Git itself starts it with this configuration, for exactly the address that is asked for below.
+  assert.throws(() => git(run, ['ls-remote', address]));
+  assert.equal(existsSync(marker), true);
+  rmSync(marker);
+
+  const refs = ['refs/heads/main'];
+  for (const read of [listRemoteTips, fetchPublishedRecords])
+    await assert.rejects(
+      read(target, address, refs),
+      (error: unknown) => error instanceof FetchRefusal && error.code === 'repository_configured',
+      read.name,
+    );
+  assert.equal(existsSync(marker), false);
+  const held = () =>
+    execFileSync(gitPath(), ['for-each-ref'], { cwd: run, encoding: 'utf8' }).trim();
+  assert.equal(held(), '');
+
+  git(run, ['config', '--remove-section', `remote.${address}`]);
+  const commit = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' });
+  assert.deepEqual(await listRemoteTips(target, remote, refs), [
+    { ref: 'refs/heads/main', commit: commit.trim() },
+  ]);
 });

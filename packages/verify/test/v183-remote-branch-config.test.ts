@@ -279,15 +279,14 @@ test('every remote.<name>.* and branch.<name>.* key documented by git help -c is
 
   // The list is the one of Git, and the refused keys are those of the order.
   assert.ok(remoteKeys.includes('uploadpack') && branchKeys.includes('mergeoptions'));
-  assert.deepEqual([...refusedRemoteKeys].sort(), [
-    'proxy',
-    'proxyauthmethod',
-    'receivepack',
-    'serveroption',
-    'uploadpack',
-    'vcs',
-  ]);
+  const refused = ['proxy', 'proxyauthmethod', 'receivepack', 'serveroption', 'uploadpack', 'vcs'];
+  assert.deepEqual([...refusedRemoteKeys].sort(), refused);
   assert.deepEqual([...refusedBranchKeys], ['mergeoptions']);
+  assert.deepEqual(remoteKeys.filter((key) => refusedRemoteKeys.has(key)).sort(), refused);
+  assert.deepEqual(
+    branchKeys.filter((key) => refusedBranchKeys.has(key)),
+    ['mergeoptions'],
+  );
   for (const key of remoteKeys) {
     assert.ok(
       documentedInertRemoteKeys.has(key) !== refusedRemoteKeys.has(key),

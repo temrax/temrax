@@ -205,7 +205,9 @@ test('one listing names every folder that holds more than ignored files, and no 
   // HFS+ passes over the character in it. Elsewhere it is an ordinary name, which a rule can hide.
   const hidden = '.git\u200cignore';
   const rules = `toy-build-output/\n*.py[cod]\n*.class\n!keep.pyc\n${hidden}\n${capital}`;
-  const world = await toyWorld(t, { baseFiles: { '.gitignore': rules } });
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': rules, 'docs/.gitignore': '*.log\n' },
+  });
   const root = world.toy.repository;
   const write = (path: string, text = 'x') => {
     const file = join(root, ...path.split('/'));
@@ -245,6 +247,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('clean-flat/__pycache__/a.pyc');
   write('clean-nested/deep/classes/A.class');
   write('clean-links/a.pyc');
+  // The rule stands in an ignore file further down, which the commit holds too.
+  write('docs/logs/a.log');
   link(outside, 'clean-links/out.pyc');
   link(join(root, 'clean-links'), 'clean-links/self.pyc');
   const target = { repository: root, git: world.toy.git };

@@ -370,10 +370,9 @@ test('an ignore file a step adds outside its outputs is foreign; a tracked ignor
 });
 
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
-  const plant = (root: string, folder: string) => {
-    writeFileSync(join(root, folder, '.gitignore'), '*\n');
-    writeFileSync(join(root, folder, 'planted.test.ts'), '// planted\n');
-  };
+  // The ignore file alone each time, so that nothing else can give the answer.
+  const ignoreFile = (root: string, folder: string, text: string) =>
+    writeFileSync(join(root, folder, '.gitignore'), text);
   const rows: [string, 'passed' | 'tree_changed', (root: string) => void][] = [
     [
       'files of a folder that stays ignored are replaced and added',
@@ -383,15 +382,12 @@ test('what was there before the run may change as a cache does, and may hide not
         writeFileSync(join(root, 'cache/deep/c.pyc'), 'x');
       },
     ],
-    ['the folder gets an ignore file', 'tree_changed', (root) => plant(root, 'cache')],
-    ['a folder below it gets one', 'tree_changed', (root) => plant(root, 'cache/deep')],
+    ['the folder gets an ignore file', 'tree_changed', (root) => ignoreFile(root, 'cache', '*\n')],
+    ['a folder below it gets one', 'tree_changed', (root) => ignoreFile(root, 'cache/deep', '*\n')],
     [
       'an ignore file that no commit holds says more than before',
       'tree_changed',
-      (root) => {
-        writeFileSync(join(root, 'toy/.gitignore'), '.gitignore\nplanted.test.ts\n');
-        writeFileSync(join(root, 'toy/planted.test.ts'), '// planted\n');
-      },
+      (root) => ignoreFile(root, 'toy', '.gitignore\nplanted.test.ts\n'),
     ],
   ];
   for (const [what, expected, change] of rows) {
