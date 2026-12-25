@@ -76,8 +76,10 @@ test('a session keeps its time before the branch only when nothing else is known
   const other = git(elsewhere, null, 'rev-parse', 'HEAD').trim();
   const landed = { head: other, pullRequest: 1, landing: old };
   assert.equal(await begins([file], earlier, [landed]), '10:00');
-  // Only the words of that commit name a pull request, so the session can have put it there itself.
-  assert.equal(await begins([file], earlier), '10:15');
+  // Without a record of that landing the history of the folder says that it made no such commit.
+  assert.equal(await begins([file], earlier), '10:00');
+  // One that it made is work of its own.
+  assert.equal(await begins([file], [{ ...earlier[0]!, made: true }, mark]), '10:15');
 
   // Who names the pull request steers it, and that begins before the branch.
   assert.equal(await begins([], [{ ...mark, pullRequest: 2 }]), '09:00');

@@ -57,7 +57,8 @@ says that a part of its work may be missing, because the commit can also be an e
 
 A commit belongs to the first landing whose head holds it. A record can name an older head of the pull request.
 Git shows that: a squash of the head that landed gives the files of the landing. The observer lets Git work this out in a
-temporary folder and remembers the answer beside the journal, so it asks once for each head and landing. When the two
+temporary folder and remembers the answer beside the journal, so it asks once for each head and landing. In a shallow
+clone the answer can be another one, so it is not remembered there. When the two
 differ, the commits after the known head stay unknown. The work up to it counts, because the head belonged to the pull
 request. The change then says that its record is not complete. A commit that was changed or rebased keeps its author and the time it was written. When another
 form of it landed, the work counts for that change only where the folder of the session shows the way, or it stays

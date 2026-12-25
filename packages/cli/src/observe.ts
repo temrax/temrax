@@ -1844,7 +1844,9 @@ async function collectProject(
     const own = project
       ? namesProject(JSON.stringify(project), request.project)
       : here.has(head) || (worktree !== null && roots.has(worktree));
-    return { ...mark, elsewhere: !own };
+    // The mark of a commit hook is left where the commit was made.
+    const made = mark.schemaVersion === 1 ? true : mark.made;
+    return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
   });
   const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
   readClients(host, request, worktrees, marked, collected, telemetry);
