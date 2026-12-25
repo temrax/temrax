@@ -20,7 +20,7 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
-import type { NotRun, Preset, PresetCommand } from './types.ts';
+import { folderWord, type NotRun, type Preset, type PresetCommand } from './types.ts';
 
 export const presets: readonly Preset[] = [
   java,
@@ -69,14 +69,60 @@ function standaloneSuitePreset(title: string): Preset {
   };
 }
 
-const EXAMPLE =
-  /--test-command (?:"[^"]*"|'[^']*')(?: --test-(?:reports|format|environment) (?:"[^"]*"|'[^']*'|[\w-]+))*(?! --test-folder)/gu;
+interface PrintedOption {
+  readonly name: string;
+  readonly value: string;
+}
 
-/** Somebody types a printed example in the root, and the project is in a folder below it. */
+/** The options of `temrax init` that follow each other in a sentence from `start` on, and their end. */
+function printedOptions(text: string, start: number) {
+  // The value is one word. A full stop behind a bare one belongs to the sentence.
+  const option = /(--test-[a-z]+) ("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'`]*[^\s"'`.,;:)])/uy;
+  const options: PrintedOption[] = [];
+  let end = start;
+  for (let at = start; ; at = end + 1) {
+    option.lastIndex = at;
+    const found = option.exec(text);
+    if (!found) return { options, end };
+    options.push({ name: found[1]!, value: found[2]! });
+    end = option.lastIndex;
+    if (text[end] !== ' ') return { options, end };
+  }
+}
+
+/**
+ * Somebody types a printed example in the root, and the project is in `folder` below it. A preset
+ * knows its project only, so a folder that its example names already counts from there.
+ */
 export function inFolder(text: string, folder: string): string {
   if (folder === '.') return text;
-  const place = /^[\w@./-]+$/u.test(folder) ? folder : `"${folder}"`;
-  return text.replace(EXAMPLE, (example) => `${example} --test-folder ${place}`);
+  let said = '';
+  let from = 0;
+  for (let at = text.indexOf('--test-'); at >= 0; at = text.indexOf('--test-', at)) {
+    const { options, end } = printedOptions(text, at);
+    // Without a command in quotes the sentence speaks about the options.
+    const quote = options.find(
+      ({ name, value }) => name === '--test-command' && /^["']/u.test(value),
+    )?.value[0];
+    if (quote === undefined) {
+      at++;
+      continue;
+    }
+    const place = (below: string) => ({
+      name: '--test-folder',
+      value: folderWord(posix.join(folder, below), quote),
+    });
+    const typed = options.map((option) =>
+      option.name === '--test-folder'
+        ? place(option.value.replace(/^(["'])(.*)\1$/u, '$2'))
+        : option,
+    );
+    if (!options.some(({ name }) => name === '--test-folder')) typed.push(place('.'));
+    said += text.slice(from, at) + typed.map(({ name, value }) => `${name} ${value}`).join(' ');
+    from = end;
+    at = end;
+  }
+  return said + text.slice(from);
 }
 
 /** A refusal that prints no example still has to say where the command runs. */

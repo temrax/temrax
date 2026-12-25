@@ -2051,7 +2051,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       notRun.push({
         folder: entry.member.folder,
         file: manifestPath(entry.member.folder),
-        reason: `has a test script that Temrax does not run automatically; to include it, pass --test-command "<command>" --test-reports "<path>" --test-folder ${entry.member.folder}`,
+        reason: `has a test script that Temrax does not run automatically; to include it, pass ${folderExample('generic', entry.member.folder)}`,
       });
     }
   }

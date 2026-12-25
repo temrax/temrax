@@ -4,7 +4,7 @@ import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { dotnetSetupNotes } from './dotnet.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
-import type { NotRun, PresetProject } from './types.ts';
+import { folderWord, type NotRun, type PresetProject } from './types.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
 export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node' | 'mocha';
@@ -930,8 +930,8 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
 
 export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
   return runner === 'generic'
-    ? `--test-command "<command>" --test-reports "<path>" --test-folder ${dir}`
-    : `${RUNNER_FLAG_EXAMPLES[runner]} --test-folder ${dir}`;
+    ? `--test-command "<command>" --test-reports "<path>" --test-folder ${folderWord(dir, '"')}`
+    : `${RUNNER_FLAG_EXAMPLES[runner]} --test-folder ${folderWord(dir, '"')}`;
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {
