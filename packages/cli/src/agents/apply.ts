@@ -17,6 +17,7 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { skillsFolders } from '../init.ts';
+import { skillFiles } from '../skills.ts';
 import { cmakeScripts } from '../presets/cpp.ts';
 import { nextestProfiles } from '../presets/rust.ts';
 import { gitExecutable } from '../settings.ts';
@@ -56,6 +57,8 @@ const APPLY_OPTIONS = {
 
 /** What `temrax init` writes in every project, beside the skills. */
 const INIT_FILES = [OWN_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
+/** Its skills, each by name: one of the project may begin with "temrax-", too, and stays out. */
+const INIT_SKILLS = [...new Set(skillFiles.map(({ name }) => name.split('/')[2]!))];
 
 /** What `temrax init` left here: what Git takes, and what it ignores. */
 function setupFilesIn(
@@ -64,16 +67,15 @@ function setupFilesIn(
   host: Host,
   commands: readonly TestCommandConfig[],
 ) {
-  // Git reads the `*` itself, and skills of the project stay out.
   const all = [
     ...INIT_FILES,
-    ...skillsFolders(host, root).map((folder) => `${folder}/temrax-*`),
+    ...skillsFolders(host, root).flatMap((folder) =>
+      INIT_SKILLS.map((name) => `${folder}/${name}`),
+    ),
     // Some test commands need a file beside them.
     ...[...nextestProfiles(commands, []), ...cmakeScripts(commands)].map(({ name }) => name),
   ];
-  const present = all
-    .map((name) => ({ name, path: name.replace('*', 'ship') }))
-    .filter(({ path }) => existsSync(join(root, path)));
+  const present = all.filter((path) => existsSync(join(root, path)));
   // Git stops at a path that it ignores and adds nothing then.
   const isIgnored = (path: string) => {
     const { status } = spawnSync(git, ['check-ignore', '--quiet', '--', path], {
@@ -83,7 +85,7 @@ function setupFilesIn(
     return status === 0;
   };
   const [taken, ignored] = [false, true].map((wanted) =>
-    present.filter(({ path }) => isIgnored(path) === wanted).map(({ name }) => name),
+    present.filter((path) => isIgnored(path) === wanted),
   );
   return { taken: taken!, ignored: ignored! };
 }

@@ -97,8 +97,12 @@ test('the commands of a first setup bring every file of init to the main branch'
   git('commit', '-qm', 'without');
   const init = await project.run('init', '--repository', project.folder);
   assert.equal(init.exit, EXIT.passed, init.text);
-  mkdirSync(join(project.folder, '.claude/skills/own'));
-  writeFileSync(join(project.folder, '.claude/skills/own/SKILL.md'), 'A skill of the project.\n');
+  // One skill of the project has a name like those of init.
+  const own = ['.claude/skills/own', '.claude/skills/temrax-team', '.agents/skills/temrax-team'];
+  for (const skill of own) {
+    mkdirSync(join(project.folder, skill));
+    writeFileSync(join(project.folder, skill, 'SKILL.md'), 'A skill of the project.\n');
+  }
   // Somebody has staged a file that is none of the setup's.
   writeFileSync(join(project.folder, 'notes.txt'), 'Not ready.\n');
   git('add', 'notes.txt');
@@ -112,7 +116,7 @@ test('the commands of a first setup bring every file of init to the main branch'
   git('commit', '--quiet', '--message', 'Set up Temrax', ...committed!.split(' '));
   assert.equal(
     git('status', '--porcelain', '--untracked-files=all'),
-    'A  notes.txt\n?? .claude/skills/own/SKILL.md\n',
+    ['A  notes.txt', ...own.toSorted().map((skill) => `?? ${skill}/SKILL.md`), ''].join('\n'),
   );
   const { changed } = JSON.parse(init.text) as { changed: string[] };
   const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');

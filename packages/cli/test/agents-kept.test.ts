@@ -240,13 +240,20 @@ test('the printed commands run where Git ignores a folder, follows a link or has
       ['-C', folder, '-c', 'user.name=Example', '-c', 'user.email=e@example.invalid', ...args],
       { encoding: 'utf8', stdio: 'pipe' },
     );
+  /** Runs the printed commands, and gives the files of init and those in the commit. */
   const setUp = async () => {
     const { exit, text } = await project.run('init', '--repository', folder);
     assert.equal(exit, EXIT.passed, text);
     const answer = await apply(project, ...review, '--writers', 'claude');
-    const [, files] = /\n {2}git add (.*)\n/u.exec(answer)!;
-    git('add', ...files!.match(/"[^"]+"|\S+/gu)!.map((name) => name.replaceAll('"', '')));
-    return answer;
+    const [, files, committed] =
+      /\n {2}git add (.*)\n {2}git commit -m "Set up Temrax" (.*)\n/u.exec(answer)!;
+    const pathsOf = (list: string) =>
+      list.match(/"[^"]+"|\S+/gu)!.map((name) => name.replaceAll('"', ''));
+    git('add', ...pathsOf(files!));
+    git('commit', '--quiet', '--message', 'Set up Temrax', ...pathsOf(committed!));
+    const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
+    const { changed } = JSON.parse(text) as { changed: string[] };
+    return { answer, changed: changed.toSorted(), inCommit: inCommit.toSorted() };
   };
   const start = () => {
     rmSync(place(project));
@@ -255,32 +262,39 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     git('commit', '--quiet', '--message', 'without');
   };
   start();
+  const without = git('rev-parse', 'HEAD').trim();
   writeFileSync(join(folder, '.gitignore'), '.claude/\n');
+  const ignoring = await setUp();
   assert.match(
-    await setUp(),
-    /Git ignores \.claude\/settings\.json, \.claude\/skills\/temrax-\*, so/u,
+    ignoring.answer,
+    /Git ignores \.claude\/settings\.json, \.claude\/skills\/temrax-spec, .*, so/u,
   );
-  assert.equal(
-    git('status', '--porcelain', '--untracked-files=all').replace(/^A .*\n/gmu, ''),
-    '?? .gitignore\n',
+  assert.deepEqual(
+    ignoring.inCommit,
+    ignoring.changed.filter((path) => !path.startsWith('.claude/')),
   );
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '?? .gitignore\n');
 
-  git('reset', '--quiet', '--hard');
+  git('reset', '--quiet', '--hard', without);
   git('clean', '--quiet', '-dfx');
-  mkdirSync(join(folder, 'shared/our skills'), { recursive: true });
+  mkdirSync(join(folder, 'shared/our skills/temrax-team'), { recursive: true });
+  writeFileSync(join(folder, 'shared/our skills/temrax-team/SKILL.md'), 'Of the project.\n');
   mkdirSync(join(folder, '.claude'));
   symlinkSync(join(folder, 'shared/our skills'), join(folder, '.claude/skills'), 'junction');
   mkdirSync(join(folder, 'shared/agents'));
   mkdirSync(join(folder, '.agents'));
   symlinkSync(join(folder, 'shared/agents'), join(folder, '.agents/skills'), 'junction');
+  const linked = await setUp();
   // Without the quotes a shell would take the name apart.
-  assert.match(await setUp(), /git add .*"shared\/our skills\/temrax-\*"/u);
-  const staged = git('diff', '--cached', '--name-only').split('\n');
+  assert.match(linked.answer, /git add .*"shared\/our skills\/temrax-ship"/u);
+  assert.deepEqual(linked.inCommit, linked.changed);
   for (const skills of ['shared/our skills', 'shared/agents'])
-    assert.ok(staged.includes(`${skills}/temrax-ship/SKILL.md`), staged.join(' '));
+    assert.ok(
+      linked.inCommit.includes(`${skills}/temrax-ship/SKILL.md`),
+      linked.inCommit.join(' '),
+    );
 
   // The next setup finds the branch of the last one.
-  git('commit', '--quiet', '--message', 'Set up Temrax');
   assert.match(
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
     /git switch -c temrax-agents\n/u,
