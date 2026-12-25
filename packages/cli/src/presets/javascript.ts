@@ -49,10 +49,12 @@ import {
 } from './javascript-project.ts';
 import {
   DEV_FLAG,
+  expandRunAll,
   followScriptHop,
   followWrappedScriptHop,
   hasDanglingValueFlag,
   hasRunnerPositionals,
+  hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
   isOwnLauncherCommand,
@@ -1052,50 +1054,200 @@ function scanExtraScripts(
   return added;
 }
 
+const DEDICATED_UNIT_SCRIPT = /^(?:test[:_-]?(?:unit|src)|js-test-unit|unit)$/iu;
+const LIVE_SERVER_WRAPPER = /\b(?:start-server-and-test|wait-on|concurrently)\b/u;
+
+function vitestConfigNeedsPlaywright(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  args: readonly string[],
+): boolean {
+  const cfgPath = configArgFrom(args) ?? findConfigFile(paths, '.', VITEST_CONFIG);
+  if (!cfgPath) return false;
+  const text = read(cfgPath);
+  if (!text) return false;
+  const clean = stripJsComments(text);
+  return (
+    /@vitest\/browser-playwright|\bprovider\s*:\s*playwright\s*\(/u.test(clean) &&
+    /\bbrowser\s*:\s*\{[\s\S]*?\benabled\s*:\s*true\b/u.test(clean)
+  );
+}
+
+function hasUnsafeLifecycleHook(key: string, scripts: Readonly<Record<string, string>>): boolean {
+  return [`pre${key}`, `post${key}`].some((hook) => isRealTestScript(scripts[hook]));
+}
+
+function runnerDeclaredAtRoot(runner: TestRunner, rootDeps: ReadonlySet<string>): boolean {
+  if (runner === 'node' || runner === 'bun') return true;
+  if (runner === 'vitest') return rootDeps.has('vitest') || rootDeps.has('vite-plus');
+  if (runner === 'jest') return rootDeps.has('jest');
+  if (runner === 'mocha') return rootDeps.has('mocha');
+  return rootDeps.has('@playwright/test');
+}
+
+function extractUnitScriptAdvice(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+  rootDeps: ReadonlySet<string>,
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+): string | null {
+  if (!pm || !root) return null;
+  const scripts = scriptsOf(root);
+  const rawTest = scripts['test'];
+  if (!isRealTestScript(rawTest) || LIVE_SERVER_WRAPPER.test(rawTest)) return null;
+
+  let namedUnit: PlannedTarget | null = null;
+  let leadingUnit: PlannedTarget | null = null;
+  const visited = new Set<string>();
+
+  const toCleanUnitTarget = (
+    linkText: string,
+    scriptKey: string | undefined,
+  ): PlannedTarget | null => {
+    const parsed = inspectScriptLink(linkText);
+    if (
+      parsed.kind !== 'runner' ||
+      parsed.runner === 'playwright' ||
+      parsed.conflict ||
+      hasDanglingValueFlag(parsed.args) ||
+      (scriptKey && isArglessHelperScript(scriptKey, parsed.runner, parsed.args)) ||
+      !runnerDeclaredAtRoot(parsed.runner, rootDeps)
+    ) {
+      return null;
+    }
+    return {
+      runner: parsed.runner,
+      scope: '.',
+      ...(scriptKey ? { scriptKey } : {}),
+      args: parsed.args,
+      addRun: parsed.addRun,
+      nodePositional: parsed.nodePositional,
+      wrapped: parsed.wrapped,
+      coverage: parsed.coverage,
+    };
+  };
+
+  const visit = (key: string, value: string, depth: number): void => {
+    if (namedUnit || depth > 3 || visited.has(key)) return;
+    visited.add(key);
+    const links = splitAndChain(value);
+    if (!links) return;
+    if (
+      key !== 'test' &&
+      DEDICATED_UNIT_SCRIPT.test(key) &&
+      links.length === 1 &&
+      !hasUnsafeLifecycleHook(key, scripts)
+    ) {
+      const target = toCleanUnitTarget(links[0]!, key);
+      if (target) {
+        namedUnit = target;
+        return;
+      }
+    }
+    if (key === 'test' && leadingUnit === null && links.length > 1) {
+      const firstTarget = toCleanUnitTarget(links[0]!, undefined);
+      if (firstTarget && !firstTarget.wrapped) leadingUnit = firstTarget;
+    }
+    for (const raw of links) {
+      if (namedUnit) return;
+      const hop = followScriptHop(raw, key, scripts) ?? followWrappedScriptHop(raw, key, scripts);
+      if (hop) {
+        visit(hop.key, hop.value, depth + 1);
+        continue;
+      }
+      const parsed = inspectScriptLink(raw);
+      if (parsed.kind === 'run-all') {
+        const expanded = expandRunAll(parsed.rest, key, scripts);
+        if (expanded) {
+          for (const name of expanded) {
+            if (namedUnit) return;
+            const sub = scripts[name];
+            if (sub) visit(name, sub, depth + 1);
+          }
+        }
+      }
+    }
+  };
+
+  visit('test', rawTest, 0);
+  const chosen = (namedUnit ?? leadingUnit) as PlannedTarget | null;
+  if (!chosen) return null;
+
+  const emitted = emitTarget(
+    chosen,
+    pm,
+    disablePnpmVersionManage,
+    undefined,
+    rootDeps,
+    paths.includes('pnpm-workspace.yaml'),
+    new Set(),
+    false,
+    0,
+  );
+  if (typeof emitted === 'string') return null;
+  const formatArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
+  const cmdLine = [emitted.tool, ...(emitted.args ?? [])].map(formatArg).join(' ');
+  const formatPart = emitted.format === 'junit-xml' ? '' : ` --test-format ${emitted.format}`;
+  const reportsPart =
+    emitted.reports === 'stdout'
+      ? ' --test-reports stdout'
+      : ` --test-reports "${emitted.reports[0]!.files}"`;
+  const envPart =
+    chosen.runner === 'vitest' && vitestConfigNeedsPlaywright(paths, read, chosen.args ?? [])
+      ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH'
+      : '';
+  return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.`;
+}
+
 function detectAdviceRunner(
   refusal: string,
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
   members: readonly WorkspaceMember[],
-  allDeps: ReadonlySet<string>,
+  rootDeps: ReadonlySet<string>,
   pm: PackageManager | null,
 ): TestRunner | 'generic' | null {
-  const scripts = [
-    ...Object.values(scriptsOf(root)),
-    ...members.flatMap((member) => Object.values(scriptsOf(member.manifest))),
-  ];
+  if (/Plug'n'Play/u.test(refusal)) return 'generic';
+  const rootScriptsMap = scriptsOf(root);
+  const rawTest = rootScriptsMap['test'];
+  if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  if (
+    members.length > 0 &&
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) ||
+      / in "[^"]+\/package\.json"/u.test(refusal))
+  ) {
+    return 'generic';
+  }
+  const scripts = Object.values(rootScriptsMap);
   const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
+  const rootOnly = members.length === 0;
   const hasVitest =
-    allDeps.has('vitest') ||
-    Boolean(findConfigFile(paths, '.', VITEST_CONFIG)) ||
-    members.some((member) => Boolean(member.vitestConfig)) ||
+    rootDeps.has('vitest') ||
+    (rootOnly && Boolean(findConfigFile(paths, '.', VITEST_CONFIG))) ||
     mentions(/\bvitest\b/u);
   const hasJest =
-    allDeps.has('jest') ||
-    Boolean(findConfigFile(paths, '.', JEST_CONFIG)) ||
-    root?.['jest'] !== undefined ||
-    members.some((member) => Boolean(member.jestConfig || member.manifest['jest'] !== undefined)) ||
+    rootDeps.has('jest') ||
+    (rootOnly &&
+      (Boolean(findConfigFile(paths, '.', JEST_CONFIG)) || root?.['jest'] !== undefined)) ||
     mentions(/\bjest\b/u);
   const hasPlaywright =
-    allDeps.has('@playwright/test') ||
-    Boolean(findConfigFile(paths, '.', PLAYWRIGHT_CONFIG)) ||
-    members.some((member) => Boolean(member.playwrightConfig)) ||
+    rootDeps.has('@playwright/test') ||
+    (rootOnly && Boolean(findConfigFile(paths, '.', PLAYWRIGHT_CONFIG))) ||
     mentions(/\bplaywright\b/u);
   const hasBun =
     pm === 'bun' ||
-    allDeps.has('@types/bun') ||
-    allDeps.has('bun-types') ||
-    paths.includes('bunfig.toml') ||
+    rootDeps.has('@types/bun') ||
+    rootDeps.has('bun-types') ||
+    (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
   const hasMocha =
-    allDeps.has('mocha') ||
-    Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) ||
-    root?.['mocha'] !== undefined ||
-    members.some((member) =>
-      Boolean(member.mochaConfig || member.manifest['mocha'] !== undefined),
-    ) ||
+    rootDeps.has('mocha') ||
+    (rootOnly &&
+      (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined)) ||
     mentions(/\bmocha\b/u);
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
@@ -1124,13 +1276,14 @@ export function commands(project: PresetProject): PresetAnswer {
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
-  const allDeps = new Set(dependenciesOf(root));
+  const disablePnpmVersionManage =
+    typeof pmResult === 'string' ? false : Boolean(pmResult.disablePnpmVersionManage);
+  const rootDeps = dependenciesOf(root);
   const members: WorkspaceMember[] = [];
   for (const folder of memberFolders) {
     const manifest = readManifest(read, `${folder}/package.json`);
     if (!manifest) continue;
     const deps = dependenciesOf(manifest);
-    for (const dep of deps) allDeps.add(dep);
     members.push({
       folder,
       name: typeof manifest['name'] === 'string' ? manifest['name'] : null,
@@ -1142,9 +1295,14 @@ export function commands(project: PresetProject): PresetAnswer {
       mochaConfig: findConfigFile(paths, folder, MOCHA_CONFIG),
     });
   }
+  const customAdvice =
+    answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
+      ? null
+      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, disablePnpmVersionManage);
   return fitRefusalAdvice(
     answer,
-    detectAdviceRunner(answer, paths, read, root, members, allDeps, pm),
+    detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm),
+    customAdvice,
   );
 }
 
@@ -1220,6 +1378,14 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   };
 
   const rootResult = resolveScript(ctx, '.', 'test', rawTestScript, rootScripts);
+  if (
+    isRealTestScript(rawTestScript) &&
+    (typeof rootResult === 'string' || rootResult === null) &&
+    isOwnLauncherCommand(rawTestScript, 'test', rootScripts) &&
+    !hasUnitRunnerInScript(rawTestScript, 'test', rootScripts)
+  ) {
+    return OWN_LAUNCHER_REFUSAL;
+  }
   if (typeof rootResult === 'string') return rootResult;
   const rootTargets = rootResult ?? [];
   const rootExpanded = rootTargets.length > 1 || rootTargets.some((target) => target.scope !== '.');

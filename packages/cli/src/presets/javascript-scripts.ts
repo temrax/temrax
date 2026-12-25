@@ -606,7 +606,7 @@ export function isBuildOrCheckScript(
   });
 }
 
-function expandRunAll(
+export function expandRunAll(
   rest: readonly string[],
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -1039,14 +1039,34 @@ export function isOwnLauncherCommand(
       if (isOwnLauncherCommand(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
       continue;
     }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            isOwnLauncherCommand(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
+      continue;
+    }
     const words = commandWords(raw);
     if (!words) continue;
     const { rest } = unwrapCommand(words);
     const inner = stripExecutor(rest);
     const head = inner[0] ?? '';
     const arg = inner[1] ?? '';
-    if (head === 'node' && !inner.includes('--test') && !inner.includes('--run') && Boolean(arg)) {
-      if (/\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/')) return true;
+    if (
+      head === 'node' &&
+      !inner.includes('--test') &&
+      !inner.includes('--run') &&
+      Boolean(arg) &&
+      (arg === '-e' || arg === '--eval' || /\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/'))
+    ) {
+      return true;
     }
     if (
       (head === 'tsx' || head === 'ts-node') &&
@@ -1066,6 +1086,44 @@ export function isOwnLauncherCommand(
         Boolean(arg))
     ) {
       return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a script (through `&&`, hops, or `npm-run-all`) reaches any recognized unit runner. */
+export function hasUnitRunnerInScript(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+): boolean {
+  if (depth > 3 || visited.has(selfKey)) return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(selfKey);
+  const links = splitAndChain(value);
+  if (!links) return false;
+  for (const raw of links) {
+    const hop =
+      followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
+    if (hop) {
+      if (hasUnitRunnerInScript(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
+      continue;
+    }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'runner' && parsed.runner !== 'playwright') return true;
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            hasUnitRunnerInScript(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1931,7 +1989,8 @@ export function resolveScript(
     runnerLinks.length === 0 &&
     key === 'test' &&
     scope === '.' &&
-    isOwnLauncherCommand(value, key, scripts, 0)
+    isOwnLauncherCommand(value, key, scripts, 0) &&
+    !hasUnitRunnerInScript(value, key, scripts, 0)
   ) {
     return OWN_LAUNCHER_REFUSAL;
   }

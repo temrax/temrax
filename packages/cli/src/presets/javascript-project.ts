@@ -63,7 +63,7 @@ export interface ScriptContext {
 }
 
 export const OWN_LAUNCHER_REFUSAL =
-  '`test` is a launcher of your own. Name the command that runs the tests and writes a report.';
+  '`test` is a launcher of your own and writes no JUnit XML report that Temrax reads; add a JUnit XML report option to it, or pass a direct test command with --test-command and --test-reports.';
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -80,8 +80,16 @@ const EXAMPLES: Readonly<Record<TestRunner, string>> = {
 const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
 const EXAMPLE = EXAMPLES.jest;
 export const refuse = (message: string) => `${message} ${EXAMPLE}`;
-export function fitRefusalAdvice(message: string, runner: TestRunner | 'generic' | null): string {
-  if (!message.endsWith(` ${EXAMPLE}`) || runner === null || runner === 'jest') return message;
+export function fitRefusalAdvice(
+  message: string,
+  runner: TestRunner | 'generic' | null,
+  customAdvice?: string | null,
+): string {
+  if (!message.endsWith(` ${EXAMPLE}`)) return message;
+  if (customAdvice) {
+    return `${message.slice(0, -EXAMPLE.length)}${customAdvice}`;
+  }
+  if (runner === null || runner === 'jest') return message;
   const replacement = runner === 'generic' ? GENERIC_EXAMPLE : EXAMPLES[runner];
   return `${message.slice(0, -EXAMPLE.length)}${replacement}`;
 }
