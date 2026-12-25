@@ -903,12 +903,31 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
     targets.some((target) => !isSupportedTargetToken(target))
   )
     throw new Unclear('TargetFramework or TargetFrameworks');
-  const framework = targets.find((target) => frameworkTargets.has(target));
-  if (framework && (native || !index.isWindows))
-    throw new Unclear(framework + ' requires Windows and VSTest');
-  const activeSet = new Set(targets);
-  const skippedByOs = otherOsTargets.filter((target) => !activeSet.has(target));
-  return { native, targets, skippedByOs };
+  const frameworkBlocked = targets.filter(
+    (target) => frameworkTargets.has(target) && (native || !index.isWindows),
+  );
+  const runnableBase = targets.filter((target) => !frameworkBlocked.includes(target));
+  if (runnableBase.length === 0)
+    throw new Unclear(frameworkBlocked[0]! + ' requires Windows and VSTest');
+  const crossPlatform = runnableBase.filter((target) => !windowsOnlyTarget.test(target));
+  const windowsBlocked =
+    !index.isWindows && crossPlatform.length > 0
+      ? runnableBase.filter((target) => windowsOnlyTarget.test(target))
+      : [];
+  const runnable =
+    windowsBlocked.length > 0
+      ? runnableBase.filter((target) => !windowsBlocked.includes(target))
+      : runnableBase;
+  const skippedByHost = [
+    ...frameworkBlocked.map((target) => ({ target, why: 'requires Windows and VSTest' })),
+    ...windowsBlocked.map((target) => ({ target, why: 'requires Windows' })),
+  ];
+  const activeSet = new Set(runnable);
+  const skippedByHostSet = new Set(skippedByHost.map((entry) => entry.target));
+  const skippedByOs = otherOsTargets.filter(
+    (target) => !activeSet.has(target) && !skippedByHostSet.has(target),
+  );
+  return { native, targets: runnable, skippedByOs, skippedByHost };
 }
 
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
@@ -1386,6 +1405,13 @@ export function commands(
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
         commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+      for (const { target, why } of test.skippedByHost) {
+        notRun.push({
+          folder,
+          file,
+          reason: `leaves out target framework "${target}" (${why}; this setup was made on ${hostOsLabel})`,
+        });
+      }
       for (const skipped of test.skippedByOs) {
         notRun.push({
           folder,

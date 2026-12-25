@@ -1158,3 +1158,125 @@ test('V1.148: CMake projects expecting undefined external path variables refuse 
   });
   assert.deepEqual(optionalBackend.args, common);
 });
+
+test('V1.159: cmake_dependent_option with compound top-level condition enables tests (yaml-cpp shape) and refuses blocked or ambiguous twins', () => {
+  // jbeder/yaml-cpp shape: YAML_CPP_MAIN_PROJECT defaults OFF, turns ON at top level, and
+  // cmake_dependent_option gates YAML_CPP_BUILD_TESTS on "BUILD_TESTING;YAML_CPP_MAIN_PROJECT".
+  const yamlCppShape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.15)',
+      'project(YAML_CPP LANGUAGES CXX)',
+      'set(YAML_CPP_MAIN_PROJECT OFF)',
+      'if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)',
+      '  set(YAML_CPP_MAIN_PROJECT ON)',
+      'endif()',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(YAML_CPP_BUILD_TESTS "Enable yaml-cpp tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_BUILD_TESTS)',
+      '  add_subdirectory(test)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+  };
+  const answer = commands(project(yamlCppShape));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.equal(answer.notRun, undefined);
+
+  // Negated OFF option in compound condition (`NOT APP_MINIMAL;BUILD_TESTING`) stays enabled.
+  const negatedOffOption: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(APP_MINIMAL "Minimal build" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "NOT APP_MINIMAL;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.deepEqual(
+    commandOf(negatedOffOption).args,
+    scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+  );
+
+  // Refusal twin 1: compound condition containing an OFF option cannot be enabled by the dependent switch alone.
+  const blockedByOffOpt: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_MODE "Developer mode" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "DEV_MODE;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(blockedByOffOpt), /APP_BUILD_TESTS/u);
+
+  // Refusal twin 2: compound condition referencing a variable that is only ever set OFF still refuses.
+  const alwaysFalseVar: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'set(CAN_RUN_TESTS OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "BUILD_TESTING;CAN_RUN_TESTS" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u);
+
+  // Refusal twin 3: two independent compound cmake_dependent_option test switches refuse instead of guessing.
+  const twoCompound: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_UNIT_TESTS "Unit tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'cmake_dependent_option(APP_INT_TESTS "Integration tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'if(APP_UNIT_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+      'if(APP_INT_TESTS)',
+      '  add_subdirectory(extra)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    'extra/CMakeLists.txt': 'add_test(NAME extra COMMAND extra)\n',
+  };
+  assert.match(refusalOf(twoCompound), /APP_UNIT_TESTS.*APP_INT_TESTS/u);
+
+  // Non-blocking counterpart: a compound-condition addition option beside an already-running suite stays in notRun.
+  const withFuzzAddition: Files = {
+    'CMakeLists.txt': [
+      ...yamlCppShape['CMakeLists.txt']!.split('\n'),
+      'cmake_dependent_option(YAML_CPP_FUZZ_TESTS "Enable fuzz tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_FUZZ_TESTS)',
+      '  add_subdirectory(fuzz)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+    'fuzz/CMakeLists.txt': 'add_test(NAME yaml_fuzz COMMAND yaml_fuzz)\n',
+  };
+  const withFuzz = commands(project(withFuzzAddition));
+  assert.ok(typeof withFuzz !== 'string', String(withFuzz));
+  assert.deepEqual(
+    withFuzz.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.deepEqual(withFuzz.notRun, [
+    { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option YAML_CPP_FUZZ_TESTS off' },
+  ]);
+});

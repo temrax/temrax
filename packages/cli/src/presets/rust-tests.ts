@@ -181,3 +181,90 @@ const countTests = (items: readonly Item[]) =>
       sum + [...attributes.matchAll(new RegExp(testAttribute.source, 'gu'))].length,
     0,
   );
+
+/** Advances `from` past whitespace, line comments, and nested Rust block comments. */
+function skipTrivia(source: string, from: number): number {
+  let at = from;
+  while (at < source.length) {
+    const ch = source[at]!;
+    if (/\s/u.test(ch)) {
+      at += 1;
+      continue;
+    }
+    if (ch === '/' && source[at + 1] === '/') {
+      const nl = source.indexOf('\n', at + 2);
+      at = nl < 0 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && source[at + 1] === '*') {
+      let depth = 1;
+      at += 2;
+      while (at < source.length && depth > 0) {
+        if (source[at] === '/' && source[at + 1] === '*') {
+          depth += 1;
+          at += 2;
+        } else if (source[at] === '*' && source[at + 1] === '/') {
+          depth -= 1;
+          at += 2;
+        } else {
+          at += 1;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return at;
+}
+
+/**
+ * Whether crate-level inner attributes at the top of `source` enable an unstable `#![feature(...)]`
+ * unconditionally or under a `cfg_attr` condition that is definitely active during ordinary tests
+ * (such as `#![cfg_attr(test, feature(test))]`). Conditions like `nightly`, `docsrs`, or off
+ * features stay false so stable crates are never skipped.
+ */
+export function hasActiveNightlyFeature(
+  source: string,
+  isOn: (feature: string) => boolean,
+): boolean {
+  let at = skipTrivia(source, 0);
+  while (at < source.length && source[at] === '#') {
+    const bang = skipTrivia(source, at + 1);
+    if (source[bang] !== '!') break;
+    const open = skipTrivia(source, bang + 1);
+    if (source[open] !== '[') break;
+    const end = attributeEnd(source, open);
+    const inner = source.slice(open + 1, end - 1).trim();
+    if (/^feature\s*\(/u.test(inner)) return true;
+    const cfgAttr = /^cfg_attr\s*\(([\s\S]*)\)$/u.exec(inner);
+    if (cfgAttr) {
+      const args = argumentsIn(cfgAttr[1]!);
+      if (
+        args.length >= 2 &&
+        args.slice(1).some((attr) => /^feature\s*\(/u.test(attr)) &&
+        truthOf(args[0]!, isOn) === true
+      )
+        return true;
+    }
+    at = skipTrivia(source, end);
+  }
+  return false;
+}
+
+const nonTestTargetFolder = /^(?:benches|examples)\//u;
+
+/** First compiled source file of a package that requires nightly `#![feature(...)]`, or `null`. */
+export function nightlyFeatureFile(
+  sources: ReadonlyMap<string, string | null>,
+  isOn: (feature: string) => boolean,
+  folder: string,
+): string | null {
+  const prefix = folder === '.' ? '' : `${folder}/`;
+  for (const [path, source] of sources) {
+    if (source === null) continue;
+    const rel = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+    if (nonTestTargetFolder.test(rel)) continue;
+    if (hasActiveNightlyFeature(source, isOn)) return path;
+  }
+  return null;
+}

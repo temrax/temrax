@@ -133,10 +133,10 @@ test('manifests outside the root crate or workspace are named in notCovered with
   });
   if (typeof outsideWorkspace === 'string') assert.fail(outsideWorkspace);
   assert.deepEqual(
-    outsideWorkspace.commands.map((c) => c.args?.slice(-3)),
+    outsideWorkspace.commands.map((c) => c.args?.slice(-2)),
     [
-      ['--workspace', '-E', 'package(=orders)'],
-      ['--workspace', '-E', 'package(=tax-rate)'],
+      ['-p', 'orders'],
+      ['-p', 'tax-rate'],
     ],
   );
   assert.deepEqual(outsideWorkspace.withoutTests, ['xtask']);
@@ -183,7 +183,7 @@ test('exclude leaves folders out by name and the members keep their commands', (
     const commands = answer.commands.map(({ args }) => args!.at(-1));
     return { commands, withoutTests: answer.withoutTests, notRun: answer.notRun };
   };
-  const both = ['package(=crates-orders)', 'package(=crates-tax)'];
+  const both = ['crates-orders', 'crates-tax'];
 
   // Git may not even hold the excluded folder.
   assert.deepEqual(answerOf('members = ["crates/*"]\nexclude = ["vdi/host"]'), {
@@ -194,7 +194,7 @@ test('exclude leaves folders out by name and the members keep their commands', (
   // The list counts before a member with a wildcard, and for the folders below its entries.
   for (const exclude of ['["crates/tax"]', '[\n  # slow\n  "./crates/tax/",\n]'])
     assert.deepEqual(answerOf(`members = ["crates/*"]\nexclude = ${exclude}`), {
-      commands: ['package(=crates-orders)'],
+      commands: ['crates-orders'],
       withoutTests: ['crates/orders/fuzz'],
       notRun: [{ folder: 'crates/tax', file: 'Cargo.toml', reason: underExclude }],
     });
@@ -220,8 +220,8 @@ test('a member below a project outside the workspace keeps its command', () => {
   });
   if (typeof answer === 'string') assert.fail(answer);
   assert.deepEqual(
-    answer.commands.map(({ args }) => args!.at(-1)),
-    ['package(=pack)'],
+    answer.commands.map(({ args }) => args!.slice(-2)),
+    [['-p', 'pack']],
   );
   assert.deepEqual(answer.withoutTests, ['tools']);
   assert.equal(answer.notRun, undefined);
@@ -328,8 +328,8 @@ test('each package needs its own result even if the workspace selects a smaller 
     const answer = setup({ ...workspace, 'Cargo.toml': root + workspace['Cargo.toml'] });
     if (typeof answer === 'string') assert.fail(answer);
     assert.deepEqual(
-      answer.commands.map((command) => command.args?.slice(-3)),
-      expected.map((name) => ['--workspace', '-E', `package(=${name})`]),
+      answer.commands.map((command) => command.args?.slice(-2)),
+      expected.map((name) => ['-p', name]),
     );
     assert.equal(new Set(answer.commands.map((command) => command.name)).size, expected.length);
   }
@@ -358,10 +358,8 @@ test('default members that hold most tests leave the others out by name, a small
     const answer = answerOf(defaults);
     if (typeof answer === 'string') assert.fail(answer);
     assert.deepEqual(
-      answer.commands.map(({ args }) => args!.slice(-5)),
-      ['crates-orders', 'crates-tax'].map((name) => [
-        ...['--workspace', '--exclude', 'integration', '-E', `package(=${name})`],
-      ]),
+      answer.commands.map(({ args }) => args!.slice(-2)),
+      ['crates-orders', 'crates-tax'].map((name) => ['-p', name]),
     );
     assert.deepEqual(answer.withoutTests, []);
     assert.deepEqual(answer.notRun, [
@@ -520,8 +518,8 @@ test('a package whose tests are all ignored gets no command that finds nothing',
   const beside = setup({ ...workspace, 'orders/src/lib.rs': ignored });
   if (typeof beside === 'string') assert.fail(beside);
   assert.deepEqual(
-    beside.commands.map(({ args }) => args!.slice(-4)),
-    [['--exclude', 'orders', '-E', 'package(=tax-rate)']],
+    beside.commands.map(({ args }) => args!.slice(-2)),
+    [['-p', 'tax-rate']],
   );
   // A file that cannot be read may hold a test that runs.
   const unread = { ...files, 'src/lib.rs': ignored };
@@ -627,13 +625,7 @@ test('a crate without a test is named while other packages keep their commands',
   });
   assert.deepEqual(config.answer.notCovered, [{ technology: 'Rust', folder: 'orders' }]);
   assert.equal(config.evidence.stack.commands.length, 1);
-  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-5), [
-    '--workspace',
-    '--exclude',
-    'orders',
-    '-E',
-    'package(=tax-rate)',
-  ]);
+  assert.deepEqual(config.evidence.stack.commands[0].args.slice(-2), ['-p', 'tax-rate']);
   assert.deepEqual(setup({ 'Cargo.toml': pkg('model'), 'src/lib.rs': 'pub struct Model;' }), {
     commands: [],
     environment: [],
@@ -641,7 +633,7 @@ test('a crate without a test is named while other packages keep their commands',
   });
 });
 
-test('untested workspace members are excluded while non-members stay out of --exclude, and >26 untested members fall back to --package', () => {
+test('workspace commands isolate each package with -p even beside many untested members', () => {
   const mixed = setup({
     ...workspace,
     'orders/src/lib.rs': 'pub struct NoTests;',
@@ -650,15 +642,10 @@ test('untested workspace members are excluded while non-members stay out of --ex
   });
   if (typeof mixed === 'string') assert.fail(mixed);
   assert.deepEqual(mixed.withoutTests, ['fuzz', 'orders']);
-  assert.deepEqual(mixed.commands[0]!.args?.slice(-5), [
-    '--workspace',
-    '--exclude',
-    'orders',
-    '-E',
-    'package(=tax-rate)',
-  ]);
+  assert.deepEqual(mixed.commands[0]!.args?.slice(-2), ['-p', 'tax-rate']);
+  assert.ok(!mixed.commands[0]!.args?.includes('--workspace'));
 
-  // 27 untested workspace members would exceed schema args.maxItems (64) with --exclude; fall back to --package.
+  // Even beside 27 untested workspace members, each command stays short with `-p <name>`.
   const many: Record<string, string> = {
     'Cargo.toml': '[workspace]\nmembers = ["tested-a", "tested-b", "untested-*"]\n',
     'tested-a/Cargo.toml': pkg('tested-a'),
@@ -670,18 +657,93 @@ test('untested workspace members are excluded while non-members stay out of --ex
     many[`untested-${i}/Cargo.toml`] = pkg(`untested-${i}`);
     many[`untested-${i}/src/lib.rs`] = 'pub fn x() {}';
   }
-  const fallback = setup(many);
-  if (typeof fallback === 'string') assert.fail(fallback);
-  assert.equal(fallback.commands.length, 2);
-  assert.ok((fallback.commands[0]!.args?.length ?? 0) <= 64);
-  assert.deepEqual(fallback.commands[0]!.args?.slice(-6), [
-    '--package',
-    'tested-a',
-    '--package',
-    'tested-b',
-    '-E',
-    'package(=tested-a)',
+  const isolated = setup(many);
+  if (typeof isolated === 'string') assert.fail(isolated);
+  assert.equal(isolated.commands.length, 2);
+  assert.ok((isolated.commands[0]!.args?.length ?? 0) <= 16);
+  assert.deepEqual(
+    isolated.commands.map((command) => command.args?.slice(-2)),
+    [
+      ['-p', 'tested-a'],
+      ['-p', 'tested-b'],
+    ],
+  );
+});
+
+test('V1.159: Rust isolates workspace members with -p, skips nightly-only #![feature] members into notRun, and refuses all-nightly crates', () => {
+  // rayon-rs/rayon shape: root crate + rayon-core pass on stable, rayon-demo uses #![cfg_attr(test, feature(test))].
+  const rayonLike = setup({
+    'Cargo.toml': `${pkg('rayon')}[workspace]\nmembers = ["rayon-demo", "rayon-core"]\n`,
+    'src/lib.rs': '#[test] fn join_works() {}',
+    'rayon-core/Cargo.toml': pkg('rayon-core'),
+    'rayon-core/src/lib.rs': '#[test] fn pool_works() {}',
+    'rayon-demo/Cargo.toml': pkg('rayon-demo'),
+    'rayon-demo/src/main.rs':
+      '#![cfg_attr(test, feature(test))]\n#[cfg(test)]\nextern crate test;\n#[test] fn bench_smoke() {}\n',
+  });
+  if (typeof rayonLike === 'string') assert.fail(rayonLike);
+  assert.deepEqual(
+    rayonLike.commands.map((command) => command.args?.slice(-2)),
+    [
+      ['-p', 'rayon'],
+      ['-p', 'rayon-core'],
+    ],
+  );
+  assert.ok(rayonLike.commands.every((command) => !command.args?.includes('--workspace')));
+  assert.deepEqual(rayonLike.notRun, [
+    {
+      folder: 'rayon-demo',
+      file: 'rayon-demo/src/main.rs',
+      reason:
+        'uses unstable Rust features that require a nightly toolchain, and no rust-toolchain.toml names one',
+    },
   ]);
+
+  // Refusal twin: a crate (or workspace) whose only tested crate requires nightly #![feature] without nightly toolchain refuses.
+  const onlyNightly = setup({
+    'Cargo.toml': pkg('simd-only'),
+    'src/lib.rs': '#![feature(portable_simd)]\n#[test] fn lanes() {}\n',
+  });
+  assert.match(String(onlyNightly), /src\/lib\.rs.*nightly.*rust-toolchain\.toml/u);
+
+  // Refusal twin: stable-pinned rust-toolchain.toml does NOT satisfy nightly #![feature].
+  const stablePinned = setup({
+    'Cargo.toml': pkg('simd-only'),
+    'rust-toolchain.toml': '[toolchain]\nchannel = "1.85.0"\n',
+    'src/lib.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn lanes() {}\n',
+  });
+  assert.match(String(stablePinned), /src\/lib\.rs.*nightly/u);
+
+  // Valid twin: nightly rust-toolchain.toml allows running rayon-demo too.
+  const nightlyAllowed = setup({
+    'Cargo.toml': `${pkg('rayon')}[workspace]\nmembers = ["rayon-demo", "rayon-core"]\n`,
+    'rust-toolchain.toml': '[toolchain]\nchannel = "nightly"\n',
+    'src/lib.rs': '#[test] fn join_works() {}',
+    'rayon-core/Cargo.toml': pkg('rayon-core'),
+    'rayon-core/src/lib.rs': '#[test] fn pool_works() {}',
+    'rayon-demo/Cargo.toml': pkg('rayon-demo'),
+    'rayon-demo/src/main.rs': '#![cfg_attr(test, feature(test))]\n#[test] fn bench_smoke() {}\n',
+  });
+  if (typeof nightlyAllowed === 'string') assert.fail(nightlyAllowed);
+  assert.equal(nightlyAllowed.commands.length, 3);
+  assert.equal(nightlyAllowed.notRun, undefined);
+
+  // Non-active cfg_attr (docsrs, nightly, off feature), benches/, and comments/strings never trigger nightly skip.
+  const stableWithGuards = setup({
+    'Cargo.toml': `${pkg('guarded')}[features]\nnightly = []\n`,
+    'src/lib.rs': [
+      '//! Example: `#![feature(test)]`',
+      '#![cfg_attr(docsrs, feature(doc_cfg))]',
+      '#![cfg_attr(nightly, feature(allocator_api))]',
+      '#![cfg_attr(feature = "nightly", feature(portable_simd))]',
+      'pub const SAMPLE: &str = "#![feature(test)]";',
+      '#[test] fn ok() {}',
+    ].join('\n'),
+    'benches/perf.rs': '#![feature(test)]\nextern crate test;\n',
+  });
+  if (typeof stableWithGuards === 'string') assert.fail(stableWithGuards);
+  assert.equal(stableWithGuards.commands.length, 1);
+  assert.equal(stableWithGuards.notRun, undefined);
 });
 
 test('init keeps the report path relative to a workspace nested in the checkout', async (t) => {

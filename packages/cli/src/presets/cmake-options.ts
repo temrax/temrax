@@ -486,9 +486,20 @@ export function testOptions(
 
   const offOptions = new Map<string, string>();
   const optionFiles = new Map<string, string>();
+  const falsySetVars = new Set<string>();
+  const nonFalsySetVars = new Set<string>();
   for (const { path, calls } of parsed) {
     if (frameworkCopy.test(path)) continue;
     for (const { name, words } of calls) {
+      if (name === 'set' && words.length >= 2) {
+        const varName = words[0]!;
+        if (bareIdentifier.test(varName)) {
+          const val = unquote(words[1]!);
+          if (falsyValue.test(val)) falsySetVars.add(varName);
+          else nonFalsySetVars.add(varName);
+        }
+        continue;
+      }
       if (name !== 'option' || words.length < 2) continue;
       const optName = words[0]!;
       if (!bareIdentifier.test(optName)) continue;
@@ -497,6 +508,9 @@ export function testOptions(
       if (testOptionName.test(optName) && !optionFiles.has(optName)) optionFiles.set(optName, path);
     }
   }
+  const alwaysFalseSetVars = new Set(
+    [...falsySetVars].filter((name) => !nonFalsySetVars.has(name)),
+  );
 
   const dependentAliases = new Map<string, Set<string>>();
   const aliasParent = new Map<string, string>();
@@ -511,16 +525,40 @@ export function testOptions(
       const cond = unquote(words[3]!).trim();
       const whenFalse = unquote(words[4]!);
       if (!testOptionName.test(dep) || !falsyValue.test(whenFalse)) continue;
-      if (!bareIdentifier.test(cond) || !offOptions.has(cond)) continue;
-      if (truthyValue.test(whenTrue)) {
-        if (!optionFiles.has(cond)) optionFiles.set(cond, offOptions.get(cond)!);
-        addEdge(dependentAliases, cond, dep);
-        aliasParent.set(dep, cond);
-        addEdge(handledByParent, cond, dep);
-      } else if (falsyValue.test(whenTrue)) {
-        if (!optionFiles.has(dep)) optionFiles.set(dep, path);
-        dependentSubOption.set(dep, cond);
-        addEdge(handledByParent, cond, dep);
+      if (bareIdentifier.test(cond) && offOptions.has(cond)) {
+        if (truthyValue.test(whenTrue)) {
+          if (!optionFiles.has(cond)) optionFiles.set(cond, offOptions.get(cond)!);
+          addEdge(dependentAliases, cond, dep);
+          aliasParent.set(dep, cond);
+          addEdge(handledByParent, cond, dep);
+        } else if (falsyValue.test(whenTrue)) {
+          if (!optionFiles.has(dep)) optionFiles.set(dep, path);
+          dependentSubOption.set(dep, cond);
+          addEdge(handledByParent, cond, dep);
+        }
+        continue;
+      }
+      if (!falsyValue.test(whenTrue)) continue;
+      const terms = cond
+        .split(';')
+        .map((term) => term.trim())
+        .filter(Boolean);
+      if (terms.length === 0) continue;
+      if (!optionFiles.has(dep)) optionFiles.set(dep, path);
+      const offRef = terms
+        .filter((term) => !/^NOT\s+/iu.test(term))
+        .flatMap((term) => identifiersIn([term]))
+        .find((id) => offOptions.has(id));
+      if (offRef !== undefined) {
+        dependentSubOption.set(dep, offRef);
+        addEdge(handledByParent, offRef, dep);
+      } else if (
+        terms.some(
+          (term) =>
+            falsyValue.test(term) || (bareIdentifier.test(term) && alwaysFalseSetVars.has(term)),
+        )
+      ) {
+        dependentSubOption.set(dep, '__false__');
       }
     }
   }
