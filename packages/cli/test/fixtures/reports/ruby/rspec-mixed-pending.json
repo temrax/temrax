@@ -1,0 +1,63 @@
+{
+  "version": "3.13.7",
+  "examples": [
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:1]",
+      "description": "returns zero for empty list",
+      "full_description": "Billing::Invoice returns zero for empty list",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 8,
+      "run_time": 0.000253687,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:2]",
+      "description": "totals a single item",
+      "full_description": "Billing::Invoice totals a single item",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 12,
+      "run_time": 3.8648e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/billing/invoice_spec.rb[1:3]",
+      "description": "totals multiple items",
+      "full_description": "Billing::Invoice totals multiple items",
+      "status": "passed",
+      "file_path": "./spec/billing/invoice_spec.rb",
+      "line_number": 16,
+      "run_time": 2.7745e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:1]",
+      "description": "passes",
+      "full_description": "Mixed passes",
+      "status": "passed",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 3,
+      "run_time": 2.59e-5,
+      "pending_message": null
+    },
+    {
+      "id": "./spec/tax/calculator_spec.rb[1:2]",
+      "description": "skips",
+      "full_description": "Mixed skips",
+      "status": "pending",
+      "file_path": "./spec/tax/calculator_spec.rb",
+      "line_number": 6,
+      "run_time": 3.7146e-5,
+      "pending_message": "later"
+    }
+  ],
+  "summary": {
+    "duration": 0.001005443,
+    "example_count": 5,
+    "failure_count": 0,
+    "pending_count": 1,
+    "errors_outside_of_examples_count": 0
+  },
+  "summary_line": "5 examples, 0 failures, 1 pending"
+}

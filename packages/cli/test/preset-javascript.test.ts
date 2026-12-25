@@ -756,13 +756,31 @@ test('init handles mixed repositories without confusing helper package.json file
     const blocked = project(t, {
       'backend/pyproject.toml': '[project]\nname = "api"\n',
       'backend/tests/test_api.py': '',
+      'backend/tests/test_auth.py': '',
+      'backend/tests/test_billing.py': '',
+      'backend/tests/test_orders.py': '',
       ...frontendFiles,
     });
     const res = await blocked.init();
-    assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
-    assert.equal(res.answer.refusal, 'stack_unsupported', label);
-    assert.match(String(res.answer.message), /JavaScript in "frontend"/u, label);
-    assert.match(String(res.answer.message), pattern, label);
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.deepEqual(
+      blocked.stack().commands!.map(({ name, cwd }) => [name, cwd]),
+      [['python', 'backend']],
+      label,
+    );
+    assert.equal(res.answer.notRun?.length, 1, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(res.answer.notRun[0].technology, 'JavaScript', label);
+    assert.equal(res.answer.notRun[0].folder, 'frontend', label);
+    assert.equal(res.answer.notRun[0].file, 'frontend/package.json', label);
+    assert.match(String(res.answer.notRun[0].reason), pattern, label);
+
+    // Without a larger covered backend, the same frontend refuses directly.
+    const solo = project(t, frontendFiles);
+    const soloRes = await solo.init();
+    assert.equal(soloRes.exit, EXIT.refused, `${label} solo: ${JSON.stringify(soloRes.answer)}`);
+    assert.equal(soloRes.answer.refusal, 'stack_unsupported', label);
+    assert.match(String(soloRes.answer.message), /JavaScript in "frontend"/u, label);
+    assert.match(String(soloRes.answer.message), pattern, label);
   }
 });
 
@@ -1563,7 +1581,7 @@ test('init splits && chains of known runners and names non-test build/check link
   );
 });
 
-test('init accepts up to 32 expanded JavaScript commands and refuses 33 with the exact count', async (t) => {
+test('init accepts up to 64 expanded JavaScript commands and refuses 65 with the exact count', async (t) => {
   const makeWorkspace = (count: number): Files => {
     const files: Record<string, string> = {
       'package.json': JSON.stringify({
@@ -1584,16 +1602,16 @@ test('init accepts up to 32 expanded JavaScript commands and refuses 33 with the
     return files;
   };
 
-  const atLimit = project(t, makeWorkspace(32));
+  const atLimit = project(t, makeWorkspace(64));
   const atLimitRes = await atLimit.init();
   assert.equal(atLimitRes.exit, EXIT.passed, JSON.stringify(atLimitRes.answer));
-  assert.equal(atLimit.stack().commands!.length, 32);
+  assert.equal(atLimit.stack().commands!.length, 64);
 
-  const overLimit = project(t, makeWorkspace(33));
+  const overLimit = project(t, makeWorkspace(65));
   const overLimitRes = await overLimit.init();
   assert.equal(overLimitRes.exit, EXIT.refused, JSON.stringify(overLimitRes.answer));
   assert.equal(overLimitRes.answer.refusal, 'stack_unsupported');
-  assert.match(String(overLimitRes.answer.message), /Found 33.*at most 32/u);
+  assert.match(String(overLimitRes.answer.message), /Found 65.*at most 64/u);
   assert.ok(overLimit.untouched());
 });
 
@@ -3828,12 +3846,13 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(kavRes.exit, EXIT.passed, JSON.stringify(kavRes.answer));
   assert.deepEqual(kavRes.answer.notCovered, [{ technology: 'JavaScript', folder: 'UI/Web' }]);
 
-  // Refusal twin: a JS folder WITH a test file and no runner still refuses.
+  // More JS tests than Go tests: a missing JS runner must still refuse.
   const kavBad = project(t, {
     'go.mod': 'module example.com/api\ngo 1.24\n',
     'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
     'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
     'UI/Web/src/app.spec.ts': 'export {};\n',
+    'UI/Web/src/view.spec.ts': 'export {};\n',
   });
   assert.equal((await kavBad.init()).exit, EXIT.refused);
 

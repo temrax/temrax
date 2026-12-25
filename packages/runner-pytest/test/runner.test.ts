@@ -54,7 +54,7 @@ test('the command runs the whole suite with a JUnit report; the listing is pytes
   const draft = step(kettleMembers);
   assert.deepEqual(draft.command, {
     tool: 'python',
-    args: ['-m', 'pytest', '--rootdir=.', '--junitxml=.temrax/reports/pytest.xml'],
+    args: ['-B', '-m', 'pytest', '--rootdir=.', '--junitxml=.temrax/reports/pytest.xml'],
     cwd: '.',
   });
   assert.ok(stepDraftIsCanonical(draft));
@@ -62,6 +62,7 @@ test('the command runs the whole suite with a JUnit report; the listing is pytes
   assert.deepEqual(listing, {
     tool: 'python',
     args: [
+      '-B',
       '-X',
       'utf8',
       '-m',

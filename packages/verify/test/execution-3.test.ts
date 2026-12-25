@@ -468,3 +468,147 @@ test("a new folder that the tree's own rules ignore whole may hold an ignore fil
   );
   assert.equal(run.verdict, 'passed');
 });
+
+test('a bound auxiliary tool file changed, removed or replaced by a symlink stops the run', async (t) => {
+  const probe = temporaryFolder(t, 'aux-symlink-probe');
+  const probeTarget = join(probe, 'target');
+  writeFileSync(probeTarget, 'probe\n');
+  let canSymlink = true;
+  try {
+    symlinkSync(probeTarget, join(probe, 'link'), 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') canSymlink = false;
+    else throw error;
+  }
+
+  const mutations = canSymlink
+    ? (['edit', 'remove', 'replace-symlink'] as const)
+    : (['edit', 'remove'] as const);
+  for (const mutation of mutations) {
+    const folder = temporaryFolder(t, 'tool-file-' + mutation);
+    const config = join(folder, 'pyvenv.cfg');
+    const decoy = join(folder, 'decoy.cfg');
+    writeFileSync(config, 'home = /usr/bin\n');
+    writeFileSync(decoy, 'home = /usr/bin\n');
+    const tools = new Map([
+      ['node', { executable: process.execPath, args: [], files: [config] }],
+      ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ]);
+    const world = await executionWorld(t, {
+      profile: environmentProfileDigest(toyEnvironment, tools),
+    });
+    const run = executed(
+      await executePlan(
+        world.input(
+          {
+            ...allGreen,
+            build: ends(0, undefined, () => {
+              if (mutation === 'edit') writeFileSync(config, 'home = /opt/other\n');
+              else if (mutation === 'remove') rmSync(config);
+              else {
+                rmSync(config);
+                symlinkSync(decoy, config, 'file');
+              }
+            }),
+          },
+          { tools },
+        ),
+      ),
+    );
+    assert.equal(run.verdict, 'blocked', mutation);
+    assert.equal(run.reason, 'stale_plan', mutation);
+    const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
+    assert.ok(blocked?.outcome === 'blocked' && blocked.reason === 'profile_changed', mutation);
+    assert.equal(world.witnessed.length, 1, mutation);
+  }
+
+  // A bound auxiliary file changed before start refuses with profile_mismatch and zero dispatches.
+  const preFolder = temporaryFolder(t, 'tool-file-pre');
+  const preConfig = join(preFolder, 'pyvenv.cfg');
+  writeFileSync(preConfig, 'home = /usr/bin\n');
+  const preTools = new Map([
+    ['node', { executable: process.execPath, args: [], files: [preConfig] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+  ]);
+  const preWorld = await executionWorld(t, {
+    profile: environmentProfileDigest(toyEnvironment, preTools),
+  });
+  writeFileSync(preConfig, 'home = /opt/changed\n');
+  assert.deepEqual(await executePlan(preWorld.input(allGreen, { tools: preTools })), {
+    outcome: 'refused',
+    reason: 'profile_mismatch',
+  });
+  assert.equal(preWorld.witnessed.length, 0);
+});
+
+test('a linked tool executable retargeted, edited or replaced during the run stops before the next dispatch', async (t) => {
+  const probe = temporaryFolder(t, 'symlink-probe');
+  const probeTarget = join(probe, 'target');
+  writeFileSync(probeTarget, 'probe\n');
+  try {
+    symlinkSync(probeTarget, join(probe, 'link'), 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('host does not allow creating file symlinks');
+      return;
+    }
+    throw error;
+  }
+
+  // Non-Python tools still refuse symlinks.
+  assert.throws(
+    () =>
+      environmentProfileDigest(
+        toyEnvironment,
+        new Map([
+          ['node', { executable: process.execPath, args: [] }],
+          ['toy-compiler', { executable: join(probe, 'link'), args: ['--toy-compile'] }],
+        ]),
+      ),
+    TypeError,
+  );
+
+  for (const mutation of ['retarget', 'edit-target', 'replace-regular'] as const) {
+    const folder = temporaryFolder(t, 'tool-link-' + mutation);
+    const targetOne = join(folder, 'base-one');
+    const targetTwo = join(folder, 'base-two');
+    const linked = join(folder, 'linked-python');
+    writeFileSync(targetOne, 'binary-one\n');
+    writeFileSync(targetTwo, 'binary-two\n');
+    symlinkSync(targetOne, linked, 'file');
+    const tools = new Map([
+      ['node', { executable: process.execPath, args: [] }],
+      ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+      ['python', { executable: linked, args: [] }],
+    ]);
+    const world = await executionWorld(t, {
+      profile: environmentProfileDigest(toyEnvironment, tools),
+    });
+    const run = executed(
+      await executePlan(
+        world.input(
+          {
+            ...allGreen,
+            build: ends(0, undefined, () => {
+              if (mutation === 'retarget') {
+                rmSync(linked);
+                symlinkSync(targetTwo, linked, 'file');
+              } else if (mutation === 'edit-target') {
+                writeFileSync(targetOne, 'binary-tampered\n');
+              } else {
+                rmSync(linked);
+                writeFileSync(linked, 'binary-one\n');
+              }
+            }),
+          },
+          { tools },
+        ),
+      ),
+    );
+    assert.equal(run.verdict, 'blocked', mutation);
+    assert.equal(run.reason, 'stale_plan', mutation);
+    const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
+    assert.ok(blocked?.outcome === 'blocked' && blocked.reason === 'profile_changed', mutation);
+    assert.equal(world.witnessed.length, 1, mutation);
+  }
+});

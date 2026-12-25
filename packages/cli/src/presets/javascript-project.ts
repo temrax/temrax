@@ -65,7 +65,7 @@ export interface ScriptContext {
 export const OWN_LAUNCHER_REFUSAL =
   '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
 
-export const MAX_COMMANDS = 32;
+export { MAXIMUM_COMMANDS as MAX_COMMANDS } from '../commands/setup.ts';
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   vitest:

@@ -15,13 +15,14 @@ const reportSuffix = '.xml';
 const listingSuffix = '.list.txt';
 
 /**
- * `python -m pytest --rootdir=. --junitxml=<report>`: the whole suite as the project's configuration
- * selects it, naming no member; `--rootdir=.` keeps node IDs relative to the checkout.
+ * `python -B -m pytest --rootdir=. --junitxml=<report>`: the whole suite as the project's
+ * configuration selects it, naming no member; `-B` prevents writing `__pycache__` into the
+ * checkout and `--rootdir=.` keeps node IDs relative to the checkout.
  */
 export function pytestCommand(report: string): StepCommand {
   return {
     tool: 'python',
-    args: ['-m', 'pytest', '--rootdir=.', `--junitxml=${report}`],
+    args: ['-B', '-m', 'pytest', '--rootdir=.', `--junitxml=${report}`],
     cwd: '.',
   };
 }
@@ -45,6 +46,7 @@ export function pytestListing(report: string): Listing | null {
   return {
     tool: 'python',
     args: [
+      '-B',
       '-X',
       'utf8',
       '-m',
